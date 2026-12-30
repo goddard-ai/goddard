@@ -190,9 +190,6 @@ impl WakuBackend {
                 "Counsel can message existing normal tasks; use the Counsel handoff command for Boss"
             );
         }
-        // An address resolved against a stale Boss pointer still means "the
-        // Boss" — deliver it to the committed owner exactly once.
-        let target = self.boss_active_alias(target);
         // The control branch speaks employee semantics — queue admission,
         // expiry requeue — and rejects any target off the roster. A boss
         // principal addressing an unmanaged task takes the ordinary
@@ -353,8 +350,7 @@ impl WakuBackend {
         let prompt = message.content.clone();
         let hidden = message.hidden;
         let queued_id = message.id;
-        // Rotation preserves the message and its task references together.
-        let target = self.boss_active_alias(target);
+
         let plan_finalized = message
             .report_trigger
             .as_ref()
@@ -362,6 +358,14 @@ impl WakuBackend {
         if let Some(trigger) = &mut message.report_trigger {
             trigger.event_id = queued_id;
         }
+        let target = if self.boss.is_boss(target) {
+            let Some(coordinator) = self.background_coordinator(target, &message)? else {
+                return Ok(());
+            };
+            coordinator
+        } else {
+            target
+        };
         let report_trigger = message.report_trigger.clone();
         let managed = self.boss.is_managed(target) || target == self.duo_session_id();
         if managed {
@@ -410,9 +414,6 @@ impl WakuBackend {
         }) {
             return Ok(());
         }
-        if self.boss_incident_fenced(target) {
-            return Ok(());
-        }
         if plan_finalized {
             let (runtime_id, driver) = self.ensure_agent_runtime(target, events)?;
             if self.agent.has_open_turn(target) && !driver.supports_steer() {
@@ -426,7 +427,6 @@ impl WakuBackend {
             );
         }
         if boss_notification_waiting(target, &self.agent, &self.boss, &self.task_state)
-            || self.boss_incident_fenced(target)
             || self.agent.user_stopped(target)
             || self.agent.is_working(target)
             || automation_prompt_waiting(
@@ -519,12 +519,6 @@ impl WakuBackend {
         sink: &EventSink,
     ) -> anyhow::Result<()> {
         rehydrate_agent_queue(&self.agent, &self.task_state, &self.task_store, session_id);
-        // An incident-fenced Boss chat holds its queue: popping and
-        // "delivering" into a fence-denied provider boundary would record
-        // the message while silently dropping the effect.
-        if self.boss_incident_fenced(session_id) {
-            return Ok(());
-        }
         while let Some(entry) = self.agent.pop_queued(session_id) {
             if agent_prompt_waiting(
                 session_id,
@@ -550,7 +544,6 @@ impl WakuBackend {
                 &self.task_store,
                 &self.boss,
                 &self.automations,
-                &self.boss_lineage_sessions(session_id),
             )? {
                 break;
             }

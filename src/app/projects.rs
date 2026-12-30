@@ -36,12 +36,7 @@ pub(super) enum ProjectsTab {
 
 impl ProjectsTab {
     /// The Projects page's tab strip — its ⌘⌥n chords index this list.
-    pub const ALL: [Self; 4] = [
-        Self::Issues,
-        Self::PullRequests,
-        Self::Activity,
-        Self::Review,
-    ];
+    pub const ALL: [Self; 3] = [Self::Issues, Self::PullRequests, Self::Activity];
 
     /// The Settings → Git page's sub-tabs.
     pub const GIT_TABS: [Self; 2] = [Self::Worktrees, Self::Branches];
@@ -51,17 +46,11 @@ impl ProjectsTab {
         matches!(self, Self::Worktrees | Self::Branches)
     }
 
-    /// Whether the tab is reachable — Review rides its own experiment
-    /// flag on top of the page's.
-    fn available(
-        self,
-        github: waku_client::persistence::GitHubFeatures,
-        review_queue_enabled: bool,
-    ) -> bool {
+    fn available(self, github: waku_client::persistence::GitHubFeatures) -> bool {
         match self {
             Self::Issues | Self::PullRequests => github.browser_enabled,
             Self::Activity => github.activity_enabled,
-            Self::Review => review_queue_enabled,
+            Self::Review => false,
             Self::Worktrees | Self::Branches => true,
         }
     }
@@ -457,9 +446,7 @@ impl Waku {
     ) {
         // Hidden feature tabs must not remain reachable through shortcuts.
         if !self.state.projects_page_enabled
-            || tab.is_some_and(|tab| {
-                !tab.available(self.state.github, self.state.review_queue_enabled)
-            })
+            || tab.is_some_and(|tab| !tab.available(self.state.github))
         {
             return;
         }
@@ -835,14 +822,10 @@ impl Waku {
             .projects_page_states
             .get_mut(&project_id)
             .expect("project state exists");
-        if state.tab.is_git_tab()
-            || !state
-                .tab
-                .available(self.state.github, self.state.review_queue_enabled)
-        {
+        if state.tab.is_git_tab() || !state.tab.available(self.state.github) {
             state.tab = ProjectsTab::ALL
                 .into_iter()
-                .find(|tab| tab.available(self.state.github, self.state.review_queue_enabled))
+                .find(|tab| tab.available(self.state.github))
                 .unwrap_or(ProjectsTab::Issues);
         }
     }
@@ -856,7 +839,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !tab.available(self.state.github, self.state.review_queue_enabled) {
+        if !tab.available(self.state.github) {
             return;
         }
         let changed = self
@@ -1898,7 +1881,7 @@ impl Waku {
             return div().into_any_element();
         };
         let tab = state.tab;
-        let tab_enabled = tab.available(self.state.github, self.state.review_queue_enabled);
+        let tab_enabled = tab.available(self.state.github);
         let missing = self.missing_projects.contains(&project_id);
         let content = if missing {
             self.render_projects_missing(project_id, cx)
@@ -2106,7 +2089,6 @@ impl Waku {
             },
         );
 
-        let review_queue_enabled = self.state.review_queue_enabled;
         div()
             .flex_none()
             .h(px(PROJECTS_HEADER_HEIGHT))
@@ -2139,9 +2121,7 @@ impl Waku {
                             .children(
                                 ProjectsTab::ALL
                                     .into_iter()
-                                    .filter(|candidate| {
-                                        candidate.available(github_features, review_queue_enabled)
-                                    })
+                                    .filter(|candidate| candidate.available(github_features))
                                     .map(|candidate| {
                                         let enabled =
                                             github_available || !candidate.requires_github();

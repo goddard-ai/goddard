@@ -1,0 +1,1 @@
+- Boss Chat delegates work to employees even when you ask for a normal task.

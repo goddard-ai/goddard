@@ -23,7 +23,7 @@ use crate::driver::{
 };
 use crate::model::{
     ActivityItem, ActivityKind, BackgroundWorkEvent, BackgroundWorkItem, BackgroundWorkKey,
-    BackgroundWorkKind, BackgroundWorkStatus, DriverEvent, GoalOperation, PermissionOption,
+    BackgroundWorkKind, BackgroundWorkStatus, DriverEvent, GoalOperation, MessageAttachment, PermissionOption,
     ProviderResumeCursor, RuntimeMode, ThreadGoal, ThreadGoalStatus, UserInputAnswer,
     UserInputOption, UserInputQuestion, unix_time_millis,
 };
@@ -46,8 +46,14 @@ const DISABLE_CODEX_CUA_REPL_COMMAND: &str = "mcp_servers.cua_repl.command=\"/us
 const DISABLE_CODEX_CUA_REPL: &str = "mcp_servers.cua_repl.enabled=false";
 
 enum CommandMessage {
-    Prompt(String),
-    Steer(String),
+    Prompt {
+        text: String,
+        attachments: Vec<MessageAttachment>,
+    },
+    Steer {
+        text: String,
+        attachments: Vec<MessageAttachment>,
+    },
     Compact,
     Cancel,
     Respond {
@@ -365,9 +371,12 @@ impl CodexDriver {
         still_authorized: Box<dyn Fn() -> bool + Send>,
     ) -> anyhow::Result<(Self, String)> {
         anyhow::ensure!(
-            options.mode == RuntimeMode::Auto && options.sandbox.is_none(),
-            "Employee requires local Auto"
+            options.sandbox.is_none()
+                && (options.mode == RuntimeMode::Auto
+                    || (options.mode == RuntimeMode::FullAccess && !read_only)),
+            "Employee requires verified local Codex access"
         );
+        let access = if options.mode == RuntimeMode::FullAccess { "Full access" } else { "Auto" };
         let (tx, rx) = bounded(1);
         let driver = Self::open(
             options,
@@ -380,7 +389,9 @@ impl CodexDriver {
         )?;
         let effort = rx
             .recv_timeout(Duration::from_secs(15))
-            .context("Cannot verify Auto. Reconnect Codex and retry. No employee prompt sent")??;
+            .with_context(|| format!(
+                "Cannot verify {access}. Reconnect Codex and retry. No employee prompt sent"
+            ))??;
         Ok((driver, effort))
     }
 
@@ -707,7 +718,7 @@ impl CodexDriver {
                 let mut sketch_listening = false;
                 while let Ok(command) = command_rx.recv() {
                     let message = match command {
-                        CommandMessage::Prompt(text) => {
+                        CommandMessage::Prompt { text, attachments } => {
                             let Some(thread_id) = wait_for_thread_id(&writer_thread_id) else {
                                 let _ = writer_events.send(DriverEvent::localized_error(
                                     localized!("errors.codex_thread_open_incomplete"),
@@ -740,7 +751,7 @@ impl CodexDriver {
                             }
                             let mut params = turn_start_params(
                                 &thread_id,
-                                text,
+                                codex_input(&text, &attachments),
                                 approval_policy,
                                 approvals_reviewer,
                                 sandbox,
@@ -760,7 +771,7 @@ impl CodexDriver {
                                 "params": params
                             })
                         }
-                        CommandMessage::Steer(text) => {
+                        CommandMessage::Steer { text, attachments } => {
                             let (thread_id, active_turn_id) = (
                                 writer_thread_id.lock().clone(),
                                 writer_turn_id.lock().clone(),
@@ -788,7 +799,7 @@ impl CodexDriver {
                                 "params": {
                                     "threadId": thread_id,
                                     "expectedTurnId": expected_turn_id,
-                                    "input": [{"type": "text", "text": text}]
+                                    "input": codex_input(&text, &attachments)
                                 }
                             });
                             if let Err(error) = write_json_line(&mut stdin, &message)
@@ -1260,7 +1271,7 @@ impl CodexDriver {
                                         && value.get("id").and_then(Value::as_u64) == Some(1)
                                         && let Some((tx, cwd, model, effort)) = check.take()
                                     {
-                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only);
+                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), mode, read_only);
                                         let failed = result.is_err();
                                         if tx.send(result).is_err() || failed {
                                             let _ = reader_process_shutdown.try_send(());
@@ -1473,8 +1484,20 @@ fn verify_employee_thread(
     cwd: &Path,
     model: Option<&str>,
     effort: Option<&str>,
+    mode: RuntimeMode,
     read_only: bool,
 ) -> anyhow::Result<String> {
+    let (approval, _, reviewer) = if read_only {
+        ("never", "read-only", "auto_review")
+    } else {
+        codex_permissions(mode)
+    };
+    let sandbox_type = match (mode, read_only) {
+        (_, true) => "readOnly",
+        (RuntimeMode::FullAccess, false) => "dangerFullAccess",
+        _ => "workspaceWrite",
+    };
+    let access = if mode == RuntimeMode::FullAccess { "Full access" } else { "Auto" };
     let sandbox = &result["sandbox"];
     let actual_effort = result["reasoningEffort"].as_str();
     anyhow::ensure!(
@@ -1482,19 +1505,14 @@ fn verify_employee_thread(
             .pointer("/thread/id")
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty())
-            && result["approvalsReviewer"] == "auto_review"
-            && result["approvalPolicy"] == if read_only { "never" } else { "on-request" }
-            && sandbox["type"]
-                == if read_only {
-                    "readOnly"
-                } else {
-                    "workspaceWrite"
-                }
+            && result["approvalsReviewer"] == reviewer
+            && result["approvalPolicy"] == approval
+            && sandbox["type"] == sandbox_type
             && sandbox
                 .get("writableRoots")
                 .is_none_or(|roots| roots.as_array().is_some_and(Vec::is_empty))
             && (!read_only || sandbox.get("networkAccess").is_none_or(|v| v == false)),
-        "Cannot verify Auto and employee sandbox limits. Connect a compatible Codex runtime. No employee prompt sent"
+        "Cannot verify {access}. Codex did not confirm the assigned sandbox and approval policy. Connect a compatible Codex runtime and retry. No employee prompt sent"
     );
     anyhow::ensure!(
         result["cwd"].as_str().map(Path::new) == Some(cwd),
@@ -1527,16 +1545,38 @@ fn codex_sandbox_policy(sandbox: &str) -> Value {
     }
 }
 
+// Keep the input identical when a rejected steer opens a new turn.
+// Goddard task references already travel in the text and have no file path.
+fn codex_input(text: &str, attachments: &[MessageAttachment]) -> Value {
+    let mut input = vec![json!({"type": "text", "text": text})];
+    for file in attachments.iter().filter(|file| file.session_id.is_none()) {
+        let path = file.path.to_string_lossy();
+        let extension = file.path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        let audio = matches!(
+            extension.to_ascii_lowercase().as_str(),
+            "wav" | "mp3" | "m4a" | "ogg" | "flac" | "aac"
+        );
+        input.push(if file.is_image {
+            json!({"type": "localImage", "path": path})
+        } else if !file.is_dir && audio {
+            json!({"type": "localAudio", "path": path})
+        } else {
+            json!({"type": "mention", "name": file.name, "path": path})
+        });
+    }
+    Value::Array(input)
+}
+
 fn turn_start_params(
     thread_id: &str,
-    text: String,
+    input: Value,
     approval_policy: &str,
     approvals_reviewer: &str,
     sandbox: &str,
 ) -> Value {
     json!({
         "threadId": thread_id,
-        "input": [{"type": "text", "text": text}],
+        "input": input,
         "approvalPolicy": approval_policy,
         "approvalsReviewer": approvals_reviewer,
         "sandboxPolicy": codex_sandbox_policy(sandbox),
@@ -1632,7 +1672,14 @@ impl DriverControl for CodexDriver {
     }
 
     fn prompt(&self, prompt: String) {
-        let _ = self.commands.send(CommandMessage::Prompt(prompt));
+        self.prompt_with_attachments(prompt, Vec::new());
+    }
+
+    fn prompt_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        let _ = self.commands.send(CommandMessage::Prompt {
+            text: prompt,
+            attachments,
+        });
     }
 
     fn supports_steer(&self) -> bool {
@@ -1648,7 +1695,18 @@ impl DriverControl for CodexDriver {
     }
 
     fn steer(&self, prompt: String) {
-        let _ = self.commands.send(CommandMessage::Steer(prompt));
+        self.steer_with_attachments(prompt, Vec::new());
+    }
+
+    fn supports_attachment_steer(&self, attachments: &[MessageAttachment]) -> bool {
+        attachments.iter().all(|file| file.session_id.is_none())
+    }
+
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        let _ = self.commands.send(CommandMessage::Steer {
+            text: prompt,
+            attachments,
+        });
     }
 
     fn cancel(&self) {
@@ -3014,6 +3072,18 @@ fn handle_codex_message(
                 .and_then(Value::as_str);
             if let Some(message) = message {
                 if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                    if params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| thread_id.lock().as_deref() != Some(id))
+                        || params
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| turn_id.lock().as_deref() != Some(id))
+                    {
+                        return;
+                    }
+                    stream_state.citation_buffer.clear();
                     let detail = params
                         .pointer("/error/additionalDetails")
                         .and_then(Value::as_str)
@@ -3726,6 +3796,7 @@ mod tests {
                 Path::new("/work"),
                 Some("m"),
                 Some("high"),
+                RuntimeMode::Auto,
                 read_only,
             )
         };
@@ -4422,10 +4493,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_input_preserves_mixed_attachments_in_order() {
+        let file = |name: &str, is_image| MessageAttachment {
+            path: name.into(),
+            name: name.into(),
+            mention: name.into(),
+            is_image,
+            is_dir: false,
+            blob_reference: None,
+            pasted_text_preview: None,
+            session_id: None,
+        };
+        let files = [
+            file("shot.png", true),
+            file("notes.md", false),
+            file("recording.WAV", false),
+        ];
+        assert_eq!(codex_input("Review these", &files), json!([
+            {"type": "text", "text": "Review these"},
+            {"type": "localImage", "path": "shot.png"},
+            {"type": "mention", "name": "notes.md", "path": "notes.md"},
+            {"type": "localAudio", "path": "recording.WAV"},
+        ]));
+    }
+
+    #[test]
     fn turns_request_readable_reasoning_summaries() {
         let params = turn_start_params(
             "thread-1",
-            "Inspect the failure".into(),
+            codex_input("Inspect the failure", &[]),
             "never",
             "user",
             "danger-full-access",

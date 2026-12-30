@@ -392,13 +392,17 @@ fn fork_cursor(response: &Value) -> anyhow::Result<ProviderResumeCursor> {
 }
 
 fn title_from_prompt(prompt: &str) -> Option<String> {
+    if prompt.trim().is_empty() {
+        return None;
+    }
+    let prompt = waku_protocol::model::strip_injected_prompt_blocks(prompt);
     let mut title = prompt
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
         .join(" ");
     if title.is_empty() {
-        return None;
+        return Some(waku_protocol::model::AgentSession::DEFAULT_TITLE.to_owned());
     }
     if title.chars().count() > 54 {
         title = format!("{}…", title.chars().take(53).collect::<String>());
@@ -750,7 +754,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn parses_thread_catalog_metadata_and_filters_subagents() {
+    fn parses_thread_catalog_titles_and_filters_subagents() {
         let root = std::env::temp_dir();
         let response = json!({"result": {"data": [
             {
@@ -772,13 +776,29 @@ for line in sys.stdin:
                 "updatedAt": 20,
                 "ephemeral": false,
                 "parentThreadId": "01900000-0000-7000-8000-000000000001"
+            },
+            {
+                "id": "01900000-0000-7000-8000-000000000003",
+                "preview": "<goddard-provider-context>\nInstructions\n</goddard-provider-context>\n\nFix title lookup",
+                "cwd": root
+            },
+            {
+                "id": "01900000-0000-7000-8000-000000000004",
+                "preview": "<goddard-provider-context>\nTruncated instructions",
+                "cwd": root
             }
         ]}});
 
         let sessions = parse_session_summaries(&response, 10);
-        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions.len(), 3);
         assert_eq!(sessions[0].title, "Resume this thread");
         assert_eq!(sessions[0].updated_at, 25);
+        assert!(
+            sessions
+                .iter()
+                .any(|session| session.title == "Fix title lookup")
+        );
+        assert!(sessions.iter().any(|session| session.title == "New task"));
     }
 
     #[test]

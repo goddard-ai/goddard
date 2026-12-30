@@ -273,7 +273,15 @@ impl WakuBackend {
         {
             return self.sidebar_current_result(&intent.edit);
         }
-        if let Some(expected) = &intent.expected
+        // Explicit picker changes merge into the resident task under the metadata
+        // write lock. A stale snapshot of a different option cannot veto them.
+        if !matches!(
+            &intent.edit,
+            SidebarEdit::Task {
+                edit: waku_protocol::task_metadata::TaskMetadataEdit::Select { .. },
+                ..
+            }
+        ) && let Some(expected) = &intent.expected
             && !current
                 .as_ref()
                 .is_some_and(|current| same_value(current, expected))

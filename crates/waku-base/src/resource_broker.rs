@@ -155,8 +155,8 @@ impl Broker {
         }
     }
 
-    /// Cancel an exact attached reservation on behalf of an authenticated
-    /// human client. The runner remains responsible for stopping its group.
+    /// Cancel a granted host reservation on behalf of Boss or a human client.
+    /// The runner remains responsible for stopping its group.
     #[cfg(unix)]
     pub fn clear_lock(&self, id: Uuid) -> Result<ResourceStatus> {
         self.reconcile(
@@ -164,7 +164,9 @@ impl Broker {
             ResourceOperation::Status { id: None },
             Some(id),
             None,
-            ready_observation(),
+            // Cleanup never probes or trusts a cached absence. A later
+            // inventory pass reconciles any retained device claims.
+            Observation::unprobed(),
         )
     }
 
@@ -324,12 +326,11 @@ impl Broker {
             if let Some(r) = ledger.reservations.iter_mut().find(|r| r.id == id) {
                 anyhow::ensure!(
                     r.granted_at.is_some() && r.admission.is_none() && !r.resources.is_empty(),
-                    "this reservation cannot be cleared as an attached workload"
+                    "only granted host reservations outside admission can be cleared"
                 );
-                let pid = r
-                    .workload_pid
-                    .context("this lock has no attached workload to stop")?;
-                if group_alive(pid) {
+                if let Some(pid) = r.workload_pid
+                    && group_alive(pid)
+                {
                     anyhow::ensure!(
                         r.workload_started.is_some()
                             && crate::process_identity::start_time(pid as i32)
@@ -337,8 +338,8 @@ impl Broker {
                         "the attached workload identity could not be verified"
                     );
                 }
-                // The supervising runner observes this cancellation and stops
-                // its own group while the child PID is still fenced by wait().
+                // An attached runner observes cancellation and stops its own
+                // group. An unattached claim has no supervised process to stop.
                 r.cancelled = true;
                 r.released = true;
             }
@@ -1300,16 +1301,6 @@ fn cached_observation() -> Observation {
     observation
 }
 
-fn ready_observation() -> Observation {
-    OBSERVATION_CACHE
-        .try_lock()
-        .and_then(|cache| {
-            let (probed_at, observation) = cache.as_ref()?;
-            (probed_at.elapsed() < OBSERVATION_TTL).then(|| observation.clone())
-        })
-        .unwrap_or_else(Observation::unprobed)
-}
-
 fn observe() -> Observation {
     phase("broker.deviceProbe", observe_devices)
 }
@@ -2226,6 +2217,55 @@ mod tests {
         assert!(workload.0.try_wait().unwrap().is_none());
         workload.stop();
         assert!(granted(&clear().unwrap(), second));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_lock_releases_an_unattached_build_claim() {
+        let h = Harness::new();
+        let first = id(&h.acquire(Uuid::new_v4(), build()));
+        let waiter = Uuid::new_v4();
+        let second = id(&h.acquire(waiter, build()));
+        h.broker.clear_lock(first).unwrap();
+
+        assert!(granted(
+            &h.op(waiter, ResourceOperation::Status { id: None }),
+            second
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clear_lock_retains_a_live_device_without_an_attached_workload() {
+        let h = Harness::new();
+        let owner = Uuid::new_v4();
+        let waiter = Uuid::new_v4();
+        let first = id(&h.acquire(owner, ios()));
+        let second = id(&h.acquire(waiter, ios()));
+        let cleared = h.broker.clear_lock(first).unwrap();
+        assert!(!granted(&cleared, second));
+        let retained = h
+            .broker
+            .transaction(
+                waiter,
+                ResourceOperation::Status { id: None },
+                Observation {
+                    devices: ios().exclusive,
+                    ..Observation::default()
+                },
+            )
+            .unwrap();
+        assert!(!granted(&retained, second));
+        assert!(
+            retained
+                .reservations
+                .iter()
+                .any(|row| row.id == first && row.cancelled)
+        );
+        assert!(granted(
+            &h.op(waiter, ResourceOperation::Status { id: None }),
+            second
+        ));
     }
 
     #[test]

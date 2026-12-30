@@ -323,6 +323,34 @@
       "when": 1798185245907,
       "tag": "0045_boss_chat_stream",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1798335772491,
+      "tag": "0046_agent_created_tasks",
+      "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "6",
+      "when": 1798398420038,
+      "tag": "0047_incremental_session_detail",
+      "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1798575279066,
+      "tag": "0048_submission_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1798584562178,
+      "tag": "0049_task_completion_reads",
+      "breakpoints": true
     }
   ]
 }

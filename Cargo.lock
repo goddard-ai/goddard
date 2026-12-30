@@ -11807,6 +11807,7 @@ dependencies = [
  "waku-localization",
  "waku-protocol",
  "waku-ui",
+ "waku-vcs",
  "webview2-com 0.39.1",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -11829,6 +11830,7 @@ dependencies = [
  "waku-client",
  "waku-protocol",
  "waku-runtime",
+ "waku-vcs",
 ]
 
 [[package]]
@@ -11900,6 +11902,7 @@ dependencies = [
  "tungstenite 0.30.0",
  "url",
  "uuid",
+ "waku-diagnostics",
  "waku-protocol",
  "waku-share",
 ]
@@ -11956,6 +11959,7 @@ dependencies = [
  "waku-base",
  "waku-boss",
  "waku-client",
+ "waku-diagnostics",
  "waku-drivers",
  "waku-exec",
  "waku-git",
@@ -11972,6 +11976,13 @@ dependencies = [
  "waku-workspace",
  "windows-sys 0.61.2",
  "zip 8.6.0",
+]
+
+[[package]]
+name = "waku-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
 ]
 
 [[package]]
@@ -11999,7 +12010,6 @@ dependencies = [
  "url",
  "uuid",
  "waku-base",
- "waku-boss",
  "waku-exec",
  "waku-git",
  "waku-localization",

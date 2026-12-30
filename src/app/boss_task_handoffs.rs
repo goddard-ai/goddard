@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{DesktopStyle, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 use waku_client::{Command, DaemonKey, ResponsePayload};
 use waku_protocol::boss::{BossOperation, BossResult, BossTaskHandoff};
 
@@ -144,6 +144,10 @@ impl Waku {
     ) -> Div {
         let view = self.boss_ui.task_handoffs.entry(key).or_default();
         let selected = view.selected;
+        // Keep the recovery filter reachable for unverified work and failed checks.
+        if !selected && view.checked_at.is_some() && !view.failed && view.rows.is_empty() {
+            return div();
+        }
         let count = (view.checked_at.is_some() && !view.failed)
             .then(|| project.map_or(view.total, |id| view.counts.get(&id).copied().unwrap_or(0)));
         let focus = view.mode_focus.get_or_insert_with(|| {
@@ -329,6 +333,7 @@ impl Waku {
         let state = view.list.clone();
         let scrollbar = view.scrollbar.clone();
         let now = unix_time();
+        let height = NavigationRow::STANDARD.height(self.state.ui_font_size);
         panel.child(
             div()
                 .relative()
@@ -357,7 +362,7 @@ impl Waku {
                             &weak,
                             &theme,
                             &focuses[index - offset],
-                            index != 0 && unverified_at != Some(index - 1),
+                            height,
                         )
                         .into_any_element()
                     })
@@ -375,12 +380,10 @@ fn render_handoff_row(
     waku: &WeakEntity<Waku>,
     theme: &Theme,
     focus_handle: &FocusHandle,
-    divider: bool,
-) -> Stateful<Div> {
+    height: f32,
+) -> Div {
     let waku = waku.clone();
     let session = row.session_id;
-    let hover = theme.overlay;
-    let focus = theme.focus_highlight();
     let project_icon = if key.is_remote() {
         "icons/globe.svg"
     } else {
@@ -390,58 +393,64 @@ fn render_handoff_row(
         .outcome
         .as_ref()
         .filter(|title| title.as_str() != row.job_title.as_str());
-    let time = (row.stopped_at != 0).then(|| match now.saturating_sub(row.stopped_at) {
-        age @ 0..=3599 => format!("{}m", age / 60),
-        age @ 3600..=86399 => format!("{}h", age / 3600),
-        age => format!("{}d", age / 86400),
-    });
-    div()
-        .id(SharedString::from(format!("boss-handoff-{session}")))
-        .debug_selector(move || format!("boss-handoff-{session}"))
-        .track_focus(focus_handle)
-        .cursor_pointer()
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .px(px(8.0))
-        .py(px(6.0))
-        .when(divider, |el| {
-            el.border_t(hairline()).border_color(theme.separator)
-        })
-        .hover(|style| style.bg(hover))
-        .focus_visible(|style| style.bg(focus))
-        .on_activation_app(move |_, cx| {
-            let _ = waku.update(cx, |this, cx| {
+    let time =
+        (row.stopped_at != 0).then(|| sidebar::format_time_ago(now.saturating_sub(row.stopped_at)));
+    let button = sidebar::task_row_frame(
+        SharedString::from(format!("boss-handoff-{session}")),
+        px(height),
+    )
+    .debug_selector(move || format!("boss-handoff-{session}"))
+    .track_focus(focus_handle)
+    .sidebar_selection(theme, false, false)
+    .flex()
+    .flex_col()
+    .gap(px(NavigationRow::STANDARD.line_gap))
+    .on_activation_app(move |_, cx| {
+        let _ = waku.update(cx, |this, cx| {
+            // Some recoverable worktrees predate requests. Keep their employee
+            // transcript reachable if there is no coordinator for the handoff.
+            let coordinator = this
+                .boss_ui
+                .states
+                .get(&key)
+                .and_then(|state| {
+                    state
+                        .chat_requests
+                        .iter()
+                        .find(|r| r.employees.contains(&session))
+                })
+                .and_then(|r| r.coordinator_session)
+                .filter(|id| this.state.sessions.iter().any(|s| s.id == *id));
+            if let Some(id) = coordinator {
+                this.open_right_panel_surface(RightPanelSurface::SideChat(id), cx);
+                cx.notify();
+            } else {
                 this.request_session_activation(session, SessionActivationTransition::Visit, cx);
-            });
-        })
-        .child(
-            div()
-                .ui_text(TextRole::RowTitle)
-                .text_color(theme.text)
-                .truncate()
-                .child(row.job_title.clone()),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .ui_text(TextRole::Detail)
-                .text_color(theme.text_secondary)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .min_w_0()
-                        .flex_1()
-                        .child(icon(project_icon, 12.0, theme.text_tertiary))
-                        .child(div().truncate().child(row.project_name.clone()))
-                        .when_some(outcome.cloned(), |el, outcome| {
-                            el.child("·").child(div().truncate().child(outcome))
-                        }),
-                )
-                .when_some(time, |el, time| el.child(div().flex_none().child(time))),
-        )
+            }
+        });
+    })
+    .child(
+        div()
+            .flex()
+            .child(sidebar::task_row_title(theme).child(row.job_title.clone())),
+    )
+    .child(
+        sidebar::task_row_detail()
+            .text_color(theme.text_tertiary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .min_w_0()
+                    .flex_1()
+                    .child(icon(project_icon, 12.5, theme.text_tertiary))
+                    .child(div().truncate().child(row.project_name.clone()))
+                    .when_some(outcome.cloned(), |el, outcome| {
+                        el.child("·").child(div().truncate().child(outcome))
+                    }),
+            )
+            .when_some(time, |el, time| el.child(div().flex_none().child(time))),
+    );
+    sidebar::task_list_item(button)
 }

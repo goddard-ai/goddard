@@ -868,19 +868,24 @@ impl PersonaInstructionLayer {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EmployeeGoal {
-    /// The supervisor needs the completion — it chains into the next job
-    /// or the human's attention — so the finish delivers the employee's
-    /// transcript index as a report.
-    #[default]
-    Errand,
-    /// Fire-and-forget work: the finish prompts nobody. The record stays
-    /// on the daemon's roster past the one-hour retirement window so the
-    /// client's Goals page can list it.
-    Goal,
     /// Read-only work that answers a human prompt in the Boss transcript.
     Assistant,
-    /// Outcome-bound work whose progress and completion are shown as events.
+    /// Work whose progress and completion are shown as events.
+    #[default]
     Actor,
+}
+
+/// Only stored employees and historical transcript cards accept the old
+/// role names. Both could perform work, unlike a question-only Assistant.
+pub(crate) fn stored_employee_goal<'de, D>(deserializer: D) -> Result<EmployeeGoal, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    match value.as_str() {
+        "errand" | "goal" => Ok(EmployeeGoal::Actor),
+        _ => EmployeeGoal::deserialize(serde::de::value::StrDeserializer::new(&value)),
+    }
 }
 
 /// Where an employee sits in the summon queue's admission lifecycle.
@@ -1070,6 +1075,10 @@ pub struct EmployeeExpiry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub completion_report_id: Option<Uuid>,
+    /// Bounded provider diagnostic from the failed turn, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub failure_reason: Option<String>,
     pub cause: ExpiryCause,
     /// Whether reviving the job makes sense — `cause.resumable()`
     /// copied onto the wire so clients never re-derive it.
@@ -1095,6 +1104,7 @@ impl EmployeeExpiry {
             parked_prompts: 0,
             pending_question: None,
             completion_report_id: None,
+            failure_reason: None,
         }
     }
 
@@ -1180,7 +1190,8 @@ pub struct VerifiedEmployeeRuntime {
 #[serde(rename_all = "camelCase")]
 pub struct SummonTicket {
     #[serde(default)]
-    pub require_verification: bool,
+    // Only non-Git Actors request approval. None grants no local writes.
+    pub local_write_approved: Option<bool>,
     #[serde(default)]
     pub checks: Vec<EmployeeCheck>,
     /// Queue order across the daemon — monotonic, never reused. The boss's
@@ -1244,6 +1255,11 @@ pub struct SummonTicket {
     pub composer_receipts: Vec<EmployeeComposerReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_prompt: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal_research: bool,
+    /// Inherited from a Boss-authorized supervisor when the employee was summoned.
+    #[serde(default, alias = "assistantFullAccess", skip_serializing_if = "std::ops::Not::not")]
+    pub full_access: bool,
     /// Prompts parked while the ticket waits — they join the dispatch
     /// envelope in submission order and survive restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1349,7 +1365,7 @@ pub enum AdmissionBlocker {
 #[serde(rename_all = "camelCase")]
 pub struct SummonAdmission {
     #[serde(default)]
-    pub require_verification: bool,
+    pub workspace: Option<AgentWorkspace>,
     #[serde(default)]
     pub checks: Vec<EmployeeCheck>,
     pub provider: ProviderKind,
@@ -1415,6 +1431,8 @@ pub enum AssignmentFinish {
     /// An ordinary assignment's accepted success left a durable handoff —
     /// the report carries its id and captured intent.
     Handoff { id: Uuid, intent: String },
+    /// This assignment only owes the user a result. Its outcome stays open.
+    Reported,
     /// The designated finisher satisfied the completion conditions — the task
     /// is completed and the finish owes nobody a report.
     Completed,
@@ -1528,18 +1546,40 @@ pub struct WaveNotification {
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct EmployeeRuntimeSnapshot {
+    pub status: crate::model::SessionStatus,
+    pub updated_at: u64,
+    pub access_mode: crate::model::RuntimeMode,
+    pub workspace: crate::model::SessionWorkspace,
+    pub context_usage: Option<crate::model::ContextUsage>,
+    pub queued_prompts: usize,
+    pub open_turn: bool,
+    pub recent_activity: Vec<String>,
+    pub recent_files: Vec<String>,
+    pub last_update: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct BossEmployee {
+    /// Stable across re-admission and renaming. Allocated from the admission sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<u64>,
+    /// Notification routing only. Never grants supervisor permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub controller_id: Option<Uuid>,
     pub session_id: Uuid,
     pub supervisor_id: Uuid,
     pub identity: BossIdentity,
     #[serde(default)]
     pub job_title: String,
     pub persona_id: Uuid,
-    /// The work kind fixed at summon; records written before it existed
-    /// deserialize as `Errand`.
-    #[serde(default)]
+    /// The employee role fixed at summon.
+    #[serde(default, deserialize_with = "stored_employee_goal")]
     pub work_goal: EmployeeGoal,
-    /// Unix timestamp of the summon — the Goals page's started time.
+    /// Unix timestamp of the summon.
     /// `None` on records older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
@@ -1563,10 +1603,12 @@ pub struct BossEmployee {
     /// A daemon restart resolves an abandoned move as an interruption.
     #[serde(default)]
     pub workspace_transition: bool,
-    /// Unix timestamp when the employee finished. Retired after one hour
-    /// unless the boss assigns the employee another prompt first.
+    /// Unix timestamp when the employee finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expired_at: Option<u64>,
+    /// Unix timestamp when the employee left the roster. Cleared on revival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<u64>,
     /// The summoner flagged this employee for the user's attention — a
     /// backstop for work that must not complete unnoticed. A flagged
     /// record wears the sidebar's unread marker once expired, stays out
@@ -1679,6 +1721,12 @@ pub struct BossEmployee {
 pub struct Assignment {
     /// The `BossOutcome::id` the assignment serves.
     pub outcome_id: Uuid,
+    /// Direct Boss Chat assignments publish a result and request review by
+    /// default. Internal work only requests review. Report-only work only
+    /// publishes a result. The choice survives resuming the assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<AssistantDelivery>,
     /// What the boss should decide or do with the result — delivered
     /// with the finish report and kept on the durable handoff. The
     /// summon supplies it for ordinary assignments; the visible default is
@@ -1767,6 +1815,27 @@ impl From<EmployeeStatus> for EmployeeLifecycleWire {
 }
 
 impl BossEmployee {
+    pub fn has_full_access(&self) -> bool {
+        self.ticket.as_ref().is_some_and(|ticket| ticket.full_access)
+    }
+
+    /// Restricted employees use Auto's verified launch path, including Assistants
+    /// whose separate read-only policy is displayed as Ask.
+    pub fn verified_runtime_mode(&self) -> RuntimeMode {
+        if self.has_full_access() {
+            RuntimeMode::FullAccess
+        } else {
+            RuntimeMode::Auto
+        }
+    }
+
+    pub fn handle(&self) -> String {
+        match self.number {
+            Some(number) => format!("{}#{number}", self.identity.name),
+            None => self.identity.name.clone(),
+        }
+    }
+
     /// Authoritative queue order: forced admissions, descending priority,
     /// then the durable FIFO sequence.
     pub fn admission_order(&self, other: &Self) -> std::cmp::Ordering {
@@ -2253,43 +2322,6 @@ impl PlanItem {
     }
 }
 
-/// The live position of the Boss chat's session rotation — what the
-/// lifecycle banner reads. `Refreshing` and `Delayed` describe the same
-/// pending handoff inside and past the delay deadline; `Paused` carries
-/// the failure the reconciler last recorded; `CompactionIncident` is a
-/// detected provider compaction on the active owner, surfaced until a
-/// committed rotation installs a clean generation.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub enum BossRotationPhase {
-    Refreshing,
-    Delayed,
-    Paused,
-    CompactionIncident,
-}
-
-/// The lifecycle status the daemon publishes for the Boss chat —
-/// `None` while the session owns coordination unencumbered. Absent on
-/// documents written before the field existed.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
-#[serde(rename_all = "camelCase")]
-pub struct BossRotationStatus {
-    pub phase: BossRotationPhase,
-    /// Unix seconds when the pending rotation intent (or incident) began.
-    pub since: u64,
-    /// The generation the pending rotation would install, or the
-    /// generation an incident affected.
-    pub generation: u64,
-    /// The pending rotation's stable identity — its successor session id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub rotation_id: Option<Uuid>,
-    /// The concrete cause — the paused banner's failure line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub cause: Option<String>,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BossState {
@@ -2310,9 +2342,6 @@ pub struct BossState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub chat_read_position: Option<crate::boss_chat::ChatReadPosition>,
-    /// Only a human can change the minimum for future employee admissions.
-    #[serde(default = "default_true")]
-    pub require_verified_employees: bool,
     /// Independent advisory conversation and human-approved Boss handoffs.
     #[serde(default)]
     pub counsel: crate::counsel::CounselState,
@@ -2353,11 +2382,6 @@ pub struct BossState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persona_default_notice: Option<PersonaDefaultNotice>,
     pub session_id: Option<Uuid>,
-    /// The Boss chat's live rotation position — refreshing, delayed,
-    /// paused for recovery, or a detected compaction incident. `None`
-    /// while the session owns coordination unencumbered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotation: Option<BossRotationStatus>,
     pub personas: Vec<BossPersona>,
     pub employees: Vec<BossEmployee>,
     /// Retired identities remain available for revival until their name is
@@ -3034,9 +3058,11 @@ pub struct BossOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unattended_since: Option<u64>,
-    /// The last delivered reminder for the current unattended period —
-    /// which period it covered and when it went out, so repeats hold to
-    /// the daily cadence and a reopened period reminds afresh.
+    /// Coordinator responsible for the original request, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reminder_coordinator: Option<Uuid>,
+    /// One reminder per unattended period. A new period re-arms delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_reminder: Option<OutcomeReminder>,
@@ -3122,28 +3148,21 @@ impl OutcomeWait {
 
 /// One delivered unattended-task reminder: which unattended period it
 /// covered (`unattended_since` value at send time) and when it went out.
-/// A period repeats at most once per day; a fresh period re-arms the
-/// first-reminder path.
 #[derive(Clone, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeReminder {
     pub unattended_since: u64,
     pub at: u64,
+    /// When the scheduler flagged this period for human attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub escalated_at: Option<u64>,
 }
 
-/// The daemon clock's grace and repeat cadence for unattended-task
-/// reminders — one hour of quiet before the first batched reminder, then
-/// at most one per day per uninterrupted period. The reminder is the
-/// backstop for work nothing owns: stalled chains and interrupted
-/// assignments already surface through their own attention channels the
-/// moment they happen, and a boss mid-orchestration legitimately leaves
-/// an outcome unstaffed for tens of minutes. An hour of quiet is the
-/// smallest window that separates a dropped task from a coordination gap
-/// while still catching abandoned work inside the same work session —
-/// matched to the service's other human-scale grace, the planning
-/// archive window.
+/// Nudge the coordinator after an hour, then flag still-unattended
+/// work for the human a day later without starting another turn.
 pub const OUTCOME_UNATTENDED_GRACE: u64 = 60 * 60;
-pub const OUTCOME_REMINDER_INTERVAL: u64 = 24 * 60 * 60;
+pub const OUTCOME_ESCALATION_DELAY: u64 = 24 * 60 * 60;
 
 /// The `newOutcome` summon input — the parent outcome and success criteria
 /// created atomically with the assignment's first assignment.
@@ -3292,6 +3311,9 @@ impl BossOutcome {
                 attention_at = Some(attention_at.map_or(at, |newest| newest.max(at)));
             }
         };
+        if let Some(at) = self.unattended_attention_at() {
+            flag(Some(at));
+        }
         if let Some(conflict) = &self.completion_conflict {
             flag(Some(conflict.at));
         }
@@ -3396,23 +3418,20 @@ impl BossOutcome {
             .map(|since| since.max(self.last_activity_at))
     }
 
-    /// Whether a reminder should deliver at `now` — the grace period has
-    /// lapsed and either this unattended period has never reminded or the
-    /// daily interval has elapsed since its last delivery.
     pub fn reminder_due(&self, now: u64) -> bool {
-        let Some(start) = self.grace_started() else {
-            return false;
-        };
-        if now < start + OUTCOME_UNATTENDED_GRACE {
-            return false;
-        }
-        match &self.last_reminder {
-            None => true,
-            Some(reminder) => {
-                reminder.unattended_since != self.unattended_since.unwrap_or(0)
-                    || now >= reminder.at + OUTCOME_REMINDER_INTERVAL
-            }
-        }
+        self.grace_started()
+            .is_some_and(|start| now.saturating_sub(start) >= OUTCOME_UNATTENDED_GRACE)
+            && self
+                .last_reminder
+                .as_ref()
+                .is_none_or(|reminder| Some(reminder.unattended_since) != self.unattended_since)
+    }
+
+    pub fn unattended_attention_at(&self) -> Option<u64> {
+        let reminder = self.last_reminder.as_ref()?;
+        (self.unattended_since == Some(reminder.unattended_since) && !self.terminal())
+            .then_some(reminder.escalated_at)
+            .flatten()
     }
 
     /// The specific items standing between the outcome and accepting
@@ -3466,6 +3485,17 @@ pub struct BossFile {
     pub directory: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantDelivery {
+    /// Assistant answers the originating question.
+    Answer,
+    /// The result is for the coordinator alone.
+    Internal,
+    /// Actor publishes a result without requesting follow-up.
+    ReportOnly,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
@@ -3478,6 +3508,9 @@ pub enum BossOperation {
     GetChatPage { cursor: Option<crate::boss_chat::ChatCursor> },
     GetChatChanges { cursor: crate::boss_chat::ChatCursor },
     SubmitChatPrompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        configuration: Option<crate::PromptConfiguration>,
         prompt: crate::boss_chat::Prompt,
         presentation: Option<crate::protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,
@@ -3511,6 +3544,12 @@ pub enum BossOperation {
         action: crate::chains::ChainOperation,
     },
     View,
+    /// A single authorized employee, optionally with a bounded runtime snapshot.
+    InspectEmployee {
+        selector: String,
+        #[serde(default)]
+        runtime: bool,
+    },
     /// Inspect settled employees for changes still awaiting handoff.
     TaskHandoffs,
     /// A compact text summary of employee state, without session transcripts.
@@ -3525,16 +3564,7 @@ pub enum BossOperation {
     Projects {
         action: crate::projects::ProjectOperation,
     },
-    /// Re-run the rotation reconciler now — the paused banner's retry
-    /// action. Human-only: the reconcile still enforces its own settle
-    /// and threshold rules, so retrying can only advance a pending
-    /// intent or wait, never force an unsafe swap.
-    RetryRotation,
-    /// Reset the Boss chat: retire the pointed session, publish a fresh
-    /// one under the same configuration, and remove the retired
-    /// boss-owned chats — every earlier chat generation — from the task
-    /// store. Unlike a rotation the successor carries no transcript
-    /// handoff: the conversation starts empty. Human-only.
+    /// Clear the visible conversation while preserving active requests. Human-only.
     Clear,
     Open {
         provider: ProviderKind,
@@ -3633,8 +3663,8 @@ pub enum BossOperation {
         service_tier: Option<String>,
         /// Where the employee's checkout runs; `None` uses the project
         /// itself, `worktree` forks a daemon-managed Git worktree, and
-        /// `adopt` hands it a finished employee's worktree (see
-        /// `adopt_worktree`).
+        /// `adopt` hands it a finished employee's worktree. `existing`
+        /// borrows a linked checkout for an Assistant.
         #[serde(default)]
         workspace: Option<AgentWorkspace>,
         /// The ref a worktree summon starts from; required when
@@ -3644,9 +3674,13 @@ pub enum BossOperation {
         base_branch: Option<String>,
         /// The daemon-managed worktree a `workspace: "adopt"` summon
         /// takes over: a registered worktree of the project repo whose
-        /// owning ticket is finished. Required for `adopt`, ignored
-        /// otherwise.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// owning ticket is finished. With `existing`, an absolute path
+        /// to a linked checkout of the selected repository.
+        #[serde(
+            default,
+            alias = "existingWorktree",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[ts(optional)]
         #[ts(type = "string")]
         adopt_worktree: Option<PathBuf>,
@@ -3662,9 +3696,7 @@ pub enum BossOperation {
         /// and does not survive re-admission.
         #[serde(default)]
         boss_authority: bool,
-        /// New submissions must specify `assistant` or `actor`. The legacy
-        /// default remains decodable so the daemon can return migration guidance.
-        #[serde(default)]
+        /// New submissions must specify `assistant` or `actor`.
         work_goal: EmployeeGoal,
         /// Icon for this employee — overrides the persona's icon for this
         /// summon only. `None` inherits the persona default; when neither
@@ -3767,6 +3799,12 @@ pub enum BossOperation {
         /// whether or not the job published anything.
         #[serde(default)]
         needs_attention: bool,
+        /// Assistants accept `answer` (default) or `internal`. Direct Boss
+        /// Chat Actors accept `internal` or `reportOnly`. Omit for both
+        /// publication and a private review of ordinary assignments.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        delivery: Option<AssistantDelivery>,
     },
     /// Replace the boss-set admission policy atomically. `expectedRevision`
     /// must match the current `resource_policy.revision`. Boss/human only —
@@ -3968,10 +4006,6 @@ pub enum BossOperation {
     /// `None` — or the boss's own session id — targets the boss.
     RegenerateAvatar {
         session_id: Option<Uuid>,
-    },
-    /// Human-only. Cannot relax a ticket that already requires verification.
-    SetEmployeeDefaults {
-        require_verification: bool,
     },
     /// Change the avatar generator without re-rolling seeds. The style is
     /// global — it applies to the boss and every employee at once, so
@@ -4258,6 +4292,11 @@ pub enum BossResult {
         cursor: crate::boss_chat::ChatCursor,
         reset: bool,
         positions: Vec<usize>,
+        /// Current coordinator messages, replaced wholesale on every page.
+        /// These never contribute to the durable cursor or insertion indices.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<crate::boss_chat::Event>>")]
+        live: Vec<crate::boss_chat::Event>,
     },
     ChatRouting { routing: crate::boss_chat::Routing },
     DuoDelegated {
@@ -4286,6 +4325,12 @@ pub enum BossResult {
     },
     TaskHandoffs {
         rows: Vec<BossTaskHandoff>,
+    },
+    EmployeeInspection {
+        employee: Box<BossEmployee>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        runtime: Option<Box<EmployeeRuntimeSnapshot>>,
     },
     Roster {
         roster: String,
@@ -4433,6 +4478,9 @@ pub enum BossResult {
     rename_all_fields = "camelCase"
 )]
 pub enum EmployeeControl {
+    SetAccess {
+        mode: crate::model::RuntimeMode,
+    },
     /// Classify or reclassify an assignment without restarting it or changing
     /// its completion behavior, plan authority, grants, or retention.
     SetPurpose {
@@ -4449,6 +4497,10 @@ pub enum EmployeeControl {
         #[serde(default)]
         #[ts(optional)]
         delivery: Option<crate::protocol::AgentPromptDelivery>,
+        /// Short public summary of a consequential decision resolving the current Actor blocker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        decision_summary: Option<String>,
     },
     Steer {
         prompt: String,
@@ -4459,6 +4511,10 @@ pub enum EmployeeControl {
         #[serde(default)]
         #[ts(optional)]
         job_title: Option<String>,
+        /// Short public summary of a consequential decision resolving the current Actor blocker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        decision_summary: Option<String>,
     },
     /// Apply a catalog-listed provider/model selection as one atomic
     /// reconfigure: a turn in flight is interrupted — recorded as an
@@ -4547,6 +4603,9 @@ pub enum EmployeeControl {
     /// bind. Idempotent and state-resolving: on an employee already past
     /// the queue the op is a no-op that reports the settled lifecycle.
     StartNow,
+    ApproveLocalWrites {
+        project: String,
+    },
     Stop,
 }
 
@@ -4665,7 +4724,7 @@ mod tests {
     #[test]
     fn summon_and_set_permissions_decode_grant_overrides() {
         let summon: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Verifier",
             "prompt": "Check the build",
@@ -4683,24 +4742,7 @@ mod tests {
                     && overrides.integration_ids.is_none()
                     && reasoning_effort.as_deref() == Some("high")
                     && boss_authority
-                    // An omitted kind is an assignment: its finish reports.
-                    && work_goal == super::EmployeeGoal::Errand
-        ));
-        let goal: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
-            "personaId": "00000000-0000-0000-0000-000000000001",
-            "jobTitle": "Watcher",
-            "prompt": "Watch the queue",
-            "project": "/project",
-            "workGoal": "goal"
-        }))
-        .unwrap();
-        assert!(matches!(
-            goal,
-            super::BossOperation::Summon {
-                work_goal: super::EmployeeGoal::Goal,
-                ..
-            }
+                    && work_goal == super::EmployeeGoal::Actor
         ));
         let action: EmployeeControl = serde_json::from_value(serde_json::json!({
             "type": "setPermissions",
@@ -4723,7 +4765,7 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<super::BossOperation>(serde_json::json!({
-                "type": "summon",
+                "type": "summon", "workGoal": "actor",
                 "jobTitle": "T",
                 "prompt": "P",
                 "project": "/project",
@@ -4852,7 +4894,7 @@ mod tests {
     #[test]
     fn plan_tag_and_retag_operations_decode_camel_case_payloads() {
         let summon: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Worker",
             "prompt": "Do work",
@@ -4955,7 +4997,7 @@ mod tests {
     #[test]
     fn boss_operations_reject_unknown_fields() {
         let error = serde_json::from_value::<super::BossOperation>(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Worker",
             "prompt": "Do work",
@@ -5054,6 +5096,7 @@ mod outcome_wait_tests {
             snoozed_until: None,
             last_activity_at: 0,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: 0,
             completed_at: None,

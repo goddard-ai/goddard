@@ -13,16 +13,24 @@ templates: substitute your values. Examples are never executed. Text inputs use 
 readable text everywhere, including pipes; --output json selects structured output.
 --output text explicitly selects readable text."#;
 
-const WORKFLOW: &str = r#"Summon starts a new job; accepted/queued is not finished and is not a failure. Do not summon
+const WORKFLOW: &str = r#"Use boss search to resolve references, boss roster to find handles and boss inspect to check one employee.
+Address employees by UUID, number or Name#number. Names can repeat. Use boss spawn assistant for answers,
+boss spawn actor with an outcome for implementation, and boss chain for dependent phases.
+Use boss steer, stop or resume to direct work. The last directing Boss receives actionable reports automatically.
+Use boss employee model for model and effort, access for runtime permissions and workspace for checkout and base branch.
+Active work resumes after reconfiguration. A new worktree leaves uncommitted files in the previous checkout.
+Summon starts a new job; accepted/queued is not finished and is not a failure. Do not summon
 duplicates while waiting. Boss prompts deliver immediately: default interrupt and explicit queue both steer a live
 turn, or cancel and deliver after settlement when steering is unsupported. Idle employees
 resume through admission; queued assignments still respect capacity. Human and non-Boss
 queue delivery waits behind current work; explicit steer requires a live turn. Boss policy requires an explicit
 employee icon even though the CLI permits omission. Respect assigned model routing, resource
-caps and human preferences. The Boss chat can use goddard-agent create to start a normal task
-when the human asks for one. Use boss assist for read-only answers and boss act for outcome work. Employees own the
+caps and human preferences. Boss must delegate to employees even when the human seems to
+want a normal task. Use boss assist for read-only answers and boss act for outcome work. Employees own the
 execution, watching, commits and merge submit for those assignments. Assistant answers appear in
-Boss chat. Actor completion appears as a transcript event, and actionable blockers report upward. Employees cannot prompt or steer supervisors; results are delivered at turn end. Persona names resolve exactly;
+Boss Chat. Direct Actor assignments publish results and request private follow-up by default.
+Use boss act --delivery reportOnly when reporting is the only next step or --delivery internal
+for private intermediate work. Employees cannot prompt or steer supervisors. Results arrive at turn end. Persona names resolve exactly;
 use UUIDs if ambiguous. Project selection does not grant private memory access. Plan
 finalization freezes the human-approved document, never replaces human review. Required-plan
 delivery uses adapter-confirmed acceptance of the complete approved text and assignment.
@@ -42,8 +50,10 @@ Host replies exceeding 64 KiB aggregate string bytes, 32768 JSON nodes or 32 nes
 
 Bindings with direct-command counterparts:
   view(), roster(), context(), resume(sessionId), transcript(sessionId[, turn])
-  summon(#{jobTitle,prompt,project,personaId?,icon?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,workGoal?,permissions?,resources?,allowBurst?,groupId?,priority?,outcomeId?,newOutcome?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,item?,requestId?})
-    By default employees require verified Auto on local Codex and a managed worktree. Omit baseBranch for the repository default. Actors can adopt a finished employee’s managed worktree with adoptWorktree. outcomeId or newOutcome assigns an outcome; finishesOutcome requires success criteria. prerequisites are sibling employee UUIDs; groupId groups a completion wave. permissions overrides per-field inherited grants (bucketIds, integrationIds, summonEmployees, computerUse); supervisor grants clamp delegation. resources declares host needs, allowBurst requests capacity within hard caps; priority is recorded; FIFO admission does not reorder on it. afterSuccess is durable follow-up intent.
+  assist(#{jobTitle,prompt,project,purpose?,personaId?,model?,reasoningEffort?,workspace?,adoptWorktree?,delivery?,requestId?})
+  act(#{jobTitle,prompt,project,purpose?,personaId?,icon?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,permissions?,resources?,allowBurst?,priority?,outcomeId?,newOutcome?,afterSuccess?,delivery?,finishesOutcome?,prerequisites?,plan?,item?,requestId?})
+    For direct Boss Chat assignments use delivery "reportOnly" if no follow-up is needed or "internal" for private intermediate work. Omit delivery with finishesOutcome and omit afterSuccess with reportOnly.
+    Employees require verified Auto on local Codex. Assistants read the project directly or borrow a linked checkout with --workspace existing --existing-worktree PATH. Actors use managed Git worktrees. Outside Git, omit workspace and wait for human approval in the employee chat. Omit baseBranch for the repository default. Actors can adopt a finished employee’s managed worktree with adoptWorktree. Actors require exactly one of outcomeId or newOutcome. finishesOutcome requires success criteria. prerequisites are sibling employee UUIDs. permissions overrides per-field inherited grants (bucketIds, integrationIds, summonEmployees, computerUse); supervisor grants clamp delegation. resources declares host needs, allowBurst requests capacity within hard caps; priority is recorded; FIFO admission does not reorder on it. afterSuccess is durable follow-up intent.
   setResourcePolicy(#{expectedRevision,modelLimits,host?}) — update against the current revision; modelLimits contains provider/model/liveLimit/hardCap, and host contains capacity counts.
   control(sessionId, "stop" | #{type:ACTION,...})
     ACTION: prompt (prompt, delivery?=interrupt; Boss queue also delivers immediately), steer (prompt, jobTitle?), stop, setModel (provider, model, reasoningEffort?), setPermissions (permissions), setPersona (personaId or ()), setWorkspace (workspace: worktree, baseBranch), setResources (resources), setPlan (plan?, item?; omitted keeps, () clears), setPurpose (purpose: building|helping).
@@ -56,6 +66,12 @@ Bindings with direct-command counterparts:
   automation(#{type:TYPE,...}) — list/create/update/delete/pause/resume
   help() — runtime binding help
 
+Host reservations (Boss principal): op(#{type:"resourceStatus"}) lists host reservations.
+op(#{type:"clearResourceLock",reservationId:"UUID"}) cancels a granted host reservation.
+An attached runner stops its workload. Confirm any unsupervised work has stopped before
+clearing an unattached reservation. Live attached workloads and claimed resident devices
+retain capacity. Shut down owned resident devices through their owner to release device capacity.
+
 Operations without a direct CLI leaf appear in the operation cards below. Invoke an agent-callable operation through op(#{type:"OPERATION",...}) within boss script --text SOURCE or --file PATH. Human-review-only calls are performed in the client, and client-owned sidebar state prefers the client controls; scripting never elevates authority.
 
 Example (creates an outcome): goddard-agent boss script --text 'op(#{type:"createOutcome", outcome:"CLI discovery", successCriteria:"Complete local guide"})'
@@ -66,15 +82,14 @@ fn group(path: &str) -> &str {
         return "Companion operations";
     }
     match path.split_whitespace().nth(1).unwrap_or("") {
-        "context" | "view" | "roster" | "transcript" | "projects" | "report-blocker" => {
-            "Understand current work"
-        }
-        "assist" | "act" | "prompt" | "stop" | "resume" | "employee" => {
+        "search" | "inspect" | "context" | "view" | "roster" | "transcript" | "projects"
+        | "report-blocker" => "Understand current work",
+        "spawn" | "steer" | "assist" | "act" | "prompt" | "stop" | "resume" | "employee" => {
             "Delegate and manage employees"
         }
         "persona" => "Maintain roles",
         "file" | "memory" => "Maintain persistent knowledge",
-        "plan" => "Plan and track outcomes",
+        "outcome" | "plan" => "Plan and track outcomes",
         "deliverable" | "speak" | "browse" | "open" | "terminal" => "Publish and communicate",
         "automation" | "resource-policy" => "Schedule and allocate capacity",
         _ => "Customize and compose",
@@ -90,7 +105,7 @@ fn authority(path: &str) -> &str {
             "Counsel chat or the human only; approving, deferring, and dismissing require the client’s human controls, and delivering an approval is Counsel’s alone"
         }
         p if p.starts_with("boss instructions ") => {
-            "Only the live Boss chat or a human; employees and planning sessions cannot modify user obligations"
+            "Only active Boss request coordinators and humans can manage instruction pins"
         }
         "steer-supervisor" | "merge submit" | "boss report-blocker" => {
             "Employee-only; assigned scope and grants apply"
@@ -119,7 +134,7 @@ fn authority(path: &str) -> &str {
         p if p == "wireframe" || p.starts_with("wireframe comment ") => {
             "Any scoped task, including planning sessions; Wireframes experiment must be enabled"
         }
-        "create" => "Active Boss chat, ordinary tasks and human clients; explicit human request",
+        "create" => "Ordinary tasks and human clients; explicit human request",
         p if p.starts_with("workspace ") => {
             "Scoped agent with a local assigned checkout; Boss and Counsel delegate codebase research"
         }
@@ -172,7 +187,10 @@ fn purpose(path: &str) -> &str {
             "Preserve a user obligation until its release condition has evidence; complements memory and personas."
         }
         "boss instructions edit" => {
-            "Correct or activate a pin using its current revision, scope and release condition."
+            "Edit a pin at its current revision. Suggestions stay in review."
+        }
+        "boss instructions activate" => {
+            "Activate a reviewed suggestion with explicit scope. Requires human authority."
         }
         "boss instructions retire" => {
             "Retire or supersede a user obligation with recorded evidence."
@@ -187,9 +205,21 @@ fn purpose(path: &str) -> &str {
         "wireframe comment list" => "List a bounded page of this task's wireframe comment threads.",
         "wireframe comment read" => "Read one thread, including user replies and removed anchors.",
         "wireframe comment reply" => "Append an agent reply with a stable retry identity.",
-        "boss assist" => "Delegate an answer to a read-only Assistant.",
-        "boss act" => "Assign work to an Actor under an outcome.",
-        "boss prompt" | "prompt" => "Send work or a correction with explicit delivery semantics.",
+        "boss spawn assistant" | "boss assist" => "Delegate an answer to an Assistant. It inherits Full Access from a Boss-authorized caller.",
+        "boss spawn actor" | "boss act" => "Assign work to an Actor under an outcome.",
+        "boss outcome" => "Create an outcome with explicit success criteria.",
+        "boss employee access" => {
+            "Set access and resume interrupted work. Verified employees require Auto."
+        }
+        "boss inspect" => {
+            "Read an employee by handle, number or UUID. Use --full for the saved record or --turn N for evidence."
+        }
+        "boss steer" | "boss prompt" => {
+            "Send an employee instruction. Use --decision-summary SUMMARY to publish a consequential choice resolving the current Actor blocker."
+        }
+        "prompt" => {
+            "Send work or a correction with explicit delivery semantics."
+        }
         "boss transcript" | "read" => "Read retained transcript turns without starting work.",
         "boss roster" => "Inspect employee status; --all includes finished employees.",
         "boss view" => {
@@ -206,8 +236,10 @@ fn purpose(path: &str) -> &str {
         }
         "boss open" => "Human-only: open or configure the Boss session.",
         "create" => "Create a separate task only when the human requests it.",
-        "search" => "Search task transcripts in the credential's project scope.",
-        "history search" => "Search retained tasks, employees and Boss chats, including archives.",
+        "search" => "Search readable task transcripts in the current project or an explicitly selected scope.",
+        "boss search" | "history search" => {
+            "Search retained tasks, employees and Boss chats, including archives."
+        }
         "map" => "Retrieve ranked code context; read returned source before editing.",
         "workspace files" => "List files in the assigned workspace, optionally filtered by a glob.",
         "workspace grep" => {
@@ -218,7 +250,7 @@ fn purpose(path: &str) -> &str {
         "workspace diff" => "Show staged and unstaged patches in the assigned checkout.",
         "models" => "Discover supported provider/model combinations and efforts.",
         "land" => "Land this task’s worktree onto its base branch.",
-        "merge submit" => "Submit this employee's committed worktree to the project's QA branch.",
+        "merge submit" => "Submit committed work and staged checks to the project QA branch. For batch QA, run goddard-agent qa --help to manage checks before submission.",
         "steer-supervisor" => {
             "Unavailable: employees report actionable blockers or results at turn end."
         }
@@ -496,7 +528,6 @@ fn operation_purpose(name: &str) -> &str {
         "setProjectQaBranch" => {
             "Override the checked-out QA branch for submissions and review; null restores the global default."
         }
-        "setEmployeeDefaults" => "Only a human can change employee verification in Settings > Boss > Employee defaults.",
         "setAvatarStyle" => "Human-only: choose one avatar generator for Boss and all employees.",
         "pinDeliverable" => "Pin or unpin a deliverable in the sidebar.",
         "sweepDeliverable" => "Move a deliverable into or out of the dormant sidebar fold.",

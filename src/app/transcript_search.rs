@@ -157,6 +157,7 @@ impl Waku {
     }
 
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading.waiting = None;
         if self
             .transcript_session()
             .is_none_or(|session| session.messages.is_empty() && !self.has_boss_chat_rows(session))
@@ -622,7 +623,7 @@ impl Waku {
             self.expanded_turns.insert(turn_id);
         }
         self.sync_transcript_rows();
-        let row_kind = self.activity_disclosure_row_kind(session_id, block_index);
+        let row_kind = TranscriptRowKind::TurnBlock(block_index);
         let row = self
             .transcript_row_kinds
             .borrow()
@@ -752,6 +753,7 @@ impl Waku {
         // `scroll_to` is bounds-independent — the row mounts at the viewport
         // top this frame, and `pending_reveal` centers the match once the
         // row has measured bounds.
+        self.boss_ui.chat_reading.waiting = None;
         self.transcript_anchor_following.set(false);
         self.transcript_tail_recheck.set(false);
         self.active_transcript_rows().scroll_to(ListOffset {
@@ -953,6 +955,11 @@ impl Waku {
         let Some(target) = target else {
             return;
         };
+
+        // Reveal the original question when Find lands inside a resolved blocker.
+        if self.expand_settled_boss_event(target.message_id, target.row_index) {
+            cx.notify();
+        }
 
         if self.transcript_search_match_bounds(&target).is_some() {
             self.reveal_transcript_search_geometry(target, 1, window, cx);

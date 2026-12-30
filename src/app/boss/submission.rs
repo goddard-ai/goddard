@@ -3,7 +3,6 @@
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
 
-#[derive(PartialEq, Eq)]
 pub(super) struct ChatRetryPayload {
     session: Uuid,
     text: String,
@@ -25,9 +24,25 @@ impl ChatRetryPayload {
         }
     }
 
+    fn take_retry(&self, retries: &mut Vec<(Uuid, Self)>, id: Option<Uuid>) -> Option<(Uuid, Self)> {
+        let index = retries.iter().position(|(retry_id, payload)| {
+            id.is_none_or(|id| id == *retry_id)
+                && payload.session == self.session
+                && payload.text == self.text
+                && (payload.reply == self.reply
+                    || (self.text == waku_protocol::boss_chat::APPROVE_PROPOSAL
+                        && payload.reply.map(|target| target.event_id)
+                            == self.reply.map(|target| target.event_id)))
+                && payload.display == self.display
+                && payload.atoms == self.atoms
+                && payload.attachments == self.attachments
+        })?;
+        Some(retries.remove(index))
+    }
+
+    #[cfg(test)]
     pub(super) fn take_retry_id(&self, retries: &mut Vec<(Uuid, Self)>) -> Option<Uuid> {
-        let index = retries.iter().position(|(_, payload)| payload == self)?;
-        Some(retries.remove(index).0)
+        self.take_retry(retries, None).map(|(id, _)| id)
     }
 }
 
@@ -77,19 +92,6 @@ pub(super) enum ComposerTargetPick {
     Unpicked,
     Live(Uuid),
     Stale(Uuid),
-}
-
-/// Admission intent requires both the explicit switch and the current viewed
-/// employee. A pick from the Boss page or another chat cannot inherit it.
-pub(in crate::app) fn employee_composer_interaction(
-    context: &BossCommandContext,
-    selected: Option<Uuid>,
-    target: Option<Uuid>,
-    switched: bool,
-) -> bool {
-    switched
-        && matches!(context, BossCommandContext::Employee(viewed)
-        if selected == Some(*viewed) && target == Some(*viewed))
 }
 
 impl BossUi {
@@ -144,22 +146,13 @@ impl BossUi {
     }
 }
 
-/// The roster pick an armed command honors. An employee chat's composer
-/// names only two destinations — the boss and the employee the chat
-/// belongs to — so a pick made for a colleague elsewhere resolves
-/// unpicked here rather than retargeting the draft onto them. The chat's
-/// own employee keeps its pick, live or stale; every other armed context
-/// keeps the whole roster's.
+/// Employee chats target their own employee independently of the roster menu.
 pub(super) fn composer_target_pick_for_context(
     context: &BossCommandContext,
     pick: ComposerTargetPick,
 ) -> ComposerTargetPick {
-    let picked = match pick {
-        ComposerTargetPick::Live(employee) | ComposerTargetPick::Stale(employee) => employee,
-        ComposerTargetPick::Unpicked => return pick,
-    };
     match context {
-        BossCommandContext::Employee(chat) if picked != *chat => ComposerTargetPick::Unpicked,
+        BossCommandContext::Employee(employee) => ComposerTargetPick::Live(*employee),
         _ => pick,
     }
 }
@@ -225,7 +218,7 @@ impl Waku {
             && let Some(session_id) = state.session_id
         {
             return Some(BossCommand {
-                session_id: self.resolve_boss_chat_session(session_id),
+                session_id: session_id,
                 identity: state.identity.clone(),
                 context: BossCommandContext::MemoryFeedback(key),
             });
@@ -238,7 +231,7 @@ impl Waku {
                     .find(|deliverable| deliverable.id == deliverable_id)
                     .and_then(|deliverable| {
                         Some(BossCommand {
-                            session_id: self.resolve_boss_chat_session(state.session_id?),
+                            session_id: state.session_id?,
                             identity: state.identity.clone(),
                             context: BossCommandContext::Deliverable {
                                 path: PathBuf::from(&deliverable.path),
@@ -261,16 +254,11 @@ impl Waku {
         self.employee_boss_command(employee_id)
     }
 
-    pub(in crate::app) fn employee_panel_command(&self, session_id: Uuid) -> Option<BossCommand> {
-        self.panel_employee_session(session_id)?;
-        self.employee_boss_command(session_id)
-    }
-
     fn employee_boss_command(&self, employee_id: Uuid) -> Option<BossCommand> {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
-            session_id: self.resolve_boss_chat_session(state.session_id?),
+            session_id: state.session_id.unwrap_or(employee_id),
             identity: state.identity.clone(),
             context: BossCommandContext::Employee(employee_id),
         })
@@ -282,17 +270,17 @@ impl Waku {
         &self,
         command: &BossCommand,
     ) -> Option<DaemonKey> {
+        if let BossCommandContext::Employee(employee) = command.context {
+            return Some(self.daemons.session_owner(employee));
+        }
         self.boss_ui
             .states
             .iter()
             .find_map(|(key, state)| (state.identity.id == command.identity.id).then_some(*key))
     }
 
-    /// The chip pick for an armed command's daemon: `Boss` until the user
-    /// picks an employee off the menu. A pick names a session id, not a
-    /// row, so roster reorders cannot retarget it; one whose employee
-    /// left the roster comes back `Stale` so sends refuse closed instead
-    /// of landing on the boss chat.
+    /// Employee chats target the viewed employee. Other armed contexts
+    /// default to Boss and honor the daemon's roster pick, including stale picks.
     pub(in crate::app) fn composer_target(&self, command: &BossCommand) -> ComposerTarget {
         let Some(key) = self.composer_command_daemon(command) else {
             return ComposerTarget::Boss;
@@ -362,32 +350,10 @@ impl Waku {
         &mut self,
         key: DaemonKey,
         target: Option<Uuid>,
-        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
-        }
-        let command = match panel_employee {
-            Some(employee) => self.employee_panel_command(employee),
-            None => self.composer_boss_command(),
-        };
-        let interaction = command.and_then(|command| {
-            let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
-            employee_composer_interaction(
-                &command.context,
-                panel_employee.or(self.state.selected_session),
-                target,
-                was_boss,
-            )
-            .then_some(target)
-            .flatten()
-        });
-        self.boss_ui.employee_composer_interactions.remove(&key);
-        if let Some(employee) = interaction {
-            self.boss_ui
-                .employee_composer_interactions
-                .insert(key, employee);
         }
         match target {
             Some(employee) => {
@@ -401,32 +367,10 @@ impl Waku {
         cx.notify();
     }
 
-    /// The attachment a boss-command submission carries: a session
-    /// reference for the viewed employee, the published file itself for
-    /// an armed deliverable. Its mention token splices into the provider-
-    /// facing prompt while the chip lands in the boss transcript's bubble.
-    /// Memory feedback carries none — its notes ride the submission's
-    /// annotations instead.
+    /// An armed deliverable carries its published file as context.
     fn boss_command_attachment(&self, context: &BossCommandContext) -> Option<MessageAttachment> {
         Some(match context {
-            BossCommandContext::Employee(session_id) => {
-                let name = self
-                    .boss_ui
-                    .identities
-                    .get(session_id)
-                    .map(|identity| identity.name.clone())
-                    .unwrap_or_default();
-                MessageAttachment {
-                    path: PathBuf::new(),
-                    mention: composer::session_token(*session_id, &name),
-                    name,
-                    is_dir: false,
-                    is_image: false,
-                    blob_reference: None,
-                    pasted_text_preview: None,
-                    session_id: Some(*session_id),
-                }
-            }
+            BossCommandContext::Employee(_) => return None,
             BossCommandContext::Deliverable {
                 path,
                 name,
@@ -450,6 +394,15 @@ impl Waku {
         })
     }
 
+    /// A request's coordinator can retire between sends. Boss Chat owns
+    /// reopening the coordinator and delivering the follow-up.
+    pub(in crate::app) fn boss_submission_key_for(&self, session: &AgentSession) -> Option<DaemonKey> {
+        if self.boss_ui.request_sessions.contains(&session.id) {
+            return Some(self.daemons.session_owner(session.id));
+        }
+        self.boss_chat_key_for(session)
+    }
+
     /// Resolve an armed send on its owning daemon before any runtime-scoped
     /// send or queue decision. Neither Boss nor catalog pushes need to arrive.
     pub(in crate::app) fn submit_routed_boss_chat(
@@ -459,34 +412,105 @@ impl Waku {
         mut submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        use waku_protocol::boss_chat::{Prompt, Routing};
+        use waku_protocol::boss_chat::{APPROVE_PROPOSAL, Prompt, Routing};
+        let coordinator_request = if self.boss_ui.request_sessions.contains(&session) {
+            let Some(request) = self.boss_ui.states.get(&key).and_then(|state| {
+                state.chat_requests.iter().find(|row| row.coordinator_session == Some(session))
+            }) else {
+                self.restore_composer_submission(session, submission, cx);
+                self.show_toast(tr!("boss.unreachable"));
+                return;
+            };
+            Some(request.id)
+        } else {
+            None
+        };
+        let approval_event = submission.boss_reply
+            .filter(|_| submission.prompt == APPROVE_PROPOSAL)
+            .map(|target| target.event_id);
+        let approval = approval_event.is_some();
         let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
-            self.restore_composer_submission(session, submission, cx);
+            if !approval {
+                self.restore_composer_submission(session, submission, cx);
+            }
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
-        let retry_payload = ChatRetryPayload::new(session, &submission);
-        let id = submission
-            .queued_id
-            .or_else(|| retry_payload.take_retry_id(self.boss_ui.chat_retry.get_mut(&key)?))
-            .unwrap_or_else(Uuid::new_v4);
+        if let Some(event_id) = approval_event
+            && !self.boss_ui.proposal_approvals_in_flight.insert((key, event_id))
+        {
+            return;
+        }
+        let mut retry_payload = ChatRetryPayload::new(session, &submission);
+        let retry = self.boss_ui.chat_retry.get_mut(&key)
+            .and_then(|retries| retry_payload.take_retry(retries, submission.queued_id));
+        let id = if let Some((id, original)) = retry {
+            retry_payload = original;
+            submission.boss_reply = retry_payload.reply;
+            id
+        } else {
+            submission.queued_id.unwrap_or_else(Uuid::new_v4)
+        };
         submission.queued_id = Some(id);
+        let local_chat = coordinator_request.is_none() && self.transcript_boss_chat_key() == Some(key);
+        let at_end = local_chat && !self.transcript_scrollbar.is_grabbed()
+            && (self.active_transcript_rows().item_count() == 0
+                || self.transcript_rests_at_tail_now().unwrap_or(!self.transcript_is_scrolled.get()));
+        if local_chat {
+            self.boss_ui.chat_reading.waiting = at_end.then(|| super::BossChatWait {
+                prompt: id,
+                response: None,
+                card_shown: false,
+                wheel: self.transcript_last_wheel_scroll.get(),
+                scrollbar: self.transcript_scrollbar.input_revision(),
+            });
+        }
         if let Some(preview) = submission.transcript_preview() {
-            self.show_employee_prompt_preview(session, preview, cx);
-            if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
-                self.scroll_transcript_to_bottom(cx);
+            if coordinator_request.is_some() {
+                self.show_employee_prompt_preview(session, preview, cx);
+                if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
+                    self.scroll_transcript_to_bottom(cx);
+                }
+            } else {
+                let reply = submission.boss_reply.map(|target| {
+                    let excerpt = self.boss_ui.states.get(&key)
+                        .and_then(|state| super::super::composer::boss_reply_source_text(state, target))
+                        .map(waku_protocol::boss_chat::reply_preview);
+                    (target, excerpt)
+                });
+                let previews = self.boss_ui.chat_previews.entry(key).or_default();
+                if !previews.iter().any(|message| message.message.id == id) {
+                    previews.push(BossChatPreview { message: preview, reply });
+                    self.refresh_runtime_submission_indicator(session, cx);
+                    if at_end {
+                        self.boss_ui.chat_reading.space = Pixels::ZERO;
+                        self.pin_transcript_to_tail();
+                    }
+                }
             }
         }
         let prompt = Prompt {
             id,
             text: submission.prompt.clone(),
             submitted_at: 0,
-            project_id: None,
-            reply_to: submission.boss_reply.map(|target| target.event_id),
+            project_id: self.qa_window.as_ref().map(|q| q.record.project_id),
+            reply_to: submission
+                .boss_reply
+                .map(|target| target.event_id)
+                .or(coordinator_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
+            reply_excerpt: None,
             routing: Routing::Pending,
         };
+        let pending = self.sidebar_intents.pending_configuration(key, session);
+        let configuration = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .map(waku_protocol::PromptConfiguration::for_session);
         let operation = BossOperation::SubmitChatPrompt {
+            configuration,
             prompt,
             presentation: Some(waku_protocol::PromptPresentation {
                 boss_reply: submission.boss_reply,
@@ -497,19 +521,66 @@ impl Waku {
             }),
             attachments: submission.attachments.clone(),
         };
+        if approval {
+            cx.notify();
+        }
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, approval_state) = cx
                 .background_executor()
                 .spawn(async move {
-                    client.request(
-                        Uuid::nil(),
-                        Uuid::nil(),
-                        waku_client::Command::Boss { operation },
-                    )
+                    let result = (|| {
+                        // Reuse the journal identity so an immediate send can race the
+                        // background worker without applying a selection twice.
+                        if let Some(intent) = pending {
+                            let response = client.request(
+                                Uuid::nil(),
+                                Uuid::nil(),
+                                waku_client::Command::ApplySidebarIntent { intent },
+                            )?;
+                            use waku_protocol::sidebar_intent::SidebarIntentResult;
+                            match response {
+                                waku_client::ResponsePayload::SidebarIntent {
+                                    result: SidebarIntentResult::Task { .. },
+                                } => {}
+                                waku_client::ResponsePayload::SidebarIntent {
+                                    result: SidebarIntentResult::Blocked { reason },
+                                } => anyhow::bail!("{reason}"),
+                                _ => anyhow::bail!(
+                                    "Boss settings changed. Review the selection and resend."
+                                ),
+                            }
+                        }
+                        client.request(
+                            Uuid::nil(),
+                            Uuid::nil(),
+                            waku_client::Command::Boss { operation },
+                        )
+                    })();
+                    // Keep the progress state through the first authoritative
+                    // read so a routing ack cannot briefly restore the button.
+                    let approval_state = if approval && matches!(
+                        &result,
+                        Ok(waku_client::ResponsePayload::Boss {
+                            result: BossResult::ChatRouting {
+                                routing: Routing::Classified { .. } | Routing::Routed { .. },
+                            },
+                        })
+                    ) {
+                        client.boss_chat_state(false).ok()
+                    } else {
+                        None
+                    };
+                    (result, approval_state)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let preview = this.take_employee_prompt_preview(session, id);
+                if let Some(state) = approval_state {
+                    let _ = this.boss_tx.send((key, state));
+                    this.apply_boss_events(false, cx);
+                }
+                if let Some(event_id) = approval_event {
+                    this.boss_ui.proposal_approvals_in_flight.remove(&(key, event_id));
+                }
                 let recorded = matches!(
                     &result,
                     Ok(waku_client::ResponsePayload::Boss {
@@ -522,34 +593,47 @@ impl Waku {
                     }) => match routing {
                         Routing::Retry { message } => Some((message, true)),
                         Routing::Clarify { message } => Some((message, false)),
+                        Routing::Pending if approval => Some((tr!("boss.proposal_approval_unconfirmed").to_string(), true)),
                         _ => None,
                     },
                     Ok(_) => Some((tr!("boss.unreachable").to_string(), true)),
                     Err(error) => Some((error.to_string(), true)),
                 };
-                // The visible chat can be idle while a separate coordinator runs.
-                // Keep the acknowledged prompt visible until its stored copy arrives.
-                if recorded
-                    && let Some(preview) = preview
-                    && let Some(chat) = this.state.session_mut(session)
-                    && !chat.messages.iter().any(|message| message.id == id)
-                {
-                    chat.messages.push(preview);
+                if recorded {
+                    this.record_sent_annotations(session, id, &submission.annotations);
+                }
+                if coordinator_request.is_some() {
+                    this.take_employee_prompt_preview(session, id);
+                } else if let Some(previews) = this.boss_ui.chat_previews.get_mut(&key) {
+                    if !recorded {
+                        previews.retain(|preview| preview.message.id != id);
+                        if previews.is_empty() {
+                            this.boss_ui.chat_previews.remove(&key);
+                        }
+                    } else if let Some(preview) = previews.iter().find(|preview| preview.message.id == id)
+                        && let Some(chat) = this.state.session_mut(session)
+                        && !chat.messages.iter().any(|message| message.id == id)
+                    {
+                        chat.messages.push(preview.message.clone());
+                    }
                 }
                 this.refresh_runtime_submission_indicator(session, cx);
                 if let Some((message, retry)) = failure {
+                    if this.boss_ui.chat_reading.waiting.as_ref().is_some_and(|w| w.prompt == id) {
+                        this.boss_ui.chat_reading.waiting = None;
+                    }
                     if retry
                         && this
                             .boss_ui
                             .states
                             .get(&key)
-                            .is_some_and(|state| state.session_id == Some(session))
+                            .is_some_and(|state| coordinator_request.is_some() || state.session_id == Some(session))
                     {
                         let retries = this.boss_ui.chat_retry.entry(key).or_default();
                         retries.retain(|(retry_id, _)| *retry_id != id);
                         retries.push((id, retry_payload));
-                        if let Some(chat) =
-                            this.state.sessions.iter().find(|chat| chat.id == session)
+                        if !approval
+                            && let Some(chat) = this.state.sessions.iter().find(|chat| chat.id == session)
                         {
                             this.recover_runtime_submissions(
                                 session,
@@ -585,6 +669,7 @@ impl Waku {
         }
         prompt.routing = waku_protocol::boss_chat::Routing::Pending;
         let operation = BossOperation::SubmitChatPrompt {
+            configuration: None,
             prompt,
             presentation: Some(waku_protocol::PromptPresentation {
                 boss_reply: None,
@@ -641,20 +726,7 @@ impl Waku {
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
-        let cached = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == command.session_id);
-        let operation = BossOperation::Open {
-            provider: cached
-                .map(|session| session.provider)
-                .unwrap_or(ProviderKind::Codex),
-            model: cached.and_then(|session| session.model.clone()),
-            mode: cached
-                .map(|session| session.runtime_mode)
-                .unwrap_or(self.state.last_runtime_mode),
-        };
+        let operation = boss_open_operation();
         let queue_background = self.live_deliverable_page().is_some();
         let old = command.session_id;
         let mut command = command;
@@ -696,11 +768,6 @@ impl Waku {
                     }
                 } else {
                     this.state.sessions.push(session);
-                }
-                if old != id {
-                    this.migrate_voice_scratchpad(old, id);
-                    this.migrate_boss_composer_draft(old, id, cx);
-                    this.migrate_boss_queue_drain(old, id);
                 }
                 if let Some(state) = this.boss_ui.states.get_mut(&key)
                     && state.session_id == Some(old)
@@ -825,10 +892,6 @@ impl Waku {
         (command.session_id, submission)
     }
 
-    /// Keep the composer hint honest about where Enter sends: an armed
-    /// boss command goes to the boss chat — the employee on screen or the
-    /// armed deliverable riding along as its attachment — everything else to
-    /// the selected task.
     pub(in crate::app) fn direct_employee_prompt_control(
         &self,
     ) -> Option<waku_client::boss::EmployeePromptControl> {
@@ -899,9 +962,10 @@ impl Waku {
                 tr!("boss.command_placeholder_direct", name = name)
             }
             ComposerTarget::Boss => match command.context {
-                BossCommandContext::Employee(..) => {
-                    tr!("boss.command_placeholder_employee")
-                }
+                BossCommandContext::Employee(employee) => tr!(
+                    "boss.command_placeholder_direct",
+                    name = self.employee_target_name(employee)
+                ),
                 BossCommandContext::Deliverable { .. } => {
                     tr!("boss.command_placeholder_deliverable")
                 }
@@ -921,12 +985,13 @@ impl Waku {
     pub(in crate::app) fn render_boss_command_chip(
         &self,
         command: &BossCommand,
-        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if panel_employee.is_none() && self.workspace_subject().0 == Some(command.session_id) {
+        if matches!(command.context, BossCommandContext::Employee(_))
+            || self.workspace_subject().0 == Some(command.session_id)
+        {
             return None;
         }
         let theme = Theme::current(cx);
@@ -946,69 +1011,42 @@ impl Waku {
         // renders run inside the card's own paint, where the entity is
         // already borrowed, so faces come from the avatar cache only.
         let picked = self.boss_ui.composer_targets.get(&key).copied();
-        // An employee chat's send-to menu holds only its own employee
-        // beside the boss — colleagues stay off the chat's composer
-        // entirely. The row does not need roster membership: a retired
-        // employee's page still offers it, and the pick reads stale on
-        // send. Other armed contexts keep the whole roster.
-        let chat_employee = match &command.context {
-            BossCommandContext::Employee(employee) => Some(*employee),
-            _ => None,
-        };
-        // The check lands on the destination a send would take: the
-        // chat's own employee when picked, the boss for anything else an
-        // employee page cannot honor.
-        let boss_selected = match chat_employee {
-            Some(employee) => picked != Some(employee),
-            None => picked.is_none(),
-        };
+        let boss_selected = picked.is_none();
         let boss_face = self.boss_avatar_cached(&command.identity, 18.0);
         let boss_identity = command.identity.clone();
-        let boss_detail = chat_employee.map(|_| tr!("boss.command_target_boss"));
-        let employees: Vec<(Uuid, BossIdentity, Option<String>)> = match chat_employee {
-            Some(employee) => vec![(
-                employee,
-                self.employee_target_identity(employee),
-                Some(tr!("boss.command_target_employee")),
-            )],
-            None => self
-                .boss_ui
-                .recent
-                .get(&key)
-                .into_iter()
-                .flatten()
-                .filter_map(|employee| {
-                    let identity = self.boss_ui.identities.get(employee)?.clone();
-                    let job_title = self
-                        .boss_ui
-                        .job_titles
-                        .get(employee)
-                        .cloned()
-                        .unwrap_or_default();
-                    let detail = match (
-                        job_title.is_empty(),
-                        self.boss_ui.expired.contains(employee),
-                    ) {
-                        (false, true) => {
-                            format!("{} · {}", job_title, tr!("boss.employee_finished"))
-                        }
-                        (true, true) => tr!("boss.employee_finished"),
-                        _ => job_title,
-                    };
-                    Some((*employee, identity, (!detail.is_empty()).then_some(detail)))
-                })
-                .collect(),
-        };
+        let employees: Vec<(Uuid, BossIdentity, Option<String>)> = self
+            .boss_ui
+            .recent
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .filter_map(|employee| {
+                let identity = self.boss_ui.identities.get(employee)?.clone();
+                let job_title = self
+                    .boss_ui
+                    .job_titles
+                    .get(employee)
+                    .cloned()
+                    .unwrap_or_default();
+                let detail = match (
+                    job_title.is_empty(),
+                    self.boss_ui.expired.contains(employee),
+                ) {
+                    (false, true) => {
+                        format!("{} · {}", job_title, tr!("boss.employee_finished"))
+                    }
+                    (true, true) => tr!("boss.employee_finished"),
+                    _ => job_title,
+                };
+                Some((*employee, identity, (!detail.is_empty()).then_some(detail)))
+            })
+            .collect();
         let employee_faces: Vec<Option<Arc<gpui::RenderImage>>> = employees
             .iter()
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
             .collect();
         let weak = cx.entity().downgrade();
-        let menu_id = panel_employee.map_or_else(
-            || "boss-composer-target".to_owned(),
-            |id| format!("boss-composer-target-{id}"),
-        );
-        let handle = self.menu_handle(menu_id.clone(), cx);
+        let handle = self.menu_handle("boss-composer-target", cx);
         let trigger = div()
             .id("boss-command-chip")
             .flex_none()
@@ -1045,7 +1083,7 @@ impl Waku {
             ));
         Some(dropdown_menu(
             trigger,
-            SharedString::from(format!("{menu_id}-menu")),
+            SharedString::from("boss-composer-target-menu"),
             &handle,
             MenuAlign::AboveLeft,
             move |cx| {
@@ -1059,13 +1097,12 @@ impl Waku {
                             let boss_face = boss_face.clone();
                             let identity = boss_identity.clone();
                             let name = boss_identity.name.clone();
-                            let detail = boss_detail.clone();
                             move |_, _| {
                                 target_row(
                                     boss_face.clone(),
                                     &identity,
                                     &name,
-                                    detail.clone(),
+                                    None,
                                     boss_selected,
                                     &theme,
                                 )
@@ -1073,7 +1110,7 @@ impl Waku {
                         })
                         .on_click(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_composer_target_for(key, None, panel_employee, cx);
+                                this.set_composer_target_for(key, None, cx);
                             });
                         }),
                     );
@@ -1109,12 +1146,7 @@ impl Waku {
                             })
                             .on_click(move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_composer_target_for(
-                                        key,
-                                        Some(employee),
-                                        panel_employee,
-                                        cx,
-                                    );
+                                    this.set_composer_target_for(key, Some(employee), cx);
                                 });
                             }),
                         );

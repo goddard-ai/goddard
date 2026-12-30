@@ -42,6 +42,13 @@ describe('unseen reply watermarks', () => {
     expect(sessionHasUnseenReply(session({ id: 'a', last_reply_at: 10 }), {})).toBe(false);
   });
 
+  test('private research completions are not unseen replies', () => {
+    expect(sessionHasUnseenReply(
+      session({ id: 'a', last_reply_at: 10, internal_research: true }),
+      { a: 1 },
+    )).toBe(false);
+  });
+
   test('first contact seeds existing history as read', async () => {
     await seedUnseenReplyWatermarks(DAEMON, [
       session({ id: 'a', last_reply_at: 10 }),

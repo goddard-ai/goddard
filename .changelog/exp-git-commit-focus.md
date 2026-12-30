@@ -1,0 +1,1 @@
+- Fixed keyboard shortcuts and protected unsent drafts when viewing a commit from the Git panel.

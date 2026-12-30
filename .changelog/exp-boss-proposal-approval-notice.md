@@ -1,0 +1,1 @@
+- Boss Chat shows “Starting approved work” when you approve a proposal and “Started approved work” after the work settles.

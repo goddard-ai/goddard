@@ -171,7 +171,7 @@ impl Waku {
                         if self.transcript_session_id() == Some(session_id) {
                             self.remeasure_transcript_block(index);
                         } else {
-                            let kind = self.activity_disclosure_row_kind(session_id, index);
+                            let kind = TranscriptRowKind::TurnBlock(index);
                             if let Some(view) = self.side_chat_views.get_mut(&session_id)
                                 && let Some(row) = view.kinds.1.iter().position(|row| *row == kind)
                             {
@@ -682,6 +682,7 @@ impl Waku {
                 if let Some(session) = self.state.session_mut(session_id) {
                     if session.active_turn_id().is_some() {
                         if !session.incognito
+                            && updates_new_task_defaults(session)
                             && !session.is_side_chat()
                             && session.turns.last().is_some_and(|turn| {
                                 turn.turn_count == 1 && !turn.provider_turn_started
@@ -832,6 +833,9 @@ impl Waku {
                         let _ = update_transcript_activity(session, item);
                     }
                 } else if transcript_card || self.accepts_turn_output(session_id) {
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        waku_protocol::streaming::discard_retried_assistant_text(session, &item);
+                    }
                     let refresh_branch =
                         should_refresh_branch_after_activity(item.kind, item.complete)
                             && self.state.selected_session == Some(session_id);
@@ -1386,17 +1390,26 @@ impl Waku {
                 {
                     self.plan_usage_stale.insert(provider);
                 }
-                let finished_turn_id = self
+                let finishing_session = self
                     .state
                     .sessions
                     .iter()
-                    .find(|session| session.id == session_id)
-                    .and_then(AgentSession::active_turn_id);
+                    .find(|session| session.id == session_id);
+                let finished_turn_id = finishing_session.and_then(AgentSession::active_turn_id);
                 if finished_turn_id.is_none() {
                     return true;
                 }
-                let task_notification = (self.state.notify_turn_finished
-                    && cx.active_window().is_none())
+                let private_research = finishing_session.is_some_and(|session| session.internal_research);
+                let chat_completion = success
+                    && finishing_session.is_some_and(|session| self.boss_owns_completion_alert(session));
+                let quiet_coordination = success
+                    && !self.turn_has_assistant_message(session_id)
+                    && finishing_session.is_some_and(AgentSession::active_turn_has_boss_action);
+                let task_notification = (!quiet_coordination
+                    && !private_research
+                    && self.state.notify_turn_finished
+                    && cx.active_window().is_none()
+                    && !chat_completion)
                 .then(|| {
                     self.task_notification_title(session_id).map(|title| {
                         let body = if success {
@@ -1419,7 +1432,7 @@ impl Waku {
                     } else {
                         SessionStatus::Failed
                     };
-                    if needs_fallback && !(success && session.active_turn_has_boss_action()) {
+                    if needs_fallback && !quiet_coordination {
                         let kind = if success {
                             TranscriptNoticeStatus::Completed
                         } else {
@@ -1531,29 +1544,28 @@ impl Waku {
                 let inside_focus = self.focused_project_id().is_none_or(|focused| {
                     finished.is_some_and(|session| session.project_id == focused)
                 });
-                let managed_goal_turn = finished.is_some_and(|session| {
-                    session.thread_goal.as_ref().is_some_and(|goal| {
-                        goal.managed_id.is_some()
-                            && (goal.status == crate::model::ThreadGoalStatus::Active
-                                || finished_turn_id
-                                    .is_some_and(|turn_id| Some(turn_id) == goal.managed_last_turn))
-                    })
+                let goal = finished.and_then(|session| session.thread_goal.as_ref());
+                let active_goal =
+                    goal.is_some_and(|goal| goal.status == crate::model::ThreadGoalStatus::Active);
+                // A managed goal may have stopped while settling this very turn.
+                let managed_last_turn = goal.is_some_and(|goal| {
+                    goal.managed_id.is_some()
+                        && finished_turn_id.is_some_and(|id| Some(id) == goal.managed_last_turn)
                 });
-                let continuing = success && finished.is_some_and(|session| {
-                    !session.queued_messages.is_empty()
-                        || session.thread_goal.as_ref().is_some_and(|goal| {
-                            goal.status == crate::model::ThreadGoalStatus::Active
-                        })
-                });
-                if !managed_goal_turn {
+                let continuing = success
+                    && (active_goal
+                        || finished.is_some_and(|session| !session.queued_messages.is_empty()));
+                if !private_research && !chat_completion && !active_goal && !managed_last_turn {
                     self.play_attention_sound(session_id);
                 }
                 // A turn settling off screen is an away-completion
                 // candidate; on screen it is simply read.
-                if allow_queue_drain && !continuing {
-                    self.queue_rush_attention(session_id);
+                if !private_research && !chat_completion {
+                    if allow_queue_drain && !continuing {
+                        self.queue_rush_attention(session_id);
+                    }
+                    self.note_voice_briefing_completion(session_id, cx);
                 }
-                self.note_voice_briefing_completion(session_id, cx);
                 if let Some((title, body)) = task_notification
                     && inside_focus
                 {
@@ -1639,6 +1651,11 @@ impl Waku {
                 runtime.pending_computer_approval = None;
                 runtime.driver.cancel_computer_use();
                 runtime.computer_use_previews.clear();
+                if runtime_lost && !allow_queue_drain {
+                    // Stop is draining buffered events. Its caller will mark
+                    // the turn cancelled after we release the dead handle.
+                    return false;
+                }
                 if runtime_lost {
                     // A resumable turn moves onto a fresh runtime; the dead
                     // handle still leaves the map via `false` below.

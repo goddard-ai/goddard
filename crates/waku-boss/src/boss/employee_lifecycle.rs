@@ -6,7 +6,7 @@ use super::*;
 use anyhow::bail;
 use uuid::Uuid;
 use waku_protocol::boss::{
-    BossEmployee, EmployeeExpiry, EmployeeGoal, EmployeeLifecycle, EmployeeSettle, ExpiryCause,
+    BossEmployee, EmployeeExpiry, EmployeeLifecycle, EmployeeSettle, ExpiryCause,
     INTERRUPTION_HISTORY_CAP, InterruptionRecord, WaveMemberOutcome,
 };
 
@@ -19,7 +19,6 @@ pub struct EmployeeCompletion {
 }
 
 const EMPLOYEE_RETIREMENT_SECONDS: u64 = 60 * 60;
-const GOAL_RETIREMENT_SECONDS: u64 = 24 * 60 * 60;
 
 impl BossService {
     pub fn set_employee_expired_at(&self, session_id: Uuid, at: u64) -> anyhow::Result<()> {
@@ -123,6 +122,7 @@ impl BossService {
                     std::sync::Arc::make_mut(&mut state.retired_employees).remove(index);
                     entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                     entry.expired_at = None;
+                    entry.retired_at = None;
                     entry.blocker = None;
                     entry.blocker_event_id = None;
                     entry.cancelled = false;
@@ -157,18 +157,51 @@ impl BossService {
         Ok(revived)
     }
 
-    /// Where an employee's report lands: its live supervisor, escalating to
-    /// the boss session when the supervisor cannot take prompts — expired,
-    /// retired from the roster, archived after finalization, or never an
-    /// employee.
+    /// Serialize accepted directions and notification ownership. Supervisory
+    /// permissions and the original chat request never move with the controller.
+    pub fn with_employee_direction<T>(
+        &self,
+        caller: Option<Uuid>,
+        session: Uuid,
+        apply: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        self.with_operation_lock(|| {
+            let controller = caller.filter(|id| self.is_boss(*id) || self.is_chat_coordinator(*id));
+            let result = apply()?;
+            if let Some(controller) = controller
+                && self
+                    .employee_including_retired(session)
+                    .is_some_and(|e| e.controller_id.unwrap_or(e.supervisor_id) != controller)
+            {
+                self.update(|state| {
+                    let employee = state
+                        .employees
+                        .iter_mut()
+                        .find(|e| e.session_id == session)
+                        .or_else(|| {
+                            std::sync::Arc::make_mut(&mut state.retired_employees)
+                                .iter_mut()
+                                .find(|e| e.session_id == session)
+                        })
+                        .ok_or_else(|| anyhow!("employee missing after control"))?;
+                    employee.controller_id = Some(controller);
+                    Ok(())
+                })?;
+            }
+            Ok(result)
+        })
+    }
+
+    /// New employees inherit their summoning supervisor until redirected.
     pub fn report_target(&self, employee: &BossEmployee) -> Option<Uuid> {
-        self.report_target_for(employee.supervisor_id)
+        self.report_target_for(employee.controller_id.unwrap_or(employee.supervisor_id))
     }
 
     /// The supervisor's live session, or the boss session when it cannot
     /// take prompts — the escalation wave-resolution notices share.
     pub fn report_target_for(&self, supervisor: Uuid) -> Option<Uuid> {
-        let supervisor_is_planning = self.is_planning(supervisor)
+        let coordinator_available = (self.is_planning(supervisor)
+            || self.is_chat_coordinator(supervisor))
             && self
                 .session_active
                 .lock()
@@ -183,7 +216,7 @@ impl BossService {
                     | EmployeeLifecycle::Working
             )
         });
-        if supervisor_admitted || supervisor_is_planning {
+        if supervisor_admitted || coordinator_available {
             Some(supervisor)
         } else {
             self.document().session_id
@@ -461,6 +494,15 @@ impl BossService {
             let employee = entry.clone();
             record_assignment_settle(state, &employee, now);
             completion.assignment = Self::finish_assignment(state, &employee, now);
+            if let AssignmentFinish::Handoff { id, .. } = &completion.assignment {
+                crate::boss_chat::reserve_chat_handoff(state, &employee, *id);
+            }
+            if let Some((_, _, _, settle)) = &report
+                && matches!(completion.assignment, AssignmentFinish::Quiet)
+            {
+                crate::boss_chat::reserve_chat_recovery(state, &employee,
+                    matches!(settle, EmployeeSettle::LaunchFailed));
+            }
             crate::boss_chat::reconcile_chat_employee(state, session)?;
             if let Some((body, failed, final_message, settle)) = &report {
                 let id = report_id.expect("report identity created with payload");
@@ -499,7 +541,7 @@ impl BossService {
         })
     }
 
-    /// Remove expired errands after one hour and goals after 24 hours.
+    /// Retire expired employees after one hour.
     /// Their task sessions and retired roster records remain available,
     /// including full transcripts and supervisor-driven resurrection.
     pub fn retire_expired(&self, now: u64) -> anyhow::Result<Vec<BossEmployee>> {
@@ -513,21 +555,30 @@ impl BossService {
                 && employee
                     .expired_at
                     .and_then(|expired_at| now.checked_sub(expired_at))
-                    .is_some_and(|age| match employee.work_goal {
-                        EmployeeGoal::Errand | EmployeeGoal::Assistant | EmployeeGoal::Actor => {
-                            age >= EMPLOYEE_RETIREMENT_SECONDS
-                        }
-                        EmployeeGoal::Goal => age > GOAL_RETIREMENT_SECONDS,
-                    })
+                    .is_some_and(|age| age >= EMPLOYEE_RETIREMENT_SECONDS)
         };
-        if !self.state.lock().employees.iter().any(&retires) {
+        // Earlier versions recorded completion only. Give existing history
+        // a full retention window starting on the first upgraded sweep.
+        let migrate = self
+            .state
+            .lock()
+            .retired_employees
+            .iter()
+            .any(|e| e.retired_at.is_none());
+        if !migrate && !self.state.lock().employees.iter().any(&retires) {
             return Ok(Vec::new());
         }
         let mut retired = Vec::new();
         self.update(|state| {
             let mut keep = Vec::with_capacity(state.employees.len());
-            for employee in state.employees.drain(..) {
+            if migrate {
+                for entry in std::sync::Arc::make_mut(&mut state.retired_employees) {
+                    entry.retired_at.get_or_insert(now);
+                }
+            }
+            for mut employee in state.employees.drain(..) {
                 if retires(&employee) {
+                    employee.retired_at = Some(now);
                     retired.push(employee.clone());
                     std::sync::Arc::make_mut(&mut state.retired_employees).push(employee);
                 } else {
@@ -538,6 +589,19 @@ impl BossService {
             Ok(())
         })?;
         Ok(retired)
+    }
+
+    pub fn retired_employees(&self) -> std::sync::Arc<Vec<BossEmployee>> {
+        self.state.lock().retired_employees.clone()
+    }
+
+    /// Drop the retired identity only once its task has been removed.
+    pub fn forget_retired_employee(&self, session: Uuid, retired_at: u64) -> anyhow::Result<()> {
+        self.update(|state| {
+            std::sync::Arc::make_mut(&mut state.retired_employees)
+                .retain(|e| e.session_id != session || e.retired_at != Some(retired_at));
+            Ok(())
+        })
     }
 }
 
@@ -558,8 +622,7 @@ pub(super) fn restart_interrupted(employee: &BossEmployee) -> bool {
 mod tests {
     use super::*;
     use std::fs;
-    use waku_protocol::boss::BossOperation;
-    use waku_protocol::boss::SummonTicket;
+    use waku_protocol::boss::{BossOperation, EmployeeGoal, SummonTicket};
     use waku_protocol::model::ProviderKind;
 
     /// The settle path drains rather than cutting a live turn: while the
@@ -587,7 +650,7 @@ mod tests {
                     title.into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap();
@@ -654,7 +717,7 @@ mod tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
-            require_verification: false,
+            local_write_approved: None,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,
@@ -673,6 +736,8 @@ mod tests {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt: None,
+            internal_research: false,
+            full_access: false,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id: None,
@@ -695,7 +760,7 @@ mod tests {
                     title.into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap()
@@ -752,6 +817,8 @@ mod tests {
             .requeue_employee(interrupted.session_id, ticket(), |_| {})
             .unwrap();
         let record = service.employee(interrupted.session_id).unwrap();
+        assert!(record.number.is_some());
+        assert_ne!(record.number, record.ticket.as_ref().map(|t| t.sequence));
         assert!(record.expiry.is_none());
         assert_eq!(record.ticket.as_ref().unwrap().interruptions.len(), 1);
         fs::remove_dir_all(root).unwrap();
@@ -776,7 +843,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -817,8 +884,47 @@ mod tests {
 
         let restored = BossService::open(root.clone()).unwrap();
         assert!(!restored.is_employee(session_id));
+        assert_eq!(
+            restored
+                .employee_including_retired(session_id)
+                .unwrap()
+                .retired_at,
+            Some(3_700)
+        );
+        // A legacy record has no trustworthy retirement timestamp.
+        restored
+            .update(|state| {
+                std::sync::Arc::make_mut(&mut state.retired_employees)[0].retired_at = None;
+                Ok(())
+            })
+            .unwrap();
+        restored.retire_expired(9_000).unwrap();
+        restored.retire_expired(9_001).unwrap();
+        assert_eq!(
+            restored
+                .employee_including_retired(session_id)
+                .unwrap()
+                .retired_at,
+            Some(9_000)
+        );
+        let handle = restored
+            .employee_including_retired(session_id)
+            .unwrap()
+            .handle();
+        assert!(handle.contains('#'));
+        assert!(restored.inspect_employee(None, &name).is_err());
+        assert!(
+            restored
+                .inspect_employee(Some(Uuid::new_v4()), &handle)
+                .is_err()
+        );
         assert!(restored.resurrect(session_id).unwrap());
+        assert_eq!(
+            restored.inspect_employee(None, &handle).unwrap().session_id,
+            session_id
+        );
         assert!(restored.is_employee(session_id));
+        assert_eq!(restored.employee(session_id).unwrap().retired_at, None);
         assert_eq!(restored.employee(session_id).unwrap().identity.name, name);
         fs::remove_dir_all(root).unwrap();
     }
@@ -841,7 +947,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -868,7 +974,7 @@ mod tests {
                 "New job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -884,70 +990,6 @@ mod tests {
             error.contains("name has been reused; summon a new employee"),
             "{error}"
         );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Goals stay visible for a day, then retire durably without losing
-    /// the supervisor's ability to resume their task.
-    #[test]
-    fn finished_goals_retire_only_after_24_hours() {
-        let root = std::env::temp_dir().join(format!("boss-goal-{}", Uuid::new_v4()));
-        let service = BossService::open(root.clone()).unwrap();
-        let boss = Uuid::new_v4();
-        service
-            .update(|state| {
-                state.session_id = Some(boss);
-                Ok(())
-            })
-            .unwrap();
-        let state = service.document();
-        let employee = service
-            .prepare_employee(
-                boss,
-                Some(state.personas[0].id),
-                "Watch".into(),
-                None,
-                false,
-                EmployeeGoal::Goal,
-                None,
-            )
-            .unwrap();
-        let session_id = employee.session_id;
-        service
-            .update(|state| {
-                state.employees.push(employee);
-                Ok(())
-            })
-            .unwrap();
-        service.expire(session_id).unwrap();
-        service
-            .update(|state| {
-                state.employees[0].expired_at = Some(100);
-                Ok(())
-            })
-            .unwrap();
-
-        assert!(
-            service
-                .retire_expired(100 + 23 * 60 * 60)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(service.is_employee(session_id));
-        assert!(
-            service
-                .retire_expired(100 + 24 * 60 * 60)
-                .unwrap()
-                .is_empty()
-        );
-        let retired = service.retire_expired(101 + 24 * 60 * 60).unwrap();
-        assert_eq!(retired.len(), 1);
-        assert_eq!(retired[0].session_id, session_id);
-        assert!(!service.is_employee(session_id));
-        let restored = BossService::open(root.clone()).unwrap();
-        assert!(!restored.is_employee(session_id));
-        assert!(restored.resurrect(session_id).unwrap());
-        assert!(restored.is_employee(session_id));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -969,7 +1011,7 @@ mod tests {
                 "Audit".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

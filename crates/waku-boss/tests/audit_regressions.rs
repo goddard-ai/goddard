@@ -31,7 +31,7 @@ impl Fixture {
                 title.into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap()

@@ -274,7 +274,7 @@ big_picture.hint: ← → 或 ⌥ ← → 移动 · ↵ 打开 · ↓ 输入 · 
 big_picture.loading: 加载中…
 big_picture.empty_transcript: 暂无消息
 
-project_switcher.recently_used: 最近使用的项目
+project_switcher.recent_projects: 最近的项目
 
 language.title: 语言
 language.system: 跟随系统
@@ -1381,6 +1381,8 @@ suggestions.open_pr: 推送并创建 PR
 suggestions.you_decide_prompt: 由你判断并继续
 suggestions.implement_plan_prompt: 看起来不错——按计划实施
 suggestions.diagnose_prompt: 诊断失败原因并重试
+boss.whats_next: 下一步？
+boss.whats_next_prompt: 我接下来应该重点做什么？为什么？
 suggestions.whats_next_prompt: 我们接下来该做什么？
 suggestions.address_review_prompt: 处理 PR 上的评审意见
 suggestions.fix_ci_prompt: 修复失败的检查
@@ -1426,6 +1428,7 @@ transcript.waiting_background: 正在等待后台任务
 session.stopped_before_response: 智能体在返回回复前停止了
 session.stopped_before_start: 已在智能体开始前停止 — 消息可能尚未送达
 session.prompt_not_delivered: 无法确认消息已送达智能体
+session.prompt_startup_failed: 任务启动中断，消息未能发送
 session.steer_rejected: 无法向智能体补充指示（%{error}）；消息已排队，将作为后续消息发送
 session.steer_rejected_plain: 无法向智能体补充指示；消息已排队，将作为后续消息发送
 session.agent_ran_out_of_context: 智能体在本轮任务中耗尽了上下文空间
@@ -1833,6 +1836,7 @@ push_base.sync_and_retry: 同步并重试推送
 push_base.retry_push: 重试推送
 push_base.copy_error: 复制错误信息
 push_base.synced: "%{base} 已与其上游同步"
+shortcuts.maximize_right_panel: 最大化或还原右侧面板
 shortcuts.push_base: 推送基分支
 duration.second: "%{count} 秒"
 duration.seconds: "%{count} 秒"
@@ -2012,11 +2016,14 @@ git_panel.resize_history: "双击或按 Enter 键最大化或恢复历史记录"
 git_panel.file_history: "显示文件历史记录"
 git_panel.search_commits: 搜索提交
 git_panel.clear_search: 清除提交搜索
+git_panel.base_branch: 基准分支
+git_panel.browsing: 正在浏览
 git_panel.search_default_base: 默认基准分支
 git_panel.search_all_refs: 所有分支和标签
 git_panel.searching_commits: 正在搜索提交…
 git_panel.search_failed: 提交搜索失败
 git_panel.no_matching_commits: 没有匹配的提交
+git_panel.load_older: 加载更早的提交
 git_panel.search_more: 加载更多匹配项
 git_panel.no_commits: 暂无提交
 git_panel.unpushed: 尚未推送到上游
@@ -2382,6 +2389,17 @@ friends.send_dialog_message_placeholder: 添加消息（可选）
 friends.send_dialog_send: 发送
 friends.send_dialog_title: 发送给 %{name}
 friends.send_dialog_title_field: 标题
+friends.request_status: 请求状态更新
+friends.requesting_status: 正在发送状态更新请求…
+friends.update_settings: 状态更新
+friends.update_detail: Codex 会汇总所选项目中过去八小时的任务标题和助手回复。更改会立即保存，并丢弃待处理的更新。
+friends.update_off: 关闭
+friends.update_off_detail: 不向这位好友分享状态更新。
+friends.update_review: 先审核
+friends.update_review_detail: 收到请求后，先审核或编辑更新内容，再发送。
+friends.update_auto: 自动发送
+friends.update_auto_detail: 收到请求后直接发送，无需审核。内容可能包含敏感信息。
+friends.update_choose: 选择项目后才会分享状态更新。
 friends.send_file: 发送文件或文件夹…
 friends.send_file_prompt: 选择要发送的文件或文件夹
 friends.send_request: 发送请求
@@ -2399,7 +2417,7 @@ friends.show_in_finder: 在访达中显示
 friends.status_cancelled: 已取消
 friends.status_done: 已完成
 friends.status_failed: 失败
-friends.status_pending: 待处理
+friends.status_pending: 等待好友上线
 friends.status_transferring: 正在传输…
 friends.stop_watching: 停止观看
 friends.sync_alerts: 同步提醒
@@ -2428,7 +2446,9 @@ friends.transfer_more: "…以及另外 %{count} 个"
 friends.transfers: 传输
 friends.transfers_active: "%{count} 个传输进行中 — 打开“好友”"
 friends.trust: 信任文件
-friends.unreachable: 无法连接
+friends.nearby: 在附近
+friends.connecting: 正在连接…
+friends.no_contact: 近期未连接
 friends.unshare: 取消分享
 friends.untitled_session: 未命名会话
 friends.wants_to_add: 想添加你为好友
@@ -3138,6 +3158,8 @@ boss.goals_status_starting: 启动中
 boss.goals_status_working: 工作中
 boss.goals_status_waiting: 等待中
 boss.goals_status_paused: 已暂停
+boss.goals_unattended_detail: 请让 Boss 继续、暂停或关闭此任务。
+boss.goals_status_unattended: 无人跟进
 boss.goals_status_blocked: 需要关注
 boss.goals_status_usage_limited: 用量受限
 boss.goals_status_budget_limited: 已达预算上限
@@ -3150,6 +3172,9 @@ boss.goals_status_attention: 请求关注
 boss.goals_status_finishing: 收尾中
 boss.goals_status_unavailable: 状态不可用
 boss.goals_status_finished: 已结束
+boss.goals_open_count: "%{count} 项未完成"
+boss.goals_no_coordinator: 协调员不可用
+boss.goals_waiting_boss: 等待 Boss 审核
 boss.goals_section_finished: 已结束
 boss.goals_section_pending: 待处理
 boss.goals_section_blocked: 已阻塞
@@ -3222,10 +3247,17 @@ boss.answer_original_prompt: 查看原问题
 boss.history_load: 加载更早的对话
 boss.history_retry: 重试加载更早的对话
 boss.planning_label: 规划中
-boss.plan_seed_opener: "这个规划会话属于你，用于处理上面的请求；你的角色是产品设计师——从用户的角度思考这个功能。先解释你对需求的理解，然后用 `writeFile` 在 %{path} 起草并修改设计文档。文档涵盖用户体验、流程、状态、边界情况、权衡、待决问题以及带理由的决策——文件路径、代码结构、迁移步骤等实现细节不在范围内，由负责实现的员工决定技术方案。起草期间你可以召唤员工做设计调研和审查，但绝不能让他们构建。当设计可以提交用户批准时，调用 `finalizePlan`——批准会冻结文档并把设计报告到老板聊天，由老板在那里协调实现。批准之后你的工作就结束了。"
+boss.plan_seed_opener: "这个规划会话属于你，用于处理上面的请求；你的角色是产品设计师——从用户的角度思考这个功能。先解释你对需求的理解，然后用 `writeFile` 在 %{path} 起草并修改设计文档。文档涵盖用户体验、流程、状态、边界情况、权衡、待决问题以及带理由的决策——文件路径、代码结构、迁移步骤等实现细节不在范围内，由负责实现的员工决定技术方案。起草期间你可以召唤员工做设计调研和审查，但绝不能让他们构建。设计或修订稿可以审阅时，使用保存位置的绝对路径调用 `publishDeliverable`，发布一次计划。用户在 Goddard 中审阅并批准后，文档会被冻结，由老板接手实现。批准之后你的工作就结束了。"
 boss.plan_finalize_title: 定稿计划？
 boss.plan_finalize_detail: "将 %{file}（“%{idea}”）冻结为已批准的设计？文档将变为只读，老板接手实现；规划会话会短暂保留以回答问题，然后归档。"
-boss.plan_finalize: 定稿计划
+boss.plan_finalize: 批准计划
+boss.plan_review: 审阅计划
+boss.plan_review_hint: 在右侧面板中打开草稿，审阅后再批准
+boss.plan_waiting_for_draft: 规划会话尚未编写草稿。
+boss.planning_work: 规划工作
+boss.open_planning_session: 打开规划会话
+boss.plan_approved: 计划已批准
+boss.plan_approving: 正在批准计划…
 boss.plan_reconfirm: 重新批准已审阅的计划
 boss.plan_finalized: 计划已定稿
 boss.plan_finalized_ago: "%{ago}前定稿"
@@ -3605,18 +3637,41 @@ terminal.expand: "展开为全屏"
 terminal.minimize: "最小化为浮动终端"
 boss.pinned_instructions: "置顶指令"
 boss.instructions_hint: "临时用户要求会在聊天刷新和提供商切换后保留，作为角色设定和记忆的补充。请在激活前审核候选指令；使用证据或明确解除来退役已激活的指令。"
-boss.instructions_active: "已激活与候选"
-boss.instructions_history: "已退役"
+boss.instructions_active: "生效中"
+boss.instructions_history: "历史记录"
 boss.instructions_empty: "暂无指令"
 boss.instructions_empty_hint: "持续有效的用户指令会显示为待审核候选。需要在聊天刷新后保留时，请添加适用范围和退役条件。"
+boss.instructions_review_count: "待审核 (%{count})"
+boss.instructions_suggestions_only: "仅供参考的建议"
+boss.instructions_checking: "正在核实生效中的指令…"
+boss.instructions_unavailable: "无法核实生效中的指令"
+boss.instructions_retry: "重试"
+boss.instructions_project_empty: "此项目没有生效中的指令"
+boss.instructions_active_empty: "没有生效中的指令"
+boss.instructions_review_empty: "没有待审核的建议"
+boss.instructions_history_empty: "没有指令历史记录"
+boss.instruction_activate: "启用"
+boss.instruction_unavailable: "无法查看此指令"
+boss.instruction_choose_scope: "选择适用范围"
+boss.instruction_stale: "此指令已更改。请查看当前版本，再重新打开编辑器。"
+boss.instruction_current: "当前版本"
+boss.instruction_proposed: "拟议版本"
+boss.instruction_revision: "版本 %{revision}"
+boss.instruction_hide_details: "隐藏详情"
+boss.instruction_details: "显示详情"
+boss.instruction_no_replacement: "无替代指令"
+boss.instruction_unknown_replacement: "替代指令不可用"
+boss.instruction_replaced_by: "已替换为 %{instruction}"
+boss.instruction_dismiss_reason: "驳回原因"
+boss.instruction_open_source: "打开原始消息"
 boss.instruction_new: "添加指令"
 boss.instruction_candidate: "候选 — 待审核"
 boss.instruction_active: "已激活指令"
 boss.instruction_retired: "已退役"
 boss.instruction_superseded: "已替代"
-boss.instruction_review: "审核并激活"
+boss.instruction_review: "编辑建议"
 boss.instruction_edit: "编辑"
-boss.instruction_retire: "解除指令"
+boss.instruction_retire: "提供证据并结束"
 boss.instruction_dismiss: "忽略候选"
 boss.instruction_text: "指令"
 boss.instruction_condition: "退役条件"
@@ -3629,7 +3684,7 @@ boss.instruction_unknown_project: "项目已不可用"
 boss.instruction_manual_release: "由 Boss 审核证据或用户解除"
 boss.instruction_auto_release: "成果完成后自动解除"
 boss.instruction_release_hint: "成果完成必须满足全部解除条件。若还有其他条件，请选择人工审核。"
-boss.instruction_save: "保存并激活"
+boss.instruction_save: "保存更改"
 boss.instruction_saving: "请等待当前 Boss 请求完成后再保存指令。"
 boss.instruction_cancel: "取消"
 boss.instruction_finish_edit: "请先保存或取消当前指令编辑。"
@@ -3643,12 +3698,6 @@ boss.command_no_employees: "暂无员工"
 boss.command_target_boss: "Boss"
 boss.command_target_employee: "员工"
 boss.command_target_gone: "%{name} 已不可用 — 消息未发送"
-boss.rotation_delayed_title: "Boss 正在刷新会话"
-boss.rotation_delayed_detail: "消息已保存；员工继续工作。"
-boss.rotation_paused_title: "Boss 协调已暂停以保护其指令"
-boss.rotation_paused_detail: "消息和员工进度已保留；将自动重试。"
-boss.rotation_retry: "重试刷新"
-boss.rotation_retry_sent: "已发送刷新重试请求"
 boss.cleared: "Boss 聊天已清空"
 boss.assignment_plan: "计划"
 boss.purpose_building: "构建"
@@ -3698,25 +3747,18 @@ qa.choose_project: 选择一个用于 QA 的项目…
 qa.dev_command: 开发服务器命令
 qa.install_command: 安装命令
 qa.install_optional: 安装命令（可选）
-qa.branch: QA 分支
-qa.required: 请输入开发服务器命令和 QA 分支。
+qa.branch: 待测试分支
+qa.required: 请输入待测试分支和已通过测试的分支。
 qa.preparing: 正在准备 QA…
 qa.window_title: Goddard — QA
 qa.server: QA 开发服务器
 qa.setup: QA 设置
 qa.start: 开始 QA
-qa.wait_agent: 丢弃此 QA 检出前，请等待代理完成工作。
-qa.discarded: QA 审查已结束。对话已保留。
-qa.next: 审查下一个提交
-qa.pushing: 正在处理…
-qa.approve: 批准并推送到 %{branch}
-qa.restart_server: 重启服务器
-qa.discard: 丢弃
-qa.promoted: 已批准并推送到 %{branch}。
+qa.discarded: QA 会话已结束。
+qa.promoted: 已批准快照并更新 %{branch}。
 qa.command_running: 安装/服务器命令正在运行
 qa.command_exited: 已退出（%{code}）
 qa.command_stopped: 服务器已停止
-qa.actions: 更多
 command_palette.transcript_search_failed: 对话记录搜索失败。编辑查询后重试。
 command_palette.transcript_search_incomplete: 部分主机无法搜索。编辑查询后重试。
 settings.sidebar_day_start: "一天开始于"
@@ -3752,8 +3794,6 @@ git_panel.pulling: "正在拉取更改…"
 git_panel.pulled: "已拉取更改"
 settings.boss: "Boss"
 settings.boss_keywords: "Boss 员工 角色 规划会话 头像样式 侧边栏 分组 成果 杂务 等待 搜索 历史"
-boss.employee_chats_in_panel: "在右侧面板中打开员工聊天"
-boss.employee_chats_in_panel_description: "在 Boss 聊天旁显示员工聊天。关闭后，每个聊天将单独打开并添加到导航历史。"
 boss.employee_groups: "在侧边栏中对员工分组"
 boss.employee_groups_description: "按用途和队列状态对员工分组。关闭后将显示为没有分组标题的单一列表，规划会话排在最前。"
 boss.employee_search_description: "“搜索员工聊天”回溯的时间范围，包括已归档的聊天。关闭后隐藏该命令。"

@@ -241,7 +241,6 @@ fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::Bos
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::from_u128(0xB0550000_0000_4000_8000_000000000000 | identity_seed as u128),
@@ -255,7 +254,6 @@ fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::Bos
         persona_defaults: Default::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees,
         retired_employees: Default::default(),
@@ -284,6 +282,8 @@ fn boss_employee_fixture(
     job_title: &str,
 ) -> waku_protocol::boss::BossEmployee {
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose,
         assignment_kind: Default::default(),
         plan_binding: None,
@@ -299,7 +299,7 @@ fn boss_employee_fixture(
         },
         job_title: job_title.into(),
         persona_id: Uuid::new_v4(),
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         created_at: Some(unix_time()),
         icon: None,
         permissions: Default::default(),
@@ -307,6 +307,7 @@ fn boss_employee_fixture(
         pinned_files: Vec::new(),
         workspace_transition: false,
         expired_at: None,
+        retired_at: None,
         needs_attention: false,
         attention_viewed_at: None,
         blocker: None,
@@ -881,6 +882,13 @@ fn sidebar_landed_group_sorts_by_landing_time(cx: &mut gpui::TestAppContext) {
         let rows = this.sidebar_rows_cached();
         assert!(!rows.contains(&fold));
         assert!(rows.contains(&SidebarRow::Session(oldest)));
+
+        this.state.boss_experiment_enabled = true;
+        let employee = this.state.sessions.iter_mut().find(|task| task.id == first).unwrap();
+        employee.boss_managed = true;
+        this.set_sidebar_group_collapsed(SidebarGroup::Landed, true, cx);
+        this.reveal_landed_or_dormant_sidebar_session(first, cx);
+        assert!(this.sidebar_collapsed_groups.contains(&SidebarGroup::Landed));
         cx.notify();
     });
 }
@@ -890,8 +898,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
     let (fixture, cx) = open_waku_fixture(cx);
     let child = fixture.sessions.today.id;
     let parent = fixture.sessions.yesterday.id;
-    let parent_line = leaked(format!("sidebar-related-task-line-{parent}"));
-    let child_line = leaked(format!("sidebar-related-task-line-{child}"));
+    let parent_outline = leaked(format!("sidebar-related-task-outline-{parent}"));
+    let child_outline = leaked(format!("sidebar-related-task-outline-{child}"));
     fixture.view.update(cx, |this, cx| {
         this.state.boss_experiment_enabled = false;
         this.state.sidebar_grouping = SidebarGrouping::Date;
@@ -909,8 +917,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds(child_line).is_none());
-    assert!(cx.debug_bounds(parent_line).is_none());
+    assert!(cx.debug_bounds(child_outline).is_none());
+    assert!(cx.debug_bounds(parent_outline).is_none());
 
     fixture.view.update(cx, |this, cx| {
         this.state.sidebar_group_related_tasks = true;
@@ -923,22 +931,22 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
             .windows(2)
             .any(|rows| { rows == [SidebarRow::Session(child), SidebarRow::Session(parent)] })
     );
-    let top = cx.debug_bounds(child_line).unwrap();
-    let bottom = cx.debug_bounds(parent_line).unwrap();
+    let top = cx.debug_bounds(child_outline).unwrap();
+    let bottom = cx.debug_bounds(parent_outline).unwrap();
     let child_row = bounds_of(cx, format!("session-row-{child}"));
     let parent_row = bounds_of(cx, format!("session-row-{parent}"));
-    assert_eq!(top.origin.x, bottom.origin.x);
+    assert_eq!(top.origin, child_row.origin);
+    assert_eq!(top.size.width, child_row.size.width);
     assert_eq!(top.bottom(), bottom.top());
-    assert!(top.top() > child_row.top());
-    assert!(bottom.bottom() < parent_row.bottom());
+    assert_eq!(bottom, parent_row);
 
     fixture.view.update(cx, |this, cx| {
         this.state.sidebar_group_related_tasks = false;
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds(child_line).is_none());
-    assert!(cx.debug_bounds(parent_line).is_none());
+    assert!(cx.debug_bounds(child_outline).is_none());
+    assert!(cx.debug_bounds(parent_outline).is_none());
 }
 
 fn engaged_alt(view: &Entity<Waku>, cx: &mut gpui::VisualTestContext) -> Option<SidebarGroupAlt> {
@@ -1047,6 +1055,97 @@ fn employee_row_center(cx: &mut gpui::VisualTestContext, id: Uuid) -> gpui::Poin
 fn move_pointer(cx: &mut gpui::VisualTestContext, point: gpui::Point<gpui::Pixels>) {
     cx.simulate_mouse_move(point, None, Modifiers::none());
     cx.run_until_parked();
+}
+
+#[gpui::test]
+fn sidebar_peek_survives_option_release_until_pointer_exit(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let row = leaked(format!("session-row-{}", fixture.sessions.today.id));
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        fixture.view.update(cx, |this, cx| {
+            this.sidebar_visible = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(row).is_none());
+    move_pointer(cx, point(px(2.), px(200.)));
+    move_pointer(cx, point(px(100.), px(200.)));
+    assert!(cx.debug_bounds(row).is_some());
+
+    cx.simulate_modifiers_change(Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.simulate_modifiers_change(Modifiers::none());
+    // GPUI synthesizes this keystroke on lone modifier release only in
+    // active windows. The test platform's window is inactive.
+    cx.simulate_keystrokes("alt");
+    assert!(
+        cx.debug_bounds(row).is_some(),
+        "Option release hid the peek"
+    );
+
+    move_pointer(cx, point(px(800.), px(200.)));
+    assert!(cx.debug_bounds(row).is_none(), "pointer exit kept the peek");
+}
+
+#[gpui::test]
+fn sidebar_peek_keeps_terminal_menu_actions_and_inline_rename_visible(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let terminal = fixture.view.update(cx, |this, cx| {
+        cx.set_reduce_motion(true);
+        this.sidebar_visible = false;
+        let id = this
+            .create_terminal(fixture._data_dir.clone(), None, None, cx)
+            .unwrap();
+        this.set_sidebar_group_collapsed(SidebarGroup::Terminals, false, cx);
+        this.reveal_sidebar_terminal(id);
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    move_pointer(cx, point(px(2.), px(200.)));
+    let row = leaked(format!("sidebar-terminal-{terminal}"));
+    let outside = point(px(800.), px(200.));
+    let open_menu = |cx: &mut gpui::VisualTestContext| {
+        let center = cx.debug_bounds(row).expect("terminal row").center();
+        move_pointer(cx, center);
+        cx.simulate_mouse_down(center, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(center, MouseButton::Right, Modifiers::none());
+        move_pointer(cx, outside);
+        let menu = cx.update(|_, cx| {
+            fixture.view.update(cx, |this, cx| {
+                this.menu_handle(format!("terminal-{terminal}"), cx)
+            })
+        });
+        assert!(menu.is_open());
+        cx.update(|window, cx| window.focus(menu.focus_handle(), cx));
+    };
+
+    open_menu(cx);
+    cx.simulate_keystrokes("home down enter");
+    assert!(cx.read(|app| fixture.view.read(app).terminal_records[&terminal].pinned));
+    assert!(cx.debug_bounds(row).is_some(), "pinning hid the peek");
+
+    open_menu(cx);
+    cx.simulate_keystrokes("home enter");
+    assert_eq!(
+        cx.read(|app| fixture.view.read(app).terminal_rename),
+        Some(terminal)
+    );
+    assert!(cx.debug_bounds(row).is_some(), "rename hid the editor");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(
+        cx.debug_bounds(row).is_none(),
+        "rename kept the peek after cancel"
+    );
 }
 
 /// The eye only measures open once the header group is hovered — hover the
@@ -1203,6 +1302,49 @@ fn view_focus_for(
         .get(&(group, occurrence))
         .unwrap_or_else(|| panic!("no focus handle for {group:?} occurrence {occurrence}"))
         .clone()
+}
+
+#[gpui::test]
+fn draft_preview_expands_the_task_row_and_keeps_its_details(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let task = &fixture.sessions.today;
+    let original = bounds_of(cx, format!("session-row-{}", task.id));
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(
+            fixture.sessions.yesterday.id,
+            SessionActivationTransition::Visit,
+            cx,
+        );
+        this.state.sidebar_composer_drafts = true;
+        this.composer_drafts.set(
+            crate::persistence::ComposerDraftKey::for_session(task),
+            crate::persistence::ComposerDraft {
+                text: "A long draft spanning multiple lines\n".repeat(10),
+                ..Default::default()
+            },
+        );
+        cx.notify();
+    });
+    cx.run_until_parked();
+
+    let id = task.id;
+    let row = bounds_of(cx, format!("session-row-{id}"));
+    let title = bounds_of(cx, format!("session-title-{id}"));
+    let draft = bounds_of(cx, format!("session-draft-{id}"));
+    let age = bounds_of(cx, format!("session-time-{id}-age"));
+    assert!(draft.top() >= title.bottom());
+    assert!(row.size.height > original.size.height);
+    assert!(draft.bottom() <= age.top());
+    assert!(age.bottom() <= row.bottom());
+    fixture.view.update(cx, |this, cx| {
+        this.request_session_activation(id, SessionActivationTransition::Visit, cx);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        bounds_of(cx, format!("session-row-{id}")).size.height,
+        original.size.height
+    );
 }
 
 #[gpui::test]
@@ -1732,4 +1874,47 @@ fn weekly_recap_dismisses_with_escape_and_done(cx: &mut gpui::TestAppContext) {
         cx.simulate_keystrokes(key);
         assert!(cx.read(|app| view.read(app).weekly.dialog.is_none()), "{key}");
     }
+}
+
+#[gpui::test]
+fn command_palette_tasks_show_reply_age_without_sidebar_controls(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let today = fixture.sessions.today.id;
+    let pin = leaked(format!("session-pin-{today}"));
+    let archive = leaked(format!("session-archive-{today}"));
+    assert!(cx.debug_bounds(pin).is_some());
+    assert!(cx.debug_bounds(archive).is_some());
+    fixture.view.update(cx, |this, cx| {
+        this.sidebar_visible = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let age = leaked(format!("session-time-{today}-age"));
+    assert!(cx.debug_bounds(age).is_none());
+
+    cx.update(|window, cx| {
+        fixture.view.update(cx, |this, cx| {
+            this.toggle_command_palette_action(&ToggleCommandPalette, window, cx);
+        });
+    });
+    for _ in 0..2 {
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+    }
+    cx.simulate_input("today task");
+    cx.run_until_parked();
+
+    let title = cx
+        .debug_bounds(leaked(format!("session-title-{today}")))
+        .unwrap();
+    let time = cx
+        .debug_bounds(age)
+        .expect("palette should show the last reply age");
+    assert!(time.top() >= title.bottom());
+    assert!(cx.debug_bounds(pin).is_none());
+    assert!(cx.debug_bounds(archive).is_none());
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(age).is_none());
 }

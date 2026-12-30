@@ -80,11 +80,6 @@ impl WakuBackend {
                         return;
                     };
                     if backend.boss.is_active() {
-                        if let Err(error) =
-                            backend.reconcile_boss_rotation(crate::model::unix_time())
-                        {
-                            eprintln!("could not rotate Boss chat: {error:#}");
-                        }
                         backend.run_summon_scheduler();
                         let now = crate::model::unix_time();
                         if now >= last_access_check + 10 {
@@ -179,7 +174,7 @@ impl WakuBackend {
         };
         let events = self.event_source.lock().clone();
         for target in self.agent_queue_targets() {
-            if self.session_quarantined(target) {
+            if self.boss.is_boss(target) || self.session_quarantined(target) {
                 continue;
             }
             // A user-stopped session keeps its parked queue — delivery
@@ -256,29 +251,55 @@ impl WakuBackend {
         }
     }
 
-    /// One batched prompt to the boss chat covering every outcome whose
-    /// unattended reminder came due. Delivery precedes the reminded mark
-    /// so a failed enqueue retries next pass instead of losing the nudge;
-    /// no boss session (mid-rotation or none yet) skips delivery unmarked
-    /// and a later pass collapses the wait into one reminder.
-    ///
-    /// The batch's queue id is deterministic over the covered tasks and
-    /// their period — independent of which Boss generation is active: a
-    /// re-scan while a copy still waits parked, or one that already
-    /// delivered to a retired session, finds it through the rotation
-    /// lineage and only marks — a refresh can no longer stack a duplicate
-    /// reminder on every pass.
+    /// Batch by original coordinator so unrelated requests never share a
+    /// reminder. The Boss session routes orphaned work to a background turn.
     pub(super) fn deliver_outcome_reminders(&self, now: u64) -> anyhow::Result<()> {
         let _admission = self.idle_shutdown.enter()?;
         let due = self.boss.scan_outcome_reminders(now)?;
         if due.is_empty() {
             return Ok(());
         }
-        let Some(session) = self.boss.identity_and_session().1 else {
-            return Ok(());
-        };
-        let session = self.boss_active_alias(session);
         let document = self.boss.document();
+        let mut batches = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
+        for id in due {
+            let Some(task) = document.outcomes.iter().find(|task| task.id == id) else {
+                continue;
+            };
+            let coordinator = task.reminder_coordinator.or_else(|| {
+                // Older records predate the explicit coordinator link.
+                let first = task.assignments.first()?.session;
+                document
+                    .chat_requests
+                    .iter()
+                    .find(|request| request.employees.contains(&first))?
+                    .coordinator_session
+            });
+            let target = coordinator.filter(|id| {
+                self.boss.is_chat_coordinator(*id)
+                    && self.session_active(*id)
+                    && !self.agent.user_stopped(*id)
+            });
+            if let Some(session) = target.or(document.session_id) {
+                batches.entry(session).or_default().push(id);
+            }
+        }
+        let mut result = Ok(());
+        for (session, ids) in batches {
+            // A provider failure on one request must not starve the others.
+            if let Err(error) = self.deliver_outcome_batch(&document, session, &ids, now) {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    fn deliver_outcome_batch(
+        &self,
+        document: &waku_protocol::boss::BossState,
+        session: Uuid,
+        due: &[Uuid],
+        now: u64,
+    ) -> anyhow::Result<()> {
         let references: Vec<_> = due
             .iter()
             .filter_map(|id| document.outcomes.iter().find(|task| task.id == *id))
@@ -290,15 +311,12 @@ impl WakuBackend {
                 })
             })
             .collect();
-        let Some(prompt) = outcome_reminder_prompt(&document, &references, now) else {
+        let Some(prompt) = outcome_reminder_prompt(document, &references, now) else {
             return Ok(());
         };
-        let batch = outcome_reminder_batch(&document.outcomes, &due);
+        let batch = outcome_reminder_batch(&document.outcomes, due);
         let events = self.event_source.lock().clone();
-        // A parked chip or a delivered row on any generation of this Boss
-        // chat means the reminder landed already — rotation must not mint
-        // a second copy.
-        let result = if self.boss_lineage_message_landed(session, batch) {
+        let result = if self.message_landed(session, batch) {
             Ok(())
         } else {
             let mut message = crate::model::QueuedMessage::agent(prompt, None);
@@ -307,7 +325,7 @@ impl WakuBackend {
             self.queue_agent_message(session, message, &events)
         };
         match result {
-            Ok(()) => self.boss.mark_outcomes_reminded(&due, now),
+            Ok(()) => self.boss.mark_outcomes_reminded(due, now),
             Err(error) => {
                 // The mirror lands before the delivery attempt, so an
                 // error can leave the nudge durably queued — the parked
@@ -315,8 +333,8 @@ impl WakuBackend {
                 // marking the batch keeps the next pass from enqueueing
                 // another copy. Nothing landed means the reminder never
                 // reached the queue and retries unmarked.
-                if self.boss_lineage_message_landed(session, batch) {
-                    self.boss.mark_outcomes_reminded(&due, now)?;
+                if self.message_landed(session, batch) {
+                    self.boss.mark_outcomes_reminded(due, now)?;
                 }
                 Err(error)
             }
@@ -638,6 +656,15 @@ impl WakuBackend {
         if shell.is_none() {
             self.restore_employee_shell(employee, &ticket)?;
         }
+        if ticket.local_write_approved == Some(false) {
+            self.boss.record_blocked(
+                session_id,
+                vec![waku_protocol::boss::AdmissionBlocker::OutcomeWait {
+                    detail: "Waiting for human approval of local edits in the employee chat".into(),
+                }],
+            )?;
+            return Ok(false);
+        }
         // A chain-bound ticket may only launch while its attempt still
         // waits for a dispatcher — a pause/cancel landed meanwhile, or a
         // newer attempt superseded it, ends the stale admission here.
@@ -808,7 +835,7 @@ impl WakuBackend {
         // prove its configuration. No prompt reaches a rejected replacement.
         let mut previous = None;
         let dispatch = (|| {
-            if self.employee_requires_verification(session_id) {
+            if self.verify_employee_launches() {
                 let mut state = self.task_state.lock();
                 let session = state
                     .sessions
@@ -895,7 +922,7 @@ impl WakuBackend {
                         self.task_store.save(&mut state)?;
                     }
                 }
-                let error = if self.employee_requires_verification(session_id) {
+                let error = if self.verify_employee_launches() {
                     let reason = employee_admission::failure_reason(&error);
                     self.record_employee_failure(employee, &ticket, reason.clone())?;
                     anyhow!(reason)
@@ -950,13 +977,15 @@ impl WakuBackend {
         ticket: &waku_protocol::boss::SummonTicket,
     ) -> anyhow::Result<bool> {
         let session_id = employee.session_id;
-        let required = self.employee_requires_verification(session_id);
+        let required = self.verify_employee_launches();
         if required {
             anyhow::ensure!(
                 matches!(
                     ticket.workspace,
-                    Some(AgentWorkspace::Worktree | AgentWorkspace::Adopt)
-                ),
+                    Some(
+                        AgentWorkspace::Worktree | AgentWorkspace::Adopt | AgentWorkspace::Existing
+                    )
+                ) || employee_admission::local_access_allowed(employee.work_goal, ticket),
                 "Blocked before execution. Allocate a daemon-managed Git worktree"
             );
             self.employee_provider(ticket.provider)?;
@@ -1099,7 +1128,7 @@ impl WakuBackend {
                     );
                 }
                 if required {
-                    session.runtime_mode = crate::model::RuntimeMode::Auto;
+                    session.runtime_mode = employee.verified_runtime_mode();
                 }
                 if session.provider != ticket.provider
                     || session.model.as_ref() != Some(&ticket.model)
@@ -1152,9 +1181,6 @@ impl WakuBackend {
             }
         };
         let (workspace, adopted_from) = match ticket.workspace.unwrap_or_default() {
-            AgentWorkspace::Local if required => {
-                bail!("Local checkouts cannot run verified employees")
-            }
             AgentWorkspace::Local => (SessionWorkspace::Local, None),
             AgentWorkspace::Worktree => {
                 let mut base_branch = ticket.base_branch.clone();
@@ -1203,6 +1229,24 @@ impl WakuBackend {
                     None,
                 )
             }
+            AgentWorkspace::Existing => {
+                let target = ticket
+                    .adopt_worktree
+                    .as_deref()
+                    .context("Existing workspaces require an existing worktree path")?;
+                let (path, name) = crate::worktree::borrowed_checkout(&project_path, target)?;
+                (
+                    SessionWorkspace::Worktree {
+                        path,
+                        name,
+                        branch: None,
+                        base_branch: None,
+                        adopted_by: None,
+                        borrowed: true,
+                    },
+                    None,
+                )
+            }
             AgentWorkspace::Adopt => {
                 let adopt = ticket
                     .adopt_worktree
@@ -1237,7 +1281,7 @@ impl WakuBackend {
             self.task_store.hydrate(session)?;
             session.project_id = project_id;
             if required {
-                session.runtime_mode = crate::model::RuntimeMode::Auto;
+                session.runtime_mode = employee.verified_runtime_mode();
             }
             session.provider = ticket.provider;
             session.model = Some(ticket.model.clone());
@@ -1295,7 +1339,7 @@ impl WakuBackend {
         let claims = |session: &AgentSession| {
             matches!(
                 &session.workspace,
-                SessionWorkspace::Worktree { path, adopted_by, .. }
+                SessionWorkspace::Worktree { path, adopted_by, borrowed: false, .. }
                     if adopted_by.is_none()
                         && dunce::canonicalize(path).is_ok_and(|path| path == adopt)
             )
@@ -1309,7 +1353,7 @@ impl WakuBackend {
                 state.sessions.iter().position(|session| {
                     matches!(
                         &session.workspace,
-                        SessionWorkspace::Worktree { path, adopted_by, .. }
+                        SessionWorkspace::Worktree { path, adopted_by, borrowed: false, .. }
                             if *adopted_by == Some(adopter)
                                 && dunce::canonicalize(path).is_ok_and(|path| path == adopt)
                     )
@@ -1393,7 +1437,7 @@ impl WakuBackend {
                 continue;
             };
             let queued_id = Uuid::from_u128(0xFEED_FACE_u128 << 96 | u128::from(note.id));
-            if self.boss_lineage_message_landed(target, queued_id) {
+            if self.message_landed(target, queued_id) {
                 let _ = self.boss.wave_outbox_mark_delivered(note.id);
                 continue;
             }
@@ -1489,10 +1533,10 @@ impl WakuBackend {
                 .iter()
                 .filter(|n| n.supervisor_notified_at.is_none())
             {
-                let Some(target) = self.boss.report_target_for(employee.supervisor_id) else {
+                let Some(target) = self.boss.report_target(&employee) else {
                     continue;
                 };
-                let already = self.boss_lineage_message_landed(target, notice.id);
+                let already = self.message_landed(target, notice.id);
                 if already {
                     let _ = self
                         .boss
@@ -1625,9 +1669,10 @@ impl WakuBackend {
         purpose: Option<waku_protocol::boss::EmployeePurpose>,
         request_id: Option<Uuid>,
         needs_attention: bool,
+        delivery: Option<waku_protocol::boss::AssistantDelivery>,
         events: &EventSink,
     ) -> anyhow::Result<(Uuid, bool)> {
-        use waku_protocol::boss::{EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
+        use waku_protocol::boss::{AssistantDelivery, EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
 
         let supervisor = caller
             .or(self.boss.document().session_id)
@@ -1636,6 +1681,14 @@ impl WakuBackend {
             bail!("agent sessions require a prompt");
         }
         let assistant = work_goal == EmployeeGoal::Assistant;
+        let internal_research = assistant && delivery == Some(AssistantDelivery::Internal);
+        let actor_delivery = if assistant { None } else { delivery };
+        anyhow::ensure!(!assistant || delivery != Some(AssistantDelivery::ReportOnly),
+            "reportOnly delivery is only supported for Actors");
+        anyhow::ensure!(actor_delivery != Some(AssistantDelivery::Answer),
+            "answer delivery is only supported for Assistants");
+        anyhow::ensure!(delivery != Some(AssistantDelivery::Internal) || !needs_attention,
+            "internal delivery conflicts with --needs-attention");
         if assistant {
             anyhow::ensure!(
                 self.boss.is_boss(supervisor) || self.boss.is_chat_coordinator(supervisor),
@@ -1650,26 +1703,31 @@ impl WakuBackend {
                 "an Assistant cannot join an outcome, plan, or wave"
             );
             anyhow::ensure!(
-                !boss_authority && matches!(workspace, None | Some(AgentWorkspace::Worktree)),
-                "an Assistant requires a new managed read-only worktree without Boss authority"
+                !boss_authority && workspace != Some(AgentWorkspace::Adopt),
+                "an Assistant cannot adopt a worktree or have Boss authority"
             );
         }
-        if work_goal == EmployeeGoal::Actor {
-            anyhow::ensure!(
-                outcome_id.is_some() || new_outcome.is_some(),
-                "an Actor requires an outcome"
-            );
-            anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
-        }
+        let existing = workspace == Some(AgentWorkspace::Existing);
+        anyhow::ensure!(
+            !existing || assistant,
+            "Only an Assistant may borrow an existing worktree"
+        );
+        anyhow::ensure!(
+            !existing || base_branch.is_none(),
+            "An existing worktree does not take a base branch"
+        );
         // Adoption validates at admission — the summoner hears a bad path
         // or a live owner immediately — and again at dispatch, since a
         // queued ticket's target can be claimed or revived meanwhile.
-        let adopt_worktree = match (workspace, adopt_worktree) {
-            (Some(AgentWorkspace::Adopt), Some(path)) => Some(path),
+        let mut adopt_worktree = match (workspace, adopt_worktree) {
+            (Some(AgentWorkspace::Existing | AgentWorkspace::Adopt), Some(path)) => Some(path),
+            (Some(AgentWorkspace::Existing), None) => {
+                bail!("Existing workspaces require an existing worktree path")
+            }
             (Some(AgentWorkspace::Adopt), None) => {
                 bail!("adopt workspaces require an adoptWorktree path")
             }
-            (_, Some(_)) => bail!("adoptWorktree only applies to workspace \"adopt\""),
+            (_, Some(_)) => bail!("adoptWorktree requires workspace \"adopt\" or \"existing\""),
             _ => None,
         };
         let purpose = if assistant {
@@ -1709,11 +1767,19 @@ impl WakuBackend {
         if let Some(tier) = &service_tier {
             fingerprint_fields["serviceTier"] = serde_json::json!(tier);
         }
+        if let Some(delivery) = actor_delivery {
+            fingerprint_fields["delivery"] = serde_json::to_value(delivery)?;
+        }
         let legacy_fingerprint = serde_json::to_string(&fingerprint_fields)?;
         if let Some(purpose) = purpose {
             fingerprint_fields["purpose"] = serde_json::to_value(purpose)?;
         }
         let fingerprint = serde_json::to_string(&fingerprint_fields)?;
+        let fingerprint = if internal_research {
+            format!("internal:{fingerprint}")
+        } else {
+            fingerprint
+        };
         if let Some(request_id) = request_id {
             let document = self.boss.document();
             if let Some(existing) = document
@@ -1734,16 +1800,30 @@ impl WakuBackend {
                 bail!("requestId was already used for a different summon");
             }
         }
-        let required = assistant || self.boss.require_verified_employees();
-        let workspace = if required {
-            Some(workspace.unwrap_or(AgentWorkspace::Worktree))
-        } else {
+        let project = dunce::canonicalize(&project)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow!("Invalid project path"))?;
+        let mut local_write_approved = None;
+        let workspace = if existing {
             workspace
+        } else if assistant {
+            Some(AgentWorkspace::Local)
+        } else if !self.verify_employee_launches() {
+            workspace
+        } else if work_goal == EmployeeGoal::Actor
+            && matches!(workspace, None | Some(AgentWorkspace::Local))
+            && employee_admission::outside_git(Path::new(&project))
+        {
+            local_write_approved = Some(false);
+            Some(AgentWorkspace::Local)
+        } else {
+            anyhow::ensure!(
+                workspace != Some(AgentWorkspace::Local),
+                "Local checkout blocked. Request a managed worktree. No employee started"
+            );
+            Some(workspace.unwrap_or(AgentWorkspace::Worktree))
         };
-        anyhow::ensure!(
-            !required || workspace != Some(AgentWorkspace::Local),
-            "Local checkout blocked. Request a managed worktree. No employee started"
-        );
         let purpose = resolved_purpose.ok_or_else(|| anyhow!(
             "summon requires purpose (building or helping) or a persona default or explicit assignmentKind (implementation or research)"
         ))?;
@@ -1753,7 +1833,14 @@ impl WakuBackend {
             self.boss
                 .effective_plan_binding(plan.as_deref(), outcome_id, item, assignment_kind)?;
         if let Some(adopt) = &adopt_worktree {
-            self.resolve_worktree_adoption(Path::new(&project), adopt, None)?;
+            if existing {
+                crate::worktree::borrowed_checkout(Path::new(&project), adopt)?;
+                adopt_worktree = Some(
+                    dunce::canonicalize(adopt).context("Existing worktree path is unavailable")?,
+                );
+            } else {
+                self.resolve_worktree_adoption(Path::new(&project), adopt, None)?;
+            }
         }
         let permissions = if assistant {
             Some(waku_protocol::boss::PermissionOverrides {
@@ -1792,7 +1879,7 @@ impl WakuBackend {
         if assistant {
             anyhow::ensure!(
                 resolved.provider == ProviderKind::Codex && !resolved.sender_environment.is_cloud(),
-                "Assistants require a local Codex runtime with a read-only sandbox"
+                "Assistants require a local Codex runtime. Select local Codex and retry"
             );
         }
         // A ticket counts a concrete provider+model pair — never an
@@ -1823,8 +1910,8 @@ impl WakuBackend {
                     .find(|message| {
                         message.turn_id == Some(turn)
                             && message.role == crate::model::MessageRole::User
-                            && !message.hidden
-                            && message.sent_by_task.is_none()
+                            && ((!message.hidden && message.sent_by_task.is_none())
+                                || self.boss.chat_recovery_origin(supervisor.id, message.id).is_some())
                     })
                     .map(|message| message.id)
             })
@@ -1832,23 +1919,40 @@ impl WakuBackend {
             None
         };
         let assistant_prompt = if assistant {
-            Some(chat_prompt.context("an Assistant needs an originating user prompt")?)
+            let id = chat_prompt.context("an Assistant needs an originating user prompt; dispatch from an active Boss Chat request")?;
+            Some(self.boss.chat_recovery_origin(supervisor, id).unwrap_or(id))
         } else {
             None
         };
-        let mut base_branch = base_branch;
-        if assistant && base_branch.is_none()
+        if internal_research {
+            let document = self.boss.document();
+            anyhow::ensure!(document.chat_requests.iter().any(|request| {
+                request.coordinator_session == Some(supervisor)
+                    && matches!(request.status, waku_protocol::boss_chat::RequestStatus::Active
+                        | waku_protocol::boss_chat::RequestStatus::Blocked)
+                    && document.chat_prompts.iter().any(|prompt| {
+                        Some(prompt.id) == assistant_prompt
+                            && prompt.routing.request_id() == Some(request.id)
+                    })
+            }), "internal delivery requires an active Boss Chat request; dispatch from that request");
+        }
+        let mut workspace = workspace;
+        let mut base_branch = if assistant { None } else { base_branch };
+        if assistant
+            && !existing
+            && base_branch.is_none()
             && self.boss.document().chat_requests.iter().any(|request| {
                 request.coordinator_session == Some(supervisor) && request.project_id.is_none()
             })
         {
             let owned = dunce::canonicalize(self.boss.owned_workspace()?)?;
             if dunce::canonicalize(&project).is_ok_and(|requested| owned == requested) {
+                workspace = Some(AgentWorkspace::Worktree);
                 base_branch = Some(ensure_projectless_assistant_base(&owned)?);
             }
         }
         let ticket = waku_protocol::boss::SummonTicket {
-            require_verification: required,
+            local_write_approved,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,
@@ -1856,7 +1960,11 @@ impl WakuBackend {
             model: model_id,
             reasoning_effort: resolved.reasoning_effort.clone(),
             service_tier,
-            prompt: prompt.clone(),
+            prompt: if internal_research {
+                format!("Report the requested evidence, sources, and limitations to Boss in your final response. Boss owns the request update.\n\n{prompt}")
+            } else {
+                prompt.clone()
+            },
             project: project.clone(),
             workspace,
             base_branch,
@@ -1867,6 +1975,8 @@ impl WakuBackend {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt,
+            internal_research,
+            full_access: self.employee_inherits_full_access(supervisor, resolved.sender_mode),
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id,
@@ -1904,6 +2014,7 @@ impl WakuBackend {
                     finishes_outcome,
                     after_success,
                     prerequisites,
+                    actor_delivery,
                     chat_prompt,
                     Some(&mut host),
                 ) {
@@ -1932,6 +2043,7 @@ impl WakuBackend {
                 finishes_outcome,
                 after_success,
                 prerequisites,
+                actor_delivery,
                 chat_prompt,
                 None,
             ) {
@@ -1947,6 +2059,14 @@ impl WakuBackend {
         self.post_summon_marker(supervisor, &employee, events)?;
         self.wake_summon_queue();
         Ok((session_id, true))
+    }
+
+    pub(super) fn employee_inherits_full_access(
+        &self,
+        supervisor: Uuid,
+        mode: crate::model::RuntimeMode,
+    ) -> bool {
+        mode == crate::model::RuntimeMode::FullAccess && self.boss.has_boss_authority(supervisor)
     }
 
     /// The durable summon card in the supervisor's transcript — name, seed,
@@ -2025,7 +2145,7 @@ impl WakuBackend {
         newly_admitted: bool,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::{BossResult, EmployeeLifecycle};
-        let timeout = if self.employee_requires_verification(session_id) {
+        let timeout = if self.verify_employee_launches() {
             20
         } else {
             2
@@ -2101,8 +2221,7 @@ impl WakuBackend {
             session_id,
             state: employee.lifecycle(),
             admission: employee.ticket.as_ref().map(|ticket| SummonAdmission {
-                require_verification: ticket.require_verification
-                    || self.boss.require_verified_employees(),
+                workspace: ticket.workspace,
                 checks: ticket.checks.clone(),
                 provider: ticket.provider,
                 model: ticket.model.clone(),
@@ -2177,12 +2296,13 @@ impl WakuBackend {
         session.set_title(&employee.identity.name);
         session.agent_rename_allowed = false;
         session.boss_managed = true;
-        session.runtime_mode =
-            if ticket.require_verification || self.boss.require_verified_employees() {
-                crate::model::RuntimeMode::Auto
-            } else {
-                resolved.sender_mode
-            };
+        session.runtime_mode = if ticket.full_access {
+            crate::model::RuntimeMode::FullAccess
+        } else if self.verify_employee_launches() {
+            crate::model::RuntimeMode::Auto
+        } else {
+            resolved.sender_mode
+        };
         session.environment = resolved.sender_environment;
         session.model = Some(ticket.model.clone());
         if let Some(run) = &resolved.routed {
@@ -2444,7 +2564,8 @@ impl WakuBackend {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
         match action {
-            EmployeeControl::Prompt { prompt, delivery } => {
+            EmployeeControl::SetAccess { .. } => unreachable!("handled before queue dispatch"),
+            EmployeeControl::Prompt { prompt, delivery, .. } => {
                 if prompt.trim().is_empty() {
                     bail!("employee prompts cannot be empty");
                 }
@@ -2503,11 +2624,10 @@ impl WakuBackend {
                 base_branch,
             } => {
                 anyhow::ensure!(
-                    workspace != AgentWorkspace::Local
-                        || !self.employee_requires_verification(session_id),
+                    workspace != AgentWorkspace::Local || !self.verify_employee_launches(),
                     "Employees require a managed Git worktree"
                 );
-                if matches!(workspace, AgentWorkspace::Adopt) {
+                if matches!(workspace, AgentWorkspace::Adopt | AgentWorkspace::Existing) {
                     bail!(
                         "adopting a worktree is summon-only — setWorkspace accepts \"local\" or \"worktree\""
                     );
@@ -2522,6 +2642,7 @@ impl WakuBackend {
                 if !self.boss.reticket(session_id, |ticket| {
                     ticket.workspace = Some(workspace);
                     ticket.base_branch = base_branch.clone();
+                    ticket.local_write_approved = None;
                     ticket.adopt_worktree = None;
                 })? {
                     bail!("employee is no longer queued");
@@ -2548,7 +2669,7 @@ impl WakuBackend {
                 self.boss.set_employee_plan(session_id, plan, item)?;
                 Ok(BossResult::Saved)
             }
-            EmployeeControl::StartNow => {
+            EmployeeControl::StartNow | EmployeeControl::ApproveLocalWrites { .. } => {
                 unreachable!("startNow resolves ahead of queued-state routing")
             }
         }
@@ -2603,7 +2724,7 @@ impl WakuBackend {
                 .retired_employees
                 .iter()
                 .any(|e| e.session_id == session_id);
-        let required = self.employee_requires_verification(session_id);
+        let required = self.verify_employee_launches();
         let (model_id, effort) =
             self.check_employee_replacement(session_id, provider, model, reasoning_effort)?;
         if was_expired {
@@ -2773,7 +2894,7 @@ impl WakuBackend {
         }
         let (base, started) = self.ticket_base_for(session_id)?;
         if started
-            && self.employee_requires_verification(session_id)
+            && self.verify_employee_launches()
             && let Err(error) = self.check_employee_workspace(session_id, &base)
         {
             if let Some(employee) = self.boss.employee(session_id)
@@ -2978,6 +3099,14 @@ impl WakuBackend {
                 session.has_started(),
             )
         };
+        let local_write_approved = self
+            .boss
+            .employee_including_retired(session_id)
+            .and_then(|employee| employee.ticket)
+            .filter(|ticket| {
+                ticket.project == project && ticket.workspace == Some(AgentWorkspace::Local)
+            })
+            .and_then(|ticket| ticket.local_write_approved);
         let model = model
             .or_else(|| {
                 let catalog = crate::model_catalog::cached_models(provider)
@@ -2991,7 +3120,7 @@ impl WakuBackend {
             .ok_or_else(|| anyhow!("could not resolve a concrete model for re-admission"))?;
         Ok((
             waku_protocol::boss::SummonTicket {
-                require_verification: self.boss.require_verified_employees(),
+                local_write_approved,
                 checks: Vec::new(),
                 sequence: 0,
                 generation: 0,
@@ -3010,6 +3139,8 @@ impl WakuBackend {
                 force_start: false,
                 composer_receipts: Vec::new(),
                 assistant_prompt: None,
+                internal_research: false,
+                full_access: false,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),
                 group_id: None,
@@ -3130,7 +3261,7 @@ impl WakuBackend {
                 });
             trigger
         });
-        if self.boss.is_boss(target)
+        if self.boss.is_boss(target) || self.boss.is_chat_coordinator(target)
             || employee_update_streaming(target, Some(sender), &self.agent, &self.boss)
         {
             return self.queue_agent_prompt_with_id(
@@ -3201,11 +3332,7 @@ impl WakuBackend {
 /// The deterministic queue identity for one reminder batch — every covered
 /// task's unattended period and last delivered reminder, independent of the
 /// Boss session it targets. A re-scan over an unchanged batch reproduces the
-/// same id, so its mirrored chip dedupes instead of stacking a copy per
-/// pass — across rotations too, since a parked or delivered copy on a
-/// retired generation lands in the lineage scan. A new unattended period,
-/// a changed task set, or a delivered batch mints a fresh reminder rather
-/// than folding onto the old one.
+/// same request ID. A new period or changed task set starts a new request.
 pub(super) fn outcome_reminder_batch(
     outcomes: &[waku_protocol::boss::BossOutcome],
     due: &[Uuid],
@@ -3251,7 +3378,8 @@ pub(super) fn outcome_reminder_prompt(
                 .outcomes
                 .iter()
                 .find(|task| task.id == reference.task_id)?;
-            if task.unattended_since != Some(reference.unattended_since)
+            if task.unattended_attention_at().is_some()
+                || task.unattended_since != Some(reference.unattended_since)
                 || !task.reminder_eligible(&document.employees, &document.chains, now)
                 || task.last_activity_at != reference.last_activity_at
             {

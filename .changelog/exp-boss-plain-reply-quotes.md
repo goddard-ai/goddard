@@ -1,0 +1,1 @@
+- Boss Chat reply quotes show up to two lines of plain text and omit the “Original message” heading.

@@ -4,13 +4,15 @@ use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
-fn submit_qa_branch(project: &Project, default: &str) -> String {
-    let configured = project
+fn qa_branch_override(project: &Project) -> Option<&str> {
+    project
         .qa_branch
         .as_deref()
         .filter(|branch| !branch.trim().is_empty())
-        .unwrap_or(default);
-    crate::review::qa_branch_name(configured)
+}
+
+fn submit_qa_branch(project: &Project, default: &str) -> String {
+    crate::review::qa_branch_name(qa_branch_override(project).unwrap_or(default))
 }
 
 pub(super) fn record_land_outcome(
@@ -316,7 +318,9 @@ impl WakuBackend {
             bail!("employee worktree is no longer linked to its recorded project");
         }
 
-        let branch = submit_qa_branch(&project, &self.settings.get().qa_branch);
+        let branch = waku_vcs::qa_checks::configured(&project.path)?
+            .map(|b| b.pending)
+            .unwrap_or_else(|| submit_qa_branch(&project, &self.settings.get().qa_branch));
         let connection = employee_submission
             .then(|| submission_connection(self.task_store.path()))
             .transpose()?;
@@ -336,7 +340,7 @@ impl WakuBackend {
                         != waku_protocol::boss::PlanAssignmentKind::Research,
                 "Read-only employees cannot submit changes"
             );
-            if self.employee_requires_verification(owner) {
+            if self.verify_employee_launches() {
                 let ticket = employee
                     .ticket
                     .as_ref()
@@ -349,11 +353,12 @@ impl WakuBackend {
             }
             self.record_employee_commit(&employee);
         }
-        let (sha, backup) = crate::agent_merge::submit_for_owner(
+        let (sha, backup, cleanup_warning) = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
             base_branch.as_deref(),
             &branch,
+            qa_branch_override(&project).is_none(),
             Some(owner),
             move |sha, landed| {
                 if employee_submission
@@ -417,7 +422,11 @@ impl WakuBackend {
                 ))
             },
         )?;
-        Ok(ResponsePayload::AgentMergeSubmitted { sha, backup })
+        Ok(ResponsePayload::AgentMergeSubmitted {
+            sha,
+            backup,
+            cleanup_warning,
+        })
     }
 
     pub(super) fn list_submitted_commits(&self) -> anyhow::Result<ResponsePayload> {

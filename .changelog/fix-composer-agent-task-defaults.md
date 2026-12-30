@@ -1,0 +1,1 @@
+- The new-task composer keeps your saved defaults when you open or edit a task started with `goddard-agent create`.

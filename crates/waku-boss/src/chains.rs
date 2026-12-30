@@ -289,7 +289,10 @@ fn validate_step(
         }
     }
     ensure!(
-        step.workspace != AgentWorkspace::Adopt,
+        !matches!(
+            step.workspace,
+            AgentWorkspace::Adopt | AgentWorkspace::Existing
+        ),
         "adoption is resolved only from a validated committed handoff"
     );
     // A step that adopts a committed workspace — or starts fresh at a landed
@@ -2720,7 +2723,7 @@ mod tests {
                 "job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -3318,7 +3321,7 @@ mod tests {
                 "Sibling qualification".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

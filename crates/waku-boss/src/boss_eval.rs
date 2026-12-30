@@ -55,16 +55,19 @@ memory is optional, selective recall across tasks.
   context()                                 work digest string
   automation(#{type:list|create|update|delete|pause|resume,...})
                                             bounded list document; mutations return accepted + automationId
-  assist(#{jobTitle,prompt,project,personaId?,model?,reasoningEffort?,icon?,requestId?})
+  assist(#{jobTitle,prompt,project,personaId?,model?,reasoningEffort?,icon?,requestId?,delivery?})
                                             read-only Codex Assistant admission with sessionId
-  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
+                                            delivery: answer (default) or internal for a private request update
+  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,delivery?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
                                             Actor admission with sessionId; exactly one outcome required
                                             outcomeId (or a newOutcome spec) assigns the
-                                            job to a daemon-owned outcome — its success
-                                            leaves a durable handoff with afterSuccess
-                                            intent — finishesOutcome makes it the
-                                            finisher whose success completes the outcome
-                                            silently, and prerequisites holds it queued
+                                            job to a daemon-owned outcome. Boss Chat
+                                            publishes results and queues afterSuccess
+                                            follow-up by default. Use delivery reportOnly
+                                            without afterSuccess when only publication is
+                                            needed, or internal for private work.
+                                            finishesOutcome closes the outcome on success
+                                            and excludes delivery. prerequisites holds it queued
                                             until the named siblings finish;
                                             assignmentKind: \"research\" labels
                                             read-only work on draft plans; the
@@ -1105,22 +1108,36 @@ mod tests {
 
     #[test]
     fn delegate_bindings_set_the_role_and_retire_summon() {
-        use waku_protocol::boss::EmployeeGoal;
+        use waku_protocol::boss::{AssistantDelivery, EmployeeGoal};
 
-        for (script, expected) in [
+        for (script, expected, expected_delivery) in [
             (
                 r#"assist(#{jobTitle:"Question", prompt:"Answer it", project:"/repo"})"#,
                 EmployeeGoal::Assistant,
+                None,
+            ),
+            (
+                r#"assist(#{jobTitle:"Evidence", prompt:"Gather facts", project:"/repo", delivery:"internal"})"#,
+                EmployeeGoal::Assistant,
+                Some(AssistantDelivery::Internal),
             ),
             (
                 r#"act(#{jobTitle:"Work", prompt:"Do it", project:"/repo"})"#,
                 EmployeeGoal::Actor,
+                None,
+            ),
+            (
+                r#"act(#{jobTitle:"Promote", prompt:"Publish the update", project:"/repo", delivery:"reportOnly"})"#,
+                EmployeeGoal::Actor,
+                Some(AssistantDelivery::ReportOnly),
             ),
         ] {
             let outcome = eval_with(script, Scope::new(), &|operation| {
-                assert!(
-                    matches!(operation, BossOperation::Summon { work_goal, .. } if work_goal == expected)
-                );
+                assert!(matches!(
+                    operation,
+                    BossOperation::Summon { work_goal, delivery, .. }
+                        if work_goal == expected && delivery == expected_delivery
+                ));
                 Ok(BossResult::Saved)
             });
             assert!(outcome.value.is_ok(), "{:?}", outcome.value);

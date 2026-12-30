@@ -1,0 +1,1 @@
+- Boss reminds the original coordinator once when work goes unattended. After another day, the task appears under Blocked as Unattended.

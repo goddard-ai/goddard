@@ -90,12 +90,8 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         } => WorkspaceResult::QaDefaults {
             config: waku_vcs::qa::defaults(&cwd, &preferred_branch)?,
         },
-        WorkspaceOperation::QaStart {
-            cwd,
-            branch,
-            primary_checkout,
-        } => WorkspaceResult::QaStarted {
-            checkout: waku_vcs::qa::start_in(&cwd, &branch, primary_checkout)?,
+        WorkspaceOperation::QaStart { cwd, branch } => WorkspaceResult::QaStarted {
+            checkout: waku_vcs::qa::start(&cwd, &branch)?,
         },
         WorkspaceOperation::QaFinish { cwd, checkout } => {
             waku_vcs::qa::finish(&cwd, &checkout)?;
@@ -488,16 +484,33 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         } => WorkspaceResult::Rebase {
             outcome: crate::git_panel::rebase_onto(&cwd, &base, onto.as_deref(), strategy)?,
         },
-        WorkspaceOperation::ListCommits { cwd, skip, limit } => WorkspaceResult::Commits {
-            entries: crate::git_panel::commits(&cwd, skip, limit)?,
+        WorkspaceOperation::ListCommits {
+            cwd,
+            skip,
+            limit,
+            metadata_only,
+        } => WorkspaceResult::Commits {
+            entries: crate::git_panel::commits(
+                &cwd,
+                skip,
+                limit,
+                !metadata_only.unwrap_or_default(),
+            )?,
         },
         WorkspaceOperation::ListBaseCommits {
             cwd,
             base,
             skip,
             limit,
+            metadata_only,
         } => WorkspaceResult::Commits {
-            entries: crate::git_panel::base_commits(&cwd, base.as_deref(), skip, limit)?,
+            entries: crate::git_panel::base_commits(
+                &cwd,
+                base.as_deref(),
+                skip,
+                limit,
+                !metadata_only.unwrap_or_default(),
+            )?,
         },
         WorkspaceOperation::SearchCommits {
             cwd,

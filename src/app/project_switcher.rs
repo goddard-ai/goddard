@@ -5,10 +5,9 @@
 //! another Cmd-N/Shift-Cmd-N enters cycling. Repeated presses move only the
 //! highlight, and releasing the platform modifier commits once — so the draft under the pointer never
 //! retargets mid-gesture. Over Big Picture the same overlay answers for the
-//! standing new-task draft instead. Recency is borrowed from the task
-//! switcher's session history: a project ranks by when one of its tasks was
-//! last activated. The snapshot is capped at ten projects; when recency
-//! leaves slots open, the most recently added projects fill them.
+//! standing new-task draft instead. New Task pickers use recorded project
+//! access order, while other switchers use task activation history. The
+//! snapshot is capped at ten projects; recently added projects fill open slots.
 
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
@@ -104,6 +103,13 @@ impl ProjectSwitcherUi {
         }
     }
 
+    fn begin_cycling(&mut self) {
+        self.cycling = true;
+        self.ordered_project_ids = picker_ids(&self.recent_project_ids, self.target);
+        self.highlighted_project_id =
+            initial_picker_highlight(&self.recent_project_ids, self.target);
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -149,21 +155,6 @@ impl ProjectSwitcherUi {
         self.generation = self.generation.wrapping_add(1);
         self.previous_focus.take()
     }
-}
-
-fn recently_used_project_ids(recent: &[Uuid], projects: &[Project]) -> Vec<Uuid> {
-    let eligible: HashSet<_> = projects
-        .iter()
-        .filter(|project| !project.is_projectless())
-        .map(|project| project.id)
-        .collect();
-    let mut seen = HashSet::new();
-    recent
-        .iter()
-        .copied()
-        .filter(|id| eligible.contains(id) && seen.insert(*id))
-        .take(MAX_PROJECTS)
-        .collect()
 }
 
 pub(super) fn ordered_project_ids(
@@ -349,6 +340,16 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.project_switcher.open
+            && self.settings_page.is_none()
+            && !self.big_picture.is_open()
+            && !self.command_palette.is_open()
+            && self.main_screen(self.live_deliverable_page().is_some()) == render::MainScreen::Brain
+            && let Some((key, _)) = self.boss_ui.page
+        {
+            self.chat_with_boss(key, cx);
+            return;
+        }
         self.cycle_project_switcher(false, window, cx);
     }
 
@@ -427,24 +428,12 @@ impl Waku {
                 && !self.project_switcher.cycling
                 && window.modifiers().secondary(cx)
             {
-                let target = self.project_switcher.target;
-                if target.is_new_task_picker()
+                if self.project_switcher.target.is_new_task_picker()
                     && self.project_switcher.recent_project_ids.is_empty()
                 {
                     return;
                 }
-                self.project_switcher.cycling = true;
-                self.project_switcher.ordered_project_ids = if target.is_new_task_picker() {
-                    self.project_switcher.recent_project_ids.clone()
-                } else {
-                    picker_ids(&self.project_switcher.recent_project_ids, target)
-                };
-                self.project_switcher.highlighted_project_id = self
-                    .project_switcher
-                    .recent_project_ids
-                    .first()
-                    .copied()
-                    .or_else(|| self.project_switcher.ordered_project_ids.first().copied());
+                self.project_switcher.begin_cycling();
                 window.focus(&self.project_switcher.focus, cx);
             }
             self.advance_project_switcher(reverse, window, cx);
@@ -500,17 +489,20 @@ impl Waku {
             self.chat_with_boss(key, cx);
             return;
         }
-        // ⌘N lands wherever the user worked most recently: a boss chat
-        // messaged since the last New Task start wins over the page. On
-        // the Boss chat itself the chord opens the project switcher.
-        if self.boss_chat_key().is_some() && self.session_surface_active() {
-            if self.open_boss_chat_project_switcher(window, cx) {
+        if self.session_surface_active() {
+            if self.boss_chat_key().is_some() {
+                if self.open_boss_chat_project_switcher(window, cx) {
+                    return;
+                }
+            } else if self.main_screen(self.live_deliverable_page().is_some())
+                == render::MainScreen::Session
+                && let Some(session) = self.selected_session()
+                && (session.has_started() || session.is_busy())
+                && !self.session_is_boss_managed(session)
+            {
+                self.open_new_task_for_project(Some(session.project_id), window, cx);
                 return;
             }
-        } else if let Some(key) = self.boss_message_outranks_new_task() {
-            self.settings_page = None;
-            self.chat_with_boss(key, cx);
-            return;
         }
         // The chord shares ⌘N with New Session; when no draft can take
         // the switcher, let the keystroke fall through to it.
@@ -784,10 +776,55 @@ impl Waku {
         )
     }
 
+    fn draft_boss_picker_ids(&self, query: &str) -> Vec<Uuid> {
+        if !self.state.boss_experiment_enabled {
+            return Vec::new();
+        }
+        let search = ProjectSearch::new(query);
+        let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        let mut utf32 = Vec::new();
+        let mut bosses = self.boss_ui.states.values().collect::<Vec<_>>();
+        bosses.sort_by(|left, right| {
+            (&left.identity.name, left.identity.id).cmp(&(&right.identity.name, right.identity.id))
+        });
+        bosses
+            .into_iter()
+            .filter(|state| {
+                query.trim().is_empty()
+                    || search
+                        .score(
+                            &format!("{} {}", state.identity.name, tr!("boss.history_kind_boss")),
+                            &mut matcher,
+                            &mut utf32,
+                        )
+                        .is_some()
+            })
+            .map(|state| state.identity.id)
+            .collect()
+    }
+
+    fn project_switcher_boss_key(
+        &self,
+        target: ProjectSwitcherTarget,
+        project_id: Uuid,
+    ) -> Option<waku_client::DaemonKey> {
+        if target == ProjectSwitcherTarget::Draft {
+            if !self.state.boss_experiment_enabled {
+                return None;
+            }
+            return self
+                .boss_ui
+                .states
+                .iter()
+                .find_map(|(key, state)| (state.identity.id == project_id).then_some(*key));
+        }
+        self.boss_key_for_project(project_id)
+    }
+
     /// The project pool a switcher target lists. The ⌘T terminal picker's
     /// rows are the registered durable projects — the same source the
-    /// composer's `@` project mentions draw from — while the task-flavored
-    /// targets also row in each live boss chat as a destination.
+    /// composer's `@` project mentions draw from — while the Boss Chat target
+    /// also includes live Boss conversations.
     fn project_switcher_pool(
         &self,
         target: ProjectSwitcherTarget,
@@ -814,12 +851,9 @@ impl Waku {
             .filter(|project| !exclude_projectless || !project.is_projectless())
             .cloned()
             .collect();
-        // A New Task destination can also be the boss's own page: each live
-        // boss chat rows in like a project, ranked by its chat's recency.
-        if matches!(
-            target,
-            ProjectSwitcherTarget::Draft | ProjectSwitcherTarget::BossChat
-        ) {
+        // Boss Chat keeps its recent destinations. New Task lists Boss
+        // separately so it is available before its workspace is opened.
+        if target == ProjectSwitcherTarget::BossChat {
             projects.extend(self.boss_switcher_projects());
         }
         projects
@@ -837,14 +871,17 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> bool {
         let projects = self.project_switcher_pool(target, exclude_projectless);
-        let project_ids = if target.is_new_task_picker() {
-            recently_used_project_ids(&self.state.recent_projects, &projects)
+        let mut project_ids = if target.is_new_task_picker() {
+            ordered_project_ids(None, &self.state.recent_projects, &projects)
         } else {
             let recent = self.task_switcher.recent_project_ids(&self.state.sessions);
             ordered_project_ids(current_project, &recent, &projects)
         };
-        let ordered = picker_ids(&project_ids, target);
         let highlighted = initial_picker_highlight(&project_ids, target);
+        if target == ProjectSwitcherTarget::Draft {
+            project_ids.splice(..0, self.draft_boss_picker_ids(""));
+        }
+        let ordered = picker_ids(&project_ids, target);
         if highlighted.is_none() && (projects.is_empty() || !target.is_new_task_picker()) {
             return false;
         }
@@ -938,8 +975,16 @@ impl Waku {
             self.home_directory.as_deref(),
             query,
         );
+        let boss_ids = if self.project_switcher.target == ProjectSwitcherTarget::Draft
+            && !query.trim().is_empty()
+        {
+            self.draft_boss_picker_ids(query)
+        } else {
+            Vec::new()
+        };
         let ordered = matching_action_ids(query, self.project_switcher.target)
             .into_iter()
+            .chain(boss_ids)
             .chain(project_ids)
             .collect();
         self.project_switcher.ordered_project_ids = ordered;
@@ -1154,7 +1199,7 @@ impl Waku {
         // A boss row is a destination, not a project pick — committing it
         // opens that boss's chat from either New Task flavored target.
         if let Some(project_id) = selected
-            && let Some(key) = self.boss_key_for_project(project_id)
+            && let Some(key) = self.project_switcher_boss_key(target, project_id)
         {
             self.chat_with_boss(key, cx);
             if let Some(previous_focus) = previous_focus {
@@ -1276,6 +1321,11 @@ impl Waku {
             return div().into_any_element();
         };
         let theme = Theme::current(cx);
+        let kind = if self.project_switcher.target == ProjectSwitcherTarget::Draft {
+            tr!("boss.history_kind_boss")
+        } else {
+            tr!("boss.group")
+        };
         let highlighted = self.project_switcher.highlighted_project_id == Some(project_id);
         div()
             .id(SharedString::from(format!("project-switcher-boss-{key:?}")))
@@ -1324,7 +1374,7 @@ impl Waku {
                     .flex_none()
                     .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
-                    .child(tr!("boss.group")),
+                    .child(kind),
             )
             .into_any_element()
     }
@@ -1524,7 +1574,7 @@ impl Waku {
         {
             tr!("command_palette.project")
         } else {
-            tr!("project_switcher.recently_used")
+            tr!("project_switcher.recent_projects")
         };
         let mut entries = self
             .project_switcher
@@ -1545,7 +1595,7 @@ impl Waku {
                 if *project_id == TEMPORARY_CHAT_PICKER_ID {
                     return Some(self.render_temporary_chat_entry(cx));
                 }
-                self.boss_key_for_project(*project_id)
+                self.project_switcher_boss_key(self.project_switcher.target, *project_id)
                     .map(|key| self.render_project_switcher_boss_entry(key, *project_id, cx))
             })
             .collect::<Vec<_>>();
@@ -1699,8 +1749,12 @@ mod tests {
         let alpha = projects[1].id;
         let beta = projects[2].id;
         projects[2].starred = true;
-        let recent = recently_used_project_ids(&[alpha, beta, alpha], &projects);
-        assert_eq!(recent, vec![alpha, beta]);
+        let recent = ordered_project_ids(None, &[alpha, beta, alpha], &projects);
+        let expected = [alpha, beta]
+            .into_iter()
+            .chain(projects[4..].iter().rev().map(|project| project.id))
+            .collect::<Vec<_>>();
+        assert_eq!(recent, expected);
         assert_eq!(filtered_project_ids(&recent, &projects, None, "  "), recent);
         assert_eq!(
             filtered_project_ids(&recent, &projects, None, "FORG ORCH"),
@@ -1863,20 +1917,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn projectless_actions_precede_recents_but_default_to_first_recent() {
+    #[gpui::test]
+    fn cycling_keeps_chat_actions_before_recent_projects(cx: &mut gpui::TestAppContext) {
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        let projects = [first, second];
-        let rows = picker_ids(&projects, ProjectSwitcherTarget::Draft);
+        let mut picker = ProjectSwitcherUi::new(cx.update(|cx| cx.focus_handle()));
+        picker.recent_project_ids = vec![first, second];
+        picker.begin_cycling();
+        let rows = picker.ordered_project_ids;
         assert_eq!(
             rows,
             [NEW_CHAT_PICKER_ID, TEMPORARY_CHAT_PICKER_ID, first, second]
         );
-        assert_eq!(
-            initial_picker_highlight(&projects, ProjectSwitcherTarget::Draft),
-            Some(first)
-        );
+        assert_eq!(picker.highlighted_project_id, Some(first));
         assert_eq!(highlight_after_filter(Some(first), &rows, ""), Some(first));
         assert_eq!(
             highlight_after_filter(Some(first), &[TEMPORARY_CHAT_PICKER_ID], "temporary"),

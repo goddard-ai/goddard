@@ -1,0 +1,1 @@
+- Boss Chat handles assignment follow-ups privately, reserves Needs you for human decisions and prevents duplicate completion alerts after restart.

@@ -7,8 +7,6 @@ mod claude;
 mod cloud;
 mod codex;
 mod computer_use;
-mod coordinator_delivery;
-pub use coordinator_delivery::deliver_coordinator_package;
 mod copilot;
 mod deepseek;
 mod mcp;
@@ -270,10 +268,6 @@ impl DriverHandle {
         }
     }
 
-    pub fn coordinator_control(&self) -> &dyn DriverControl {
-        self.inner.as_ref()
-    }
-
     pub fn prompt(&self, prompt: String) {
         self.inner.prompt(prompt);
     }
@@ -304,6 +298,14 @@ impl DriverHandle {
     /// How the launch's scoped `goddard-agent` surface reached this session.
     pub fn agent_surface_delivery(&self) -> AgentSurfaceDelivery {
         self.inner.agent_surface_delivery()
+    }
+
+    pub fn supports_attachment_steer(&self, attachments: &[MessageAttachment]) -> bool {
+        self.inner.supports_attachment_steer(attachments)
+    }
+
+    pub fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        self.inner.steer_with_attachments(prompt, attachments);
     }
 
     pub fn steer(&self, prompt: String) {
@@ -490,52 +492,6 @@ impl std::fmt::Display for EnqueueStopped {
 impl std::error::Error for EnqueueStopped {}
 
 pub trait DriverControl: Send + Sync {
-    /// Default adapters cannot deliver exact persistent Boss instructions.
-    /// This must never fall back to `prompt` or synthesize a receipt.
-    fn submit_coordinator_package(
-        &self,
-        _package: &waku_boss::coordinator_contract::CoordinatorPackage,
-        attempt: &waku_boss::rotation_continuity::ContinuityAttempt,
-    ) -> waku_boss::coordinator_contract::PackageOutcome {
-        waku_boss::coordinator_contract::PackageOutcome::DefinitivelyNotAccepted(attempt.clone())
-    }
-
-    /// No authoritative lost-ack query is implemented by current adapters.
-    fn reconcile_coordinator_package(
-        &self,
-        _attempt: &waku_boss::rotation_continuity::ContinuityAttempt,
-    ) -> waku_boss::coordinator_contract::PackageOutcome {
-        waku_boss::coordinator_contract::PackageOutcome::Unknown
-    }
-
-    /// Absence means enforcement is unsupported, including alternate surfaces.
-    fn coordinator_policy_enforced(&self) -> bool {
-        false
-    }
-
-    /// A qualified broker must hold a hard-cap reservation across activation.
-    /// Local runtime IDs and free-slot arithmetic are not reservation evidence.
-    /// Current launch paths cannot supply this contract; replacement stays paused.
-    fn coordinator_replacement_capacity(
-        &self,
-    ) -> Option<waku_boss::guarded_lifecycle::ReplacementCapacity> {
-        None
-    }
-
-    /// No current launch route shares a durable replacement pool with all
-    /// employee/alternate admissions. Do not supply a broker until it does.
-    fn coordinator_replacement_broker(
-        &self,
-    ) -> Option<waku_boss::replacement_lease::ReplacementBroker> {
-        None
-    }
-
-    fn coordinator_startup_observation(
-        &self,
-    ) -> Option<waku_boss::provider_budget::StartupBudgetEvidence> {
-        None
-    }
-
     fn prompt(&self, prompt: String);
     /// `prompt` already carries the attachments' `@`-mention text; transports
     /// with a native attachment channel send them structurally too, and the
@@ -573,6 +529,14 @@ pub trait DriverControl: Send + Sync {
     /// the outcome asynchronously through `DriverEvent::SteerAccepted` or
     /// `DriverEvent::SteerRejected`.
     fn steer(&self, _prompt: String) {}
+    /// Opt in only when the whole submission can follow the live steer.
+    fn supports_attachment_steer(&self, _attachments: &[MessageAttachment]) -> bool {
+        false
+    }
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        debug_assert!(attachments.is_empty());
+        self.steer(prompt);
+    }
     fn cancel(&self);
     /// Signal teardown before detached dropping, so a replacement can wait
     /// for the old provider process instead of racing its writer.

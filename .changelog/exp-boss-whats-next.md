@@ -1,0 +1,1 @@
+- Choose **What's next?** in an empty Boss Chat composer to ask your Boss what to focus on next and why.

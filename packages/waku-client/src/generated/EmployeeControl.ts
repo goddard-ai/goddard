@@ -5,8 +5,9 @@ import type { EmployeePurpose } from "./EmployeePurpose";
 import type { PermissionOverrides } from "./PermissionOverrides";
 import type { ProviderKind } from "./ProviderKind";
 import type { ResourceSet } from "./ResourceSet";
+import type { RuntimeMode } from "./RuntimeMode";
 
-export type EmployeeControl = { "type": "setPurpose", purpose: EmployeePurpose, } | { "type": "prompt", prompt: string,
+export type EmployeeControl = { "type": "setAccess", mode: RuntimeMode, } | { "type": "setPurpose", purpose: EmployeePurpose, } | { "type": "prompt", prompt: string,
 /**
  * How the prompt reaches a working employee: `interrupt`
  * (default) steers into an open turn and parks behind one when
@@ -15,16 +16,24 @@ export type EmployeeControl = { "type": "setPurpose", purpose: EmployeePurpose, 
  * dispatching employee takes the prompt into its launch
  * envelope either way — there is no turn to interrupt yet.
  */
-delivery?: AgentPromptDelivery, } | { "type": "steer", prompt: string,
+delivery?: AgentPromptDelivery,
+/**
+ * Short public summary of a consequential decision resolving the current Actor blocker.
+ */
+decisionSummary?: string, } | { "type": "steer", prompt: string,
 /**
  * Retitles the job when the steer redirects the assignment —
  * bookkeeping on the roster record only: it queues no prompt,
  * wakes nothing, and writes no transcript entry. Omitted leaves
  * the title unchanged.
  */
-jobTitle?: string, } | { "type": "setModel", provider: ProviderKind, model: string, reasoningEffort: string | null, } | { "type": "setPermissions", permissions: PermissionOverrides, } | { "type": "setWorkspace", workspace: AgentWorkspace,
+jobTitle?: string,
+/**
+ * Short public summary of a consequential decision resolving the current Actor blocker.
+ */
+decisionSummary?: string, } | { "type": "setModel", provider: ProviderKind, model: string, reasoningEffort: string | null, } | { "type": "setPermissions", permissions: PermissionOverrides, } | { "type": "setWorkspace", workspace: AgentWorkspace,
 /**
  * The ref the new worktree detaches at; required when `workspace`
  * is `worktree`, ignored for `local`.
  */
-baseBranch: string | null, } | { "type": "setResources", resources: ResourceSet, } | { "type": "setPlan", plan?: string | null, item?: string | null, } | { "type": "setPersona", personaId: string | null, } | { "type": "startNow" } | { "type": "stop" };
+baseBranch: string | null, } | { "type": "setResources", resources: ResourceSet, } | { "type": "setPlan", plan?: string | null, item?: string | null, } | { "type": "setPersona", personaId: string | null, } | { "type": "startNow" } | { "type": "approveLocalWrites", project: string, } | { "type": "stop" };

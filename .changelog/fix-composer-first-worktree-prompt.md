@@ -1,0 +1,1 @@
+- Fixed a startup race that could prevent the first message in a new worktree task from reaching the agent.

@@ -1139,7 +1139,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -1273,7 +1273,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

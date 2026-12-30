@@ -136,6 +136,8 @@ pub(super) fn handle_driver_command(
         Command::PromptWithConfiguration { .. }
         | Command::SetTaskView { .. }
         | Command::AttachSession
+        | Command::CheckSubmission { .. }
+        | Command::LookupSubmission { .. }
         | Command::ClaimManagedGoalTurn { .. }
         | Command::Start { .. }
         | Command::GetSettings
@@ -163,6 +165,7 @@ pub(super) fn handle_driver_command(
         | Command::TrashSkills { .. }
         | Command::LoadTaskState
         | Command::SaveTaskState { .. }
+        | Command::SetTaskCompletionRead { .. }
         | Command::SaveLandingReceipt { .. }
         | Command::UpdateTaskMetadata { .. }
         | Command::SwitchSessionProvider { .. }

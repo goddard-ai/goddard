@@ -466,6 +466,7 @@ pub(super) fn render_message_footer(
 /// Everything one transcript message row needs to render itself. Bundled
 /// because these travel together from `transcript_row` and nowhere else.
 pub(super) struct MessageRender<'a> {
+    pub(super) boss_chat: bool,
     pub(super) theme: &'a Theme,
     pub(super) message: &'a Message,
     /// The owning session's provider, used for model-switch notices.
@@ -480,6 +481,7 @@ pub(super) struct MessageRender<'a> {
     /// main transcript and on user messages.
     pub(super) voice_briefing: Option<VoiceBriefingFooter>,
     pub(super) reply_button: Option<AnyElement>,
+    pub(super) reply_reference: Option<AnyElement>,
     pub(super) user_message_viewport: Option<&'a UserMessageScrollViewport>,
     /// Whether the prompt's height cap is lifted, and the focus handle its
     /// "Show more" button tracks. Only meaningful for user messages.
@@ -496,6 +498,7 @@ pub(super) struct MessageRender<'a> {
     pub(super) attachments_can_reveal: bool,
     /// The parsed human or assistant body. System messages remain verbatim.
     pub(super) markdown: Option<&'a MarkdownView>,
+    pub(super) assistant_body_override: Option<AnyElement>,
     /// The row's display-only body, with injected transcript context removed.
     pub(super) display_content: &'a str,
     /// `#N` mentions in a user message resolved against the workspace's
@@ -893,13 +896,14 @@ fn render_sent_message_attachments(
             continue;
         }
         let attachment_image = attachment_images.get(index).and_then(|image| image.clone());
+        let tile_radius = px(11.0);
         let mut tile = div()
             .id(SharedString::from(format!(
                 "message-{message_id}-attachment-{index}"
             )))
             .w(px(96.0))
             .h(px(80.0))
-            .rounded(px(11.0))
+            .rounded(tile_radius)
             .overflow_hidden()
             .border(hairline())
             .border_color(theme.border)
@@ -941,6 +945,7 @@ fn render_sent_message_attachments(
                         .child(
                             img(attachment_image.clone())
                                 .size_full()
+                                .rounded(tile_radius - hairline())
                                 .object_fit(ObjectFit::Cover),
                         ),
                 );
@@ -1264,7 +1269,10 @@ fn render_markdown_message_body<'a>(
 }
 
 pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement {
+    use super::transcript::{BOSS_CHAT_GROUP_GAP, BOSS_EVENT_GROUP};
+
     let MessageRender {
+        boss_chat,
         theme,
         message,
         provider,
@@ -1276,6 +1284,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         user_message_action,
         voice_briefing,
         reply_button,
+        reply_reference,
         user_message_viewport,
         user_message_expanded,
         user_message_expand_focus,
@@ -1285,6 +1294,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         pasted_text_attachments,
         attachments_can_reveal,
         markdown,
+        assistant_body_override,
         work_item_refs,
         ctx,
         menu,
@@ -1309,6 +1319,10 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         .clone()
         .unwrap_or_else(|| SharedString::from(waku_protocol::model::atom_visible_text(&content)));
     let message_id = message.id;
+    // Assistant event footers can use the enclosing Boss event's hover target.
+    let footer_group = |message_group: SharedString| {
+        if boss_chat { BOSS_EVENT_GROUP.into() } else { message_group }
+    };
     let role = message.role;
     let offer_speed_reader =
         role == MessageRole::Assistant && message.notice.is_none() && !content.trim().is_empty();
@@ -1320,7 +1334,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                 .flex()
                 .flex_col()
                 .items_end()
-                .gap(px(3.0))
+                .gap(px(if boss_chat { BOSS_CHAT_GROUP_GAP } else { 3.0 }))
                 .group(group_name.clone());
             if let Some((avatar, name)) = sent_by_boss {
                 column = column.child(
@@ -1521,7 +1535,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         ),
                 );
             } else {
-                if !content.trim().is_empty() {
+                if reply_reference.is_some() || !content.trim().is_empty() {
                     let body =
                         render_markdown_message_body(&content, &message_id, markdown, theme, ctx);
                     // A table claims no intrinsic width — its columns are
@@ -1533,6 +1547,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         .map(|viewport| viewport.overflowing.get())
                         .unwrap_or(false);
                     let show_expander = !user_message_expanded && overflowing;
+                    let has_reply_reference = reply_reference.is_some();
                     let viewport_max = USER_MESSAGE_VIEWPORT_MAX_HEIGHT
                         - if show_expander {
                             USER_MESSAGE_EXPANDER_HEIGHT
@@ -1546,7 +1561,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             )))
                             .max_w(px(540.0))
                             .when(has_table, |bubble| bubble.w_full())
-                            .when(!user_message_expanded, |bubble| {
+                            .when(!user_message_expanded && !has_reply_reference, |bubble| {
                                 bubble.max_h(px(USER_MESSAGE_MAX_HEIGHT))
                             })
                             .min_w_0()
@@ -1558,6 +1573,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             .py(px(USER_MESSAGE_PADDING_Y))
                             .text_size(sp(14.0))
                             .line_height(sp(21.0))
+                            .children(reply_reference)
                             .child(
                                 div()
                                     .min_w_0()
@@ -1694,7 +1710,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             }),
                     );
                 }
-                column = column.child(render_message_footer(
+                let footer = render_message_footer(
                     theme,
                     message,
                     message.created_at,
@@ -1709,7 +1725,17 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     None,
                     reply_button,
                     waku.clone(),
-                ));
+                );
+                column = if boss_chat {
+                    column.child(
+                        div()
+                            .w_full()
+                            .mt(px(3.0 - BOSS_CHAT_GROUP_GAP))
+                            .child(footer),
+                    )
+                } else {
+                    column.child(footer)
+                };
             }
             if !work_item_refs.is_empty() {
                 column = column.child(render_work_item_ref_chips(
@@ -1731,15 +1757,16 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                 transfer_notice_row(theme, message_id, notice, transfer_notice.as_ref(), &waku)
             } else {
                 let group_name = SharedString::from(format!("assistant-message-{message_id}"));
-                let body =
-                    render_markdown_message_body(&content, &message_id, markdown, theme, ctx);
+                let body = assistant_body_override.unwrap_or_else(|| {
+                    render_markdown_message_body(&content, &message_id, markdown, theme, ctx)
+                });
                 let mut column = div()
                     .w_full()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .py(px(4.0))
-                    .gap(px(3.0))
+                    .when(!boss_chat, |column| column.py(px(4.0)))
+                    .gap(px(if boss_chat { BOSS_CHAT_GROUP_GAP } else { 3.0 }))
                     .group(group_name.clone())
                     .child(body);
                 // Turn-backed responses render one footer after every ordered row
@@ -1755,7 +1782,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         copy_content,
                         copied,
                         show_response_token_speed,
-                        group_name,
+                        footer_group(group_name),
                         false,
                         false,
                         assistant_message_action,
@@ -3250,22 +3277,47 @@ pub(super) fn activity_header_title(
 /// exact command in the detail row.
 pub(super) fn live_command_program(command: &str) -> Option<&str> {
     let command = command.trim();
-    let mut leading = command.splitn(2, char::is_whitespace);
-    let executable = leading.next()?;
-    let program = executable.rsplit('/').next()?;
-    if matches!(program, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh") {
-        let mut args = leading.next()?.trim_start().splitn(2, char::is_whitespace);
-        if !matches!(args.next()?, "-c" | "-lc" | "-ic" | "-ilc") {
-            return None;
-        }
-        let script = args.next()?.trim();
-        let script = script.strip_prefix('\'')?.strip_suffix('\'')?;
+    if let Some(argument) = shell_command_argument(command) {
+        let script = argument.strip_prefix('\'')?.strip_suffix('\'')?;
         if script.contains('\'') {
             return None;
         }
         return simple_command_program(script);
     }
     simple_command_program(command)
+}
+
+fn shell_command_argument(command: &str) -> Option<&str> {
+    let blanks = [' ', '\t'];
+    let (executable, arguments) = command.trim().split_once(blanks)?;
+    let shell = executable.rsplit('/').next()?;
+    let (flags, argument) = arguments.trim_start_matches(blanks).split_once(blanks)?;
+    (matches!(shell, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh")
+        && matches!(flags, "-c" | "-lc" | "-ic" | "-ilc"))
+    .then(|| argument.trim_start_matches(blanks))
+}
+
+fn command_script_preview(command: &str) -> Option<String> {
+    let argument = shell_command_argument(command)?;
+    if argument.contains(['\n', '\r']) {
+        return None;
+    }
+    // Only unwrap one literal shell argument. Keep the original when the
+    // wrapper has extra arguments or the outer shell could expand the text.
+    if let Some(script) = argument
+        .strip_prefix('\'')
+        .and_then(|script| script.strip_suffix('\''))
+        && script.split("'\\''").all(|part| !part.contains('\''))
+        && !script.trim().is_empty()
+    {
+        return Some(crate::model::truncate_chars(
+            &script.replace("'\\''", "'"),
+            240,
+        ));
+    }
+    let script = argument.strip_prefix('"')?.strip_suffix('"')?;
+    (!script.contains(['"', '\\', '$', '`', '!']) && !script.trim().is_empty())
+        .then(|| crate::model::truncate_chars(script, 240))
 }
 
 fn simple_command_program(command: &str) -> Option<&str> {
@@ -3610,6 +3662,13 @@ pub(super) fn activity_row_detail(activity: &ActivityItem, reasoning_live: bool)
         ActivityKind::Command => activity
             .display_description
             .clone()
+            .or_else(|| {
+                activity
+                    .arguments
+                    .as_deref()
+                    .or(activity.display_target.as_deref())
+                    .and_then(command_script_preview)
+            })
             .or_else(|| activity.display_target.clone())
             .or_else(custom_title)
             .unwrap_or_default(),
@@ -4194,6 +4253,38 @@ mod message_time_tests {
             "",
         ] {
             assert_eq!(live_command_program(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn command_row_previews_the_script_and_keeps_the_full_invocation_in_details() {
+        for (command, preview) in [
+            ("/bin/zsh -lc 'git status --short'", "git status --short"),
+            (
+                r#"/bin/bash -c 'printf '\''a  b'\'' | tee out > log'"#,
+                "printf 'a  b' | tee out > log",
+            ),
+            (r#"/bin/zsh -lc "git status | head""#, "git status | head"),
+            (
+                r#"/bin/bash -c 'echo "$1"' sh value"#,
+                r#"/bin/bash -c 'echo "$1"' sh value"#,
+            ),
+            (
+                r#"/bin/zsh -lc "echo $HOME""#,
+                r#"/bin/zsh -lc "echo $HOME""#,
+            ),
+        ] {
+            let activity = ActivityItem::new(None, ActivityKind::Command, "Run", None, false)
+                .with_arguments(Some(command.to_owned()));
+            assert_eq!(activity_row_detail(&activity, false), preview);
+            assert!(
+                activity_disclosure_sections(&activity)
+                    .iter()
+                    .any(|section| {
+                        section.kind == ActivityDisclosureSectionKind::Command
+                            && section.content == command
+                    })
+            );
         }
     }
 

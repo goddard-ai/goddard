@@ -1,0 +1,1 @@
+- Boss can send an Assistant into an existing worktree with `--workspace existing --existing-worktree PATH`.

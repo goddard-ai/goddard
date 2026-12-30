@@ -31,7 +31,7 @@ pub(super) fn admit(
             title.into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -49,7 +49,7 @@ pub(super) fn admit(
 /// ticket like the daemon's dispatch does.
 pub(crate) fn test_ticket(outcome_id: Option<Uuid>) -> SummonTicket {
     SummonTicket {
-        require_verification: false,
+        local_write_approved: None,
         checks: Vec::new(),
         sequence: 0,
         generation: 1,
@@ -68,6 +68,8 @@ pub(crate) fn test_ticket(outcome_id: Option<Uuid>) -> SummonTicket {
         force_start: false,
         composer_receipts: Vec::new(),
         assistant_prompt: None,
+        internal_research: false,
+        full_access: false,
         pending_prompts: Vec::new(),
         transferred_prompt_ids: Vec::new(),
         group_id: None,

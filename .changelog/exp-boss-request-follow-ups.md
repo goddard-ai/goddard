@@ -1,0 +1,1 @@
+- Follow-ups in Boss Chat steer the active request immediately, including attachments the provider supports during a turn.

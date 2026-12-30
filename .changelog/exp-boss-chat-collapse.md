@@ -1,0 +1,1 @@
+- Expand resolved “Needs you” events and completed requests in Boss Chat to review their details. They collapse automatically while answers and deliverables stay visible.

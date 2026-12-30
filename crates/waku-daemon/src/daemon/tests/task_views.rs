@@ -902,3 +902,153 @@ fn workspace_recovery_reuses_runtime_and_restores_only_after_explicit_choice() {
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn submission_check_returns_only_the_header_or_a_bounded_replacement_page() {
+    let root = std::env::temp_dir().join(format!("submission-check-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (project_id, provider, last_turn_id) = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        // A historical prompt must never ride along with the current send.
+        session.messages[0].content = "historical".repeat(100_000);
+        let turn = session.begin_turn("latest");
+        session.mark_active_turn_provider_started();
+        session.status = SessionStatus::Idle;
+        let result = (session.project_id, session.provider, turn);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let check = |project_id, runtime_id, last_turn_id| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id,
+                command: Command::CheckSubmission {
+                    project_id,
+                    provider,
+                    history_generation: 0,
+                    last_turn_id,
+                    last_turn_count: 2,
+                    interrupted: true,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(check(Uuid::new_v4(), Uuid::nil(), Some(last_turn_id)).is_err());
+    for (owner, tail, fresh) in [
+        (Uuid::nil(), Some(last_turn_id), true),
+        (Uuid::nil(), None, false),
+        (Uuid::new_v4(), Some(last_turn_id), false),
+    ] {
+        let reply = check(project_id, owner, tail).unwrap();
+        assert!(serde_json::to_vec(&reply).unwrap().len() < 16 * 1024);
+        let ResponsePayload::SubmissionState {
+            runtime_id,
+            header,
+            refresh,
+        } = reply
+        else {
+            panic!("unexpected submission response");
+        };
+        assert!(runtime_id.is_none());
+        assert!(
+            header.messages.is_empty()
+                && header.turns.is_empty()
+                && header.transcript_blocks.is_empty()
+        );
+        assert_eq!(refresh.is_none(), fresh);
+        if let Some(page) = refresh {
+            assert!(page.has_more_before && !page.has_more_after);
+            assert_eq!(page.entries.len(), 1);
+            assert!(page.navigation.is_none());
+            assert_eq!(page.turns[0].id, last_turn_id);
+        }
+    }
+
+    // The indexed tail has settled but the saved status still says working.
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Working;
+        state.mark_session_dirty(session_id);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    assert!(check(project_id, Uuid::nil(), Some(last_turn_id)).is_err());
+    {
+        let mut state = backend.task_state.lock();
+        let live = state.sessions.iter_mut().find(|s| s.id == session_id).unwrap();
+        live.status = SessionStatus::Idle;
+    }
+    assert!(matches!(
+        check(project_id, Uuid::nil(), Some(last_turn_id)).unwrap(),
+        ResponsePayload::SubmissionState { header, refresh: None, .. }
+            if header.status == SessionStatus::Idle
+    ));
+    {
+        let mut state = backend.task_state.lock();
+        let live = state.sessions.iter_mut().find(|s| s.id == session_id).unwrap();
+        live.begin_turn("another client");
+    }
+    assert!(check(project_id, Uuid::nil(), Some(last_turn_id)).is_err());
+}
+
+#[test]
+fn submission_check_interrupts_an_orphaned_preparation_only_when_idle() {
+    let root = std::env::temp_dir().join(format!("orphan-check-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (project_id, provider, turn_id) = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        let turn_id = session.begin_turn("pending");
+        session.status = SessionStatus::Connecting;
+        let result = (session.project_id, session.provider, turn_id);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let check = || {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::CheckSubmission {
+                    project_id,
+                    provider,
+                    history_generation: 0,
+                    last_turn_id: Some(turn_id),
+                    last_turn_count: 2,
+                    interrupted: false,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(check().is_err());
+    {
+        let mut state = backend.task_state.lock();
+        state.session_mut(session_id).unwrap().status = SessionStatus::Idle;
+        backend.task_store.save(&mut state).unwrap();
+    }
+    let ResponsePayload::SubmissionState {
+        refresh: Some(page),
+        ..
+    } = check().unwrap()
+    else {
+        panic!("expected a corrected transcript");
+    };
+    let tail = page.turns.last().unwrap();
+    assert_eq!(tail.id, turn_id);
+    assert_eq!(tail.status, TurnStatus::Interrupted);
+    assert!(matches!(
+        check().unwrap(),
+        ResponsePayload::SubmissionState { refresh: None, .. }
+    ));
+}

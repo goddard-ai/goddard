@@ -501,7 +501,6 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "experiments.github_inbox_title",
             "experiments.github_activity_title",
             "experiments.projects_page_title",
-            "experiments.review_queue_title",
             "daemon.qa_branch_title",
             "experiments.big_picture_title",
             "experiments.friends_title",
@@ -2610,9 +2609,6 @@ impl Waku {
         .flatten()
         .collect();
         if cfg!(target_os = "macos") {
-            // The platform recognizer reads the trackpad's touch stream,
-            // which macOS only hands over when no system gesture claims
-            // three-finger horizontal swipes.
             let enabled = self.state.three_finger_swipe_navigation;
             session_cards.extend(setting_card(
                 "icons/hand.svg",
@@ -6291,17 +6287,6 @@ impl Waku {
                 tuning: None,
             },
             ExperimentDef {
-                group: ExperimentGroup::Git,
-                id: "review-queue-experiment-toggle",
-                icon: "icons/queue.svg",
-                title_key: "experiments.review_queue_title",
-                description_key: "experiments.review_queue_description",
-                enabled: self.state.review_queue_enabled,
-                set: Self::set_review_queue_enabled,
-                eval_backed: false,
-                tuning: None,
-            },
-            ExperimentDef {
                 group: ExperimentGroup::Surfaces,
                 id: "big-picture-experiment-toggle",
                 icon: "icons/map.svg",
@@ -6353,7 +6338,7 @@ impl Waku {
                 .filter(|experiment| experiment.group == group)
                 .flat_map(|experiment| {
                     let card = self.experiment_card(experiment, theme, search, cx);
-                    let qa_branch = (experiment.id == "review-queue-experiment-toggle")
+                    let qa_branch = (experiment.id == "projects-page-experiment-toggle")
                         .then(|| self.qa_branch_card(theme, search))
                         .flatten();
                     card.into_iter().chain(qa_branch)
@@ -7599,10 +7584,30 @@ impl Waku {
                 } else {
                     preview
                 };
+                let enabled = !self.state.disabled_suggested_actions.contains(id);
+                let description = if enabled {
+                    description
+                } else {
+                    tr!("suggestions.action_disabled", description = description)
+                };
                 let controls = div()
                     .flex()
                     .items_center()
                     .gap(px(7.0))
+                    .child(settings_button(
+                        format!("toggle-suggested-prompt-{id}"),
+                        if enabled {
+                            tr!("auto_prompts.disable")
+                        } else {
+                            tr!("auto_prompts.enable")
+                        },
+                        true,
+                        false,
+                        true,
+                        theme,
+                        cx,
+                        move |this, _, cx| this.set_suggested_action_enabled(id, !enabled, cx),
+                    ))
                     .child(settings_button(
                         format!("edit-suggested-prompt-{id}"),
                         tr!("suggestions.edit_prompt"),
@@ -8218,32 +8223,14 @@ impl Waku {
                     .collect()
             },
         );
-        let require_verification = self
-            .boss_ui
-            .states
-            .get(&key)
-            .is_none_or(|state| state.require_verified_employees);
+        let unread_modal = self.state.boss_unread_modal;
         cards.extend(setting_card(
-            "icons/folder.svg",
-            tr!("boss.employee_defaults"),
-            tr!("boss.employee_requirements"),
-            toggle_switch(
-                "boss-require-verified-employees",
-                require_verification,
-                !self.boss_ui.states.contains_key(&key),
-                theme,
-                cx,
-                move |this, _, cx| {
-                    this.boss_request(
-                        key,
-                        waku_protocol::boss::BossOperation::SetEmployeeDefaults {
-                            require_verification: !require_verification,
-                        },
-                        super::boss::BossReply::List,
-                        cx,
-                    );
-                },
-            ),
+            "icons/bell.svg",
+            tr!("boss.unread_modal"),
+            tr!("boss.unread_modal_description"),
+            toggle_switch("boss-unread-modal", unread_modal, false, theme, cx, move |this, _, cx| {
+                this.set_boss_unread_modal(!unread_modal, cx);
+            }),
             theme,
             search,
         ));
@@ -8260,27 +8247,6 @@ impl Waku {
                 cx,
                 move |this, _, cx| {
                     this.state.boss_project_context_shortcut = !project_context_shortcut;
-                    this.save();
-                    cx.notify();
-                },
-            ),
-            theme,
-            search,
-        ));
-
-        let in_panel = self.state.employee_chats_in_boss_panel;
-        cards.extend(setting_card(
-            "icons/chat.svg",
-            tr!("boss.employee_chats_in_panel"),
-            tr!("boss.employee_chats_in_panel_description"),
-            toggle_switch(
-                "employee-chats-in-boss-panel-toggle",
-                in_panel,
-                false,
-                theme,
-                cx,
-                move |this, _, cx| {
-                    this.state.employee_chats_in_boss_panel = !in_panel;
                     this.save();
                     cx.notify();
                 },
@@ -8574,22 +8540,6 @@ impl Waku {
             self.close_projects_page(cx);
         }
         self.state.projects_page_enabled = enabled;
-        self.save();
-        cx.notify();
-    }
-
-    /// The Review tab's opt-in sits under the Projects page's: disabling
-    /// folds any open Review tab back to Issues so the surface is never
-    /// reachable-but-dead.
-    fn set_review_queue_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if !enabled {
-            for state in self.projects_page_states.values_mut() {
-                if state.tab == projects::ProjectsTab::Review {
-                    state.tab = projects::ProjectsTab::Issues;
-                }
-            }
-        }
-        self.state.review_queue_enabled = enabled;
         self.save();
         cx.notify();
     }
@@ -16012,7 +15962,12 @@ impl Waku {
             return;
         }
         self.state.three_finger_swipe_navigation = enabled;
-        crate::platform::set_trackpad_navigation_swipe_enabled(window, enabled);
+        #[cfg(target_os = "macos")]
+        {
+            self.navigation_monitor = Self::configure_navigation_swipes(enabled, window, cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
         self.save();
         cx.notify();
     }

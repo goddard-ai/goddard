@@ -1,0 +1,1 @@
+- Boss Chat keeps superseded Updating work and Resuming work cards collapsed when the request resumes.

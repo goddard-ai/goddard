@@ -1,0 +1,1 @@
+- A thin outline now groups related tasks in the sidebar without shading the rows.

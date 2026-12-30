@@ -1,0 +1,1 @@
+- Boss Chat shows Outcome started beside the latest event for the request that started it.

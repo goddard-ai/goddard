@@ -81,14 +81,16 @@ pub enum InstructionPinOperation {
         #[serde(default)]
         project_id: Option<Uuid>,
         #[serde(default)]
+        #[ts(optional)]
+        all_projects: Option<bool>,
+        #[serde(default)]
         retire_on: Option<InstructionPinRetirement>,
         #[serde(default)]
         source_session_id: Option<Uuid>,
         #[serde(default)]
         source_message_id: Option<Uuid>,
     },
-    /// Editing a candidate activates it. Revision matching prevents a stale
-    /// client from restoring an instruction another client retired or edited.
+    /// Update the current revision while preserving its authority.
     Edit {
         id: Uuid,
         expected_revision: u64,
@@ -96,6 +98,19 @@ pub enum InstructionPinOperation {
         retire_when: String,
         #[serde(default)]
         project_id: Option<Uuid>,
+        #[serde(default)]
+        retire_on: Option<InstructionPinRetirement>,
+    },
+    Activate {
+        id: Uuid,
+        expected_revision: u64,
+        instruction: String,
+        retire_when: String,
+        #[serde(default)]
+        project_id: Option<Uuid>,
+        #[serde(default)]
+        #[ts(optional)]
+        all_projects: Option<bool>,
         #[serde(default)]
         retire_on: Option<InstructionPinRetirement>,
     },

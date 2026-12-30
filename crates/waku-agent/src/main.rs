@@ -20,6 +20,7 @@
 
 mod boss_contract;
 mod counsel;
+mod employee;
 mod help;
 mod instruction_pins;
 mod resources;
@@ -89,6 +90,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--workspace",
     "--base-branch",
     "--adopt-worktree",
+    "--existing-worktree",
     "--request-id",
     "--delivery",
     "--turn",
@@ -148,6 +150,11 @@ const BOSS_ACTIONS: &[&str] = &[
     "assist",
     "act",
     "prompt",
+    "steer",
+    "inspect",
+    "spawn",
+    "outcome",
+    "search",
     "transcript",
     "roster",
     "chain",
@@ -333,6 +340,23 @@ fn employee_launch_output() -> serde_json::Value {
 }
 
 fn leaf_schema(path: &str) -> serde_json::Value {
+    let alias = match path {
+        "boss search" => Some("history search"),
+        "boss spawn assistant" => Some("boss assist"),
+        "boss spawn actor" => Some("boss act"),
+        "boss steer" => Some("boss prompt"),
+        _ => None,
+    };
+    if let Some(original) = alias {
+        let mut leaf = leaf_schema(original);
+        leaf["command"] = json!(path);
+        for field in ["example", "help"] {
+            if let Some(text) = leaf[field].as_str() {
+                leaf[field] = json!(text.replace(original, path));
+            }
+        }
+        return leaf;
+    }
     let providers = ProviderKind::ALL
         .iter()
         .copied()
@@ -377,10 +401,10 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":{"type":"instructionPins","pins":"one instruction with its saved source excerpt and retirement evidence; quoteTruncated identifies a shortened source"}}),
             "goddard-agent boss instructions show PIN_ID".to_owned(),
         ),
-        "boss instructions pin" | "boss instructions edit" => (
-            json!({"ID":{"positional":true,"requiredWhen":"editing","type":"pin UUID"},"--revision":{"requiredWhen":"editing","type":"current pin revision"},"--text|--file":{"required":true,"exactlyOne":true,"type":"instruction text (up to 2000 characters)"},"--retire-when":{"required":true,"type":"release condition (up to 1000 characters)"},"--project-id":{"optional":true,"type":"registered project UUID; omission applies to all projects"},"--retire-outcome":{"optional":true,"type":"outcome UUID","notes":"completed status is the entire automatic release condition; cancellation does not retire the pin; use manual evidence for compound conditions"},"--source-session":{"requiredWhen":"Boss creates a new pin","type":"Boss chat UUID"},"--source-message":{"requiredWhen":"Boss creates a new pin","type":"visible human message UUID"}}),
+        "boss instructions pin" | "boss instructions edit" | "boss instructions activate" => (
+            json!({"ID":{"positional":true,"requiredWhen":"editing","type":"pin UUID"},"--revision":{"requiredWhen":"editing","type":"current pin revision"},"--text|--file":{"required":true,"exactlyOne":true,"type":"instruction text (up to 2000 characters)"},"--retire-when":{"required":true,"type":"release condition (up to 1000 characters)"},"--project-id|--all-projects":{"required":true,"exactlyOne":true,"type":"registered project UUID or explicit all-project scope"},"--retire-outcome":{"optional":true,"type":"outcome UUID","notes":"completed status is the entire automatic release condition; cancellation does not retire the pin; use manual evidence for compound conditions"},"--source-session":{"requiredWhen":"Boss creates a new pin","type":"Boss chat UUID"},"--source-message":{"requiredWhen":"Boss creates a new pin","type":"visible human message UUID"}}),
             json!({"json":{"type":"instructionPins","pins":"the saved instruction, state and revision"}}),
-            "goddard-agent boss instructions edit PIN_ID --revision 1 --text 'Hold the paused chains' --retire-when 'The user confirms the daemon restart'".to_owned(),
+            "goddard-agent boss instructions edit PIN_ID --revision 1 --all-projects --text 'Hold the paused chains' --retire-when 'The user confirms the daemon restart'".to_owned(),
         ),
         "boss instructions retire" => (
             json!({"ID":{"positional":true,"required":true,"type":"pin UUID"},"--revision":{"required":true,"type":"current pin revision"},"--evidence":{"required":true,"type":"evidence that the condition was met, the user released it, or the candidate is inapplicable"},"--superseded-by":{"optional":true,"type":"replacement active pin UUID"}}),
@@ -393,8 +417,8 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent create --project /abs/project --file prompt.md".to_owned(),
         ),
         "search" => (
-            json!({"QUERY":{"positional":true,"optional":true,"type":"literal UTF-8 query","notes":"supply one query either positionally or with --text; mutually exclusive with --text and --file"},"--text|--file":{"optional":true,"exactlyOne":true,"type":"literal UTF-8 query","notes":"required unless a positional query is supplied"},"--last-turns":{"type":"positive integer","optional":true}}),
-            json!({"json":{"results":"matching task/message records","session_link_hint":"how to format Goddard task links"}}),
+            json!({"QUERY":{"positional":true,"optional":true,"type":"literal UTF-8 query","notes":"supply one query either positionally or with --text; mutually exclusive with --text and --file"},"--text|--file":{"optional":true,"exactlyOne":true,"type":"literal UTF-8 query","notes":"required unless a positional query is supplied"},"--last-turns":{"type":"positive integer","optional":true},"--project":{"type":"project name, absolute path, or UUID","optional":true},"--all-projects":{"type":"boolean flag","optional":true,"notes":"search across readable tasks. Choose at most one of --project, --all-projects, or project:. Defaults to the current project or the calling task if projectless."}}),
+            json!({"json":{"results":"matching task/message records with project identity","scope":"resolved search scope","session_link_hint":"how to format Goddard task links"}}),
             "goddard-agent search 'status:idle retry logic'".to_owned(),
         ),
         "history search" => (
@@ -428,29 +452,44 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent read TASK_ID --turn 3".to_owned(),
         ),
         "boss assist" => (
-            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["worktree"],"default":"worktree"},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
+            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local","existing"],"default":"local"},"--existing-worktree":{"requiredWhen":"workspace=existing; absolute linked checkout path"},"--delivery":{"enum":["answer","internal"],"default":"answer"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
             employee_launch_output(),
             "goddard-agent boss assist --title 'Explain the task filter' --file question.md".to_owned(),
         ),
         "boss act" => (
-            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["worktree","adopt","local"],"default":"worktree","notes":"Local is blocked under the default verification requirements."},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--service-tier":{"type":"string","optional":true,"notes":"Provider tier ID. Omit to inherit when compatible, or use default to override it."},"--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
+            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["worktree","adopt","local"],"notes":"Omit for a managed Git worktree or human-approved edits outside Git."},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--service-tier":{"type":"string","optional":true,"notes":"Provider tier ID. Omit to inherit when compatible, or use default to override it."},"--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
             employee_launch_output(),
             "goddard-agent boss act --outcome-id OUTCOME_ID --purpose building --title 'Apply the fix' --file brief.md"
                 .to_owned(),
         ),
+        "boss inspect" => (
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--full":{"type":"boolean flag","notes":"include the saved record, exclusive with --turn"},"--turn":{"type":"positive 1-based turn number","optional":true}}),
+            json!({"json":"Employee status, assignment, blockers, verification checks, requested resources and available runtime details"}),
+            "goddard-agent boss inspect June#42".to_owned(),
+        ),
+        "boss outcome" => (
+            json!({"--title":{"required":true,"type":"outcome title"},"--done-when":{"required":true,"type":"success criteria"}}),
+            json!({"json":"Matching outcomes with IDs for boss spawn actor"}),
+            "goddard-agent boss outcome --title 'Fix retries' --done-when 'Reconnect test passes'".to_owned(),
+        ),
+        "boss employee access" => (
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--mode":{"required":true,"enum":["ask","autoAcceptEdits","auto","fullAccess"]}}),
+            json!({"json":"Saved. Active work resumes with the new access mode. Verified employees require auto."}),
+            "goddard-agent boss employee access June#42 --mode ask".to_owned(),
+        ),
         "boss prompt" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--delivery":{"enum":["interrupt","queue","steer"],"default":"interrupt"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--delivery":{"enum":["interrupt","queue","steer"],"default":"interrupt"},"--decision-summary":{"type":"concise public summary of a consequential Actor blocker decision","optional":true}}),
             json!({"json":"BossResult::Saved after accepting immediate Boss delivery (queue is normalized) or admission pending capacity"}),
             "goddard-agent boss prompt EMPLOYEE_ID --file followup.md".to_owned(),
         ),
         "boss transcript" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--turn":{"type":"positive 1-based turn number","optional":true}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--turn":{"type":"positive 1-based turn number","optional":true}}),
             json!({"json":{"type":"transcript","transcript":"AgentSessionTranscript"}}),
             "goddard-agent boss transcript EMPLOYEE_ID --turn 3".to_owned(),
         ),
         "boss roster" => (
             json!({"--all":"include finished employees"}),
-            json!({"default":{"type":"roster","roster":"compact active employee roster"},"--all":{"employees":"employee IDs, names, titles, lifecycle, and work goal"}}),
+            json!({"default":{"type":"roster","roster":"compact active employee roster"},"--all":{"employees":"employee and supervisor IDs, names, titles, icons, lifecycle, work goal, project, provider, model and failure reason"}}),
             "goddard-agent boss roster".to_owned(),
         ),
         "boss projects list" => (
@@ -479,57 +518,57 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent boss context".to_owned(),
         ),
         "boss stop" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"}}),
             json!({"json":"BossResult::Saved after the employee is stopped"}),
             "goddard-agent boss stop EMPLOYEE_ID".to_owned(),
         ),
         "boss resume" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"}}),
             json!({"json":"BossResult::Saved after the expired employee requeues"}),
             "goddard-agent boss resume EMPLOYEE_ID".to_owned(),
         ),
         "boss employee rename" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"NAME":{"positional":true,"required":true,"type":"employee display name"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"NAME":{"positional":true,"required":true,"type":"employee display name"}}),
             json!({"json":{"type":"state","state":"updated BossState"}}),
             "goddard-agent boss employee rename EMPLOYEE_ID 'API reviewer'".to_owned(),
         ),
         "boss employee icon" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"ICON":{"positional":true,"enum":employee_icons,"requiredUnless":"--clear"},"--clear":{"type":"boolean","requiredUnless":"ICON"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"ICON":{"positional":true,"enum":employee_icons,"requiredUnless":"--clear"},"--clear":{"type":"boolean","requiredUnless":"ICON"}}),
             json!({"json":{"type":"state","state":"updated BossState"}}),
             "goddard-agent boss employee icon EMPLOYEE_ID search".to_owned(),
         ),
         "boss employee model" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--provider":{"required":true,"enum":providers},"--model":{"required":true,"type":"provider model ID"},"--effort":{"type":"provider reasoning effort","optional":true},"notes":"one atomic reconfigure — an open turn is interrupted intentionally (never marked failed), the selection applies, and the employee resumes its assignment; a provider+model change re-enters admission against the new pool; an omitted --effort resolves the model's catalog default — including a rung packed into the model id — never the stale effort the provider thread kept"}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--provider":{"required":true,"enum":providers},"--model":{"required":true,"type":"provider model ID"},"--effort":{"type":"provider reasoning effort","optional":true},"notes":"one atomic reconfigure — an open turn is interrupted intentionally (never marked failed), the selection applies, and the employee resumes its assignment; a provider+model change re-enters admission against the new pool; an omitted --effort resolves the model's catalog default — including a rung packed into the model id — never the stale effort the provider thread kept"}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee model EMPLOYEE_ID --provider codex --model gpt-5".to_owned(),
         ),
         "boss employee permissions" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucketIds":{"type":"string[]","optional":true,"notes":"Boss-created bucket IDs; project bucket access is automatic"},"integrationIds":{"type":"string[]","optional":true},"summonEmployees":{"type":"boolean","optional":true},"computerUse":{"type":"boolean","optional":true}}}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"bucketIds":{"type":"string[]","optional":true,"notes":"Boss-created bucket IDs; project bucket access is automatic"},"integrationIds":{"type":"string[]","optional":true},"summonEmployees":{"type":"boolean","optional":true},"computerUse":{"type":"boolean","optional":true}}}}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee permissions EMPLOYEE_ID --json '{\"bucketIds\":[\"operating-rules\"]}'".to_owned(),
         ),
         "boss employee purpose" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"PURPOSE":{"positional":true,"required":true,"enum":["building","helping"],"notes":"Classify existing work, including legacy Employees, without changing lifecycle or access"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"PURPOSE":{"positional":true,"required":true,"enum":["building","helping"],"notes":"Classify existing work, including legacy Employees, without changing lifecycle or access"}}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee purpose EMPLOYEE_ID helping".to_owned(),
         ),
         "boss employee plan" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"plan":{"type":"plan id, planning-session id, or plans/<file>.md; null clears the tag","optional":true},"item":{"type":"work item UUID inside the plan; null drops to unallocated","optional":true}}}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"plan":{"type":"plan id, planning-session id, or plans/<file>.md; null clears the tag","optional":true},"item":{"type":"work item UUID inside the plan; null drops to unallocated","optional":true}}}}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee plan EMPLOYEE_ID --json '{\"plan\":\"plans/session.md\"}'".to_owned(),
         ),
         "boss employee persona" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"PERSONA":{"positional":true,"type":"exact visible persona name or UUID — an employee role layered on the Employee base (a shipped specialist or custom persona)","requiredUnless":"--clear"},"--clear":{"type":"boolean","requiredUnless":"PERSONA","notes":"drops the employee to the canonical Employee base alone"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"PERSONA":{"positional":true,"type":"exact visible persona name or UUID — an employee role layered on the Employee base (a shipped specialist or custom persona)","requiredUnless":"--clear"},"--clear":{"type":"boolean","requiredUnless":"PERSONA","notes":"drops the employee to the canonical Employee base alone"}}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee persona EMPLOYEE_ID Researcher".to_owned(),
         ),
         "boss employee workspace" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"workspace":{"required":true,"enum":["local","worktree"]},"baseBranch":{"requiredWhen":"workspace=worktree"}}}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"workspace":{"required":true,"enum":["local","worktree"]},"baseBranch":{"requiredWhen":"workspace=worktree"}}}}),
             json!({"json":{"type":"saved","stateChange":"employee resumes in the selected workspace"}}),
             "goddard-agent boss employee workspace EMPLOYEE_ID --json-file workspace.json".to_owned(),
         ),
         "boss employee resources" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"exclusive":{"type":"string[]; ios:<UDID>, android:<AVD>, and linux:<name> keys are resident devices","default":[]},"resident_devices":{"type":"integer; must equal the number of ios:/android:/linux: exclusive keys","default":0},"native_builds":{"type":"integer","default":0},"desktop_input":{"type":"integer","default":0}}}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--json|--json-file":{"required":true,"exactlyOne":true,"object":{"exclusive":{"type":"string[]; ios:<UDID>, android:<AVD>, and linux:<name> keys are resident devices","default":[]},"resident_devices":{"type":"integer; must equal the number of ios:/android:/linux: exclusive keys","default":0},"native_builds":{"type":"integer","default":0},"desktop_input":{"type":"integer","default":0}}}}),
             json!({"json":{"type":"saved"}}),
             "goddard-agent boss employee resources EMPLOYEE_ID --json-file resources.json".to_owned(),
         ),
@@ -976,6 +1015,13 @@ fn schema() -> serde_json::Value {
         "boss assist",
         "boss act",
         "boss prompt",
+        "boss steer",
+        "boss inspect",
+        "boss spawn assistant",
+        "boss spawn actor",
+        "boss search",
+        "boss outcome",
+        "boss employee access",
         "boss transcript",
         "boss roster",
         "boss chain",
@@ -991,6 +1037,7 @@ fn schema() -> serde_json::Value {
         "boss instructions show",
         "boss instructions pin",
         "boss instructions edit",
+        "boss instructions activate",
         "boss instructions retire",
         "boss stop",
         "boss resume",
@@ -1348,6 +1395,17 @@ fn run() -> anyhow::Result<()> {
         explicit_output.as_deref() == Some("json"),
         Ordering::Relaxed,
     );
+    if raw_args.first().is_some_and(|s| s == "qa") {
+        let output = waku_vcs::qa_checks::cli(&std::env::current_dir()?, &raw_args[1..])?;
+        if JSON_OUTPUT.load(Ordering::Relaxed) && !output.starts_with('[') {
+            println!("{}", json!({"message": output}));
+        } else if output == "[]" && !JSON_OUTPUT.load(Ordering::Relaxed) {
+            println!("No pending checks.");
+        } else {
+            println!("{output}");
+        }
+        return Ok(());
+    }
     reject_retired_payloads(&raw_args)?;
     if raw_args.first().is_some_and(|arg| arg == "boss")
         && raw_args.get(1).is_some_and(|arg| arg == "summon")
@@ -1451,10 +1509,17 @@ fn run() -> anyhow::Result<()> {
                 Command::AgentMergeSubmit,
                 None,
             )? {
-                ResponsePayload::AgentMergeSubmitted { sha, backup } => {
+                ResponsePayload::AgentMergeSubmitted {
+                    sha,
+                    backup,
+                    cleanup_warning,
+                } => {
                     let mut result = json!({ "landed": true, "sha": sha });
                     if let Some(backup) = backup {
                         result["backup"] = serde_json::to_value(backup)?;
+                    }
+                    if let Some(warning) = cleanup_warning {
+                        result["cleanupWarning"] = json!(warning);
                     }
                     println!("{result}");
                     Ok(())
@@ -1549,11 +1614,12 @@ fn run() -> anyhow::Result<()> {
                 ResponsePayload::AgentSessionTranscript { transcript } => {
                     println!("{}", serde_json::to_string_pretty(&transcript)?);
                 }
-                ResponsePayload::AgentSessionSearch { hits } => {
+                ResponsePayload::AgentSessionSearch { scope, hits } => {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
                             "results": hits,
+                            "scope": scope,
                             "session_link_hint": session_link_hint(),
                         }))?
                     );
@@ -1669,6 +1735,7 @@ fn flags(
             if matches!(
                 key,
                 "all"
+                    | "all-projects"
                     | "new"
                     | "clear"
                     | "full"
@@ -1798,7 +1865,17 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                     else {
                         bail!("unexpected Boss view result")
                     };
-                    let employees = state.employees.into_iter().map(|e| json!({"id":e.session_id,"name":e.identity.name,"jobTitle":e.job_title,"lifecycle":e.state,"workGoal":e.work_goal,"purpose":e.purpose})).collect::<Vec<_>>();
+                    let employees = state.employees.iter().chain(state.retired_employees.iter()).map(|e| {
+                        let ticket = e.ticket.as_ref();
+                        json!({
+                            "id": e.session_id, "supervisorId": e.supervisor_id, "icon": e.icon,
+                            "name": e.identity.name, "handle": e.handle(), "jobTitle": e.job_title,
+                            "lifecycle": e.state, "workGoal": e.work_goal, "purpose": e.purpose,
+                            "project": ticket.map(|t| &t.project), "provider": ticket.map(|t| t.provider),
+                            "model": ticket.map(|t| &t.model),
+                            "failureReason": e.expiry.as_ref().and_then(|expiry| expiry.failure_reason.as_deref()),
+                        })
+                    }).collect::<Vec<_>>();
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({"employees":employees}))?
@@ -1820,12 +1897,50 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
             }
             print_boss(boss_request(BossOperation::Eval { script })?)
         }
+        "inspect" => employee::inspect(args),
+        "search" => history_search(args),
+        "spawn" => {
+            let mut args = args.into_iter();
+            let kind = match args.next().as_deref() {
+                Some("assistant") => "assist",
+                Some("actor") => "act",
+                _ => bail!("usage: boss spawn assistant|actor [OPTIONS]"),
+            };
+            boss_delegate(kind, args.collect())
+        }
+        "outcome" => {
+            let (_, opts) = flags(args, &["title", "done-when"], false)?;
+            let outcome = opts.get("title").context("--title is required")?.trim();
+            let criteria = opts
+                .get("done-when")
+                .context("--done-when is required")?
+                .trim();
+            anyhow::ensure!(!criteria.is_empty(), "--done-when must describe success");
+            let waku_protocol::boss::BossResult::State { state } =
+                boss_request(BossOperation::CreateOutcome {
+                    outcome: outcome.into(),
+                    success_criteria: criteria.into(),
+                })?
+            else {
+                bail!("unexpected outcome result")
+            };
+            let matches = state
+                .outcomes
+                .iter()
+                .filter(|record| record.outcome == outcome && record.success_criteria == criteria)
+                .collect::<Vec<_>>();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json!({"outcomes": matches}))?
+            );
+            Ok(())
+        }
         "transcript" => {
             let (pos, opts) = flags(args, &["turn"], true)?;
             if pos.len() != 1 {
                 bail!("usage: goddard-agent boss transcript EMPLOYEE_ID [--turn N]");
             }
-            let session_id = Uuid::parse_str(&pos[0]).context("invalid employee ID")?;
+            let session_id = employee::id(&pos[0])?;
             let turn = opts
                 .get("turn")
                 .map(|v| v.parse().context("--turn must be a positive integer"))
@@ -1835,11 +1950,11 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                 turn,
             })?)
         }
-        "prompt" => {
-            let (pos, opts) = flags(args, &["file", "text", "delivery"], true)?;
+        "steer" | "prompt" => {
+            let (pos, opts) = flags(args, &["file", "text", "delivery", "decision-summary"], true)?;
             if pos.len() != 1 {
                 bail!(
-                    "usage: goddard-agent boss prompt EMPLOYEE_ID [--delivery interrupt|queue|steer] (--text TEXT|--file PATH|-)"
+                    "usage: goddard-agent boss prompt EMPLOYEE_ID [--decision-summary SUMMARY] [--delivery interrupt|queue|steer] (--text TEXT|--file PATH|-)"
                 );
             }
             let prompt = raw_input(&opts)?;
@@ -1854,7 +1969,7 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                 bail!("--delivery must be interrupt, queue, or steer");
             }
             let op = serde_json::from_value(
-                json!({"type":"control","sessionId":pos[0],"action":{"type":"prompt","prompt":prompt,"delivery":delivery}}),
+                json!({"type":"control","sessionId":employee::id(&pos[0])?,"action":{"type":"prompt","prompt":prompt,"delivery":delivery,"decisionSummary":opts.get("decision-summary")}}),
             )?;
             print_boss(boss_request(op)?)
         }
@@ -2227,7 +2342,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
                 bail!("usage: boss employee rename EMPLOYEE_ID NAME");
             }
             print_boss(boss_request(Op::RenameEmployee {
-                session_id: pos[0].parse().context("invalid employee ID")?,
+                session_id: employee::id(&pos[0])?,
                 name: pos[1].clone(),
             })?)
         }
@@ -2243,7 +2358,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
                 Some(serde_json::from_value(json!(pos[1])).context("invalid employee icon")?)
             };
             print_boss(boss_request(Op::SetEmployeeIcon {
-                session_id: pos[0].parse().context("invalid employee ID")?,
+                session_id: employee::id(&pos[0])?,
                 icon,
             })?)
         }
@@ -2253,7 +2368,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
             if pos.len() != if clear { 1 } else { 2 } {
                 bail!("usage: boss employee persona EMPLOYEE_ID PERSONA|--clear");
             }
-            let id: Uuid = pos[0].parse().context("invalid employee ID")?;
+            let id: Uuid = employee::id(&pos[0])?;
             let persona_id = if clear {
                 None
             } else {
@@ -2285,7 +2400,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
             if pos.len() != 2 {
                 bail!("usage: boss employee purpose EMPLOYEE_ID building|helping");
             }
-            let id: Uuid = pos[0].parse().context("invalid employee ID")?;
+            let id: Uuid = employee::id(&pos[0])?;
             let purpose =
                 serde_json::from_value(json!(pos[1])).context("invalid employee purpose")?;
             print_boss(boss_request(Op::Control {
@@ -2298,7 +2413,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
             if pos.len() != 1 {
                 bail!("usage: boss employee plan EMPLOYEE_ID --json JSON");
             }
-            let id: Uuid = pos[0].parse().context("invalid employee ID")?;
+            let id: Uuid = employee::id(&pos[0])?;
             let input: serde_json::Value =
                 serde_json::from_str(&json_input(&opts)?).context("invalid setPlan payload")?;
             let mut action = serde_json::Map::new();
@@ -2317,7 +2432,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
             if pos.len() != 1 {
                 bail!("usage: boss employee {operation} EMPLOYEE_ID --json-file CONFIG.json");
             }
-            let id: Uuid = pos[0].parse().context("invalid employee ID")?;
+            let id: Uuid = employee::id(&pos[0])?;
             let input: serde_json::Value = serde_json::from_str(&json_input(&opts)?)
                 .context("invalid employee configuration")?;
             let (action_type, field) = match operation.as_str() {
@@ -2353,6 +2468,27 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
                 serde_json::from_value(json!({"type":"control","sessionId":id,"action":action}))?;
             print_boss(boss_request(op)?)
         }
+        ("employee", "access") => {
+            let (pos, opts) = flags(args, &["mode"], true)?;
+            anyhow::ensure!(
+                pos.len() == 1,
+                "usage: boss employee access EMPLOYEE_ID --mode MODE"
+            );
+            let mode = opts.get("mode").context("--mode is required")?;
+            anyhow::ensure!(
+                matches!(
+                    mode.as_str(),
+                    "ask" | "autoAcceptEdits" | "auto" | "fullAccess"
+                ),
+                "expected ask, autoAcceptEdits, auto or fullAccess"
+            );
+            print_boss(boss_request(Op::Control {
+                session_id: employee::id(&pos[0])?,
+                action: waku_protocol::boss::EmployeeControl::SetAccess {
+                    mode: serde_json::from_value(json!(mode))?,
+                },
+            })?)
+        }
         ("employee", "model") => {
             let (pos, opts) = flags(args, &["provider", "model", "effort"], true)?;
             if pos.len() != 1 {
@@ -2370,7 +2506,7 @@ fn boss_admin(group: &str, mut args: Vec<String>) -> anyhow::Result<()> {
                 .cloned()
                 .ok_or_else(|| anyhow!("--model is required"))?;
             let op: Op = serde_json::from_value(
-                json!({"type":"control","sessionId":pos[0],"action":{"type":"setModel","provider":provider,"model":model,"reasoningEffort":opts.get("effort")}}),
+                json!({"type":"control","sessionId":employee::id(&pos[0])?,"action":{"type":"setModel","provider":provider,"model":model,"reasoningEffort":opts.get("effort")}}),
             )?;
             print_boss(boss_request(op)?)
         }
@@ -2523,7 +2659,7 @@ fn boss_admin_leaf(args: &[String]) -> anyhow::Result<()> {
                 bail!("usage: boss stop EMPLOYEE_ID");
             }
             let operation = serde_json::from_value(
-                json!({"type":"control","sessionId":args[1],"action":{"type":"stop"}}),
+                json!({"type":"control","sessionId":employee::id(&args[1])?,"action":{"type":"stop"}}),
             )?;
             print_boss(boss_request(operation)?)
         }
@@ -2531,7 +2667,7 @@ fn boss_admin_leaf(args: &[String]) -> anyhow::Result<()> {
             if args.len() != 2 {
                 bail!("usage: boss resume EMPLOYEE_ID");
             }
-            let session_id = args[1].parse().context("invalid employee ID")?;
+            let session_id = employee::id(&args[1])?;
             print_boss(boss_request(Op::Resume { session_id })?)
         }
         "rename" => {
@@ -2609,10 +2745,7 @@ fn boss_avatar(args: &[String]) -> anyhow::Result<()> {
     if args.len() > 2 {
         bail!("usage: boss avatar regenerate [EMPLOYEE_ID]");
     }
-    let session_id = args
-        .get(1)
-        .map(|id| id.parse().context("invalid employee ID"))
-        .transpose()?;
+    let session_id = args.get(1).map(|id| employee::id(id)).transpose()?;
     print_boss(boss_request(
         waku_protocol::boss::BossOperation::RegenerateAvatar { session_id },
     )?)
@@ -2648,7 +2781,6 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
     let work_goal = if assist { "assistant" } else { "actor" };
     let common = [
         "workspace",
-        "base-branch",
         "persona",
         "title",
         "icon",
@@ -2658,16 +2790,19 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "service-tier",
         "request-id",
         "needs-attention",
+        "delivery",
         "file",
         "text",
     ];
     let actor_options = [
+        "base-branch",
         "provider",
         "assignment-kind",
         "purpose",
         "plan",
         "item",
         "adopt-worktree",
+        "existing-worktree",
         "permissions-json",
         "permissions-json-file",
         "resources-json",
@@ -2734,17 +2869,28 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         }
         None => None,
     };
-    let workspace = opts
-        .get("workspace")
-        .map(String::as_str)
-        .unwrap_or("worktree");
-    if workspace != "worktree" && (assist || !matches!(workspace, "adopt" | "local")) {
-        bail!(
-            "Employees require a managed worktree. Use --workspace worktree and optionally --base-branch"
-        );
-    }
-    if workspace == "adopt" && !opts.contains_key("adopt-worktree") {
-        bail!("--adopt-worktree is required with --workspace adopt");
+    let workspace = opts.get("workspace").map(String::as_str);
+    anyhow::ensure!(
+        !opts.contains_key("existing-worktree")
+            || (assist && workspace == Some("existing") && !opts.contains_key("adopt-worktree")),
+        "--existing-worktree requires Assistant workspace existing"
+    );
+    match workspace {
+        Some("existing") if assist => {
+            anyhow::ensure!(
+                opts.contains_key("existing-worktree"),
+                "--existing-worktree is required with --workspace existing"
+            );
+        }
+        None | Some("local") => {}
+        Some("worktree") if !assist => {}
+        Some("adopt") if !assist => {
+            anyhow::ensure!(
+                opts.contains_key("adopt-worktree"),
+                "--adopt-worktree is required with --workspace adopt"
+            );
+        }
+        _ => bail!("Invalid workspace for this employee role"),
     }
     let project = opts
         .get("project")
@@ -2801,7 +2947,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "project":project, "provider":if assist { Some("codex") } else { opts.get("provider").map(String::as_str) }, "model":opts.get("model"),
         "reasoningEffort":opts.get("effort"), "serviceTier":opts.get("service-tier"),
         "workspace":workspace, "baseBranch":opts.get("base-branch"),
-        "adoptWorktree":opts.get("adopt-worktree"), "workGoal":work_goal,
+        "adoptWorktree":opts.get("existing-worktree").or_else(|| opts.get("adopt-worktree")), "workGoal":work_goal,
         "icon":icon, "plan":opts.get("plan"), "item":opts.get("item"), "requestId":opts.get("request-id"),
         "assignmentKind":opts.get("assignment-kind"), "purpose":opts.get("purpose"),
         "permissions":structured("permissions")?, "resources":structured("resources")?,
@@ -2809,7 +2955,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "outcomeId":opts.get("outcome-id"), "newOutcome":structured("new-outcome")?,
         "afterSuccess":opts.get("after-success"), "finishesOutcome":opts.contains_key("finishes-outcome"),
         "prerequisites":prerequisites, "needsAttention":opts.contains_key("needs-attention"),
-        "bossAuthority":opts.contains_key("boss-authority")
+        "delivery":opts.get("delivery"), "bossAuthority":opts.contains_key("boss-authority")
 
     }))?;
     match boss_request(operation)? {
@@ -2838,7 +2984,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                     "name":persona.as_ref().map(|persona| persona.1.as_str()),"id":session_id,"provider":admission.as_ref().map(|a|a.provider),
                     "model":admission.as_ref().map(|a|a.model.as_str()),"effort":admission.as_ref().and_then(|a|a.reasoning_effort.as_deref()),
                     "workGoal":work_goal,
-                    "project":project,"workspace":workspace,"state":state,"admission":admission
+                    "project":project,"workspace":admission.as_ref().and_then(|a| a.workspace),"state":state,"admission":admission
                 }))?
             );
             if let Some(reason) = blocked {
@@ -3117,17 +3263,13 @@ fn history_send(command: Command) -> anyhow::Result<()> {
 }
 
 fn task_search(args: Vec<String>) -> anyhow::Result<()> {
-    let (query, last_turns) = search_arguments(args)?;
-    match connect()?.request(
-        request_session_id(),
-        Uuid::nil(),
-        Command::AgentSearchSessions { query, last_turns },
-    )? {
-        ResponsePayload::AgentSessionSearch { hits } => {
+    let command = search_arguments(args)?;
+    match connect()?.request(request_session_id(), Uuid::nil(), command)? {
+        ResponsePayload::AgentSessionSearch { scope, hits } => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &json!({"results":hits,"session_link_hint":session_link_hint()})
+                    &json!({"results":hits,"scope":scope,"session_link_hint":session_link_hint()})
                 )?
             );
             Ok(())
@@ -3136,8 +3278,12 @@ fn task_search(args: Vec<String>) -> anyhow::Result<()> {
     }
 }
 
-fn search_arguments(args: Vec<String>) -> anyhow::Result<(String, Option<usize>)> {
-    let (positionals, mut opts) = flags(args, &["text", "file", "last-turns"], true)?;
+fn search_arguments(args: Vec<String>) -> anyhow::Result<Command> {
+    let (positionals, mut opts) = flags(
+        args,
+        &["text", "file", "last-turns", "project", "all-projects"],
+        true,
+    )?;
     if positionals.len() > 1 {
         bail!("search accepts at most one positional query");
     }
@@ -3155,7 +3301,18 @@ fn search_arguments(args: Vec<String>) -> anyhow::Result<(String, Option<usize>)
         .get("last-turns")
         .map(|v| v.parse().context("--last-turns must be a positive integer"))
         .transpose()?;
-    Ok((query, last_turns))
+    let project = opts.remove("project");
+    let all_projects = opts.contains_key("all-projects");
+    let parsed = waku_protocol::persistence::parse_session_message_search(&query);
+    if usize::from(project.is_some()) + usize::from(all_projects) + parsed.projects.len() > 1 {
+        bail!("choose one search scope using --project, --all-projects, or project:");
+    }
+    Ok(Command::AgentSearchSessions {
+        query,
+        last_turns,
+        project,
+        all_projects,
+    })
 }
 
 /// `goddard-agent memory` — the session-scoped bucket surface for ordinary
@@ -3310,7 +3467,6 @@ fn print_view_digest(state: &waku_protocol::boss::BossState) -> anyhow::Result<(
             "digest": {
                 "revision": state.revision,
                 "sessionId": state.session_id,
-                "requireVerifiedEmployees": state.require_verified_employees,
                 "counts": {
                     "chains": state.chains.len(),
                     "personas": state.personas.len(),
@@ -3339,14 +3495,13 @@ fn print_view_section(state: &waku_protocol::boss::BossState, section: &str) -> 
             "employeePersonaId": state.employee_persona_id,
             "specialistPersonaIds": state.specialist_persona_ids,
             "sessionId": state.session_id,
-            "rotation": state.rotation,
             "personaDefaultNotice": state.persona_default_notice,
             "goalsViewedAt": state.goals_viewed_at,
             "nextSequence": state.next_sequence,
             "nextEventId": state.next_event_id,
             "revision": state.revision,
         }),
-        "employees" => json!({"requireVerifiedEmployees": state.require_verified_employees, "employees": state.employees}),
+        "employees" => json!({"employees": state.employees}),
         "retired-employees" => json!({"retiredEmployees": state.retired_employees}),
         "personas" => json!({"personas": state.personas}),
         "planning" => json!({"planning": state.planning}),
@@ -3589,6 +3744,8 @@ fn build_command(subcommand: &str, payload: &str) -> anyhow::Result<Command> {
             Ok(Command::AgentSearchSessions {
                 query: payload.query,
                 last_turns: payload.last_turns,
+                project: None,
+                all_projects: false,
             })
         }
         "map" => {
@@ -3991,7 +4148,9 @@ mod tests {
             .expect("a query payload parses");
 
         match command {
-            Command::AgentSearchSessions { query, last_turns } => {
+            Command::AgentSearchSessions {
+                query, last_turns, ..
+            } => {
                 assert_eq!(query, "status:idle retry logic");
                 assert_eq!(last_turns, None);
             }
@@ -4002,13 +4161,21 @@ mod tests {
 
     #[test]
     fn search_accepts_one_positional_query_and_rejects_ambiguous_queries() {
-        assert_eq!(
-            search_arguments(vec!["jsxImportSource".into()]).unwrap(),
-            ("jsxImportSource".into(), None)
-        );
-        assert_eq!(
-            search_arguments(vec!["--text".into(), "jsxImportSource".into()]).unwrap(),
-            ("jsxImportSource".into(), None)
+        for args in [
+            vec!["jsxImportSource".into()],
+            vec!["--text".into(), "jsxImportSource".into()],
+        ] {
+            assert!(
+                matches!(search_arguments(args).unwrap(), Command::AgentSearchSessions { query, last_turns: None, project: None, all_projects: false } if query == "jsxImportSource")
+            );
+        }
+        assert!(matches!(
+            search_arguments(vec!["--project".into(), "/my repo".into(), "query".into()]).unwrap(),
+            Command::AgentSearchSessions { project: Some(project), all_projects: false, .. }
+                if project == "/my repo"
+        ));
+        assert!(
+            search_arguments(vec!["--all-projects".into(), "project:repo query".into(),]).is_err()
         );
         assert!(
             search_arguments(vec!["one".into(), "two".into()])
@@ -4065,7 +4232,9 @@ mod tests {
             .expect("a last_turns payload parses");
 
         match command {
-            Command::AgentSearchSessions { query, last_turns } => {
+            Command::AgentSearchSessions {
+                query, last_turns, ..
+            } => {
                 assert_eq!(query, "retry logic");
                 assert_eq!(last_turns, Some(2));
             }

@@ -230,7 +230,9 @@ fn summon_request_id_survives_retirement_and_restart() {
     };
     backend.stop_queued_employee(session_id).unwrap();
     backend.boss.set_employee_expired_at(session_id, 1).unwrap();
-    assert_eq!(backend.boss.retire_expired(3_601).unwrap().len(), 1);
+    // Restart inside the retention window so the original request still exists.
+    let retired_at = crate::model::unix_time() - 29 * 24 * 60 * 60;
+    assert_eq!(backend.boss.retire_expired(retired_at).unwrap().len(), 1);
     assert!(backend.boss.document().employees.is_empty());
     drop_summon_backend(backend);
     let backend = WakuBackend::new(

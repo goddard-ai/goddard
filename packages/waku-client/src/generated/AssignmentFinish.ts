@@ -5,4 +5,4 @@
  * reads it to decide the report. `Quiet` leaves the ordinary work-kind
  * rules in charge.
  */
-export type AssignmentFinish = { "type": "quiet" } | { "type": "handoff", id: string, intent: string, } | { "type": "completed" } | { "type": "conflict", reason: string, };
+export type AssignmentFinish = { "type": "quiet" } | { "type": "handoff", id: string, intent: string, } | { "type": "reported" } | { "type": "completed" } | { "type": "conflict", reason: string, };

@@ -215,7 +215,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -229,7 +229,7 @@ mod tests {
         // Only a live employee flags its own job, with a bounded message.
         let prompt_id = Uuid::new_v4();
         service
-            .record_live_chat_prompt(
+            .seed_chat_request(
                 waku_protocol::boss_chat::Prompt {
                     id: prompt_id,
                     text: "Review the change".into(),
@@ -237,6 +237,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     routing: waku_protocol::boss_chat::Routing::Pending,
                 },
                 boss,
@@ -293,6 +294,8 @@ mod tests {
         service
             .update(|state| {
                 state.employees.push(BossEmployee {
+                    number: None,
+                    controller_id: None,
                     purpose: None,
                     assignment_kind: Default::default(),
                     plan_binding: None,
@@ -308,7 +311,7 @@ mod tests {
                     },
                     job_title: "Super".into(),
                     persona_id: state.personas[0].id,
-                    work_goal: EmployeeGoal::Errand,
+                    work_goal: EmployeeGoal::Actor,
                     created_at: None,
                     icon: None,
                     permissions: PersonaPermissions::default(),
@@ -316,6 +319,7 @@ mod tests {
                     pinned_files: Vec::new(),
                     workspace_transition: false,
                     expired_at: None,
+                    retired_at: None,
                     needs_attention: false,
                     attention_viewed_at: None,
                     blocker: None,

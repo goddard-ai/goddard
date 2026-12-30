@@ -1,0 +1,1 @@
+- Fixed repeated errors in the daemon log after clearing Boss Chat with completed chains.

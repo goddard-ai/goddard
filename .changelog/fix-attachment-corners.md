@@ -1,0 +1,1 @@
+- Fixed image thumbnails spilling past rounded corners in the composer and sent messages.

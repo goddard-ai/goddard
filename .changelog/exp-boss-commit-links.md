@@ -1,0 +1,1 @@
+- Hover over a commit hash in a Boss Chat reply to see its details, or click it to open the diff in Review.

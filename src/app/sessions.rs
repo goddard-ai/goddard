@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) type TaskReadVisit = (Uuid, TaskReadDelay, Option<Uuid>, gpui::Task<()>);
 use waku_protocol::transcript::TranscriptWindow;
 
 const SESSION_NAVIGATION_WAIT: Duration = Duration::from_millis(100);
@@ -20,6 +22,10 @@ pub(super) struct SessionHydrations {
 }
 
 impl SessionHydrations {
+    pub(super) fn is_oversized(&self, session_id: Uuid) -> bool {
+        self.oversized.contains(&session_id)
+    }
+
     pub(super) fn contains(&self, session_id: Uuid) -> bool {
         self.running.contains(&session_id)
             || self.queued.contains(&session_id)
@@ -100,9 +106,11 @@ pub(super) fn open_transcript_page(
     session_id: Uuid,
     anchored: Option<anyhow::Result<TranscriptWindow>>,
     latest: impl FnOnce() -> anyhow::Result<TranscriptWindow>,
-) -> std::io::Result<Option<OpenPage>> {
+) -> std::io::Result<OpenPage> {
     let usable = |page: &TranscriptWindow| {
-        !page.entries.is_empty()
+        page.session_id == session_id
+            && !page.invalid_cursor
+            && (!page.entries.is_empty() || page.entry_count == 0)
             && page
                 .session_header
                 .as_ref()
@@ -121,11 +129,6 @@ pub(super) fn open_transcript_page(
             latest().map_err(waku_client::persistence::hydration_error)?
         }
     };
-    // Empty or unindexed tasks still need the legacy detail lookup.
-    if page.entries.is_empty() && page.entry_count == 0 {
-        eprintln!("empty transcript index for {session_id}, falling back to HydrateSession");
-        return Ok(None);
-    }
     if !usable(&page) {
         return Err(std::io::Error::other("invalid transcript page"));
     }
@@ -142,7 +145,7 @@ pub(super) fn open_transcript_page(
     if interrupted.is_some() {
         eprintln!("settled interrupted turn for {session_id} from transcript page");
     }
-    Ok(Some((session, interrupted, view)))
+    Ok((session, interrupted, view))
 }
 
 pub(super) fn settle_idle_session_detail(session: &mut AgentSession) -> Option<usize> {
@@ -529,13 +532,13 @@ pub(super) fn next_unread_completion(
         .iter()
         .map(|session| (session.id, session))
         .collect::<HashMap<_, _>>();
-    let session_available = |session_id: Uuid| {
+    let session_available = |session_id: Uuid, has_chat_events: bool| {
         Some(session_id) != selected_session
             && Some(session_id) != pending_activation
             && !dormant.contains(&session_id)
             && excluded.map_or(true, |excluded| !excluded.contains(&session_id))
             && by_id.get(&session_id).is_some_and(|session| {
-                session.has_started()
+                (has_chat_events || session.has_started())
                     && session.archived_at.is_none()
                     && session.queued_messages.is_empty()
                     && starred_tier
@@ -552,7 +555,7 @@ pub(super) fn next_unread_completion(
     for row in rows {
         match row {
             sidebar::SidebarRow::Session(id) | sidebar::SidebarRow::Planning(id)
-                if session_available(*id) =>
+                if session_available(*id, false) =>
             {
                 return Some(UnreadTarget::Session(*id));
             }
@@ -580,10 +583,14 @@ pub(super) fn next_unread_completion(
         let sidebar::SidebarRow::Boss(key) = row else {
             continue;
         };
-        let Some(session_id) = boss_states.get(key).and_then(|state| state.session_id) else {
+        let Some(state) = boss_states.get(key) else {
             continue;
         };
-        if session_available(session_id) {
+        // The Boss catalog session can have an empty provider transcript
+        // even though the separate Boss Chat timeline holds results.
+        if let Some(session_id) = state.session_id
+            && session_available(session_id, !state.chat_appearances.is_empty())
+        {
             return Some(UnreadTarget::Session(session_id));
         }
     }
@@ -768,8 +775,22 @@ fn summon_card_fingerprint(session: &AgentSession) -> u64 {
 }
 
 impl Waku {
-    pub(crate) fn open_task_from_notification(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(crate) fn open_task_from_notification(
+        &mut self,
+        session_id: Uuid,
+        report: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         self.select_session(session_id, cx);
+        if let Some(id) = report
+            && self.state.selected_session == Some(session_id)
+            && let Some(key) = self.transcript_boss_chat_key()
+        {
+            // Original appearances share their event ID. The existing reply
+            // jump also loads older pages if the result is outside the window.
+            let target = waku_protocol::boss_chat::ReplyTarget { event_id: id, appearance_id: id };
+            self.jump_to_boss_reply_source(key, target, cx);
+        }
     }
 
     /// Employee sessions the selected transcript's `boss_summon` markers
@@ -896,8 +917,7 @@ impl Waku {
     }
 
     fn refresh_codex_history(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        use waku_protocol::provider_session::{CodexHistoryRefresh, append_codex_history};
-        let windowed = self.transcript_views.contains_key(&session_id);
+        use waku_protocol::provider_session::CodexHistoryRefresh;
         let Some(baseline) = self
             .state
             .sessions
@@ -944,7 +964,7 @@ impl Waku {
                     daemon.client().request(
                         session_id,
                         Uuid::nil(),
-                        waku_client::Command::RefreshSessionHistory { windowed },
+                        waku_client::Command::RefreshSessionHistory { windowed: true },
                     )
                 })
                 .await;
@@ -958,29 +978,20 @@ impl Waku {
                     .provider_refreshes
                     .remove(&session_id);
                 match result {
-                    Ok(waku_client::ResponsePayload::Ack) if windowed => {
-                        waku.extend_window_after_provider_refresh(session_id, cx);
-                    }
-                    Ok(waku_client::ResponsePayload::ProviderSessionHistory {
-                        history, ..
-                    }) => {
-                        let applied = waku
+                    Ok(waku_client::ResponsePayload::Ack) => {
+                        if waku.transcript_views.contains_key(&session_id) {
+                            waku.extend_window_after_provider_refresh(session_id, cx);
+                        } else if waku
                             .state
                             .sessions
-                            .iter_mut()
+                            .iter()
                             .find(|s| s.id == session_id)
-                            .is_some_and(|session| {
-                                !windowed
-                                    && baseline.still_current(session)
-                                    && append_codex_history(session, &history)
-                            });
-                        if applied {
-                            waku.state.mark_session_dirty(session_id);
-                            if waku.transcript_session_id() == Some(session_id) {
-                                waku.reset_transcript_rows(waku.transcript_row_count());
-                            }
-                            waku.save();
-                            cx.notify();
+                            .is_some_and(|session| baseline.still_current(session))
+                        {
+                            // The suffix is already durable. Establish a page for
+                            // a task previously held entirely in memory.
+                            waku.stale_task_details.insert(session_id);
+                            waku.ensure_session_loaded(session_id, cx);
                         }
                     }
                     Err(error) => {
@@ -1008,8 +1019,6 @@ impl Waku {
         self.pending_session_activation = None;
         self.session_hydrations.oversized.remove(&session_id);
         let can_wait = self.state.selected_session != Some(session_id)
-            && self.live_boss_chat_target(session_id).is_none()
-            && self.employee_panel_boss(session_id).is_none()
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id && session.side_chat_of.is_none() && !session.detail_loaded
             })
@@ -1121,34 +1130,11 @@ impl Waku {
             self.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
             return;
         }
-        if matches!(
-            transition,
-            SessionActivationTransition::Visit | SessionActivationTransition::Inspect
-        ) && let Some((key, boss_id)) = self.employee_panel_boss(session_id)
-        {
-            let search_hit = self
-                .pending_transcript_match
-                .take_if(|pending| pending.session_id == session_id);
-            if self.navigation_location() != Some(NavigationLocation::Task(boss_id)) {
-                self.request_session_activation(boss_id, transition, cx);
-            }
-            if self.boss_chat_key() == Some(key) && self.boss_ui.page.is_none() {
-                self.right_panel_pending_chat_match = search_hit;
-                self.dismiss_project_files_panel(cx);
-                self.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
-                self.attach_visible_panel_employee(session_id, cx);
-                return;
-            }
-            self.pending_transcript_match = search_hit;
-        }
         // Archived tasks stay reachable through explicit activation paths like
         // notification clicks; opening one is intent to bring it back. An
         // employee's task is a boss record, not the user's own — a visit
         // from history or search is inspection, so its flag stays put and
-        // the top bar marks the session Archived. A retired boss chat is
-        // the same kind of record: its archive is the rotation's history,
-        // and the landing retargets to the live chat in
-        // `finish_session_activation` rather than resurrecting it.
+        // the top bar marks the session Archived. Archived Boss tasks stay archived too.
         let visit_restores = !matches!(transition, SessionActivationTransition::Inspect)
             && self
                 .state
@@ -1157,6 +1143,7 @@ impl Waku {
                 .find(|session| session.id == session_id && session.archived_at.is_some())
                 .is_some_and(|session| {
                     !self.session_is_employee(session)
+                        && !self.boss_ui.request_sessions.contains(&session.id)
                         && !self.session_is_retired_boss_chat(session)
                 });
         if visit_restores {
@@ -1174,46 +1161,18 @@ impl Waku {
         self.finish_session_activation(session_id, transition, cx);
     }
 
-    pub(super) fn attach_visible_panel_employee(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        let Some(session) = self
-            .panel_employee_session(session_id)
-            .filter(|session| session.detail_loaded)
-        else {
-            return;
-        };
-        let has_started = session.has_started();
-        if has_started {
-            self.start_runtime_attachment(session_id, cx);
-        }
-    }
-
     fn finish_session_activation(
         &mut self,
         session_id: Uuid,
         transition: SessionActivationTransition,
         cx: &mut Context<Self>,
     ) {
-        // A Boss rotation's session swap is not a navigation boundary: a
-        // landing aimed at the retired chat — a sidebar click, a pending
-        // activation completing, a Back target — lands on its live
-        // replacement instead of stranding the view on the archived
-        // session. Back and Forward still match the id the stack recorded.
-        let target = self.live_boss_chat_target(session_id).unwrap_or(session_id);
+        let target = session_id;
         match transition {
             SessionActivationTransition::Visit
             | SessionActivationTransition::Handoff
             | SessionActivationTransition::Inspect => {
-                // `current` resolves through the same swap: a `/clear`
-                // landing on the successor while the retired chat is still
-                // selected must not record the dead id as a back target —
-                // the rotation was never a boundary, and the entry would
-                // only send Back onto the surface already on screen.
-                let current = self.navigation_location().map(|location| match location {
-                    NavigationLocation::Task(id) => {
-                        NavigationLocation::Task(self.live_boss_chat_target(id).unwrap_or(id))
-                    }
-                    other => other,
-                });
+                let current = self.navigation_location();
                 self.session_navigation
                     .visit(current, NavigationLocation::Task(target));
             }
@@ -1288,24 +1247,30 @@ impl Waku {
             let client = daemon.client();
             // Only an entry anchor can identify a position in a cold page.
             let landing = self.saved_transcript_landing(session_id);
+            let recovering = self
+                .runtime_attach_misses
+                .get(&session_id)
+                .is_some_and(|misses| *misses >= super::runtime::MAX_RUNTIME_ATTACH_MISSES);
+            // Boss appearance IDs belong to its event stream, not the task index.
+            let boss_chat = self.state.sessions.iter().any(|session| {
+                session.id == session_id && self.boss_chat_key_for(session).is_some()
+            });
             let anchor = match landing {
-                Some(TranscriptLanding::EntryPosition { entry_id, .. }) => Some(entry_id),
+                Some(TranscriptLanding::EntryPosition { entry_id, .. })
+                    if !recovering && !boss_chat =>
+                {
+                    Some(entry_id)
+                }
                 _ => None,
             };
-            // Warmups and refreshes need the same bounded read as cold opens.
-            let windowed = client.transcript_windows_available()
-                // Recovery after repeated attach misses needs the complete
-                // baseline before it can resume an orphaned turn.
-                && self.runtime_attach_misses.get(&session_id).is_none_or(|misses| {
-                    *misses < super::runtime::MAX_RUNTIME_ATTACH_MISSES
-                })
-                && self.state.sessions.iter().any(|session| {
-                    session.id == session_id
-                        && (!session.boss_managed || self.boss_chat_key_for(session).is_some())
-                        && !session.incognito
-                        && session.side_chat_of.is_none()
-                        && !session.uses_antigravity_terminal()
-                });
+            // Private, employee and terminal sessions have separate ownership
+            // and submission paths. Ordinary tasks always use the index.
+            let windowed = self.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && (!session.boss_managed || self.boss_chat_key_for(session).is_some())
+                    && !session.incognito
+                    && !session.uses_antigravity_terminal()
+            });
             let preload = (windowed && anchor.is_none())
                 .then(|| self.transcript_preloads.take(session_id))
                 .flatten();
@@ -1324,15 +1289,14 @@ impl Waku {
                                     &client, session_id, entry_id,
                                 )
                             });
-                            if let Some((session, interrupted, view)) =
+                            let (session, interrupted, view) =
                                 open_transcript_page(session_id, anchored, || {
                                     super::transcript_preload::read_latest_window(
                                         &client, session_id, cached,
                                     )
-                                })?
-                            {
-                                return Ok((session, interrupted, Some(view)));
-                            }
+                                })?;
+                            let keep_view = view.entry_count != 0 || session.has_started();
+                            return Ok((session, interrupted, keep_view.then_some(view)));
                         }
                         let mut session =
                             store.load_session_detail(session_id)?.ok_or_else(|| {
@@ -1454,9 +1418,7 @@ impl Waku {
                                     });
                                 waku.start_pending_checkpoint_captures(cx);
                             }
-                            let selected_before_refresh = waku.state.selected_session;
-                            waku.reconcile_boss_chat_refresh(cx);
-                            if selected_before_refresh == waku.state.selected_session {
+                            {
                                 if applied && let Some(previous_rows) = previous_rows.as_deref() {
                                     // Refresh the visible data without replaying the navigation landing:
                                     // the reader may have scrolled since the request began.
@@ -1503,6 +1465,18 @@ impl Waku {
                                 waku.pending_queue_drains.retain(|id| *id != session_id);
                                 waku.drain_queued_message(session_id, cx);
                             }
+                            if matches!(
+                                waku.pending_runtime_resumes.get(&session_id),
+                                Some(super::runtime::RuntimeResume::Loading(_))
+                            ) && !waku
+                                .state
+                                .sessions
+                                .iter()
+                                .any(|s| s.id == session_id && s.is_busy())
+                            {
+                                waku.pending_runtime_resumes.remove(&session_id);
+                                waku.runtime_attach_misses.remove(&session_id);
+                            }
                             if waku.state.sessions.iter().any(|session| {
                                 session.id == session_id
                                     && (session.status.is_busy()
@@ -1518,6 +1492,10 @@ impl Waku {
                                 // catalog row and let a later selection try again.
                                 waku.session_hydrations.complete(session_id);
                                 waku.session_hydrations.oversized.insert(session_id);
+                                if waku.pending_runtime_resumes.remove(&session_id).is_some() {
+                                    waku.runtime_attach_misses.remove(&session_id);
+                                    waku.interrupt_orphaned_runtime(session_id, cx);
+                                }
                                 let opening = waku
                                     .pending_session_activation
                                     .is_some_and(|pending| pending.session_id == session_id);
@@ -1584,12 +1562,6 @@ impl Waku {
         if self.finish_deferred_session_activation(session_id, None, cx) {
             return;
         }
-        if self.right_panel_visible
-            && self.boss_chat_key().is_some()
-            && self.active_right_panel_surface() == Some(&RightPanelSurface::SideChat(session_id))
-        {
-            self.attach_visible_panel_employee(session_id, cx);
-        }
         if self.state.selected_session != Some(session_id)
             || !self
                 .selected_session()
@@ -1622,7 +1594,6 @@ impl Waku {
         }
         self.refresh_codex_history(session_id, cx);
         self.refresh_composer_sources(cx);
-        self.ensure_recent_boss_history(cx);
         self.maybe_voice_brief(session_id, cx);
     }
 
@@ -1638,7 +1609,7 @@ impl Waku {
             context_window,
         )) = self
             .selected_session()
-            .filter(|session| session.detail_loaded)
+            .filter(|session| session.detail_loaded && updates_new_task_defaults(session))
             .map(|session| {
                 (
                     session.project_id,
@@ -1691,20 +1662,22 @@ impl Waku {
             .into_iter()
             .enumerate()
         {
+            let visit = visible.and_then(|id| {
+                let session = self
+                    .state
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == id && session.detail_loaded)?;
+                Some((id, delay, Self::viewable_task_completion(session)))
+            });
             if self.task_read_visits[slot]
                 .as_ref()
-                .map(|(id, delay, _)| (*id, *delay))
-                == visible.map(|id| (id, delay))
+                .map(|(id, delay, turn, _)| (*id, *delay, *turn))
+                == visit
             {
                 continue;
             }
-            let visible = visible.filter(|id| {
-                self.state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == *id && session.detail_loaded)
-            });
-            self.task_read_visits[slot] = visible.map(|id| {
+            self.task_read_visits[slot] = visit.map(|(id, delay, turn)| {
                 let task = cx.spawn(async move |waku, cx| {
                     cx.background_executor().timer(delay.duration()).await;
                     let _ = handle.update(cx, |_, window, cx| {
@@ -1712,7 +1685,9 @@ impl Waku {
                             if waku.visible_task_read_sessions(window)[slot] == Some(id)
                                 && waku.state.task_read_delay == delay
                                 && waku.state.sessions.iter().any(|session| {
-                                    session.id == id && session.detail_loaded
+                                    session.id == id
+                                        && session.detail_loaded
+                                        && Self::viewable_task_completion(session) == turn
                                 })
                             {
                                 waku.weekly.view(id);
@@ -1721,17 +1696,129 @@ impl Waku {
                         });
                     });
                 });
-                (id, delay, task)
+                (id, delay, turn, task)
             });
         }
     }
 
     pub(super) fn clear_task_unread(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.mark_employee_viewed_for_session(id, cx);
-        if self.state.unseen_completions.remove(&id).is_some() {
-            self.save();
+        let has_unseen_reply = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .is_some_and(|session| {
+                session.task_completion.is_some()
+                    && Self::viewable_task_completion(session).is_none()
+            });
+        if has_unseen_reply {
+            return;
+        }
+        let queued = self.queue_task_completion_read(id, true, true, cx);
+        if self.state.unseen_completions.remove(&id).is_some() || queued {
+            if let Err(error) = self.store.defer_app_state(&self.state) {
+                eprintln!("could not save task read state: {error}");
+            }
             cx.notify();
         }
+    }
+
+    fn viewable_task_completion(session: &AgentSession) -> Option<Uuid> {
+        let completion = session.task_completion?;
+        let index = session
+            .turns
+            .binary_search_by_key(&completion.turn_count, |turn| turn.turn_count)
+            .ok()?;
+        let turn = &session.turns[index];
+        (turn.id == completion.turn_id
+            && matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed))
+        .then_some(turn.id)
+    }
+
+    fn queue_task_completion_read(
+        &mut self,
+        id: Uuid,
+        read: bool,
+        require_detail: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.state.sessions.iter().find(|session| session.id == id) else {
+            return false;
+        };
+        if session.incognito || session.boss_managed || self.friend_sessions.contains_key(&id) {
+            return false;
+        }
+        let turn_id = if session.task_completion.is_some() {
+            if require_detail {
+                Self::viewable_task_completion(session)
+            } else {
+                session.task_completion.map(|completion| completion.turn_id)
+            }
+        } else if self.state.unseen_completions.contains_key(&id) {
+            session
+                .latest_readable_completion()
+                .map(|completion| completion.turn_id)
+        } else {
+            None
+        };
+        let Some(turn_id) = turn_id else { return false };
+        let pending = waku_client::persistence::PendingTaskCompletionRead { turn_id, read };
+        let previous = self.state.pending_task_completion_reads.get(&id).copied();
+        if previous == Some(pending)
+            || (previous.is_none() && read && session.seen_task_completion == Some(turn_id))
+        {
+            return false;
+        }
+        self.state.pending_task_completion_reads.insert(id, pending);
+        self.send_task_completion_read(id, cx);
+        true
+    }
+
+    pub(super) fn send_task_completion_read(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(change) = self.state.pending_task_completion_reads.get(&id).copied() else {
+            return;
+        };
+        let Some(daemon) = self
+            .daemon_for_session(id)
+            .filter(|daemon| daemon.is_connected())
+        else {
+            return;
+        };
+        if !self.task_completion_read_writes.insert(id) {
+            return;
+        }
+        let client = daemon.client();
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(
+                        id,
+                        Uuid::nil(),
+                        waku_client::Command::SetTaskCompletionRead {
+                            turn_id: change.turn_id,
+                            read: change.read,
+                        },
+                    )
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                waku.task_completion_read_writes.remove(&id);
+                if !matches!(result, Ok(waku_client::ResponsePayload::Ack)) {
+                    return;
+                }
+                if waku.state.pending_task_completion_reads.get(&id) == Some(&change) {
+                    waku.state.pending_task_completion_reads.remove(&id);
+                    if let Err(error) = waku.store.defer_app_state(&waku.state) {
+                        eprintln!("could not save task read acknowledgement: {error}");
+                    }
+                } else {
+                    waku.send_task_completion_read(id, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn record_selected_session_attention(&mut self, session_changed: bool) -> bool {
@@ -1804,9 +1891,12 @@ impl Waku {
                 });
             }
         }
+        if !session_changed && self.boss_chat_key().is_some() {
+            self.store_transcript_scroll_position();
+        }
         self.state.selected_session = Some(session_id);
         if session_changed && self.boss_chat_key().is_some() {
-            self.refresh_boss_chat_transcript(cx);
+            self.index_boss_chat_rows();
         }
         self.remember_transcript_visit(session_id);
         let detail_loaded = self
@@ -1817,7 +1907,6 @@ impl Waku {
             deferred: None,
             show_loading: false,
         });
-        self.ensure_recent_boss_history(cx);
         // The scratchpad's mic follows the visible chat — the outgoing
         // session's dictation pauses here, not when its panel repaints.
         self.sync_voice_scratchpad_capture(cx);
@@ -1935,11 +2024,11 @@ impl Waku {
         } else {
             // A search reveal needs real rows, and unread attention still
             // targets the last turn even though the skeleton has no turns.
-            let landing = if attention {
+            let saved = self.saved_transcript_landing(session_id);
+            let landing = if attention && (self.boss_chat_key().is_none() || saved.is_none()) {
                 TranscriptLanding::LastTurn
             } else {
-                self.saved_transcript_landing(session_id)
-                    .unwrap_or(TranscriptLanding::Tail)
+                saved.unwrap_or(TranscriptLanding::Tail)
             };
             self.transcript_landing = Some((session_id, landing));
         }
@@ -2455,14 +2544,14 @@ impl Waku {
         // A bottom-aligned list reports a past-the-end index while parked on
         // the tail; there is nothing to restore — the tail is the default.
         if offset.item_ix < rows.item_count() {
-            let entry_id = self
-                .transcript_views
-                .contains_key(&session_id)
+            let boss_chat = self.transcript_boss_chat_key().is_some();
+            let needs_anchor = boss_chat || self.transcript_views.contains_key(&session_id);
+            let entry_id = needs_anchor
                 .then(|| self.transcript_scroll_entry(offset.item_ix))
                 .flatten();
-            // Keep a durable entry anchor for windowed offsets. A raw row
-            // index here would point elsewhere after an eviction.
-            if self.transcript_views.contains_key(&session_id) && entry_id.is_none() {
+            // A raw row index can point elsewhere after paging or after
+            // the Boss timeline changes.
+            if needs_anchor && entry_id.is_none() {
                 self.transcript_scroll_positions.remove(&session_id);
                 return;
             }
@@ -2470,7 +2559,7 @@ impl Waku {
                 session_id,
                 TranscriptScrollPosition {
                     offset,
-                    tail_while_busy: self.transcript_watches_live_turn(),
+                    tail_while_busy: !boss_chat && self.transcript_watches_live_turn(),
                     entry_id,
                 },
             );
@@ -3237,7 +3326,9 @@ impl Waku {
         };
         let was_selected = self.state.selected_session == Some(session_id);
         self.submission_preparations.remove(&session_id);
-        self.runtime_submission_checks.remove(&session_id);
+        let pending_send = self.runtime_submission_checks.remove(&session_id);
+        self.pending_runtime_resumes.remove(&session_id);
+        self.runtime_attach_misses.remove(&session_id);
         self.submission_stages.remove(&session_id);
         self.control_runtime_starts.remove(&session_id);
         self.pending_runtime_operations.remove(&session_id);
@@ -3352,6 +3443,13 @@ impl Waku {
         } else {
             self.save();
             cx.notify();
+        }
+
+        if let Some(check) = pending_send {
+            self.recover_runtime_submissions(session_id, project_id, check.submissions, cx);
+            self.show_toast(
+                "The task is no longer available. Your message was kept in Saved Drafts.",
+            );
         }
 
         // Only now is the row gone, so the sweep can see which blobs are
@@ -3484,6 +3582,19 @@ impl Waku {
         if self.archive_preview_pending.contains(&session_id) {
             return;
         }
+        // Sidebar and keyboard archive actions follow the same gate as
+        // the composer while the upstream is unknown or needs a sync.
+        if let Some(follow) = self
+            .git_panel_operation
+            .as_mut()
+            .and_then(|op| op.archive_follow_up.as_mut())
+            .filter(|follow| follow.session_id == session_id)
+            && matches!(follow.state, push_base::PushArchive::Waiting | push_base::PushArchive::Queued)
+        {
+            follow.state = push_base::PushArchive::Queued;
+            cx.notify();
+            return;
+        }
         let busy = session.is_busy();
         let project_id = session.project_id;
         let boss_managed = self.session_is_boss_managed(session);
@@ -3512,6 +3623,22 @@ impl Waku {
             true,
         );
         cx.notify();
+        // Keep the checkout alive until the push settles. On success we
+        // re-enter archive with fresh busy, dirty and unpushed checks.
+        if let Some(follow) = self
+            .git_panel_operation
+            .as_mut()
+            .and_then(|op| op.archive_follow_up.as_mut())
+            .filter(|follow| follow.session_id == session_id)
+        {
+            follow.state = push_base::PushArchive::Hidden(archive_intent);
+            if self.state.selected_session == Some(session_id) {
+                self.capture_and_save_current_composer_draft(cx);
+                self.store_transcript_scroll_position();
+                self.handoff_archived_session(project_id, boss_managed, landing_row, window, cx);
+            }
+            return;
+        }
         // Only a worktree gets a preview: archiving snapshots its checkout
         // into the archive ref and removes the directory. A local checkout
         // is the user's own git state — archive never touches it, so dirty
@@ -4385,10 +4512,20 @@ impl Waku {
         // On the Projects page the destination is the project on screen,
         // not the session the page covers — the page keeps it selected
         // underneath like every other page does.
-        let current_project = self
+        let project_id = self
             .projects_page
             .or(self.focused_project_id())
-            .or(self.state.selected_project)
+            .or(self.state.selected_project);
+        self.open_new_task_for_project(project_id, window, cx);
+    }
+
+    pub(super) fn open_new_task_for_project(
+        &mut self,
+        project_id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_project = project_id
             .and_then(|id| self.state.projects.iter().find(|project| project.id == id))
             .map(|project| (project.id, project.is_projectless()));
         match current_project {
@@ -5035,10 +5172,8 @@ impl Waku {
     }
 
     /// Drop leading task targets a hop can never leave on a different
-    /// surface — see `boss::dead_navigation_task_entry`: the session is
-    /// gone, or a Boss rotation already resolved the recorded id to the
-    /// task on screen. Left in place, each one swallows a press while the
-    /// button still advertises the history beneath it.
+    /// surface. A missing task or a duplicate of the visible task
+    /// would otherwise swallow a navigation action.
     fn drop_dead_navigation_targets(&mut self, current: NavigationLocation, back: bool) {
         let current_task = match current {
             NavigationLocation::Task(id) => Some(id),
@@ -5052,19 +5187,7 @@ impl Waku {
             };
             let dead = match target {
                 Some(NavigationLocation::Task(id)) => {
-                    let identities: HashSet<Uuid> = self
-                        .boss_ui
-                        .states
-                        .values()
-                        .map(|state| state.identity.id)
-                        .collect();
-                    boss::dead_navigation_task_entry(
-                        &self.state.sessions,
-                        &identities,
-                        &self.boss_ui.rotated_chat_drafts,
-                        id,
-                        current_task,
-                    )
+                    Some(id) == current_task || !self.state.sessions.iter().any(|session| session.id == id)
                 }
                 _ => false,
             };
@@ -5440,6 +5563,7 @@ impl Waku {
         self.state
             .unseen_completions
             .insert(session_id, unix_time());
+        self.queue_task_completion_read(session_id, false, false, cx);
         self.save();
         cx.notify();
         true
@@ -5450,6 +5574,10 @@ impl Waku {
     pub(super) fn mark_all_sessions_read(&mut self, cx: &mut Context<Self>) {
         if self.state.unseen_completions.is_empty() {
             return;
+        }
+        let unseen: Vec<_> = self.state.unseen_completions.keys().copied().collect();
+        for id in unseen {
+            self.queue_task_completion_read(id, true, false, cx);
         }
         self.state.unseen_completions.clear();
         self.sweep_visited.clear();
@@ -5567,22 +5695,57 @@ impl Waku {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn configure_navigation_swipes(
+        enabled: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<crate::platform::NavigationMonitor> {
+        let executor = cx.foreground_executor().clone();
+        let app = cx.to_async();
+        let view = cx.weak_entity();
+        let handle = window.window_handle();
+        crate::platform::configure_navigation_swipes(window, enabled, move |direction| {
+            // Leave AppKit event dispatch before updating the GPUI window.
+            let mut app = app.clone();
+            let view = view.clone();
+            executor
+                .spawn(async move {
+                    let _ = handle.update(&mut app, |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.navigation_monitor.is_some() {
+                                this.navigate_direction(direction, window, cx);
+                            }
+                        });
+                    });
+                })
+                .detach();
+        })
+    }
+
     pub(super) fn navigation_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event.button {
-            MouseButton::Navigate(NavigationDirection::Back) => {
-                cx.stop_propagation();
-                self.navigate_back_action(&NavigateBack, window, cx);
+        if let MouseButton::Navigate(direction) = event.button {
+            cx.stop_propagation();
+            self.navigate_direction(direction, window, cx);
+        }
+    }
+
+    fn navigate_direction(
+        &mut self,
+        direction: NavigationDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match direction {
+            NavigationDirection::Back => self.navigate_back_action(&NavigateBack, window, cx),
+            NavigationDirection::Forward => {
+                self.navigate_forward_action(&NavigateForward, window, cx)
             }
-            MouseButton::Navigate(NavigationDirection::Forward) => {
-                cx.stop_propagation();
-                self.navigate_forward_action(&NavigateForward, window, cx);
-            }
-            _ => {}
         }
     }
 
@@ -5630,6 +5793,7 @@ impl Waku {
         // replaces the workspace root wholesale, a selected terminal owns the
         // main area's keystrokes, and the Projects page's filter owns theirs.
         if self.selected_project().is_none()
+            || self.git_commit_overview_visible()
             || self.settings_page.is_some()
             || self.selected_terminal.is_some()
             || self.projects_page.is_some()
@@ -5821,6 +5985,7 @@ impl Waku {
         // their own layers, and the pages that unmount the composer must not
         // send a draft the user can't see.
         if self.selected_project().is_none()
+            || self.git_commit_overview_visible()
             || self.settings_page.is_some()
             || self.selected_terminal.is_some()
             || self.projects_page.is_some()
@@ -6341,6 +6506,7 @@ impl Waku {
         pinned.extend(self.session_hydrations.iter().copied());
         pinned.extend(self.submission_preparations.iter().copied());
         pinned.extend(self.runtime_submission_checks.keys().copied());
+        pinned.extend(self.pending_runtime_resumes.keys().copied());
         pinned.extend(self.pending_desktop_queue_writes.keys().copied());
         pinned.extend(self.pending_queue_drains.iter().copied());
         pinned.extend(self.cancel_drains.keys().copied());
@@ -6419,8 +6585,10 @@ impl Waku {
     }
 
     fn remember_selected_model_traits(&mut self) {
-        let Some((provider, model, reasoning_effort, service_tier, context_window)) =
-            self.model_picker_session().and_then(|session| {
+        let Some((provider, model, reasoning_effort, service_tier, context_window)) = self
+            .model_picker_session()
+            .filter(|session| updates_new_task_defaults(session))
+            .and_then(|session| {
                 Some((
                     session.provider,
                     self.model_for_session(session)?.to_owned(),
@@ -6535,14 +6703,6 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.model_picker_target == model_picker::ModelPickerTarget::QaSetup {
-            if let Some(setup) = self.qa_setup.as_mut() {
-                setup.provider = provider;
-                setup.model = Some(model);
-                cx.notify();
-            }
-            return;
-        }
         if self.model_picker_target == model_picker::ModelPickerTarget::AutomationEditor {
             // The editor stores a bare provider/model pair — effort and tier
             // rows don't exist at its granularity.
@@ -6643,16 +6803,18 @@ impl Waku {
                     to: model.clone(),
                 });
             }
-            self.state.last_provider = provider;
-            self.state.last_auto_route = false;
-            self.state.last_model = Some(model.clone());
-            self.state.last_reasoning_effort.clone_from(&effort);
-            self.state.last_service_tier = service_tier;
-            self.state.last_context_window = context_window;
+            if updates_new_task_defaults(session) {
+                self.state.last_provider = provider;
+                self.state.last_auto_route = false;
+                self.state.last_model = Some(model.clone());
+                self.state.last_reasoning_effort.clone_from(&effort);
+                self.state.last_service_tier = service_tier;
+                self.state.last_context_window = context_window;
+            }
+            self.record_model_configuration(session_id, false);
             // A different provider is a different binary and protocol; only a
             // model change within one provider can be applied in session.
             if provider_changed {
-                self.record_selected_configuration(session_id);
                 self.reset_session_runtime(session_id);
                 // A different provider is also a different command registry.
                 self.refresh_composer_sources(cx);
@@ -6693,7 +6855,9 @@ impl Waku {
         }
         session.auto_route = true;
         session.updated_at = unix_time();
-        self.state.last_auto_route = true;
+        if updates_new_task_defaults(session) {
+            self.state.last_auto_route = true;
+        }
         self.save();
         cx.notify();
     }
@@ -6722,12 +6886,6 @@ impl Waku {
             return;
         }
         if self.qa_setup.is_some() {
-            self.defer_menu_toggle(
-                "qa-model-picker",
-                crate::ui::menu::toggle_popover,
-                window,
-                cx,
-            );
             return;
         }
         if self.automations_editor.is_some() {
@@ -7604,6 +7762,7 @@ impl Waku {
                 .expect("composer session still exists");
             session.runtime_mode = mode;
             session.updated_at = session.updated_at.max(unix_time());
+            self.record_selection(session_id, vec![waku_protocol::task_metadata::ConfigurationChange::Mode(mode)]);
             // Retire the attachment before Resume can submit. An asynchronous
             // ApplyOptions response could otherwise close a newly begun turn
             // or let it run with the previous permission mode. The next send
@@ -7661,8 +7820,18 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = Some(effort.clone());
-            self.state.last_reasoning_effort = Some(effort);
+            if updates_new_task_defaults(session) {
+                self.state.last_reasoning_effort = Some(effort);
+            }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Effort(
+                        session.reasoning_effort.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7678,8 +7847,18 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = None;
-            self.state.last_reasoning_effort = None;
+            if updates_new_task_defaults(session) {
+                self.state.last_reasoning_effort = None;
+            }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Effort(
+                        session.reasoning_effort.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7692,8 +7871,18 @@ impl Waku {
         {
             let session_id = session.id;
             session.service_tier = Some(tier.clone());
-            self.state.last_service_tier = Some(tier);
+            if updates_new_task_defaults(session) {
+                self.state.last_service_tier = Some(tier);
+            }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Tier(
+                        session.service_tier.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7706,8 +7895,18 @@ impl Waku {
         {
             let session_id = session.id;
             session.context_window = Some(window.clone());
-            self.state.last_context_window = Some(window);
+            if updates_new_task_defaults(session) {
+                self.state.last_context_window = Some(window);
+            }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Context(
+                        session.context_window.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7950,6 +8149,12 @@ impl Waku {
         self.deferred_steers.remove(&session_id);
         self.pending_queue_drains.retain(|id| *id != session_id);
         self.stopped_queue_sends.remove(&session_id);
+        if self.pending_session_cancels.contains(&session_id)
+            && self.session_hydrations.contains(session_id)
+            && !self.runtimes.contains_key(&session_id)
+        {
+            return;
+        }
         if !self.runtimes.contains_key(&session_id)
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id

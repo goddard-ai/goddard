@@ -577,6 +577,7 @@ mod host_tests {
         Ok(LandingResult::Submitted {
             sha: "test".into(),
             backup: None,
+            cleanup_warning: None,
         })
     }
 

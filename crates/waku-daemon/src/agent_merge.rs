@@ -13,10 +13,16 @@ pub(crate) fn submit(
     recorded_base: Option<&str>,
     branch: &str,
 ) -> anyhow::Result<String> {
-    submit_for_owner(project, source, recorded_base, branch, None, |_, _| {
-        Ok(None)
-    })
-    .map(|(sha, _)| sha)
+    submit_for_owner(
+        project,
+        source,
+        recorded_base,
+        branch,
+        true,
+        None,
+        |_, _| Ok(None),
+    )
+    .map(|(sha, _, _)| sha)
 }
 
 pub(crate) fn submit_for_owner(
@@ -24,9 +30,10 @@ pub(crate) fn submit_for_owner(
     source: &Path,
     recorded_base: Option<&str>,
     branch: &str,
+    use_default: bool,
     owner: Option<uuid::Uuid>,
     finish: impl FnOnce(&str, bool) -> anyhow::Result<Option<MergeSubmitBackupOutcome>> + Send + 'static,
-) -> anyhow::Result<(String, Option<MergeSubmitBackupOutcome>)> {
+) -> anyhow::Result<(String, Option<MergeSubmitBackupOutcome>, Option<String>)> {
     let project = project.to_path_buf();
     let source_path = source.to_path_buf();
     let base = recorded_base.map(str::to_owned);
@@ -40,13 +47,39 @@ pub(crate) fn submit_for_owner(
         waku_protocol::git::PullStrategy::Rebase,
         move |permit| {
             permit.check_repository(&project)?;
-            let (sha, landed) = submit_inner(&project, &source_path, base.as_deref(), &target)?;
+            let qa = waku_vcs::qa_checks::configured(&project)?;
+            if let Some(b) = &qa {
+                anyhow::ensure!(b.pending == target, "Pending branch changed");
+                b.fetch_notes(&project)?;
+            }
+            let (sha, landed, cleanup_warning) = submit_inner(
+                &project,
+                &source_path,
+                base.as_deref(),
+                &target,
+                use_default,
+                qa.as_ref(),
+            )?;
+            if let Some(b) = qa {
+                if landed {
+                    waku_vcs::qa_checks::clear(&source_path)?;
+                }
+                b.publish(&project)?;
+            }
             let backup = finish(&sha, landed)?;
-            Ok(waku_protocol::landing::LandingResult::Submitted { sha, backup })
+            Ok(waku_protocol::landing::LandingResult::Submitted {
+                sha,
+                backup,
+                cleanup_warning,
+            })
         },
     )?;
     match waku_git::landing_queue::wait(job.id)? {
-        waku_protocol::landing::LandingResult::Submitted { sha, backup } => Ok((sha, backup)),
+        waku_protocol::landing::LandingResult::Submitted {
+            sha,
+            backup,
+            cleanup_warning,
+        } => Ok((sha, backup, cleanup_warning)),
         waku_protocol::landing::LandingResult::Failed { message } => bail!("{message}"),
         _ => bail!("unexpected submission result"),
     }
@@ -57,13 +90,11 @@ fn submit_inner(
     source: &Path,
     recorded_base: Option<&str>,
     branch: &str,
-) -> anyhow::Result<(String, bool)> {
+    use_default: bool,
+    batch: Option<&waku_vcs::qa_checks::Branches>,
+) -> anyhow::Result<(String, bool, Option<String>)> {
     let root = git_text(project, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root.trim());
-    let target = git_text(
-        &root,
-        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-    )?;
     clean(source)?;
     no_operation(source)?;
     // A submitting worktree attached to the QA branch would drive it
@@ -77,71 +108,130 @@ fn submit_inner(
     }
     let source_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
     let source_head = source_head.trim().to_owned();
-    let target = target.trim().to_owned();
-
-    if source_head == target || is_ancestor(source, &source_head, &target)? {
-        return Ok((target, false));
+    let (local_head, bootstrap) = submission_base(&root, branch, use_default && batch.is_none())?;
+    let local = local_head.trim();
+    if is_ancestor(source, &source_head, local)? {
+        bootstrap.create_if_needed(&root, local)?;
+        return Ok((local.to_owned(), false, None));
     }
-    if !is_ancestor(source, &target, &source_head)? {
-        let fork_base = recorded_base
-            .and_then(|base| git_status(source, &["merge-base", "HEAD", base]).ok())
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .map(|base| base.trim().to_owned());
-        let output = match fork_base {
-            Some(base) => git_capture(source, &["rebase", "--onto", &target, &base])?,
-            None => git_capture(source, &["rebase", &target])?,
-        };
-        if !output.status.success() {
-            bail!("{}", command_error(&output));
+
+    let dev_worktrees = find_branch_worktrees(&root, branch)?;
+    let existing = match dev_worktrees.as_slice() {
+        [] => None,
+        [worktree] => Some(worktree),
+        _ => {
+            // Two checkouts on the QA branch means the first `worktree list`
+            // match is arbitrary — landings fast-forward whichever Git happens
+            // to name and strand the other's index at an older tip, where its
+            // staged state becomes a revert of everything landed since. Fail
+            // closed rather than pick one.
+            bail!(
+                "the QA branch {branch:?} is checked out in multiple worktrees; \
+             reconcile it to a single landing checkout before submitting:\n{}",
+                dev_worktrees
+                    .iter()
+                    .map(|worktree| worktree.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
         }
+    };
+    // Unrelated untracked files do not prevent a fast-forward. Git itself
+    // rejects any that would be overwritten, preserving the landing checkout.
+    if let Some(worktree) = existing {
+        clean_status(worktree, "no", "QA landing checkout")?;
+        no_operation(worktree)?;
     }
-
-    squash_unit(source, &target)?;
-
-    let rebased_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
-    let rebased_head = rebased_head.trim().to_owned();
-    if rebased_head == target {
-        return Ok((target, false));
+    let (target, merge_checkout) = if let Some(b) = batch {
+        (b.submission_base(source, local)?, None)
+    } else if matches!(bootstrap, DevBootstrap::Existing) {
+        sync_target(source, branch, local)?
+    } else {
+        (local.to_owned(), None)
+    };
+    let rebased_head = if is_ancestor(source, &source_head, &target)? {
+        git_success(source, &["merge", "--ff-only", &target])?;
+        target.clone()
+    } else {
+        prepare_unit(source, recorded_base, &source_head, &target)?
+    };
+    if rebased_head == local {
+        bootstrap.create_if_needed(&root, local)?;
+        return Ok((target, false, None));
     }
-    verify(source, &target, &rebased_head)?;
-    let final_source_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
-    if final_source_head.trim() != rebased_head {
+    // Include integration conflict resolutions in the verified change.
+    verify(source, local, &rebased_head)?;
+    if git_text(source, &["rev-parse", "--verify", "HEAD"])?.trim() != rebased_head {
         bail!("the submitting worktree changed during verification; QA branch was not advanced");
     }
     clean(source).context("the submitting worktree changed during verification")?;
     no_operation(source)?;
-
-    let dev_worktrees = find_branch_worktrees(&root, branch)?;
-    let [dev_worktree] = dev_worktrees.as_slice() else {
-        if dev_worktrees.is_empty() {
-            bail!("no checked-out worktree owns the configured QA branch {branch:?}");
+    bootstrap.create_if_needed(&root, local)?;
+    if let Some(b) = batch
+        && rebased_head != target
+    {
+        waku_vcs::qa_checks::attach(source, b, &target, &rebased_head)?;
+    }
+    let cleanup_warning = if let Some(worktree) = existing {
+        fast_forward_checkout(worktree, branch, local, &rebased_head)?;
+        check_checkout_ref(worktree, branch, &rebased_head)?;
+        None
+    } else {
+        let created = waku_git::worktree::create_on_branch(&root, branch)
+            .with_context(|| format!("could not create a QA checkout for {branch:?}"))?;
+        let result = check_temporary_target(&root, &created.path, branch, local)
+            .and_then(|()| fast_forward_checkout(&created.path, branch, local, &rebased_head));
+        let expected_head = if result.is_ok() {
+            check_checkout_ref(&created.path, branch, &rebased_head).with_context(|| {
+                format!(
+                    "preserved temporary QA checkout at {}",
+                    created.path.display()
+                )
+            })?;
+            &rebased_head
+        } else {
+            local
+        };
+        let warning = check_temporary_target(&root, &created.path, branch, expected_head)
+            .and_then(|()| waku_git::worktree::remove(&created.path, false))
+            .err()
+            .map(|error| {
+                format!(
+                    "Preserved temporary QA checkout at {}: {error:#}",
+                    created.path.display()
+                )
+            });
+        if let Some(warning) = &warning {
+            eprintln!("{warning}");
         }
-        // Two checkouts on the QA branch means the first `worktree list`
-        // match is arbitrary — landings fast-forward whichever Git happens
-        // to name and strand the other's index at an older tip, where its
-        // staged state becomes a revert of everything landed since. Fail
-        // closed rather than pick one.
-        bail!(
-            "the QA branch {branch:?} is checked out in multiple worktrees; \
-             reconcile it to a single landing checkout before submitting:\n{}",
-            dev_worktrees
-                .iter()
-                .map(|worktree| worktree.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        if let Err(error) = result {
+            if let Some(warning) = warning {
+                bail!("{error:#}\n{warning}");
+            }
+            return Err(error);
+        }
+        warning
     };
-    // Unrelated untracked files do not prevent a fast-forward. Git itself
-    // rejects any that would be overwritten, preserving the landing checkout.
+    if let Some(path) = merge_checkout.as_deref() {
+        // Never force removal of a checkout the agent may have edited.
+        let _ = git_status(source, &["worktree", "remove", path]);
+    }
+    let landed = rebased_head != target;
+    Ok((rebased_head, landed, cleanup_warning))
+}
+
+fn fast_forward_checkout(
+    dev_worktree: &Path,
+    branch: &str,
+    local: &str,
+    rebased_head: &str,
+) -> anyhow::Result<()> {
     clean_status(dev_worktree, "no", "QA landing checkout")?;
     no_operation(dev_worktree)?;
-    let actual_branch = git_text(dev_worktree, &["branch", "--show-current"])?;
-    let actual_head = git_text(dev_worktree, &["rev-parse", "--verify", "HEAD"])?;
-    if actual_branch.trim() != branch || actual_head.trim() != target {
-        bail!("the QA checkout changed during submission; nothing was landed, retry merge submit");
-    }
-    let merge = git_status(dev_worktree, &["merge", "--ff-only", &rebased_head])?;
+    check_checkout_ref(dev_worktree, branch, local).context(
+        "the QA checkout changed during submission; nothing was landed, retry merge submit",
+    )?;
+    let merge = git_status(dev_worktree, &["merge", "--ff-only", rebased_head])?;
     if !merge.status.success() {
         bail!(
             "could not fast-forward the QA landing checkout at {}: {}",
@@ -149,14 +239,295 @@ fn submit_inner(
             command_error(&merge)
         );
     }
-    let landed_head = git_text(dev_worktree, &["rev-parse", "--verify", "HEAD"])?;
-    if landed_head.trim() != rebased_head {
-        bail!(
-            "the QA landing checkout at {} did not fast-forward to the submitted commit",
-            dev_worktree.display()
+    Ok(())
+}
+
+fn check_checkout_ref(path: &Path, branch: &str, head: &str) -> anyhow::Result<()> {
+    let actual_branch = git_text(path, &["branch", "--show-current"])?;
+    let actual_head = git_text(path, &["rev-parse", "--verify", "HEAD"])?;
+    anyhow::ensure!(
+        actual_branch.trim() == branch && actual_head.trim() == head,
+        "QA checkout {} has unexpected branch {:?} or HEAD {} (expected {branch:?} at {head})",
+        path.display(),
+        actual_branch.trim(),
+        actual_head.trim()
+    );
+    Ok(())
+}
+
+fn check_temporary_target(
+    project: &Path,
+    path: &Path,
+    branch: &str,
+    head: &str,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        waku_git::worktree::is_worktree_of(project, path),
+        "checkout is no longer linked to the project"
+    );
+    check_checkout_ref(path, branch, head)?;
+    no_operation(path)?;
+    let status = git_text(
+        path,
+        &[
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--ignored",
+        ],
+    )?;
+    anyhow::ensure!(status.is_empty(), "checkout has local files or changes");
+    Ok(())
+}
+
+enum DevBootstrap {
+    Existing,
+    FromMain,
+    TrackOrigin,
+}
+
+impl DevBootstrap {
+    // Create only after verification or if the work was already integrated.
+    // Plain git branch refuses to overwrite a concurrently created dev.
+    fn create_if_needed(&self, root: &Path, base: &str) -> anyhow::Result<()> {
+        let (start, tracking) = match self {
+            Self::Existing => return Ok(()),
+            Self::FromMain => ("refs/heads/main", "--no-track"),
+            Self::TrackOrigin => ("refs/remotes/origin/dev", "--track"),
+        };
+        anyhow::ensure!(
+            git_text(root, &["rev-parse", "--verify", start])?.trim() == base,
+            "{start} changed during submission; retry merge submit"
         );
+        if matches!(self, Self::TrackOrigin) {
+            // Git requires a persistent mapping to set an upstream. Extend
+            // a standard single-branch clone, leaving custom mappings alone.
+            let fetch = git_text(root, &["config", "--get-all", "remote.origin.fetch"])?;
+            if let Some((name, dest)) = fetch
+                .trim()
+                .strip_prefix("+refs/heads/")
+                .and_then(|spec| spec.split_once(':'))
+                && !name.contains('*')
+                && name != "dev"
+                && dest == format!("refs/remotes/origin/{name}")
+            {
+                git_success(root, &["remote", "set-branches", "--add", "origin", "dev"])?;
+            }
+        }
+        git_success(root, &["branch", tracking, "dev", start])
     }
-    Ok((rebased_head, true))
+}
+
+fn submission_base(
+    root: &Path,
+    branch: &str,
+    use_default: bool,
+) -> anyhow::Result<(String, DevBootstrap)> {
+    let local = git_capture(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    if local.status.success() {
+        return Ok((String::from_utf8(local.stdout)?, DevBootstrap::Existing));
+    }
+    anyhow::ensure!(
+        use_default && branch == "dev",
+        "QA branch {branch:?} must exist locally before submitting"
+    );
+
+    // A fresh clone or single-branch fetch may not have origin/dev cached.
+    if git_text(root, &["remote"])?
+        .lines()
+        .any(|remote| remote == "origin")
+    {
+        let probe = Command::new("git")
+            .current_dir(root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .args([
+                "ls-remote",
+                "--exit-code",
+                "--heads",
+                "origin",
+                "refs/heads/dev",
+            ])
+            .output()
+            .context("could not check origin for dev")?;
+        match probe.status.code() {
+            Some(0) => {
+                fetch_branch(
+                    root,
+                    "origin",
+                    "refs/heads/dev",
+                    "refs/remotes/origin/dev",
+                    "dev",
+                )?;
+                let tip = git_text(root, &["rev-parse", "--verify", "refs/remotes/origin/dev"])?;
+                return Ok((tip, DevBootstrap::TrackOrigin));
+            }
+            Some(2) => {} // No matching remote ref.
+            _ => {
+                bail!("could not check origin for dev; check remote access and retry merge submit")
+            }
+        }
+    }
+    let main = git_text(root, &["rev-parse", "--verify", "refs/heads/main"])
+        .context("cannot create dev: no origin/dev or local main branch; create main or dev locally and retry merge submit")?;
+    Ok((main, DevBootstrap::FromMain))
+}
+
+/// Fetch only the configured remote upstream. A local-only QA branch keeps
+/// its existing workflow, including repositories with a backup-only remote.
+fn fetch_qa_upstream(source: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+    let tracking = git_text(
+        source,
+        &[
+            "for-each-ref",
+            "--format=%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream)",
+            &format!("refs/heads/{branch}"),
+        ],
+    )?;
+    let mut fields = tracking.trim_end().split('\0');
+    let remote = fields.next().unwrap_or_default();
+    if remote.is_empty() || remote == "." {
+        return Ok(None);
+    }
+    let remote_ref = fields.next().context("missing upstream branch")?;
+    let tracking_ref = fields.next().context("missing tracking branch")?;
+    anyhow::ensure!(
+        remote_ref.starts_with("refs/heads/") && tracking_ref.starts_with("refs/remotes/"),
+        "unsupported QA upstream for {branch}"
+    );
+    fetch_branch(source, remote, remote_ref, tracking_ref, branch)?;
+    Ok(Some(tracking_ref.to_owned()))
+}
+
+fn fetch_branch(
+    source: &Path,
+    remote: &str,
+    remote_ref: &str,
+    tracking_ref: &str,
+    branch: &str,
+) -> anyhow::Result<()> {
+    let fetched = Command::new("git")
+        .current_dir(source)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args([
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            remote,
+            &format!("+{remote_ref}:{tracking_ref}"),
+        ])
+        .output()
+        .context("could not fetch QA upstream")?;
+    anyhow::ensure!(
+        fetched.status.success(),
+        "could not fetch {tracking_ref} for {branch}; check remote access and retry merge submit. QA branch unchanged"
+    );
+    Ok(())
+}
+
+fn sync_target(
+    source: &Path,
+    branch: &str,
+    local: &str,
+) -> anyhow::Result<(String, Option<String>)> {
+    let Some(tracking_ref) = fetch_qa_upstream(source, branch)? else {
+        return Ok((local.to_owned(), None));
+    };
+    let head = git_text(source, &["rev-parse", "--verify", &tracking_ref])?;
+    let upstream = head.trim();
+    if is_ancestor(source, upstream, local)? {
+        return Ok((local.to_owned(), None));
+    }
+    if is_ancestor(source, local, upstream)? {
+        return Ok((upstream.to_owned(), None));
+    }
+
+    // Keep conflict resolution out of both the shared QA checkout and the
+    // employee's unit. Reuse the exact merge on retries after a failed rebase.
+    let dir = git_text(source, &["rev-parse", "--absolute-git-dir"])?;
+    let path = Path::new(dir.trim()).join("goddard-qa-sync");
+    let checkout = path.to_str().context("invalid QA sync path")?;
+    if !path.try_exists()? {
+        git_success(source, &["worktree", "add", "--detach", checkout, local])?;
+    }
+    let instructions = format!(
+        "Resolve the integration merge in {checkout}, stage the resolution, run git commit --no-edit there, verify and retry goddard-agent merge submit from the employee worktree. Leave the shared QA checkout unchanged."
+    );
+    no_operation(&path).with_context(|| instructions.clone())?;
+    clean_status(&path, "all", "QA sync checkout")?;
+    anyhow::ensure!(
+        git_text(&path, &["branch", "--show-current"])?
+            .trim()
+            .is_empty(),
+        "expected detached QA sync checkout at {checkout}"
+    );
+    if git_text(&path, &["rev-parse", "HEAD"])?.trim() == local {
+        let result = git_status(
+            &path,
+            &[
+                "merge",
+                "--no-edit",
+                "--no-ff",
+                "-m",
+                &format!("Merge {tracking_ref} into {branch}"),
+                upstream,
+            ],
+        )?;
+        if !result.status.success() {
+            bail!("{instructions} {}", command_error(&result));
+        }
+    }
+    let head = git_text(&path, &["rev-parse", "HEAD"])?;
+    let parents = git_text(&path, &["show", "-s", "--format=%P", head.trim()])?;
+    anyhow::ensure!(
+        parents.trim() == format!("{local} {upstream}"),
+        "QA tips changed. Inspect and preserve the prior resolution in {checkout}, then remove that sync worktree and retry merge submit"
+    );
+    Ok((head.trim().to_owned(), Some(checkout.to_owned())))
+}
+
+fn prepare_unit(
+    source: &Path,
+    recorded_base: Option<&str>,
+    source_head: &str,
+    target: &str,
+) -> anyhow::Result<String> {
+    if !is_ancestor(source, target, source_head)? {
+        let fork_base = recorded_base
+            .and_then(|base| git_status(source, &["merge-base", "HEAD", base]).ok())
+            .filter(|output| output.status.success())
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map(|base| base.trim().to_owned());
+        let output = match fork_base {
+            // A prior attempt may already include QA history newer than the
+            // recorded fork. Never replay those commits as employee work.
+            Some(base) if !is_ancestor(source, &base, target)? => {
+                git_capture(source, &["rebase", "--onto", target, &base])?
+            }
+            _ => git_capture(source, &["rebase", target])?,
+        };
+        if !output.status.success() {
+            bail!(
+                "Rebase failed in {}. Resolve conflicts there, continue the rebase, verify and retry goddard-agent merge submit. {}",
+                source.display(),
+                command_error(&output)
+            );
+        }
+    }
+
+    squash_unit(source, target)?;
+
+    let rebased_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
+    let rebased_head = rebased_head.trim().to_owned();
+    Ok(rebased_head)
 }
 
 /// Goddard's QA branch keeps one commit per submitted employee unit. Rebase
@@ -346,6 +717,9 @@ pub(crate) fn no_operation(cwd: &Path) -> anyhow::Result<()> {
         "rebase-apply",
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "sequencer",
+        "BISECT_START",
     ] {
         let path = git_text(cwd, &["rev-parse", "--git-path", marker])?;
         if cwd.join(path.trim()).exists() {
@@ -476,6 +850,128 @@ mod tests {
     }
 
     #[test]
+    fn submission_publishes_staged_qa_checks_with_the_landed_commit() {
+        use waku_vcs::qa_checks::{Branches, cli, replay};
+        let (root, project, employee, base) = landing_fixture();
+        let remote = root.0.join("qa.git");
+        git(
+            &project,
+            &["clone", "--bare", ".", remote.to_str().unwrap()],
+        );
+        git(&remote, &["branch", "main", &base]);
+        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(
+            &project,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let cfg = Branches {
+            ready: "next".into(),
+            pending: "dev".into(),
+            sync: true,
+        };
+        cfg.configure(&project).unwrap();
+        cli(
+            &employee,
+            &["add".into(), "--text".into(), "Verify upload".into()],
+        )
+        .unwrap();
+        assert!(cli(&project, &["list".into()]).unwrap() == "[]");
+        let sha = submit(&project, &employee, Some(&base), "dev").unwrap();
+        let checks = replay(&remote, "dev", &base, "refs/heads/dev").unwrap();
+        assert_eq!(checks[0].commits, [sha]);
+        assert_eq!(checks[0].text, "Verify upload");
+        assert_eq!(
+            cli(&project, &["list".into()]).unwrap(),
+            cli(&employee, &["list".into()]).unwrap()
+        );
+    }
+    fn track_qa(project: &Path) -> PathBuf {
+        let remote = project.parent().unwrap().join("upstream");
+        git(
+            project,
+            &["clone", project.to_str().unwrap(), remote.to_str().unwrap()],
+        );
+        git(&remote, &["config", "user.name", "Upstream"]);
+        git(&remote, &["config", "user.email", "upstream@goddard.local"]);
+        git(&remote, &["branch", "-m", "qa"]);
+        git(
+            project,
+            &["remote", "add", "team", remote.to_str().unwrap()],
+        );
+        git(project, &["fetch", "team"]);
+        git(project, &["branch", "--set-upstream-to=team/qa", "dev"]);
+        remote
+    }
+
+    #[test]
+    fn submission_fetches_tracked_qa_and_refuses_a_stale_landing() {
+        let (_root, project, employee, base) = landing_fixture();
+        let remote = track_qa(&project);
+        let upstream = commit(&remote, "remote", "remote\n", "remote");
+        let landed = submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(git(&project, &["rev-parse", "dev^"]).trim(), upstream);
+        commit(&employee, "more", "more\n", "more");
+        let ahead = submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(git(&project, &["rev-parse", "dev^"]).trim(), landed);
+        commit(&employee, "last", "last\n", "last");
+        git(&project, &["remote", "set-url", "team", "../missing"]);
+        let error = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        assert!(error.to_string().contains("could not fetch"), "{error}");
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), ahead);
+    }
+
+    #[test]
+    fn diverged_qa_preserves_both_histories_below_one_employee_unit() {
+        let (_root, project, employee, base) = landing_fixture();
+        let remote = track_qa(&project);
+        let upstream = commit(&remote, "remote", "remote\n", "remote");
+        let local = commit(&project, "local", "local\n", "approved");
+        commit(&employee, "more", "more\n", "more");
+        git(&project, &["config", "agent-merge.verify", "false"]);
+        assert!(submit(&project, &employee, Some(&base), "dev").is_err());
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), local);
+        git(&project, &["config", "--unset", "agent-merge.verify"]);
+        submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(
+            git(&project, &["show", "-s", "--format=%P", "dev^"]).trim(),
+            format!("{local} {upstream}")
+        );
+        for name in ["remote", "local", "unit.txt", "more"] {
+            assert!(project.join(name).exists());
+        }
+        assert_eq!(find_branch_worktrees(&project, "dev").unwrap().len(), 1);
+        assert_eq!(git(&project, &["worktree", "list"]).lines().count(), 2);
+    }
+
+    #[test]
+    fn integration_conflict_is_resolved_in_isolation_then_resubmitted() {
+        let (_root, project, employee, base) = landing_fixture();
+        let remote = track_qa(&project);
+        let upstream = commit(&remote, "base.txt", "remote\n", "remote");
+        let local = commit(&project, "base.txt", "local\n", "approved");
+        let original = git(&employee, &["rev-parse", "HEAD"]);
+        let error = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        let checkout = PathBuf::from(git(&employee, &["rev-parse", "--absolute-git-dir"]).trim())
+            .join("goddard-qa-sync");
+        assert!(
+            error.to_string().contains(checkout.to_str().unwrap()),
+            "{error}"
+        );
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), local);
+        assert_eq!(git(&employee, &["rev-parse", "HEAD"]), original);
+        no_operation(&project).unwrap();
+        no_operation(&employee).unwrap();
+        commit(&checkout, "base.txt", "both\n", "resolved");
+        submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(
+            git(&project, &["show", "-s", "--format=%P", "dev^"]).trim(),
+            format!("{local} {upstream}")
+        );
+        assert_eq!(git(&project, &["show", "dev:base.txt"]).trim(), "both");
+        assert!(!checkout.exists());
+    }
+
+    #[test]
     fn submission_preserves_unrelated_untracked_landing_files() {
         let (_root, project, employee, base) = landing_fixture();
         std::fs::create_dir_all(project.join(".ns-vite-build")).unwrap();
@@ -602,6 +1098,196 @@ mod tests {
         assert!(error.contains(&slashed(&dupe)), "{error}");
         assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), base);
         assert!(employee.join("unit.txt").exists());
+    }
+
+    #[test]
+    fn first_submission_creates_dev_from_local_main_only_after_verification() {
+        let (_root, project, employee, base) = landing_fixture();
+        git(&project, &["branch", "-m", "main"]);
+        let main = commit(&project, "new", "new", "advance main");
+        git(&project, &["config", "agent-merge.verify", "exit 1"]);
+        assert!(
+            submit(&project, &employee, Some(&base), "dev")
+                .unwrap_err()
+                .to_string()
+                .contains("verification failed")
+        );
+        assert_eq!(git(&project, &["branch", "--list", "dev"]), "");
+        git(&project, &["config", "--unset", "agent-merge.verify"]);
+        let landed = submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), landed);
+        assert_eq!(git(&project, &["rev-parse", "dev^"]).trim(), main);
+        assert_eq!(git(&project, &["rev-parse", "HEAD"]).trim(), main);
+        assert_eq!(
+            git(
+                &project,
+                &["for-each-ref", "--format=%(upstream)", "refs/heads/dev"]
+            )
+            .trim(),
+            ""
+        );
+    }
+
+    #[test]
+    fn first_submission_only_falls_back_to_main_when_origin_has_no_dev() {
+        let (root, project, employee, base) = landing_fixture();
+        git(&project, &["branch", "-m", "main"]);
+        let remote = root.0.join("origin.git");
+        git(
+            &project,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let err = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        assert!(err.to_string().contains("could not check origin"), "{err}");
+        assert_eq!(git(&project, &["branch", "--list", "dev"]), "");
+        git(&project, &["init", "--bare", remote.to_str().unwrap()]);
+        submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(git(&project, &["rev-parse", "dev^"]).trim(), base);
+        assert!(git(&remote, &["for-each-ref"]).is_empty());
+    }
+
+    #[test]
+    fn first_submission_tracks_an_unfetched_origin_dev_without_pushing() {
+        for single_branch in [false, true] {
+            let (root, project, employee, base) = landing_fixture();
+            let remote = root.0.join("origin");
+            git(&project, &["clone", ".", remote.to_str().unwrap()]);
+            git(&remote, &["config", "user.name", "Upstream"]);
+            git(&remote, &["config", "user.email", "upstream@goddard.local"]);
+            let upstream = commit(&remote, "remote", "remote", "remote");
+            git(&project, &["branch", "-m", "main"]);
+            git(
+                &project,
+                &["remote", "add", "origin", remote.to_str().unwrap()],
+            );
+            if single_branch {
+                git(&project, &["remote", "set-branches", "origin", "main"]);
+            }
+            submit(&project, &employee, Some(&base), "dev").unwrap();
+            for rev in ["dev^", "dev@{upstream}"] {
+                assert_eq!(git(&project, &["rev-parse", rev]).trim(), upstream);
+            }
+            assert_eq!(git(&remote, &["rev-parse", "dev"]).trim(), upstream);
+        }
+    }
+
+    #[test]
+    fn first_submission_requires_main_and_respects_explicit_targets() {
+        let (_root, project, employee, base) = landing_fixture();
+        git(&project, &["branch", "-m", "trunk"]);
+        let err = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        assert!(err.to_string().contains("create main or dev"), "{err}");
+        git(&project, &["branch", "-m", "main"]);
+        assert!(submit(&project, &employee, Some(&base), "qa").is_err());
+        assert!(
+            submit_for_owner(
+                &project,
+                &employee,
+                Some(&base),
+                "dev",
+                false,
+                None,
+                |_, _| Ok(None)
+            )
+            .is_err()
+        );
+        assert_eq!(git(&project, &["branch", "--list", "dev", "qa"]), "");
+    }
+
+    #[test]
+    fn submission_creates_a_managed_checkout_for_an_unchecked_qa_branch() {
+        let (root, project, employee, base) = landing_fixture();
+        git(&project, &["checkout", "-b", "main"]);
+        std::fs::write(project.join("base.txt"), "local edit\n").unwrap();
+
+        let landed = submit(&project, &employee, Some(&base), "dev").unwrap();
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), landed);
+        assert!(find_branch_worktrees(&project, "dev").unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_dir(root.0.join("worktrees/project"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(git(&project, &["rev-parse", "HEAD"]).trim(), base);
+        assert_eq!(
+            std::fs::read_to_string(project.join("base.txt")).unwrap(),
+            "local edit\n"
+        );
+    }
+
+    #[test]
+    fn failed_verification_does_not_create_a_qa_checkout() {
+        let (root, project, employee, base) = landing_fixture();
+        git(&project, &["checkout", "-b", "main"]);
+        git(&project, &["config", "agent-merge.verify", "exit 1"]);
+        let error = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        assert!(error.to_string().contains("verification failed"), "{error}");
+        assert!(!root.0.join("worktrees").exists());
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_fast_forward_removes_a_clean_temporary_checkout() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (root, project, employee, base) = landing_fixture();
+        git(&project, &["checkout", "-b", "main"]);
+        let hook = project.join(".git/hooks/post-checkout");
+        std::fs::write(
+            &hook,
+            "#!/bin/sh\ntouch \"$(git rev-parse --git-path index.lock)\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let error = submit(&project, &employee, Some(&base), "dev").unwrap_err();
+        assert!(
+            error.to_string().contains("could not fast-forward"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("index.lock"), "{error}");
+        assert_eq!(git(&project, &["rev-parse", "dev"]).trim(), base);
+        assert!(find_branch_worktrees(&project, "dev").unwrap().is_empty());
+        assert_eq!(
+            std::fs::read_dir(root.0.join("worktrees/project"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn submission_reports_a_preserved_checkout_after_landing() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (_root, project, employee, base) = landing_fixture();
+        git(&project, &["checkout", "-b", "main"]);
+        let hook = project.join(".git/hooks/post-merge");
+        std::fs::write(&hook, "#!/bin/sh\nprintf local > preserved.txt\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let (landed, _, warning) = submit_for_owner(
+            &project,
+            &employee,
+            Some(&base),
+            "dev",
+            true,
+            None,
+            |_, _| Ok(None),
+        )
+        .unwrap();
+        let worktrees = find_branch_worktrees(&project, "dev").unwrap();
+        let [checkout] = worktrees.as_slice() else {
+            panic!("expected the temporary QA checkout to be preserved");
+        };
+        assert_eq!(git(checkout, &["rev-parse", "HEAD"]).trim(), landed);
+        assert!(checkout.join("preserved.txt").exists());
+        let warning = warning.unwrap().replace('\\', "/");
+        assert!(warning.contains(&slashed(checkout)), "{warning}");
+        assert!(warning.contains("local files or changes"), "{warning}");
     }
 
     #[test]

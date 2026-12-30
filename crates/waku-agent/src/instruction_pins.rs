@@ -54,7 +54,7 @@ fn parse(operation: &str, args: Vec<String>) -> anyhow::Result<Action> {
                 .transpose()?,
         });
     }
-    if !matches!(operation, "pin" | "edit") {
+    if !matches!(operation, "pin" | "edit" | "activate") {
         bail!("run boss instructions --help for valid commands");
     }
     let allowed = [
@@ -62,6 +62,7 @@ fn parse(operation: &str, args: Vec<String>) -> anyhow::Result<Action> {
         "file",
         "retire-when",
         "project-id",
+        "all-projects",
         "retire-outcome",
         "source-session",
         "source-message",
@@ -77,6 +78,9 @@ fn parse(operation: &str, args: Vec<String>) -> anyhow::Result<Action> {
         .get("project-id")
         .map(|id| id.parse().context("invalid project ID"))
         .transpose()?;
+    if project_id.is_some() == opts.contains_key("all-projects") {
+        bail!("choose exactly one scope with --project-id ID or --all-projects");
+    }
     let retire_on = opts
         .get("retire-outcome")
         .map(|id| {
@@ -85,31 +89,45 @@ fn parse(operation: &str, args: Vec<String>) -> anyhow::Result<Action> {
             })
         })
         .transpose()?;
-    if operation == "edit" {
+    if matches!(operation, "edit" | "activate") {
         if pos.len() != 1
             || opts.contains_key("source-session")
             || opts.contains_key("source-message")
         {
             bail!(
-                "usage: boss instructions edit ID --revision N --text|--file --retire-when CONDITION [--project-id ID] [--retire-outcome ID]"
+                "usage: boss instructions {operation} ID --revision N --text|--file --retire-when CONDITION (--project-id ID | --all-projects) [--retire-outcome ID]"
             );
         }
-        return Ok(Action::Edit {
-            id: pos[0].parse().context("invalid pin ID")?,
-            expected_revision: opts
-                .get("revision")
-                .ok_or_else(|| anyhow!("--revision is required"))?
-                .parse()
-                .context("invalid revision")?,
-            instruction,
-            retire_when,
-            project_id,
-            retire_on,
+        let id = pos[0].parse().context("invalid pin ID")?;
+        let expected_revision = opts
+            .get("revision")
+            .ok_or_else(|| anyhow!("--revision is required"))?
+            .parse()
+            .context("invalid revision")?;
+        return Ok(if operation == "activate" {
+            Action::Activate {
+                id,
+                expected_revision,
+                instruction,
+                retire_when,
+                project_id,
+                all_projects: project_id.is_none().then_some(true),
+                retire_on,
+            }
+        } else {
+            Action::Edit {
+                id,
+                expected_revision,
+                instruction,
+                retire_when,
+                project_id,
+                retire_on,
+            }
         });
     }
     if !pos.is_empty() || opts.contains_key("revision") {
         bail!(
-            "usage: boss instructions pin --text|--file --retire-when CONDITION --source-session ID --source-message ID [--project-id ID] [--retire-outcome ID]"
+            "usage: boss instructions pin --text|--file --retire-when CONDITION --source-session ID --source-message ID (--project-id ID | --all-projects) [--retire-outcome ID]"
         );
     }
     let source_session_id = opts
@@ -127,6 +145,7 @@ fn parse(operation: &str, args: Vec<String>) -> anyhow::Result<Action> {
         instruction,
         retire_when,
         project_id,
+        all_projects: project_id.is_none().then_some(true),
         retire_on,
         source_session_id,
         source_message_id,

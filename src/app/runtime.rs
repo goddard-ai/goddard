@@ -5,13 +5,19 @@ use super::*;
 pub(super) struct RuntimeSubmissionCheck {
     token: Uuid,
     runtime_id: Option<Uuid>,
-    options_generation: Option<Uuid>,
-    options: SessionOptions,
+    busy: bool,
+    mode: RuntimeMode,
+    workspace: waku_protocol::model::SessionWorkspace,
+    environment: waku_protocol::model::SessionEnvironment,
+    pub(super) retries: u8,
+    deadline: Instant,
+    worker: Option<gpui::Task<()>>,
     provider: ProviderKind,
     history_generation: u64,
+    last_turn: Option<(Uuid, usize)>,
     project_id: Uuid,
     cwd: Option<PathBuf>,
-    submissions: VecDeque<ComposerSubmission>,
+    pub(super) submissions: VecDeque<ComposerSubmission>,
     pub(super) previews: Vec<Message>,
 }
 
@@ -40,21 +46,17 @@ impl ComposerSubmission {
     }
 }
 
-#[derive(Clone, Copy)]
-struct PagedSubmissionBaseline {
-    last_turn: (Uuid, usize),
+struct SubmissionRuntime {
+    runtime_id: Option<Uuid>,
+    session: Box<AgentSession>,
+    refresh: Option<super::transcript_window::TranscriptViewState>,
 }
 
-enum SubmissionRuntime {
-    Current,
-    Paged {
-        header: Box<AgentSession>,
-        baseline: PagedSubmissionBaseline,
-    },
-    Retired {
-        session: Option<AgentSession>,
-        has_runtime: bool,
-    },
+fn wait_for_prompt_ack(request: anyhow::Result<waku_client::PendingRequest>) -> anyhow::Result<()> {
+    match request?.wait()? {
+        waku_client::ResponsePayload::Ack => Ok(()),
+        _ => anyhow::bail!("Goddard daemon returned an invalid prompt response"),
+    }
 }
 
 fn desktop_queue_command(id: Uuid, message: Option<QueuedMessage>) -> waku_client::Command {
@@ -100,64 +102,63 @@ fn refreshing_a_task_keeps_the_current_follow_up_order() {
 
 fn check_submission_runtime(
     client: &waku_client::DaemonClient,
-    store: &StateStore,
     session_id: Uuid,
     expected: Option<Uuid>,
-    incognito: bool,
-    windowed: bool,
-    paged: Option<PagedSubmissionBaseline>,
+    command: waku_client::Command,
 ) -> anyhow::Result<SubmissionRuntime> {
-    let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
-    let waku_client::ResponsePayload::SessionRuntime { runtime_id, .. } = response else {
-        anyhow::bail!("Goddard daemon returned an invalid runtime attachment response");
+    let waku_client::ResponsePayload::SubmissionState {
+        runtime_id,
+        mut header,
+        refresh,
+    } = client.request_with_timeout(
+        session_id,
+        expected.unwrap_or_default(),
+        command,
+        Some(Duration::from_secs(3)),
+    )?
+    else {
+        anyhow::bail!("Goddard daemon returned an invalid submission check");
     };
-    if !windowed && expected.is_some() && runtime_id == expected {
-        return Ok(SubmissionRuntime::Current);
-    }
-    if runtime_id == expected
-        && let Some(paged) = paged
-    {
-        use waku_protocol::transcript::{TranscriptWindowRequest, TranscriptWindowTarget};
-        let window = client.read_transcript_window(TranscriptWindowRequest {
-            session_id,
-            target: TranscriptWindowTarget::Latest,
-            max_entries: Some(1),
-            max_bytes: Some(4096),
-            known_revision: None,
-            defer_navigation: true,
-        })?;
-        if window.session_id == session_id
-            && !window.invalid_cursor
-            && window
-                .turns
-                .iter()
-                .max_by_key(|turn| turn.turn_count)
-                .is_some_and(|turn| {
-                    (turn.id, turn.turn_count) == paged.last_turn
-                        && turn.status != TurnStatus::Running
-                })
-            && let Some(header) = window.session_header
-        {
-            return Ok(SubmissionRuntime::Paged {
-                header,
-                baseline: paged,
-            });
-        }
-    }
-    let session = store.load_session_detail(session_id)?;
     anyhow::ensure!(
-        session.is_some() || (incognito && runtime_id.is_none()),
-        "the task is no longer available"
+        header.id == session_id,
+        "the task changed while checking the message"
     );
-    Ok(SubmissionRuntime::Retired {
-        session,
-        has_runtime: runtime_id.is_some(),
+    let refresh = if let Some(window) = refresh {
+        anyhow::ensure!(
+            window.session_id == session_id
+                && !window.invalid_cursor
+                && !window.has_more_after
+                && (!window.entries.is_empty() || window.entry_count == 0),
+            "invalid latest transcript page"
+        );
+        let view = super::transcript_window::materialize_session(&mut header, &window);
+        header.migrate_legacy_state();
+        super::sessions::settle_idle_session_detail(&mut header);
+        Some(view)
+    } else {
+        anyhow::ensure!(
+            runtime_id == expected,
+            "the runtime changed without a fresh page"
+        );
+        None
+    };
+    Ok(SubmissionRuntime {
+        runtime_id,
+        session: header,
+        refresh,
     })
 }
 
 pub(super) enum PendingRuntimeOperation {
     Goal(crate::model::GoalOperation),
     Compact,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum RuntimeResume {
+    Loading(Option<Uuid>),
+    Ready(Uuid),
+    Dispatching(Uuid),
 }
 
 pub(super) const MAX_RUNTIME_ATTACH_MISSES: u8 = 4;
@@ -227,6 +228,16 @@ pub(super) fn queued_message_is_pending_steer(
         .any(|message| message.id == queued.id)
 }
 
+fn matches_interrupted_turn(session: &AgentSession, turn_id: Uuid) -> bool {
+    !session.is_busy()
+        && session.archived_at.is_none()
+        && session.turns.last().is_some_and(|turn| {
+            turn.id == turn_id
+                && turn.status == TurnStatus::Interrupted
+                && turn.interruption == Some(waku_protocol::model::TurnInterruption::Daemon)
+        })
+}
+
 /// Whether a daemon-restart loss can auto-resume this session: a live
 /// provider turn was in flight and the provider session can be reloaded
 /// from its persisted cursor. A `Connecting` turn the provider never
@@ -259,6 +270,7 @@ pub(super) fn expired_employee_operation(
     Some(waku_client::boss::BossOperation::Control {
         session_id,
         action: waku_client::boss::EmployeeControl::Prompt {
+            decision_summary: None,
             prompt,
             delivery: None,
         },
@@ -346,8 +358,9 @@ pub(super) fn start_driver(
             .clone_from(&options.reasoning_effort);
         session.service_tier.clone_from(&options.service_tier);
         session.context_window.clone_from(&options.context_window);
+        // Scope the acknowledged save to this task so registration can bypass bulk saves.
         let registered = match daemon.client().request(
-            Uuid::nil(),
+            session_id,
             Uuid::nil(),
             waku_client::Command::SaveTaskState {
                 projects: vec![project],
@@ -373,7 +386,6 @@ pub(super) fn start_driver(
         handle,
         events,
         registered_session,
-        hydrated_session: None,
         transcript_window: None,
     })
 }
@@ -533,25 +545,17 @@ fn attach_driver(
     event_wake: smol::channel::Sender<()>,
 ) -> anyhow::Result<Option<PreparedDriver>> {
     let client = daemon.client();
-    // Current windows carry the saved configuration and replay baseline.
-    // Older indexes without a header still require a complete snapshot.
-    let needs_detail = hydrate || !client.task_views_available();
-    let transcript_window = if needs_detail && client.transcript_windows_available() {
-        Some(super::transcript_preload::read_latest_window(
-            &client, session_id, None,
-        )?)
-        .filter(|window| {
+    let transcript_window = if hydrate {
+        let window = super::transcript_preload::read_latest_window(&client, session_id, None)?;
+        anyhow::ensure!(
             window
                 .session_header
                 .as_ref()
                 .is_some_and(|header| header.id == session_id)
-                && !window.entries.is_empty()
-        })
-    } else {
-        None
-    };
-    let hydrated_session = if needs_detail && transcript_window.is_none() {
-        waku_client::persistence::hydrate_session(&daemon, session_id)?
+                && (!window.entries.is_empty() || window.entry_count == 0),
+            "invalid latest transcript page"
+        );
+        Some(window)
     } else {
         None
     };
@@ -561,11 +565,6 @@ fn attach_driver(
             window
                 .event_cursor
                 .or_else(|| window.session_header.as_ref()?.runtime_event_cursor)
-        })
-        .or_else(|| {
-            hydrated_session
-                .as_ref()
-                .and_then(|session| session.runtime_event_cursor)
         })
         .or(replay_cursor);
     let response = client.request(session_id, Uuid::nil(), waku_client::Command::AttachSession)?;
@@ -595,7 +594,6 @@ fn attach_driver(
         handle,
         events,
         registered_session: None,
-        hydrated_session,
         transcript_window,
     }))
 }
@@ -713,9 +711,9 @@ pub(super) fn take_ready_deferred_steers(
 /// Merge the daemon's list-only session projection into the desktop catalog.
 ///
 /// Existing rows may already contain a hydrated transcript, so only list
-/// metadata is copied from the projection. A locally attached runtime remains
-/// authoritative for transient status and timestamps until its own events are
-/// drained.
+/// metadata is copied from the projection. Local submission preparation owns
+/// transient status and timestamps until it finishes. An attached runtime
+/// owns them until its own events are drained.
 /// `owns` scopes deletions to the merging daemon's rows: a remote host's
 /// session must never vanish because the *local* daemon's snapshot lacks it.
 /// `fresh` marks a snapshot loaded over a new connection — a daemon restart
@@ -762,7 +760,9 @@ pub(super) fn merge_remote_session_catalog(
 
     for remote in remote {
         if let Some(local) = local.iter_mut().find(|session| session.id == remote.id) {
-            merge_session_catalog_row(local, remote, has_local_runtime(local.id));
+            let preserve_local_activity =
+                preparing.contains(&local.id) || has_local_runtime(local.id);
+            merge_session_catalog_row(local, remote, preserve_local_activity);
         } else {
             local.push(remote);
         }
@@ -810,6 +810,15 @@ pub(super) fn merge_hydrated_session(
     if existing.detail_loaded && !refresh_stale {
         return false;
     }
+    // Stop can race a page read and a busy catalog echo. A page that
+    // still shows the very turn we stopped as running predates Stop.
+    if Waku::latest_turn_was_user_stopped(existing)
+        && let Some(stopped) = existing.turns.last()
+        && hydrated.active_turn_id() == Some(stopped.id)
+    {
+        existing.status = SessionStatus::Idle;
+        return false;
+    }
     let columns = existing.list_projection();
     merge_session_catalog_row(&mut hydrated, columns, false);
     *existing = hydrated;
@@ -819,7 +828,7 @@ pub(super) fn merge_hydrated_session(
 pub(super) fn merge_session_catalog_row(
     local: &mut AgentSession,
     remote: AgentSession,
-    has_local_runtime: bool,
+    preserve_local_activity: bool,
 ) {
     let mut remote = remote;
     if remote.metadata_revision < local.metadata_revision {
@@ -845,6 +854,17 @@ pub(super) fn merge_session_catalog_row(
     local.config_activation = local.config_activation.max(remote.config_activation);
     local.created_at = remote.created_at;
     local.last_reply_at = remote.last_reply_at;
+    // A catalog request can overtake a locally applied completion event.
+    if remote.history_generation > local.history_generation
+        || (remote.history_generation == local.history_generation
+            && remote.task_completion.is_some_and(|completion| {
+                local
+                    .task_completion
+                    .is_none_or(|local| local.turn_count <= completion.turn_count)
+            }))
+    {
+        local.task_completion = remote.task_completion;
+    }
     local.work_activity = local.work_activity.max(remote.work_activity);
     local.archived_at = remote.archived_at;
     local.pinned_at = remote.pinned_at;
@@ -852,13 +872,15 @@ pub(super) fn merge_session_catalog_row(
     local.dormant_exempt_until = remote.dormant_exempt_until;
     local.side_chat_of = remote.side_chat_of;
     local.spawn_group_root = local.spawn_group_root.or(remote.spawn_group_root);
+    local.agent_created |= remote.agent_created;
+    local.boss_managed |= remote.boss_managed;
     // A hydrated session's workspace is at least as fresh as the
     // stored column the projection carries — and may hold an unsaved
     // move — so only skeletons adopt it.
     if !local.detail_loaded {
         local.workspace = remote.workspace;
     }
-    if !has_local_runtime {
+    if !preserve_local_activity {
         local.status = remote.status;
         local.updated_at = remote.updated_at;
     }
@@ -2756,9 +2778,13 @@ impl Waku {
         .detach();
     }
 
-    /// Send one friends command off the UI thread; results arrive through
-    /// the `friendsChanged` broadcast, failures through a toast.
-    pub(super) fn friends_command(&self, command: waku_client::Command, cx: &mut Context<Self>) {
+    /// Send one friends command off the UI thread. State changes arrive through
+    /// `friendsChanged`; status requests also show their send outcome.
+    pub(super) fn friends_command(
+        &mut self,
+        command: waku_client::Command,
+        cx: &mut Context<Self>,
+    ) {
         let requested = matches!(
             &command,
             waku_client::Command::FriendStatus {
@@ -2766,6 +2792,10 @@ impl Waku {
                 ..
             }
         );
+        if requested {
+            self.show_progress_toast(tr!("friends.requesting_status"), PROGRESS_TOAST_DURATION);
+            cx.notify();
+        }
         let client = self.daemon.client();
         cx.spawn(async move |this, cx| {
             let error = cx
@@ -2775,12 +2805,14 @@ impl Waku {
                 .err()
                 .map(|error| error.to_string());
             if let Some(error) = error {
-                let _ = this.update(cx, |this, _cx| {
+                let _ = this.update(cx, |this, cx| {
                     this.show_toast(tr!("friends.command_failed", error = error));
+                    cx.notify();
                 });
             } else if requested {
-                let _ = this.update(cx, |this, _| {
-                    this.show_success_toast(tr!("friends.status_requested"))
+                let _ = this.update(cx, |this, cx| {
+                    this.show_success_toast(tr!("friends.status_requested"));
+                    cx.notify();
                 });
             }
         })
@@ -3166,6 +3198,17 @@ impl Waku {
             .iter()
             .map(|session| session.id)
             .collect::<HashSet<_>>();
+        let completion_reads: HashMap<_, _> = snapshot
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let completion = session.task_completion?;
+                Some((
+                    session.id,
+                    (completion.turn_id, session.seen_task_completion),
+                ))
+            })
+            .collect();
         // Only this daemon's rows may be removed or replaced — the merged
         // list also carries every other host's sessions and projects.
         let removed = merge_remote_session_catalog(
@@ -3211,6 +3254,7 @@ impl Waku {
             self.runtime_attach_pending.remove(session_id);
             self.pending_session_cancels.remove(session_id);
             self.runtime_attach_misses.remove(session_id);
+            self.pending_runtime_resumes.remove(session_id);
             self.runtimes.remove(session_id);
             self.background_work.remove(session_id);
             self.remove_right_panel_session_state(*session_id, cx);
@@ -3260,6 +3304,69 @@ impl Waku {
             }
             self.remote_catalogs.insert(host, snapshot);
             self.save_remote_catalogs();
+        }
+
+        let mut dots_changed = false;
+        for session in &mut self.state.sessions {
+            let Some(&(turn_id, seen)) = completion_reads.get(&session.id) else {
+                continue;
+            };
+            let Some(completion) = session
+                .task_completion
+                .filter(|completion| completion.turn_id == turn_id)
+            else {
+                continue;
+            };
+            if session.boss_managed
+                || session.incognito
+                || self.friend_sessions.contains_key(&session.id)
+            {
+                continue;
+            }
+            session.seen_task_completion = seen;
+            let pending = self
+                .state
+                .pending_task_completion_reads
+                .get(&session.id)
+                .filter(|change| change.turn_id == completion.turn_id);
+            let read = pending.map_or(
+                session.seen_task_completion == Some(completion.turn_id),
+                |change| change.read,
+            );
+            if read {
+                dots_changed |= self.state.unseen_completions.remove(&session.id).is_some();
+            } else {
+                let stamp = self.state.unseen_completions.entry(session.id).or_default();
+                if *stamp < completion.at {
+                    *stamp = completion.at;
+                    self.unread_sweep_visited.remove(&session.id);
+                    dots_changed = true;
+                }
+            }
+        }
+        for id in &removed {
+            dots_changed |= self
+                .state
+                .pending_task_completion_reads
+                .remove(id)
+                .is_some();
+            dots_changed |= self.state.unseen_completions.remove(id).is_some();
+        }
+        let pending: Vec<_> = self
+            .state
+            .pending_task_completion_reads
+            .keys()
+            .copied()
+            .filter(|id| self.daemons.session_owner(*id) == key && remote_ids.contains(id))
+            .collect();
+        for id in pending {
+            self.send_task_completion_read(id, cx);
+        }
+        if dots_changed {
+            if let Err(error) = self.store.defer_app_state(&self.state) {
+                eprintln!("could not save unread task dots: {error}");
+            }
+            cx.notify();
         }
 
         let attach = self
@@ -3342,7 +3449,8 @@ impl Waku {
             }
             return;
         }
-        if self.task_detail_visible(session_id)
+        if (self.task_detail_visible(session_id)
+            || self.pending_session_cancels.contains(&session_id))
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id && !session.detail_loaded && !session.incognito
             })
@@ -4168,6 +4276,7 @@ impl Waku {
         for session_id in &removed_sessions {
             self.runtime_attach_pending.remove(session_id);
             self.runtime_attach_misses.remove(session_id);
+            self.pending_runtime_resumes.remove(session_id);
             self.runtimes.remove(session_id);
             self.background_work.remove(session_id);
             self.remove_right_panel_session_state(*session_id, cx);
@@ -4464,6 +4573,7 @@ impl Waku {
         match result {
             Ok(Some(prepared)) => {
                 self.runtime_attach_misses.remove(&session_id);
+                self.pending_runtime_resumes.remove(&session_id);
                 let Some(index) = self
                     .state
                     .sessions
@@ -4489,20 +4599,14 @@ impl Waku {
                         && self.transcript_session_id() == Some(session_id))
                     .then(|| self.transcript_row_kinds.borrow().clone());
                     let detail_arrived = !self.state.sessions[index].detail_loaded
-                        && (prepared.hydrated_session.is_some()
-                            || prepared.transcript_window.is_some());
+                        && prepared.transcript_window.is_some();
                     self.install_prepared_driver(session_id, prepared);
                     if self.pending_session_cancels.remove(&session_id) {
                         self.cancel_session_turn(session_id, cx);
                     }
                     self.watch_unstarted_turn(session_id, unstarted_turn, cx);
-                    let selected_before_refresh = self.state.selected_session;
-                    self.reconcile_boss_chat_refresh(cx);
-                    let refreshed = selected_before_refresh != self.state.selected_session;
-                    if !refreshed && self.transcript_session_id() == Some(session_id) {
+                    if self.transcript_session_id() == Some(session_id) {
                         if let Some(previous) = boss_rows {
-                            // Attaching the successor's runtime is data arrival,
-                            // not a second landing after an in-place refresh.
                             self.splice_transcript_rows_after_visibility_change(&previous);
                         } else if detail_arrived {
                             self.reset_transcript_after_refresh(session_id, cx);
@@ -4512,17 +4616,35 @@ impl Waku {
                 }
             }
             Ok(None) => {
+                // Stop must settle the fresh turn, not the retained page
+                // that is about to be replaced. Hydration retries attachment.
+                if self.pending_session_cancels.contains(&session_id)
+                    && self.session_hydrations.contains(session_id)
+                {
+                    return;
+                }
                 if self.pending_session_cancels.remove(&session_id) {
                     self.cancel_session_turn(session_id, cx);
                     return;
                 }
-                let busy = self
-                    .state
-                    .sessions
-                    .iter()
-                    .find(|session| session.id == session_id)
-                    .is_some_and(|session| session.status.is_busy());
+                // A delayed busy catalog row can outlive a local Stop.
+                // Once the daemon confirms there is no owner, don't use
+                // that row to start another recovery of the stopped turn.
+                let session = self.state.sessions.iter().find(|s| s.id == session_id);
+                let busy = session.is_some_and(AgentSession::is_busy);
+                if busy && session.is_some_and(Self::latest_turn_was_user_stopped) {
+                    self.runtime_attach_misses.remove(&session_id);
+                    self.pending_runtime_resumes.remove(&session_id);
+                    self.interrupt_orphaned_runtime(session_id, cx);
+                    return;
+                }
                 if !busy {
+                    if matches!(
+                        self.pending_runtime_resumes.get(&session_id),
+                        Some(RuntimeResume::Loading(_))
+                    ) {
+                        self.pending_runtime_resumes.remove(&session_id);
+                    }
                     self.runtime_attach_misses.remove(&session_id);
                     return;
                 }
@@ -4538,16 +4660,8 @@ impl Waku {
                         });
                     })
                     .detach();
-                } else {
-                    if self.transcript_views.contains_key(&session_id) {
-                        self.stale_task_details.insert(session_id);
-                        self.ensure_session_loaded(session_id, cx);
-                        return;
-                    }
-                    self.runtime_attach_misses.remove(&session_id);
-                    if !self.resume_lost_runtime(session_id, cx) {
-                        self.interrupt_orphaned_runtime(session_id, cx);
-                    }
+                } else if !self.resume_lost_runtime(session_id, cx) {
+                    self.interrupt_orphaned_runtime(session_id, cx);
                 }
             }
             Err(error) => {
@@ -4556,7 +4670,7 @@ impl Waku {
         }
     }
 
-    fn interrupt_orphaned_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn interrupt_orphaned_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
         // No runtime survives this interrupt, so nothing is draining.
         self.cancel_drains.remove(&session_id);
         let project_paths = self
@@ -4692,7 +4806,14 @@ impl Waku {
         if let Some(runtime) = self.runtimes.get(&session_id) {
             runtime.driver.cancel();
         }
-        self.fail_unstarted_turn(session_id, turn_id, tr!("session.prompt_not_delivered"), cx);
+        eprintln!("task {session_id} turn {turn_id}: prompt delivery confirmation timed out");
+        self.fail_unstarted_turn(
+            session_id,
+            turn_id,
+            tr!("session.prompt_not_delivered"),
+            crate::analytics::TurnOutcome::Failed,
+            cx,
+        );
     }
 
     fn fail_unstarted_turn(
@@ -4700,6 +4821,7 @@ impl Waku {
         session_id: Uuid,
         turn_id: Uuid,
         message: String,
+        outcome: crate::analytics::TurnOutcome,
         cx: &mut Context<Self>,
     ) {
         if !self
@@ -4728,11 +4850,7 @@ impl Waku {
                 },
             );
         }
-        self.finish_active_turn_with_analytics(
-            session_id,
-            TurnStatus::Failed,
-            crate::analytics::TurnOutcome::Failed,
-        );
+        self.finish_active_turn_with_analytics(session_id, TurnStatus::Failed, outcome);
         if let Some(session) = self.state.session_mut(session_id) {
             if session.status.is_busy() {
                 session.status = SessionStatus::Idle;
@@ -4752,12 +4870,9 @@ impl Waku {
     }
 
     /// The daemon owning this session's runtime restarted and killed the
-    /// provider process with it. When the lost turn had reached the provider
-    /// and the session carries a resume cursor, settle that turn as
-    /// interrupted, mark the restart in the transcript, and send the hidden
-    /// continue nudge — the same submission the composer's Continue
-    /// affordance makes — so the work resumes on a fresh runtime without
-    /// waiting on the user.
+    /// provider process with it. Load the tail before deciding eligibility,
+    /// then use the composer's hidden continuation. Only the daemon's prompt
+    /// acknowledgement counts as a resume.
     ///
     /// Bounded by [`MAX_RUNTIME_AUTO_RESUMES`]: a daemon that keeps dying on
     /// the resumed prompt must not loop continuations forever. The count
@@ -4765,13 +4880,55 @@ impl Waku {
     /// Returns false when the session is ineligible and the caller should
     /// run the ordinary loss handling instead.
     pub(super) fn resume_lost_runtime(&mut self, session_id: Uuid, cx: &mut Context<Self>) -> bool {
-        let eligible = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == session_id)
-            .is_some_and(session_resume_eligible);
-        if !eligible
+        let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) else {
+            return false;
+        };
+        let turn = session.active_turn_id();
+        let recovering = match self.pending_runtime_resumes.get(&session_id) {
+            Some(RuntimeResume::Loading(_)) => true,
+            Some(_) => return true,
+            None => false,
+        };
+        // A parked page may omit the running turn entirely. Keep the busy
+        // projection until hydration completes and attachment is retried.
+        if session.is_busy()
+            && !session.incognito
+            && (!session.boss_managed || self.transcript_views.contains_key(&session_id))
+            && !self.session_hydrations.is_oversized(session_id)
+            && (self.session_hydrations.contains(session_id)
+                || !self.session_detail_is_ready(session)
+                || self
+                    .transcript_views
+                    .get(&session_id)
+                    .is_some_and(|view| view.has_more_after)
+                || (!recovering
+                    && (self.transcript_views.contains_key(&session_id)
+                        || self.stale_task_details.contains(&session_id))))
+        {
+            self.pending_runtime_resumes
+                .entry(session_id)
+                .or_insert(RuntimeResume::Loading(turn));
+            self.runtime_attach_misses
+                .insert(session_id, MAX_RUNTIME_ATTACH_MISSES);
+            self.stale_task_details.insert(session_id);
+            self.ensure_session_loaded(session_id, cx);
+            return true;
+        }
+        self.runtime_attach_misses.remove(&session_id);
+        if let Some(RuntimeResume::Loading(Some(expected))) =
+            self.pending_runtime_resumes.remove(&session_id)
+            && turn.is_some_and(|current| current != expected)
+        {
+            // A different turn owns the task now. Never interrupt it.
+            return true;
+        }
+        if !session_resume_eligible(session)
+            || !self.session_detail_is_ready(session)
+            || session.archived_at.is_some()
+            || session.quarantined
+            || self.qa_window.is_some()
+            || self.pending_session_cancels.contains(&session_id)
+            || self.provider_switch_in_flight.contains(&session_id)
             || self.runtime_submission_checks.contains_key(&session_id)
             || self.runtime_attach_pending.contains(&session_id)
             || self.submission_preparations.contains(&session_id)
@@ -4781,17 +4938,38 @@ impl Waku {
         {
             return false;
         }
-        let attempts = self.runtime_auto_resumes.entry(session_id).or_default();
-        if *attempts >= MAX_RUNTIME_AUTO_RESUMES {
+        if self
+            .runtime_auto_resumes
+            .get(&session_id)
+            .copied()
+            .unwrap_or_default()
+            >= MAX_RUNTIME_AUTO_RESUMES
+        {
             return false;
         }
-        *attempts += 1;
+        self.interrupt_orphaned_runtime(session_id, cx);
+        self.pending_runtime_resumes.insert(
+            session_id,
+            RuntimeResume::Ready(turn.expect("eligible running turn")),
+        );
+        self.submit_composer_submission_to(session_id, ComposerSubmission::hidden_continue(), cx);
+        true
+    }
+
+    fn ready_runtime_resume(&self, session_id: Uuid) -> Option<Uuid> {
+        match self.pending_runtime_resumes.get(&session_id) {
+            Some(RuntimeResume::Ready(turn)) => Some(*turn),
+            _ => None,
+        }
+    }
+
+    fn note_runtime_resumed(&mut self, session_id: Uuid) {
+        *self.runtime_auto_resumes.entry(session_id).or_default() += 1;
         if let Some(episode) = self.daemon_recovery_episode.as_mut()
             && episode.key == self.daemons.session_owner(session_id)
         {
             episode.sessions_resumed += 1;
         }
-        self.interrupt_orphaned_runtime(session_id, cx);
         if let Some(session) = self.state.session_mut(session_id) {
             session.push_message(
                 MessageRole::System,
@@ -4801,8 +4979,6 @@ impl Waku {
         }
         self.state.mark_session_dirty(session_id);
         signal_event_pump(&self.event_wake_tx);
-        self.submit_composer_submission_to(session_id, ComposerSubmission::hidden_continue(), cx);
-        true
     }
 
     pub fn composer_focus(&self, cx: &App) -> FocusHandle {
@@ -4903,7 +5079,7 @@ impl Waku {
                     .task_read_visits
                     .iter()
                     .flatten()
-                    .any(|(id, _, _)| *id == session_id);
+                    .any(|(id, _, _, _)| *id == session_id);
                 self.weekly.finish(
                     session_id,
                     turn.started_at,
@@ -4911,7 +5087,7 @@ impl Waku {
                     visible,
                 );
             }
-            self.mark_unseen_turn_settled(session_id);
+            self.mark_unseen_turn_settled(session_id, status);
         }
         result
     }
@@ -4922,23 +5098,19 @@ impl Waku {
     /// so the caller's status filter keeps them out. A settle on screen
     /// stamps nothing — but ⌘⇧D remembers it: parking a task whose turn
     /// finished while it was selected restores the unread marker.
-    fn mark_unseen_turn_settled(&mut self, session_id: Uuid) {
+    fn mark_unseen_turn_settled(&mut self, session_id: Uuid, status: TurnStatus) {
         if self
             .state
             .sessions
             .iter()
             .find(|session| session.id == session_id)
             .is_some_and(|session| {
-                session.thread_goal.as_ref().is_some_and(|goal| {
-                    goal.managed_id.is_some()
-                        && goal.status == crate::model::ThreadGoalStatus::Active
-                })
+                session.internal_research
+                    || (status == TurnStatus::Completed && self.boss_owns_completion_alert(session))
+                    || session.thread_goal.as_ref().is_some_and(|goal| {
+                        goal.status == crate::model::ThreadGoalStatus::Active
+                    })
             })
-        {
-            return;
-        }
-        if self.visible_side_chat_id() == Some(session_id)
-            && self.panel_employee_session(session_id).is_some()
         {
             return;
         }
@@ -5499,8 +5671,7 @@ impl Waku {
                 .find(|session| session.id == session_id)
                 .filter(|session| session.provider_locked())
                 .map(|session| session.provider),
-            model_picker::ModelPickerTarget::AutomationEditor
-            | model_picker::ModelPickerTarget::QaSetup => None,
+            model_picker::ModelPickerTarget::AutomationEditor => None,
         };
         let key = self.model_picker_daemon_key();
         super::model_picker::picker_has_no_providers(
@@ -5747,22 +5918,6 @@ impl Waku {
         if !self.pending_queue_drains.contains(&session_id) {
             self.pending_queue_drains.push(session_id);
         }
-    }
-
-    /// A Boss rotation re-keyed the chat's session id: its parked follow-ups
-    /// carried to the successor, but the swap emits no settle of its own —
-    /// nothing would ever arm the drain a `TurnFinished` fires. Re-key the
-    /// armed drain (and drop the retired chat's stale cancel drain) and arm
-    /// the successor's so carried follow-ups dequeue on the now-idle chat
-    /// instead of parking forever. The drain itself re-checks the session's
-    /// own gates — busy, checkpoint pending, cancel settling — before
-    /// anything sends, and daemon-owned chips stay for the daemon's drain.
-    pub(super) fn migrate_boss_queue_drain(&mut self, from: Uuid, to: Uuid) {
-        self.pending_queue_drains.retain(|pending| *pending != from);
-        self.deferred_steers.remove(&from);
-        self.cancel_drains.remove(&from);
-        self.defer_queue_drain(to);
-        signal_event_pump(&self.event_wake_tx);
     }
 
     /// Queues the newest finished turn's checkpoint for capture.
@@ -6859,11 +7014,20 @@ impl Waku {
         }
     }
 
-    pub(super) fn record_selected_configuration(&mut self, session_id: Uuid) {
-        self.record_task_metadata(
-            session_id,
-            waku_protocol::task_metadata::TaskMetadataField::Configuration,
-        );
+    pub(super) fn record_model_configuration(&mut self, session_id: Uuid, automatic: bool) {
+        use waku_protocol::task_metadata::ConfigurationChange as Change;
+        if let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) {
+            self.record_configuration_changes(
+                session_id,
+                vec![
+                    Change::model(session),
+                    Change::Effort(session.reasoning_effort.clone()),
+                    Change::Tier(session.service_tier.clone()),
+                    Change::Context(session.context_window.clone()),
+                ],
+                automatic.then_some(session.metadata_revision),
+            );
+        }
     }
 
     fn capture_submission_configuration(
@@ -6945,7 +7109,6 @@ impl Waku {
     /// that carry these per turn absorb the change and keep running; the rest
     /// are torn down so the next prompt starts with the new options.
     pub(super) fn apply_session_options(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        self.record_selected_configuration(session_id);
         let resume = self.pending_rush_resume(session_id);
         self.apply_session_options_with_rush_resume(session_id, resume, cx);
     }
@@ -7340,13 +7503,6 @@ impl Waku {
         // still a skeleton, or everything the stream rebuilds stays
         // unpersistable and the next hydration discards it. A row already
         // hydrated by a racing load keeps its newer copy.
-        if let Some(hydrated) = prepared.hydrated_session
-            && let Some(existing) = self.state.session_mut(session_id)
-            && !existing.detail_loaded
-        {
-            *existing = hydrated;
-            self.transcript_views.remove(&session_id);
-        }
         if let Some(mut window) = prepared.transcript_window
             && let Some(existing) = self.state.session_mut(session_id)
             && !existing.detail_loaded
@@ -7490,15 +7646,22 @@ impl Waku {
                 .any(|message| !message.is_agent_owned());
         Some(match resend {
             Some((turn_id, message_id, mut submission)) => {
-                // The dead turn's annotations move to the resend so an
-                // "Annotation N" citation in its reply still resolves; the
-                // set keyed to the unwound message is dead weight.
+                // A page cannot replace daemon history. Keep the saved tail
+                // for CheckSubmission, even when it is the only turn. Removing
+                // it would turn the retry into an unvalidated draft send.
+                let paged = self.transcript_views.contains_key(&session_id);
+                if paged && self.runtime_submission_checks.contains_key(&session_id) {
+                    return None;
+                }
                 if let Some(sets) = self.sent_annotations.get_mut(&session_id) {
                     if let Some(position) = sets.iter().position(|(id, _)| *id == message_id) {
-                        submission.annotations = sets.remove(position).1.as_ref().clone();
+                        submission.annotations = sets[position].1.as_ref().clone();
+                        if !paged {
+                            sets.remove(position);
+                        }
                     }
                 }
-                if let Some(session) = self.state.session_mut(session_id) {
+                if !paged && let Some(session) = self.state.session_mut(session_id) {
                     session.unwind_unstarted_turn(turn_id);
                 }
                 submission
@@ -7516,12 +7679,15 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        // An armed boss command answers to the boss chat, not the
-        // selected task — the employee on screen or a clicked deliverable
-        // rides along as the submission's context attachment. Hidden
-        // nudges (continue, goal reminders) stay on their own session,
-        // and a chip-picked employee takes its draft over the roster's
-        // control channel instead.
+        // QA uses the session for its terminal and draft only. Never launch a provider here.
+        if let Some(qa) = &self.qa_window {
+            if !submission.hidden && self.qa_accepts_submission(qa.record.session_id) {
+                self.qa_boss_message(submission, cx);
+            }
+            return;
+        }
+        // Visible employee prompts use the employee control channel.
+        // Hidden reminders stay on the selected session's normal path.
         if !submission.hidden
             && let Some(command) = self.composer_boss_command()
         {
@@ -7560,13 +7726,13 @@ impl Waku {
         if self.response_fork_preparations.contains_key(&session.id) {
             return;
         }
-        if !submission.hidden && let Some(key) = self.boss_chat_key_for(session) {
+        if !submission.hidden && let Some(key) = self.boss_submission_key_for(session) {
             let session_id = session.id;
             self.retire_press_to_talk_bubble(session_id, cx);
             self.submit_routed_boss_chat(key, session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session.id);
+        let session_id = session.id;
         let (is_background, is_busy) = self
             .state
             .sessions
@@ -7664,11 +7830,10 @@ impl Waku {
         queue_background: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.qa_accepts_submission(session_id) {
+        if self.qa_window.is_some() {
             self.restore_composer_submission(session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session_id);
         if self
             .state
             .sessions
@@ -7712,7 +7877,7 @@ impl Waku {
                 },
             );
         }
-        if !submission.hidden && let Some(key) = self.boss_chat_key_for(&session) {
+        if !submission.hidden && let Some(key) = self.boss_submission_key_for(&session) {
             self.submit_routed_boss_chat(key, session.id, submission, cx);
             return;
         }
@@ -7801,12 +7966,11 @@ impl Waku {
         if !submission.hidden
             && let Some(key) = self.state.sessions.iter()
                 .find(|session| session.id == session_id)
-                .and_then(|session| self.boss_chat_key_for(session))
+                .and_then(|session| self.boss_submission_key_for(session))
         {
             self.submit_routed_boss_chat(key, session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session_id);
         if submission.boss_reply.is_some() {
             self.enqueue_follow_up_submission(session_id, submission, cx);
             return;
@@ -7925,7 +8089,6 @@ impl Waku {
             && self.runtimes.get(&session_id).is_some_and(|runtime| {
                 runtime.pending_events.is_empty() && runtime.events.is_empty()
             })
-            && self.resolve_boss_chat_session(session_id) == session_id
             && !deferred.iter().any(|steer| {
                 self.pending_desktop_queue_removals
                     .contains(&steer.queued_id)
@@ -7985,14 +8148,7 @@ impl Waku {
             cx.notify();
             return;
         }
-        let interaction = boss::employee_composer_interaction(
-            &command.context,
-            Some(restore_session),
-            Some(session_id),
-            self.composer_command_daemon(&command).is_some_and(|key| {
-                self.boss_ui.employee_composer_interactions.get(&key) == Some(&session_id)
-            }),
-        );
+        let interaction = matches!(command.context, boss::BossCommandContext::Employee(_));
         let prompt = if interaction {
             submission.prompt.clone()
         } else {
@@ -8072,6 +8228,7 @@ impl Waku {
                 operation: waku_client::boss::BossOperation::Control {
                     session_id,
                     action: waku_client::boss::EmployeeControl::Prompt {
+                        decision_summary: None,
                         prompt,
                         delivery: Some(delivery),
                     },
@@ -8333,7 +8490,6 @@ impl Waku {
         persist_follow_up: bool,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
         self.capture_submission_configuration(session_id, &mut submission);
         submission.prompt = submission.prompt.trim().to_owned();
         if submission.prompt.is_empty() {
@@ -8476,8 +8632,15 @@ impl Waku {
                 if !has_more {
                     waku.pending_desktop_queue_writes.remove(&session_id);
                 }
+                let message_id = message.id;
+                let edit = waku.pending_desktop_queue_edits.remove(&message_id);
                 match result {
-                    Ok(()) => waku.append_queued_follow_up(session_id, message, false, false),
+                    Ok(()) => {
+                        waku.append_queued_follow_up(session_id, message, false, false);
+                        if edit {
+                            waku.request_desktop_queue_removal(session_id, message_id, true, cx);
+                        }
+                    }
                     Err(error) => {
                         let project_id = waku
                             .state
@@ -8609,13 +8772,51 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.sessions.iter().any(|session| {
-            session.id == session_id
-                && session
-                    .queued_messages
-                    .iter()
-                    .any(|message| message.id == message_id && message.durable)
-        }) {
+        if self.pending_desktop_queue_edits.contains(&message_id)
+            || self.pending_desktop_queue_removals.contains(&message_id)
+        {
+            return;
+        }
+        let pending = self
+            .pending_desktop_queue_writes
+            .get(&session_id)
+            .and_then(|writes| writes.iter().find(|message| message.id == message_id));
+        let Some(message) = pending.or_else(|| {
+            self.state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)?
+                .queued_messages
+                .iter()
+                .find(|message| message.id == message_id)
+        }) else {
+            return;
+        };
+        if message.is_agent_owned() {
+            return;
+        }
+        let durable = message.durable;
+        let writing = pending.is_some();
+        // Park only the draft present at click time. Text typed while waiting
+        // for the daemon must stay in the composer.
+        if durable
+            && self.composer_draft_key()
+                == Some(crate::persistence::ComposerDraftKey::Session(session_id))
+            && !self.composer_is_empty(cx)
+        {
+            self.create_saved_draft(window, cx);
+            if !self.composer_is_empty(cx) {
+                return;
+            }
+        }
+        if writing {
+            // Removing before the write is acknowledged can leave a live
+            // follow-up behind. The write callback removes it before draining.
+            self.pending_desktop_queue_edits.insert(message_id);
+            self.focus_queued_message_composer(session_id, window, cx);
+            return;
+        }
+        if durable {
             self.request_desktop_queue_removal(session_id, message_id, true, cx);
             self.focus_queued_message_composer(session_id, window, cx);
             return;
@@ -8625,11 +8826,6 @@ impl Waku {
                 .queued_messages
                 .iter()
                 .position(|message| message.id == message_id)?;
-            // Daemon-owned entries are parked agent prompts — editing them
-            // here would fork the text away from what the sender wrote.
-            if session.queued_messages[index].is_agent_owned() {
-                return None;
-            }
             let message = session.queued_messages.remove(index);
             session.messages.retain(|stored| stored.id != message_id);
             Some(message)
@@ -8736,12 +8932,16 @@ impl Waku {
                             {
                                 waku.restore_composer_submission(session_id, submission, cx);
                             } else {
+                                let drafts = waku.state.saved_drafts.len();
                                 waku.recover_runtime_submissions(
                                     session_id,
                                     project_id,
                                     VecDeque::from([submission]),
                                     cx,
                                 );
+                                if waku.state.saved_drafts.len() > drafts {
+                                    waku.show_success_toast(tr!("drafts.saved_toast"));
+                                }
                             }
                         }
                     }
@@ -8874,20 +9074,28 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id)
         else {
-            // An armed drain can fire before the catalog push that carries
-            // the session — a rotated Boss chat's drain is armed by the
-            // state swap while its successor's row is still in flight.
-            // Keep the arm for the row's arrival instead of dropping it.
+            // Keep the drain armed until the catalog row arrives.
             self.defer_queue_drain(session_id);
             return;
         };
-        // A catalog skeleton's queue reads empty whether or not follow-ups
-        // are parked — they land with the session detail (a rotation's
-        // carried chips only exist there). Fetch it and stay armed; the
-        // hydration completion re-runs this drain.
+        // Queued prompts arrive with session detail. Hydration retries the drain.
         if !self.session_detail_is_ready(session) {
             self.ensure_session_loaded(session_id, cx);
             self.defer_queue_drain(session_id);
+            return;
+        }
+        if self.ready_runtime_resume(session_id).is_some() {
+            if self.ending_checkpoint_pending(session_id)
+                || self.runtime_attach_pending.contains(&session_id)
+            {
+                self.defer_queue_drain(session_id);
+                return;
+            }
+            self.submit_submission_for_session(
+                session_id,
+                ComposerSubmission::hidden_continue(),
+                cx,
+            );
             return;
         }
         if session.archived_at.is_some()
@@ -8966,10 +9174,11 @@ impl Waku {
     pub(super) fn submit_submission_for_session(
         &mut self,
         session_id: Uuid,
-        submission: ComposerSubmission,
+        mut submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
+        self.capture_submission_configuration(session_id, &mut submission);
+        submission.queued_id.get_or_insert_with(Uuid::new_v4);
         // This intent supersedes the older one held by a sign-in terminal.
         self.sandbox_pending_submissions.remove(&session_id);
         if let Some(check) = self.runtime_submission_checks.get_mut(&session_id) {
@@ -8983,6 +9192,18 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id);
         let runtime = self.runtimes.get(&session_id);
+        if let Some(turn_id) = self.ready_runtime_resume(session_id) {
+            let continuation = submission.hidden && submission.prompt == CONTINUE_PROMPT;
+            if !continuation
+                || runtime.is_some()
+                || !session.is_some_and(|s| matches_interrupted_turn(s, turn_id))
+            {
+                self.pending_runtime_resumes.remove(&session_id);
+                if continuation {
+                    return;
+                }
+            }
+        }
         let remote_runtime = runtime.and_then(|runtime| runtime.driver.daemon_runtime_id());
         let eligible = session.is_some_and(|session| {
             session.detail_loaded
@@ -9007,28 +9228,38 @@ impl Waku {
         }
         let session = session.expect("eligible submission has a session");
         let token = Uuid::new_v4();
-        let incognito = session.incognito;
-        let view = self.transcript_views.get(&session_id);
-        let windowed = view.is_some();
-        let paged = view
-            .filter(|view| {
-                !view.has_more_after
-                    && session.pending_provider_context.is_none()
-                    && session.workspace_moved_from.is_none()
-                    && session.workspace_move.is_none()
-            })
-            .and_then(|_| {
-                let turn = session.turns.last()?;
-                Some(PagedSubmissionBaseline {
-                    last_turn: (turn.id, turn.turn_count),
-                })
-            });
-        let driver = runtime.map(|runtime| runtime.driver.clone());
+        let last_turn = session.turns.last().map(|turn| (turn.id, turn.turn_count));
+        // A saved scroll anchor can point into the middle of the task. Ask
+        // for a fresh tail before appending, even if turn metadata matches.
+        let at_tail = self
+            .transcript_views
+            .get(&session_id)
+            .is_none_or(|view| !view.has_more_after)
+            && session.pending_provider_context.is_none()
+            && session.workspace_moved_from.is_none()
+            && session.workspace_move.is_none();
+        let command = waku_client::Command::CheckSubmission {
+            project_id: session.project_id,
+            provider: session.provider,
+            history_generation: session.history_generation,
+            last_turn_id: last_turn.filter(|_| at_tail).map(|(id, _)| id),
+            last_turn_count: last_turn.map_or(0, |(_, count)| count),
+            interrupted: session
+                .turns
+                .last()
+                .is_some_and(|turn| turn.status == TurnStatus::Interrupted),
+        };
         let mut check = RuntimeSubmissionCheck {
             token,
+            last_turn,
             runtime_id: remote_runtime,
-            options_generation: runtime.map(|runtime| runtime.options_generation),
-            options: self.session_options(session),
+            busy: session.is_busy(),
+            mode: session.runtime_mode,
+            workspace: session.workspace.clone(),
+            environment: session.environment(),
+            retries: 0,
+            deadline: Instant::now() + Duration::from_secs(20),
+            worker: None,
             provider: session.provider,
             history_generation: session.history_generation,
             project_id: session.project_id,
@@ -9067,57 +9298,80 @@ impl Waku {
             }
         }
         let daemon = daemon.expect("eligible submission has a connected daemon");
-        let store = self.store.clone();
+        self.run_runtime_submission_check(session_id, daemon, command, cx);
+    }
+
+    fn run_runtime_submission_check(
+        &mut self,
+        session_id: Uuid,
+        daemon: waku_client::DaemonSupervisor,
+        command: waku_client::Command,
+        cx: &mut Context<Self>,
+    ) {
+        let check = self
+            .runtime_submission_checks
+            .get_mut(&session_id)
+            .expect("pending check");
+        let token = check.token;
+        let remote_runtime = check.runtime_id;
+        let retries = check.retries;
+        let deadline = check.deadline;
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |waku, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    // The supervisor publishes a new socket before the runtime
-                    // finishes reattaching. Wait for both before dispatch. Only
-                    // repeat the read-only check, never an admitted prompt.
-                    let deadline = Instant::now() + Duration::from_secs(20);
-                    let mut requested_retry = false;
-                    loop {
-                        let client = daemon.client();
-                        if !client.is_disconnected()
-                            && !driver.as_ref().is_some_and(DriverHandle::daemon_disconnected)
-                        {
-                            let result = check_submission_runtime(
-                                &client,
-                                &store,
+        check.worker = Some(cx.spawn(async move |waku, cx| {
+            if retries > 0 {
+                executor.timer(Duration::from_millis(100 << retries)).await;
+            }
+            // Keep reconnect waits on the cancellable task. An already
+            // issued read-only RPC may finish after Stop, but cannot dispatch.
+            let mut backoff = Duration::from_millis(100);
+            let mut requested_retry = false;
+            let result = loop {
+                let client = daemon.client();
+                if !client.is_disconnected() {
+                    let lookup_client = client.clone();
+                    let command = command.clone();
+                    let result = cx
+                        .background_executor()
+                        .spawn(async move {
+                            check_submission_runtime(
+                                &lookup_client,
                                 session_id,
                                 remote_runtime,
-                                incognito,
-                                windowed,
-                                paged,
-                            );
-                            if !client.is_disconnected() {
-                                break result;
-                            }
-                        }
-                        if Instant::now() >= deadline {
-                            break Err(anyhow::anyhow!("Goddard daemon is disconnected"));
-                        }
-                        if !requested_retry {
-                            daemon.retry_connection();
-                            requested_retry = true;
-                        }
-                        executor.timer(Duration::from_millis(100)).await;
+                                command,
+                            )
+                        })
+                        .await;
+                    if !client.is_disconnected() {
+                        break result;
                     }
-                })
-                .await;
+                }
+                if Instant::now() >= deadline {
+                    break Err(anyhow::anyhow!("Goddard daemon is disconnected"));
+                }
+                if !requested_retry {
+                    daemon.retry_connection();
+                    requested_retry = true;
+                }
+                executor.timer(backoff).await;
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+            };
             let _ = waku.update(cx, |waku, cx| {
                 waku.finish_runtime_submission_check(session_id, token, result, cx);
             });
-        })
-        .detach();
+        }));
     }
 
-    pub(super) fn refresh_runtime_submission_indicator(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn refresh_runtime_submission_indicator(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
         if self.transcript_session_id() == Some(session_id) {
-            let previous_kinds = self.transcript_row_kinds.borrow().clone();
-            if previous_kinds.len() == self.active_transcript_rows().item_count() {
+            if self.transcript_boss_chat_key().is_none()
+                && self.transcript_row_kinds.borrow().len()
+                    == self.active_transcript_rows().item_count()
+            {
+                let previous_kinds = self.transcript_row_kinds.borrow().clone();
                 self.splice_active_transcript_rows_after_visibility_change(&previous_kinds);
             } else {
                 self.sync_transcript_rows();
@@ -9135,14 +9389,23 @@ impl Waku {
     ) {
         // A delayed failure must not replace text or attachments typed since
         // the send, nor the composer belonging to a newly selected task.
-        let restore_here = submissions.len() == 1
+        let task_available = self.state.sessions.iter().any(|session| {
+            session.id == session_id && session.archived_at.is_none() && !session.quarantined
+        });
+        let target = if task_available {
+            crate::persistence::ComposerDraftTarget::Session { session_id }
+        } else {
+            crate::persistence::ComposerDraftTarget::NewSession { project_id }
+        };
+        let restore_here = task_available
+            && submissions.len() == 1
             && self.state.selected_session == Some(session_id)
             && !self.side_chat_composers.contains_key(&session_id)
             && self.composer.read(cx).content(cx).is_empty()
             && self.composer_attachments.is_empty()
             && self.composer_inline_atoms.is_empty();
         for submission in submissions.into_iter().rev() {
-            if submission.from_durable_queue {
+            if submission.from_durable_queue && task_available {
                 self.park_unconfirmed_follow_up(session_id, submission);
                 continue;
             }
@@ -9160,7 +9423,7 @@ impl Waku {
                     0,
                     crate::persistence::SavedDraft {
                         id,
-                        target: crate::persistence::ComposerDraftTarget::Session { session_id },
+                        target,
                         project_id,
                         draft: submission.recovery_draft(),
                         created_at: unix_time(),
@@ -9196,6 +9459,14 @@ impl Waku {
     }
 
     pub(super) fn cancel_session_turn(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+        if matches!(
+            self.pending_runtime_resumes.remove(&session_id),
+            Some(RuntimeResume::Loading(_))
+        ) && self.session_hydrations.contains(session_id)
+        {
+            self.pending_session_cancels.insert(session_id);
+        }
+        self.runtime_attach_misses.remove(&session_id);
         // Invalidate the lookup before Stop so its late response cannot send.
         // Signal the provider before restoring drafts or saving local state.
         let check = self.runtime_submission_checks.remove(&session_id);
@@ -9231,112 +9502,178 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id);
         let runtime = self.runtimes.get(&session_id);
-        let unchanged = session.is_some_and(|session| {
-            session.provider == check.provider
-                && session.history_generation == check.history_generation
-                && session.project_id == check.project_id
-                && self
-                    .workspace_path_for_session(session)
-                    .map(Path::to_path_buf)
-                    == check.cwd
-                && self.session_options(session) == check.options
-        }) && runtime.and_then(|runtime| runtime.driver.daemon_runtime_id())
-            == check.runtime_id
-            && runtime.map(|runtime| runtime.options_generation) == check.options_generation;
-        let result = result.and_then(|result| {
-            anyhow::ensure!(
-                unchanged,
-                "the task settings or runtime changed before the message was sent"
+        let local_runtime = runtime.and_then(|runtime| runtime.driver.daemon_runtime_id());
+        let material_change = |session: &AgentSession| {
+            if session.provider != check.provider {
+                Some("provider")
+            } else if session.project_id != check.project_id
+                || session.workspace != check.workspace
+                || session.environment() != check.environment
+                || self.workspace_path_for_session(session) != check.cwd.as_deref()
+            {
+                Some("workspace")
+            } else if session.runtime_mode != check.mode {
+                Some("permissions")
+            } else if session.history_generation != check.history_generation {
+                Some("history")
+            } else if session.archived_at.is_some() || session.quarantined {
+                Some("availability")
+            } else {
+                None
+            }
+        };
+        let category = session
+            .map_or(Some("availability"), &material_change)
+            .or_else(|| {
+                result
+                    .as_ref()
+                    .ok()
+                    .and_then(|result| material_change(&result.session))
+            })
+            .or_else(|| match result.as_ref().err()?.to_string().as_str() {
+                "the task workspace changed" => Some("workspace"),
+                "the task provider changed" => Some("provider"),
+                "the task history changed" => Some("history"),
+                "the task is no longer available" => Some("availability"),
+                _ => None,
+            });
+        if let Some(category) = category {
+            eprintln!("submission check category={category} outcome=retained");
+        }
+        let transient = session.is_some_and(|session| {
+            session.turns.last().map(|turn| (turn.id, turn.turn_count)) != check.last_turn
+                || session.is_busy() != check.busy
+                || local_runtime != check.runtime_id
+                || result.as_ref().is_ok_and(|result| {
+                    (result.refresh.is_none() && result.session.is_busy() != session.is_busy())
+                        || (result.runtime_id == local_runtime
+                            && runtime.is_some_and(|runtime| runtime.driver.daemon_disconnected()))
+                })
+        }) || result.as_ref().is_err_and(|error| {
+            matches!(
+                error.to_string().as_str(),
+                "the previous turn has not settled" | "the task is still reconnecting"
+            )
+        });
+        if category.is_none()
+            && transient
+            && check.retries < 3
+            && Instant::now() < check.deadline
+            && let Some(session) = session
+            && let Some(daemon) = self.daemons.daemon_for_session(session_id)
+        {
+            let command = waku_client::Command::CheckSubmission {
+                project_id: check.project_id,
+                provider: check.provider,
+                history_generation: check.history_generation,
+                last_turn_id: None,
+                last_turn_count: 0,
+                interrupted: false,
+            };
+            let mut check = check;
+            check.runtime_id = local_runtime;
+            check.last_turn = session.turns.last().map(|turn| (turn.id, turn.turn_count));
+            check.busy = session.is_busy();
+            check.retries += 1;
+            eprintln!(
+                "submission check category=turn_or_runtime outcome=recheck attempt={}",
+                check.retries
             );
+            self.runtime_submission_checks.insert(session_id, check);
+            self.run_runtime_submission_check(session_id, daemon, command, cx);
+            return;
+        }
+        let result = result.and_then(|mut result| {
+            self.pending_task_metadata.overlay(&mut result.session);
+            if let Some(category) = category.or_else(|| material_change(&result.session)) {
+                if category == "availability" {
+                    anyhow::bail!("the task is no longer available");
+                }
+                anyhow::bail!(
+                    "the task's {category} changed. Review the task before sending again"
+                );
+            }
+            anyhow::ensure!(!transient, "the task is still changing");
+            if let Some(local) = session
+                && result.session.metadata_revision <= local.metadata_revision
+            {
+                use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataField};
+                TaskMetadataEdit::capture(TaskMetadataField::Configuration, local)
+                    .apply(&mut result.session);
+            }
             Ok(result)
         });
+        if check.retries > 0 {
+            eprintln!(
+                "submission check attempt={} outcome={}",
+                check.retries,
+                if result.is_ok() {
+                    "validated"
+                } else {
+                    "retained"
+                }
+            );
+        }
         let mut submissions = check.submissions;
-        let allow_window = matches!(&result, Ok(SubmissionRuntime::Paged { .. }));
-        match result {
-            Ok(SubmissionRuntime::Current) => {}
-            Ok(SubmissionRuntime::Paged {
-                mut header,
-                baseline,
-            }) => {
-                self.pending_task_metadata.overlay(&mut header);
-                let at_checked_tail = self
-                    .transcript_views
-                    .get(&session_id)
-                    .is_some_and(|view| !view.has_more_after)
-                    && self
-                        .state
-                        .sessions
-                        .iter()
-                        .find(|session| session.id == session_id)
-                        .and_then(|session| session.turns.last())
-                        .is_some_and(|turn| (turn.id, turn.turn_count) == baseline.last_turn);
-                if !at_checked_tail
-                    || header.id != session_id
-                    || header.history_generation != check.history_generation
-                    || header.provider != check.provider
-                    || header.project_id != check.project_id
-                    || header.is_busy()
-                    || header.archived_at.is_some()
-                    || header.quarantined
-                    || self.workspace_path_for_session(&header).map(Path::to_path_buf)
-                        != check.cwd
-                    || self.session_options(&header) != check.options
+        if let Some(turn_id) = self.ready_runtime_resume(session_id) {
+            // The hidden nudge belongs only to this orphan. Never queue it
+            // behind a replacement owner or a newer transcript.
+            let still_orphaned = result.as_ref().is_ok_and(|checked| {
+                checked.runtime_id.is_none()
+                    && !checked.session.is_busy()
+                    && checked.session.history_generation == check.history_generation
+                    && (checked.refresh.is_none()
+                        || matches_interrupted_turn(&checked.session, turn_id))
+                    && session.is_some_and(|s| matches_interrupted_turn(s, turn_id))
+            });
+            if !still_orphaned {
+                self.pending_runtime_resumes.remove(&session_id);
+                submissions.pop_front_if(|submission| {
+                    submission.hidden && submission.prompt == CONTINUE_PROMPT
+                });
+                if let Err(error) = &result
+                    && submissions.is_empty()
                 {
-                    self.recover_runtime_submissions(session_id, check.project_id, submissions, cx);
-                    self.show_toast(
-                        "The task changed before the message was sent. Your message was kept.",
-                    );
+                    self.show_toast(format!("Could not resume the interrupted task: {error}"));
                     self.refresh_runtime_submission_indicator(session_id, cx);
                     return;
                 }
             }
-            Ok(SubmissionRuntime::Retired {
+        }
+        match result {
+            Ok(SubmissionRuntime {
+                runtime_id,
                 mut session,
-                has_runtime,
+                refresh,
             }) => {
-                if let Some(session) = session.as_mut() {
-                    self.pending_task_metadata.overlay(session);
-                    if session.provider != check.provider
-                        || self.session_options(session) != check.options
-                    {
-                        self.recover_runtime_submissions(
-                            session_id,
-                            check.project_id,
-                            submissions,
-                            cx,
-                        );
-                        self.show_toast(
-                            "The task settings changed. Your message was kept; send it again.",
-                        );
-                        self.refresh_runtime_submission_indicator(session_id, cx);
-                        return;
-                    }
+                let replaced = runtime_id != check.runtime_id;
+                if replaced {
+                    // Drop the old attachment without closing another client's runtime.
+                    self.runtimes.remove(&session_id);
+                    self.cancel_drains.remove(&session_id);
+                    self.mark_background_work_lost(session_id);
                 }
-                // Dropping an attachment must not close a replacement runtime
-                // controlled by another client. Old stream buffers leave with it.
-                self.runtimes.remove(&session_id);
-                self.transcript_views.remove(&session_id);
-                self.cancel_drains.remove(&session_id);
-                self.mark_background_work_lost(session_id);
-                if let Some(mut session) = session {
-                    let index = self
+                if let Some(view) = refresh {
+                    let existing = self
                         .state
                         .sessions
-                        .iter()
-                        .position(|session| session.id == session_id)
+                        .iter_mut()
+                        .find(|session| session.id == session_id)
                         .expect("unchanged task exists");
-                    let follow_ups =
-                        std::mem::take(&mut self.state.sessions[index].queued_messages);
-                    carry_local_follow_ups(follow_ups, &mut session);
-                    self.state.sessions[index] = session;
+                    carry_local_follow_ups(
+                        std::mem::take(&mut existing.queued_messages),
+                        &mut session,
+                    );
+                    *existing = *session;
+                    self.transcript_views.insert(session_id, view);
                     self.stale_task_details.remove(&session_id);
+                    self.invalidate_checkpoint_refs();
+                    if self.state.selected_session == Some(session_id) {
+                        self.reset_visible_state();
+                        self.reset_transcript_rows(self.transcript_row_count());
+                    }
                 }
-                self.invalidate_checkpoint_refs();
-                if self.state.selected_session == Some(session_id) {
-                    self.reset_visible_state();
-                    self.reset_transcript_rows(self.transcript_row_count());
-                }
-                if has_runtime {
+                if replaced && runtime_id.is_some() {
                     // The existing attachment path serializes subscription
                     // creation. Preserve user order while it binds the new owner.
                     let mut durable = Vec::new();
@@ -9369,13 +9706,9 @@ impl Waku {
                 return;
             }
         }
+        let allow_window = self.transcript_views.contains_key(&session_id);
         while let Some(submission) = submissions.pop_front() {
-            self.submit_validated_submission_for_session(
-                session_id,
-                submission,
-                allow_window,
-                cx,
-            );
+            self.submit_validated_submission_for_session(session_id, submission, allow_window, cx);
         }
         self.refresh_runtime_submission_indicator(session_id, cx);
     }
@@ -9387,14 +9720,15 @@ impl Waku {
         allow_window: bool,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
         if self
             .state
             .sessions
             .iter()
             .any(|session| session.id == session_id && !self.session_detail_is_ready(session))
         {
-            if submission.from_durable_queue {
+            if self.ready_runtime_resume(session_id).is_some() && submission.hidden {
+                self.defer_queue_drain(session_id);
+            } else if submission.from_durable_queue {
                 self.park_unconfirmed_follow_up(session_id, submission);
             } else {
                 self.restore_composer_submission(session_id, submission, cx);
@@ -9496,6 +9830,7 @@ impl Waku {
             let operation = waku_client::boss::BossOperation::Control {
                 session_id,
                 action: waku_client::boss::EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: submission.prompt.clone(),
                     delivery: Some(waku_client::AgentPromptDelivery::Queue),
                 },
@@ -9534,6 +9869,10 @@ impl Waku {
                 runtime.options_in_flight.is_some() || runtime.options_deferred
             })
         {
+            if self.ready_runtime_resume(session_id).is_some() && submission.hidden {
+                self.defer_queue_drain(session_id);
+                return;
+            }
             if (!submission.hidden || submission.prompt == CONTINUE_PROMPT)
                 && (waiting_for_cancel || Self::latest_turn_was_user_stopped(session))
                 && !session.is_busy()
@@ -9724,10 +10063,11 @@ impl Waku {
         // keyed on model+effort, with fast remembered on that entry. An Auto
         // draft's carryover never runs — the routed combo records instead,
         // once the decision lands.
-        let first_model_use = (!session.has_started() && !session.auto_route)
-            .then(|| self.session_model_combo(session))
-            .flatten()
-            .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast));
+        let first_model_use =
+            (updates_new_task_defaults(session) && !session.has_started() && !session.auto_route)
+                .then(|| self.session_model_combo(session))
+                .flatten()
+                .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast));
         let (transcript_anchor, sent_message_id, preparation_turn) =
             if let Some(session) = self.state.session_mut(session_id) {
                 // A hidden prompt is not user input: no title, no anchor, and no
@@ -9788,6 +10128,13 @@ impl Waku {
             } else {
                 (None, None, None)
             };
+        if hidden
+            && let Some(id) = preparation_turn
+            && self.ready_runtime_resume(session_id).is_some()
+        {
+            self.pending_runtime_resumes
+                .insert(session_id, RuntimeResume::Dispatching(id));
+        }
         if let Some((provider, model_id, effort, fast)) = first_model_use {
             self.state
                 .record_model_use(provider, &model_id, effort, fast);
@@ -9996,6 +10343,13 @@ impl Waku {
             return;
         }
         self.desktop_queue_preparations.remove(&session_id);
+        let auto_resume = matches!(
+            self.pending_runtime_resumes.get(&session_id),
+            Some(RuntimeResume::Dispatching(id)) if Some(*id) == expected_turn
+        );
+        if auto_resume {
+            self.pending_runtime_resumes.remove(&session_id);
+        }
         let selected = self.transcript_session_id() == Some(session_id);
         let prepared = match prepared {
             Ok(prepared) => prepared,
@@ -10048,7 +10402,7 @@ impl Waku {
                     self.splice_transcript_rows_after_visibility_change(&previous_kinds);
                 }
                 let notice = workspace_preparation_notice(&error);
-                eprintln!("task {session_id}: {notice}");
+                eprintln!("task {session_id}: prompt preparation failed: {notice}");
                 let needs_recovery = error.downcast_ref::<WorkspaceRecoveryRequired>().is_some();
                 if submission.from_durable_queue {
                     self.park_unconfirmed_follow_up(session_id, submission);
@@ -10102,6 +10456,9 @@ impl Waku {
         if !can_start {
             self.submission_preparations.remove(&session_id);
             self.submission_stages.remove(&session_id);
+            if let Some(Ok(prepared)) = prepared_driver {
+                prepared.handle.close();
+            }
             // The turn this preparation belonged to may still read running —
             // a session replaced under it never sends the prompt. Settle the
             // orphaned turn rather than leaving a spinner nobody owns.
@@ -10111,10 +10468,23 @@ impl Waku {
                 .iter()
                 .find(|session| session.id == session_id)
                 .and_then(|session| session.turns.last())
-                .filter(|turn| turn.status == TurnStatus::Running && !turn.provider_turn_started)
+                .filter(|turn| {
+                    Some(turn.id) == expected_turn
+                        && turn.status == TurnStatus::Running
+                        && !turn.provider_turn_started
+                })
                 .map(|turn| turn.id);
             if let Some(turn_id) = unstarted_turn {
-                self.settle_unstarted_turn(session_id, turn_id, cx);
+                eprintln!(
+                    "task {session_id} turn {turn_id}: task startup state changed before prompt dispatch"
+                );
+                self.fail_unstarted_turn(
+                    session_id,
+                    turn_id,
+                    tr!("session.prompt_startup_failed"),
+                    crate::analytics::TurnOutcome::StartFailed,
+                    cx,
+                );
             }
             self.drain_pending_workspace_cleanups(cx);
             cx.notify();
@@ -10130,7 +10500,7 @@ impl Waku {
         }) = started_route
         {
             let target = decision.target.clone();
-            let provider_changed = self
+            let (provider_changed, remember_defaults) = self
                 .state
                 .session_mut(session_id)
                 .map(|session| {
@@ -10147,24 +10517,26 @@ impl Waku {
                     session.service_tier.clone_from(&service_tier);
                     session.context_window.clone_from(&context_window);
                     session.updated_at = unix_time();
-                    provider_changed
+                    (provider_changed, updates_new_task_defaults(session))
                 })
-                .unwrap_or(false);
-            self.state.last_provider = target.provider;
-            // The pick that ran was Auto — record it as last-used so the
-            // next draft re-arms routing instead of the resolved model.
-            self.state.last_auto_route = true;
-            self.state.last_model.clone_from(&target.model);
-            self.state.last_reasoning_effort = target.effort;
-            self.state.last_service_tier = service_tier;
-            self.state.last_context_window = context_window;
+                .unwrap_or_default();
+            if remember_defaults {
+                self.state.last_provider = target.provider;
+                // The pick that ran was Auto — record it as last-used so the
+                // next draft re-arms routing instead of the resolved model.
+                self.state.last_auto_route = true;
+                self.state.last_model.clone_from(&target.model);
+                self.state.last_reasoning_effort = target.effort;
+                self.state.last_service_tier = service_tier;
+                self.state.last_context_window = context_window;
+            }
             // Recency belongs to the combo that actually ran — the draft's
             // carryover was only a hint, so the routed selection records here.
             let routed_use = self
                 .state
                 .sessions
                 .iter()
-                .find(|session| session.id == session_id)
+                .find(|session| session.id == session_id && updates_new_task_defaults(session))
                 .and_then(|session| {
                     self.session_model_combo(session)
                         .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast))
@@ -10180,7 +10552,7 @@ impl Waku {
             {
                 self.sidebar_intents.remember_task(registered);
             }
-            self.record_selected_configuration(session_id);
+            self.record_model_configuration(session_id, true);
             if provider_changed {
                 self.refresh_composer_sources(cx);
             }
@@ -10270,6 +10642,7 @@ impl Waku {
             .find(|session| session.id == session_id)
             .map(submitted_prompt_identity)
             .unwrap_or((None, None));
+        let message_id = message_id.or(submission.queued_id);
         let mut failed_to_start = false;
         match driver {
             Ok(driver) => {
@@ -10378,31 +10751,107 @@ impl Waku {
                         from_durable_queue: submission.from_durable_queue,
                     });
                 let owner = driver.clone();
-                // Enqueue on the caller's turn so a later Stop or Close
-                // cannot be overtaken by a delayed background send.
-                let admitted = configuration.and_then(|configuration| {
+                let scope =
+                    self.state
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == session_id)
+                        .map(|session| {
+                            (
+                                session.project_id,
+                                session.workspace.clone(),
+                                session.environment(),
+                                session.history_generation,
+                                session.runtime_mode,
+                                session.provider,
+                            )
+                        });
+                let send = move |driver: &DriverHandle, configuration| {
                     driver.prompt_with_configuration(
-                        driver_prompt,
+                        driver_prompt.clone(),
                         configuration,
                         turn_id,
                         message_id,
                         hidden,
-                        attachments,
-                        presentation,
+                        attachments.clone(),
+                        presentation.clone(),
                     )
-                });
+                };
+                // Enqueue on the caller's turn so a later Stop or Close
+                // cannot be overtaken by a delayed background send.
+                let admitted = configuration.and_then(|configuration| send(&driver, configuration));
+                let daemon = self.daemons.daemon_for_session(session_id);
+                let executor = cx.background_executor().clone();
                 cx.spawn(async move |waku, cx| {
-                    let delivered = cx
+                    let (mut delivered, missing) = cx
                         .background_executor()
                         .spawn(async move {
-                            match admitted?.wait()? {
-                                waku_client::ResponsePayload::Ack => Ok(()),
-                                _ => anyhow::bail!(
-                                    "Goddard daemon returned an invalid prompt response"
-                                ),
+                            let delivered = wait_for_prompt_ack(admitted);
+                            if delivered.is_err()
+                                && let (Some(daemon), Some(submission_id)) = (daemon, message_id)
+                            {
+                                let rejected = delivered.as_ref().err().is_some_and(|error| {
+                                    error.downcast_ref::<waku_client::RpcError>().is_some_and(|rpc| {
+                                        rpc.message != "Goddard daemon disconnected"
+                                    })
+                                });
+                                if !rejected {
+                                    for delay in [0, 200, 400, 800] {
+                                        if delay > 0 {
+                                            executor.timer(Duration::from_millis(delay)).await;
+                                        }
+                                        let client = daemon.client();
+                                        if !client.is_disconnected()
+                                            && let Ok(waku_client::ResponsePayload::SubmissionAcceptance { accepted }) =
+                                                client.request_with_timeout(
+                                                    session_id, Uuid::nil(),
+                                                    waku_client::Command::LookupSubmission { submission_id },
+                                                    Some(Duration::from_secs(2)),
+                                                )
+                                        {
+                                            eprintln!("submission delivery outcome={}", if accepted { "accepted_after_lookup" } else { "missing_after_lookup" });
+                                            return if accepted { (Ok(()), false) } else { (delivered, true) };
+                                        }
+                                    }
+                                    eprintln!("submission delivery outcome=unconfirmed_after_lookup");
+                                }
                             }
+                            (delivered, false)
                         })
                         .await;
+                    if missing && let Some(configuration) = sent_configuration.clone() {
+                        let retry = waku.update(cx, |waku, _| {
+                            let current = waku.state.sessions.iter().find(|s| s.id == session_id)?;
+                            let scope_matches = scope.as_ref().is_some_and(|original| {
+                                *original == (
+                                    current.project_id,
+                                    current.workspace.clone(),
+                                    current.environment(),
+                                    current.history_generation,
+                                    current.runtime_mode,
+                                    current.provider,
+                                )
+                            }) && waku.workspace_path_for_session(current) == workspace_path.as_deref();
+                            let runtime = waku.runtimes.get(&session_id)?;
+                            if !scope_matches
+                                || current.archived_at.is_some()
+                                || !current.is_busy()
+                                || turn_id.is_none()
+                                || current.active_turn_id() != turn_id
+                                || !runtime.driver.same_control(&owner)
+                                || waku.cancel_drains.contains_key(&session_id)
+                            {
+                                return None;
+                            }
+                            Some(send(&runtime.driver, configuration))
+                        }).ok().flatten();
+                        if let Some(retry) = retry {
+                            delivered = cx.background_executor().spawn(async move {
+                                wait_for_prompt_ack(retry)
+                            }).await;
+                            eprintln!("submission delivery outcome={}", if delivered.is_ok() { "replayed" } else { "replay_unconfirmed" });
+                        }
+                    }
                     let _ = waku.update(cx, |waku, cx| {
                         if !waku
                             .runtimes
@@ -10437,6 +10886,9 @@ impl Waku {
                                     runtime.options_deferred = true;
                                 }
                                 if current_turn {
+                                    if auto_resume {
+                                        waku.note_runtime_resumed(session_id);
+                                    }
                                     waku.watch_unstarted_turn(session_id, turn_id, cx);
                                 }
                             }
@@ -10459,12 +10911,23 @@ impl Waku {
                                         waku.show_toast(error.to_string());
                                         waku.refresh_runtime_submission_indicator(session_id, cx);
                                     } else {
-                                        waku.fail_unstarted_turn(
-                                            session_id,
-                                            turn_id,
-                                            error.to_string(),
-                                            cx,
-                                        );
+                                        if let Some(session) = waku.state.session_mut(session_id) {
+                                            session.unwind_unstarted_turn(turn_id);
+                                            session.status = SessionStatus::Idle;
+                                            let project_id = session.project_id;
+                                            if session.incognito {
+                                                waku.restore_composer_submission(session_id, submission, cx);
+                                            } else {
+                                                waku.recover_runtime_submissions(
+                                                    session_id,
+                                                    project_id,
+                                                    VecDeque::from([submission]),
+                                                    cx,
+                                                );
+                                            }
+                                            waku.show_toast(format!("Could not send this message: {error}. Your message was kept."));
+                                            waku.refresh_runtime_submission_indicator(session_id, cx);
+                                        }
                                     }
                                 } else if let Some(runtime) = waku.runtimes.get_mut(&session_id) {
                                     runtime.pending_events.push_back(DriverEvent::Error(format!(
@@ -10542,6 +11005,7 @@ impl Waku {
                     return;
                 }
                 failed_to_start = true;
+                eprintln!("task {session_id}: agent startup failed before prompt dispatch");
                 let message = tr!("errors.start_agent", error = error);
                 if submission.from_durable_queue {
                     if let Some(session) = self.state.session_mut(session_id) {
@@ -11396,6 +11860,7 @@ mod task_registration_tests {
                                     settings: Default::default(),
                                 },
                                 Command::SaveTaskState { sessions, .. } => {
+                                    assert_eq!(request.session_id, session_id);
                                     assert_eq!(sessions.len(), 1);
                                     assert_eq!(sessions[0].id, session_id);
                                     assert!(sessions[0].has_started());

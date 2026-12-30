@@ -1,0 +1,1 @@
+- Removed the Review tab from Projects and its Review Queue toggle from Settings → Experiments.

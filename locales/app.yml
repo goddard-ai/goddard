@@ -579,8 +579,8 @@ big_picture.loading:
   en: Loading…
 big_picture.empty_transcript:
   en: No messages yet
-project_switcher.recently_used:
-  en: Recently used
+project_switcher.recent_projects:
+  en: Recent projects
 file_finder.project_placeholder:
   en: Choose a project to search…
 file_finder.project_unavailable:
@@ -3720,7 +3720,7 @@ session.agent_rename_always:
 commands.compact_description:
   en: Compact the conversation context
 commands.clear_description:
-  en: Start a fresh Boss chat and remove its retired sessions
+  en: Clear the visible Boss conversation and keep ongoing work running
 commands.clear_counsel_description:
   en: Start a fresh Counsel chat and remove the previous conversation
 commands.incognito_description:
@@ -4068,6 +4068,10 @@ suggestions.implement_plan_prompt:
   en: Looks good — implement the plan.
 suggestions.diagnose_prompt:
   en: Diagnose why that failed and retry.
+boss.whats_next:
+  en: What's next?
+boss.whats_next_prompt:
+  en: What should I focus on next, and why?
 suggestions.whats_next_prompt:
   en: What should we do next?
 suggestions.address_review_prompt:
@@ -4189,6 +4193,8 @@ session.stopped_before_start:
   en: Stopped before the agent started — the message may not have reached it
 session.prompt_not_delivered:
   en: We couldn't confirm the message reached the agent
+session.prompt_startup_failed:
+  en: Task startup was interrupted before your message could be sent
 session.steer_rejected:
   en: The agent couldn't be steered (%{error}); the message was queued as a follow-up
 session.steer_rejected_plain:
@@ -4943,6 +4949,10 @@ git_panel.search_commits:
   en: Search commits
 git_panel.clear_search:
   en: Clear commit search
+git_panel.base_branch:
+  en: Base branch
+git_panel.browsing:
+  en: Browsing
 git_panel.search_default_base:
   en: Default base
 git_panel.search_all_refs:
@@ -4953,6 +4963,8 @@ git_panel.search_failed:
   en: Commit search failed
 git_panel.no_matching_commits:
   en: No matching commits
+git_panel.load_older:
+  en: Load older commits
 git_panel.search_more:
   en: Load more matches
 git_panel.no_commits:
@@ -5726,6 +5738,8 @@ shortcuts.archive_task:
   en: Archive Task
 shortcuts.pin_task:
   en: Pin or Unpin Task
+shortcuts.maximize_right_panel:
+  en: Maximize or restore right panel
 shortcuts.push_base:
   en: Push Base Branch
 shortcuts.copy_selection:
@@ -5995,8 +6009,12 @@ friends.empty:
   en: No friends yet — share your code to get started.
 friends.online:
   en: Online
-friends.unreachable:
-  en: Unreachable
+friends.nearby:
+  en: Nearby
+friends.connecting:
+  en: Connecting…
+friends.no_contact:
+  en: No recent contact
 friends.last_seen:
   en: "last seen %{ago} ago"
 friends.send_file:
@@ -6026,7 +6044,7 @@ friends.confirm_remove_detail:
 friends.transfers:
   en: Transfers
 friends.status_pending:
-  en: Pending
+  en: Waiting for friend
 friends.status_transferring:
   en: Transferring…
 friends.status_done:
@@ -6619,13 +6637,55 @@ boss.pinned_instructions:
 boss.instructions_hint:
   en: Temporary user obligations survive chat refreshes and provider changes. They complement personas and memory. Review candidates before activating them; retire active instructions with evidence or an explicit release.
 boss.instructions_active:
-  en: Active and candidates
+  en: Active
 boss.instructions_history:
-  en: Retired
+  en: History
 boss.instructions_empty:
   en: No instructions here
 boss.instructions_empty_hint:
   en: Ongoing user instructions appear as review candidates. Add a pin with a scope and retirement condition when it needs to survive a chat refresh.
+boss.instructions_review_count:
+  en: Review (%{count})
+boss.instructions_suggestions_only:
+  en: Suggestions only
+boss.instructions_checking:
+  en: Verifying active pins…
+boss.instructions_unavailable:
+  en: Couldn’t verify active pins
+boss.instructions_retry:
+  en: Retry
+boss.instructions_project_empty:
+  en: No active pins for this project
+boss.instructions_active_empty:
+  en: No active pins
+boss.instructions_review_empty:
+  en: No suggestions to review
+boss.instructions_history_empty:
+  en: No pins in history
+boss.instruction_activate:
+  en: Activate
+boss.instruction_unavailable:
+  en: This instruction is unavailable
+boss.instruction_choose_scope:
+  en: Choose a scope
+boss.instruction_stale:
+  en: This pin changed. Review its current revision, then reopen the editor to make changes.
+boss.instruction_current:
+  en: Current
+boss.instruction_proposed:
+  en: Proposed
+boss.instruction_revision:
+  en: Revision %{revision}
+boss.instruction_hide_details:
+  en: Hide details
+boss.instruction_details:
+  en: Show details
+boss.instruction_no_replacement:
+  en: No replacement
+boss.instruction_unknown_replacement:
+  en: Replacement unavailable
+boss.instruction_replaced_by:
+  en: Replaced by %{instruction}
 boss.instruction_new:
   en: Add instruction
 boss.instruction_candidate:
@@ -6637,11 +6697,11 @@ boss.instruction_retired:
 boss.instruction_superseded:
   en: Superseded
 boss.instruction_review:
-  en: Review and activate
+  en: Edit suggestion
 boss.instruction_edit:
   en: Edit
 boss.instruction_retire:
-  en: Release instruction
+  en: Retire with evidence
 boss.instruction_dismiss:
   en: Dismiss candidate
 boss.instruction_text:
@@ -6652,6 +6712,10 @@ boss.instruction_scope:
   en: Applies to
 boss.instruction_evidence:
   en: Retirement evidence
+boss.instruction_dismiss_reason:
+  en: Reason for dismissing
+boss.instruction_open_source:
+  en: Open original message
 boss.instruction_source:
   en: Original user message
 boss.instruction_source_excerpt:
@@ -6667,7 +6731,7 @@ boss.instruction_auto_release:
 boss.instruction_release_hint:
   en: Outcome completion must satisfy the entire release condition. Choose manual review when other conditions must also hold.
 boss.instruction_save:
-  en: Save and activate
+  en: Save changes
 boss.instruction_saving:
   en: Wait for the current Boss request to finish, then save the instruction.
 boss.instruction_cancel:
@@ -6782,6 +6846,10 @@ boss.goals_status_waiting:
   en: Waiting
 boss.goals_status_paused:
   en: Paused
+boss.goals_unattended_detail:
+  en: Ask Boss to resume this task, put it on hold, or close it.
+boss.goals_status_unattended:
+  en: Unattended
 boss.goals_status_blocked:
   en: Needs attention
 boss.goals_status_usage_limited:
@@ -6808,6 +6876,12 @@ boss.goals_status_unavailable:
   en: Status unavailable
 boss.goals_status_finished:
   en: Finished
+boss.goals_open_count:
+  en: "%{count} open"
+boss.goals_no_coordinator:
+  en: Coordinator unavailable
+boss.goals_waiting_boss:
+  en: Waiting for Boss to review
 boss.goals_section_finished:
   en: Finished
 boss.goals_section_pending:
@@ -7050,18 +7124,6 @@ boss.history_load:
   en: Load earlier conversation
 boss.history_retry:
   en: Retry loading earlier conversation
-boss.rotation_delayed_title:
-  en: Boss is refreshing its session
-boss.rotation_delayed_detail:
-  en: Messages are saved; employees continue.
-boss.rotation_paused_title:
-  en: Boss coordination paused to protect its instructions
-boss.rotation_paused_detail:
-  en: Messages and employee progress are preserved; retry runs automatically.
-boss.rotation_retry:
-  en: Retry refresh
-boss.rotation_retry_sent:
-  en: Refresh retry sent
 boss.cleared:
   en: Boss chat cleared
 boss.unreachable:
@@ -7129,13 +7191,27 @@ boss.avatar_style_mascots:
 boss.planning_label:
   en: Planning
 boss.plan_seed_opener:
-  en: This planning session is yours for the request above, and your role is product designer — think through the feature from the user's perspective. Explain your understanding of the request, then draft and revise the design doc at %{path} with `writeFile`. The doc covers the user experience, flows, states, edge cases, tradeoffs, open questions, and decisions with their rationale — implementation details like file paths, code structure, and migration steps are out of scope; the employees who implement it decide the technical how. While drafting you may summon employees for design research and audits, but never to build. When the design or a requested revision is ready for review, publish the plan once using `publishDeliverable` with its absolute stored path. The user approves in this planning session. Approval freezes the document and hands implementation to Boss. Approval is where your job ends.
+  en: This planning session is yours for the request above, and your role is product designer — think through the feature from the user's perspective. Explain your understanding of the request, then draft and revise the design doc at %{path} with `writeFile`. The doc covers the user experience, flows, states, edge cases, tradeoffs, open questions, and decisions with their rationale — implementation details like file paths, code structure, and migration steps are out of scope; the employees who implement it decide the technical how. While drafting you may summon employees for design research and audits, but never to build. When the design or a requested revision is ready for review, publish the plan once using `publishDeliverable` with its absolute stored path. The user reviews and approves in Goddard. Approval freezes the document and hands implementation to Boss. Approval is where your job ends.
 boss.plan_finalize_title:
   en: Finalize plan?
 boss.plan_finalize_detail:
   en: Freeze %{file} ("%{idea}") as the approved design? The document becomes read-only and the boss takes over implementation; the planning session stays open briefly for questions, then archives.
 boss.plan_finalize:
-  en: Finalize plan
+  en: Approve plan
+boss.plan_review:
+  en: Review plan
+boss.plan_review_hint:
+  en: Open the draft in the right panel to review it before approving
+boss.plan_waiting_for_draft:
+  en: The planning session has yet to write a draft.
+boss.planning_work:
+  en: Planning work
+boss.open_planning_session:
+  en: Open planning session
+boss.plan_approved:
+  en: Plan approved
+boss.plan_approving:
+  en: Approving plan…
 boss.plan_reconfirm:
   en: Reconfirm reviewed plan
 boss.plan_finalized:
@@ -7725,9 +7801,9 @@ qa.install_command:
 qa.install_optional:
   en: Install command (optional)
 qa.branch:
-  en: QA branch
+  en: Pending branch
 qa.required:
-  en: Enter a dev server command and a QA branch.
+  en: Enter both the pending and ready branches.
 qa.preparing:
   en: Preparing QA…
 qa.window_title:
@@ -7738,23 +7814,10 @@ qa.setup:
   en: QA setup
 qa.start:
   en: Start QA
-qa.wait_agent:
-  en: Wait for the agent to finish before discarding this QA checkout.
 qa.discarded:
-  en: QA review ended. The conversation is retained.
-qa.next:
-  en: Review next commit
-qa.pushing:
-  en: Working…
-qa.approve:
-  en: Approve & push to %{branch}
-qa.restart_server:
-  en: Restart server
-qa.discard:
-  en: Discard
-
+  en: QA session ended.
 qa.promoted:
-  en: "Approved and pushed to %{branch}."
+  en: Approved the snapshot on %{branch}.
 
 qa.command_running:
   en: "Install / server command running"
@@ -7762,9 +7825,6 @@ qa.command_exited:
   en: "Exited (%{code})"
 qa.command_stopped:
   en: Server stopped
-
-qa.actions:
-  en: More
 
 command_palette.transcript_search_failed:
   en: Transcript search failed. Edit the query to retry.
@@ -7783,18 +7843,14 @@ boss.project_context_picker_placeholder:
   en: Choose a project to attach…
 boss.project_context_no_projects:
   en: Add a project to attach it to a Boss message
-boss.employee_defaults:
-  en: Employee defaults
-boss.employee_requirements:
-  en: Require verified Auto and a separate daemon-managed Git worktree. Block incompatible launches. Turning this off lets future Actors inherit access and use local checkouts. Assistants always require Auto and read-only worktrees.
+boss.allow_local_writes:
+  en: Allow local edits
+boss.local_write_request:
+  en: Allow this Actor to edit files directly in this folder?
 boss.employee_blocked:
   en: Blocked
 boss.employee_checking:
   en: Checking access
-boss.employee_chats_in_panel:
-  en: Open employee chats in the right panel
-boss.employee_chats_in_panel_description:
-  en: Show employee chats next to their Boss. Turn off to open each chat separately in navigation history.
 boss.employee_groups:
   en: Group employees in sidebar
 boss.employee_groups_description:
@@ -8139,6 +8195,70 @@ counsel.intro_example:
   en: “Based on my recent work, what should I tackle next?”
 right_panel.resources:
   en: Resources
+resources.released:
+  en: "Released · %{purpose}"
+resources.granted:
+  en: "Reserved · %{purpose}"
+resources.limits:
+  en: "Resource limits"
+resources.attention:
+  en: "Needs attention"
+resources.normal:
+  en: "Running normally"
+resources.live:
+  en: "Updated just now"
+resources.ago:
+  en: "%{time} ago"
+resources.last_known:
+  en: "Last known status"
+resources.retry:
+  en: "Reconnecting… Stop controls are unavailable until status refreshes."
+resources.releasing:
+  en: "Releasing"
+resources.review:
+  en: Review reservation
+resources.retained:
+  en: "Still in use after release · %{resources}. Check the workload or device."
+resources.automatic:
+  en: "Queued work starts automatically when its resources are available."
+resources.external_wait:
+  en: "%{device} is running outside Goddard. Close it in the app that started it to free the device."
+resources.earlier:
+  en: "Queued behind an earlier request"
+resources.queued:
+  en: "Waiting for capacity"
+resources.held_by:
+  en: "Held by %{purpose}"
+resources.capacity:
+  en: "Capacity"
+resources.full:
+  en: "Full"
+resources.free:
+  en: "%{count} free"
+resources.more:
+  en: "+%{count} more"
+resources.history:
+  en: "Recent activity"
+resources.observed:
+  en: "Changes observed while this tab was open"
+resources.waiters:
+  en: "Waiting · %{tasks}"
+resources.reservation:
+  en: Resource reservation
+resources.context:
+  en: "Reservation %{id} · Task %{task} · %{resources} · %{purpose}"
+resources.question:
+  en: "Can you check this reservation and explain whether I need to intervene?"
+resources.ask:
+  en: "Ask Boss"
+resources.open:
+  en: "Open task"
+resources.still_in_use:
+  en: "Still in use"
+resources.running:
+  en: "Running"
+resources.reserved:
+  en: "Reserved"
 resources.native_builds:
   en: Native builds
 resources.resident_devices:
@@ -8146,19 +8266,19 @@ resources.resident_devices:
 resources.desktop_input:
   en: Desktop input
 resources.pending:
-  en: Pending reservations (%{count})
+  en: Waiting (%{count})
 resources.external:
   en: Running outside Goddard
 resources.held_for:
   en: Held for %{duration}
 resources.clear:
-  en: Clear lock…
+  en: Stop work…
 resources.confirm:
-  en: Clear the lock for %{purpose}?
+  en: Stop work on “%{purpose}”?
 resources.confirm_detail:
   en: "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running."
 resources.confirm_action:
-  en: Stop work and clear
+  en: Stop work
 resources.loading:
   en: Loading resources…
 resources.unavailable:
@@ -8166,9 +8286,9 @@ resources.unavailable:
 resources.stopping:
   en: Stopping the workload…
 resources.cleared:
-  en: Lock cleared
+  en: Resources released
 resources.handoff:
-  en: Lock cleared. %{purpose} now has a reservation.
+  en: Resources released. %{purpose} now has a reservation.
 resources.still_held:
   en: The reservation still holds capacity. Check whether its workload or device is still running.
 
@@ -8204,26 +8324,28 @@ friends.confirm_status:
   en: "Request a status update from %{name}?"
 friends.confirm_status_detail:
   en: Their agent will summarize the last eight hours in projects they choose. The update will arrive as a new task if they share it.
+friends.requesting_status:
+  en: Sending status request…
 friends.status_requested:
   en: Status requested. Your Friend may review it before sending.
 friends.update_settings:
   en: Status updates
 friends.update_detail:
-  en: Requests use your Codex account to summarize task titles and recent assistant replies from selected projects over the last eight hours. Changing these settings discards pending updates.
+  en: Codex summarizes task titles and assistant replies from the last eight hours in selected projects. Changes save immediately and discard pending updates.
 friends.update_off:
-  en: Off
+  en: "Off"
+friends.update_off_detail:
+  en: Don’t share status updates with this friend.
 friends.update_review:
   en: Review first
+friends.update_review_detail:
+  en: Review or edit each requested update before sending it.
 friends.update_auto:
   en: Automatic
-friends.update_selected:
-  en: "%{mode} (selected)"
+friends.update_auto_detail:
+  en: Send requested updates without review. They may include sensitive details.
 friends.update_choose:
-  en: Select at least one project.
-friends.confirm_auto:
-  en: "Send updates to %{name} without review?"
-friends.confirm_auto_detail:
-  en: Summaries may include sensitive details about work in the selected projects. Use Review first to check each update.
+  en: No updates will be shared until you select a project.
 friends.update_draft:
   en: Status update for review
 friends.edit_update:
@@ -8247,9 +8369,29 @@ settings.tool_calls_zen:
   en: Zen
 boss.reply_to_event:
   en: Reply
+boss.approve_proposal:
+  en: Approve proposal
+boss.proposal_approving:
+  en: Approving…
+boss.proposal_superseded:
+  en: Superseded
+boss.proposal_approved:
+  en: Approved
+boss.proposal_approval_failed:
+  en: Approval failed
+boss.proposal_approval_unconfirmed:
+  en: Approval unconfirmed
+boss.proposal_approval_retry:
+  en: Retry approval
 boss.dismiss_reply:
   en: Dismiss reply
+boss.reply_original:
+  en: Original message
+boss.reply_original_unavailable:
+  en: Original message unavailable
 
+boss.chat_new_messages:
+  en: New messages
 boss.chat_new_divider:
   en: New
 boss.chat_proposal:
@@ -8261,11 +8403,21 @@ boss.chat_answer_review:
 boss.chat_summary:
   en: Summary
 boss.request_started:
-  en: Boss request started
+  en: Delegating work
 boss.request_updated:
-  en: Boss request updated
+  en: Updating work
 boss.request_resumed:
-  en: Boss request resumed
+  en: Resuming work
+boss.request_starting_approved:
+  en: Starting approved work
+boss.request_started_approved:
+  en: Started approved work
+boss.request_delegated:
+  en: Delegated work
+boss.request_did_update:
+  en: Updated work
+boss.request_did_resume:
+  en: Resumed work
 boss.outcome_started:
   en: Outcome started
 boss.open_request:
@@ -8278,8 +8430,16 @@ boss.chat_blocker:
   en: Needs you
 boss.chat_urgent:
   en: Needs you · Urgent
+boss.chat_following_up:
+  en: Boss is following up
+boss.chat_assignment_finished:
+  en: Assignment completed
 boss.chat_completed:
   en: Completed
+boss.completed_one_employee:
+  en: Completed · 1 employee
+boss.completed_employees:
+  en: "Completed · %{count} employees"
 boss.chat_file:
   en: Deliverable
 boss.chat_plan:
@@ -8290,8 +8450,8 @@ boss.chat_approved:
   en: Approved
 boss.chat_replied:
   en: Replied
-boss.chat_resolved:
-  en: Resolved
+boss.chat_unblocked:
+  en: Unblocked
 boss.chat_update:
   en: Update
 boss.chat_permission:
@@ -8300,3 +8460,15 @@ boss.chat_revised_plan:
   en: Revised plan
 boss.chat_superseded:
   en: Superseded · Open latest plan
+boss.unread_modal:
+  en: Show unread Boss events in a modal
+boss.unread_modal_description:
+  en: Review new Boss events when you’re outside Boss Chat. Use the Next Unread Completion shortcut to advance.
+boss.unread_modal_title:
+  en: Unread Boss event
+boss.unread_modal_next:
+  en: Next unread
+boss.unread_modal_done:
+  en: Done
+boss.unread_modal_dismiss:
+  en: Dismiss

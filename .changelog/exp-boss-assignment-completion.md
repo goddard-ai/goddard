@@ -1,0 +1,1 @@
+- Boss Chat posts finished assignment results while the larger outcome is still open and alerts you when completion notifications are enabled.

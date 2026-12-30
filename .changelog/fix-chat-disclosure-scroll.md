@@ -1,0 +1,1 @@
+- Keep the preceding prompt and activity header in place when expanding or collapsing activity in a chat.

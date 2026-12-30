@@ -30,13 +30,6 @@
 //! "Annotation N", and a reply doing so gets a dotted underline whose hover
 //! tooltip shows the quoted passage and comment — see
 //! [`Waku::annotation_ref_set`].
-//!
-//! A boss chat's earlier-conversation rows annotate the same way: their text
-//! elements key by source session (`boss-history-message-{session}:{message}`)
-//! so resolution finds the rotated session that owns the message, and the pin
-//! snapshots its provenance (`HistorySource`) — the staged card labels it
-//! "Earlier boss chat" and the sent prompt names the session, message, and
-//! the `goddard-agent read` that pulls the original turn.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -48,14 +41,12 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, canvas, deferred, div, px,
 };
 
-use waku_client::DaemonKey;
 
 use crate::input::Clear;
 use crate::md::render::{MarkdownView, TranscriptSelection, text_range_bounds};
 use crate::md::selection::{
-    Annotations, FileAnnotation, HistorySource, Span, TextKey, TranscriptAnnotation,
+    Annotations, FileAnnotation, Span, TextKey, TranscriptAnnotation,
 };
-use crate::persistence::ComposerDraftAnnotation;
 use crate::ui::ActivationExt;
 use crate::ui::menu::{DismissMenu, FloatingSurface, MenuAlign};
 use crate::ui::shortcut::ShortcutHint;
@@ -336,121 +327,10 @@ fn annotatable_selection_in(
 }
 
 /// A settled transcript selection confined to one assistant message: the
-/// session that owns it — the live chat's, or a loaded earlier boss chat's —
-/// the message id, and the span snapshot "Add to chat" would pin.
+/// selected message and the span snapshot "Add to chat" would pin.
 pub(super) struct AnnotatableSelection {
-    /// `Some` for an earlier boss chat's rows: the rotated-out session the
-    /// message belongs to. The annotation records it so the quote keeps its
-    /// real source rather than claiming the live session's.
-    pub history_session: Option<Uuid>,
     pub message_id: Uuid,
     pub spans: Vec<Span>,
-}
-
-/// The provenance snapshot a pin carries once its message's chat has rotated
-/// out — built the same whether the pin started on a history row or a live
-/// row the rotation just retired. `session` is the chat that owns the
-/// message; `None` when it has not loaded, leaving the snapshot to the ids.
-fn boss_history_source(
-    session_id: Uuid,
-    session: Option<&AgentSession>,
-    message_id: Uuid,
-    author: Option<String>,
-) -> HistorySource {
-    let message = session.and_then(|session| session.messages.iter().find(|m| m.id == message_id));
-    HistorySource {
-        session_id,
-        turn: message
-            .and_then(|message| message.turn_id)
-            .and_then(|turn_id| {
-                session.and_then(|session| session.turns.iter().find(|t| t.id == turn_id))
-            })
-            .map(|turn| turn.turn_count),
-        author,
-        created_at: message.map(|message| message.created_at),
-    }
-}
-
-/// Retarget `items`' live-row pins on `retired`'s assistant messages to the
-/// `boss-history-message-{session}:{message}` keys those rows paint under
-/// once the chat rotates, stamping each with its provenance snapshot. Pins
-/// already citing an earlier chat and file pins are untouched. Returns
-/// whether anything moved.
-fn retarget_annotations_to_history(
-    items: &mut [TranscriptAnnotation],
-    retired: &AgentSession,
-    author: &Option<String>,
-) -> bool {
-    let mut moved = false;
-    for annotation in items.iter_mut() {
-        if annotation.history.is_some() || annotation.file.is_some() {
-            continue;
-        }
-        if !retired.messages.iter().any(|message| {
-            message.id == annotation.message_id && message.role == MessageRole::Assistant
-        }) {
-            continue;
-        }
-        let live_row = format!("message-{}", annotation.message_id);
-        let history_row = format!(
-            "boss-history-message-{}:{}",
-            retired.id, annotation.message_id
-        );
-        for span in &mut annotation.spans {
-            if *span.key.row == *live_row {
-                span.key.row = history_row.as_str().into();
-            }
-        }
-        annotation.history = Some(boss_history_source(
-            retired.id,
-            Some(retired),
-            annotation.message_id,
-            author.clone(),
-        ));
-        moved = true;
-    }
-    moved
-}
-
-/// [`retarget_annotations_to_history`] over a serialized draft's records —
-/// the parked copy a session restore replays when the chat is reopened.
-fn retarget_draft_annotations_to_history(
-    items: &mut [ComposerDraftAnnotation],
-    retired: &AgentSession,
-    author: &Option<String>,
-) -> bool {
-    let mut moved = false;
-    for annotation in items.iter_mut() {
-        if annotation.history.is_some() || annotation.file.is_some() {
-            continue;
-        }
-        if !retired.messages.iter().any(|message| {
-            message.id == annotation.message_id && message.role == MessageRole::Assistant
-        }) {
-            continue;
-        }
-        let live_row = format!("message-{}", annotation.message_id);
-        let history_row = format!(
-            "boss-history-message-{}:{}",
-            retired.id, annotation.message_id
-        );
-        for span in &mut annotation.spans {
-            if span.row == live_row {
-                span.row = history_row.clone();
-            }
-        }
-        annotation.history = Some(
-            (&boss_history_source(
-                retired.id,
-                Some(retired),
-                annotation.message_id,
-                author.clone(),
-            ))
-                .into(),
-        );
-        moved = true;
-    }
-    moved
 }
 
 /// What the sent user bubble shows: each annotated passage as a quote block
@@ -486,42 +366,28 @@ impl Waku {
     /// The settled selection's spans when they sit entirely inside one
     /// assistant message — the only selection "Add to chat" may annotate.
     /// Reasoning, tool output, user messages and cross-row selections all fail
-    /// the row-key or role check. A row painted from an earlier boss chat
-    /// resolves to the session that owns the message — the
-    /// `boss-history-message-{session}:{message}` key names it — never the
-    /// live session.
+    /// the row-key or role check.
     fn annotatable_selection(&self) -> Option<AnnotatableSelection> {
         let (row, spans) = settled_selection_row(&self.transcript_selection)?;
-        if let Some(rest) = row.strip_prefix("boss-history-message-") {
-            let (session, message) = rest.split_once(':')?;
-            let session_id = Uuid::parse_str(session).ok()?;
-            let message_id = Uuid::parse_str(message).ok()?;
-            let entry = self.boss_history_session(session_id)?;
-            let message = entry
-                .session
-                .messages
-                .iter()
-                .find(|message| message.id == message_id)?;
-            return (message.role == MessageRole::Assistant).then(|| AnnotatableSelection {
-                history_session: Some(session_id),
-                message_id,
-                spans,
-            });
-        }
         // Resolve against the session this transcript actually rendered. A
         // planning discussion can be shown as a boss-owned surface while its
         // activation is still settling; using selected_session here drops the
         // otherwise valid selection before the annotation offer can appear.
-        let session = self.transcript_display_session()?;
+        let session = self.transcript_session()?;
         let message_id = Uuid::parse_str(row.strip_prefix("message-")?).ok()?;
-        let message = session
-            .messages
-            .iter()
-            .find(|message| message.id == message_id)?;
-        (message.role == MessageRole::Assistant).then(|| AnnotatableSelection {
-            history_session: None,
-            message_id,
-            spans,
+        self.is_annotatable_transcript_message(session, message_id)
+            .then_some(AnnotatableSelection { message_id, spans })
+    }
+
+    fn is_annotatable_transcript_message(&self, session: &AgentSession, id: Uuid) -> bool {
+        if let Some(message) = self.boss_timeline_message(id) {
+            return message.role == MessageRole::Assistant;
+        }
+        if self.boss_context_text(id).is_some() {
+            return true;
+        }
+        session.messages.iter().any(|message| {
+            message.id == id && message.role == MessageRole::Assistant
         })
     }
 
@@ -1107,19 +973,6 @@ impl Waku {
         let Some(selection) = self.annotatable_selection() else {
             return;
         };
-        // A pin on an earlier boss chat snapshots its provenance — the row
-        // can unload or the chat can rotate again before the comment ships.
-        let history = selection.history_session.map(|session_id| {
-            boss_history_source(
-                session_id,
-                self.boss_history_session(session_id)
-                    .map(|entry| &entry.session),
-                selection.message_id,
-                self.boss_chat_key()
-                    .and_then(|key| self.boss_ui.states.get(&key))
-                    .map(|state| state.identity.name.clone()),
-            )
-        });
         let message_id = selection.message_id;
         let spans = selection.spans;
         let id = self.annotation_next_id;
@@ -1132,7 +985,7 @@ impl Waku {
                 spans,
                 comment: String::new(),
                 file: None,
-                history,
+                history: None,
                 memory: None,
             });
             annotations.hovered = None;
@@ -1923,6 +1776,14 @@ impl Waku {
         &self,
         message_id: Uuid,
     ) -> Option<Rc<Vec<TranscriptAnnotation>>> {
+        if let Some(parent) = self.boss_context_event(message_id).and_then(|event| event.parent_id) {
+            let session = self.transcript_session()?;
+            return self.sent_annotations.get(&session.id)?
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == parent)
+                .map(|(_, set)| set.clone());
+        }
         self.refresh_transcript_row_kinds_for_frame();
         let fingerprint = self.transcript_row_kinds_fingerprint.get();
         if self.annotation_ref_sets_fingerprint.get() != fingerprint {
@@ -1980,10 +1841,7 @@ impl Waku {
                         // not the live message — it survives the source row
                         // unloading and the chat rotating again mid-edit.
                         annotation.history.is_some()
-                            || session.messages.iter().any(|message| {
-                                message.id == annotation.message_id
-                                    && message.role == MessageRole::Assistant
-                            })
+                            || self.is_annotatable_transcript_message(session, annotation.message_id)
                     });
                 }
                 None => annotations.items.clear(),
@@ -2013,80 +1871,6 @@ impl Waku {
             self.annotation_editor = None;
             self.annotation_comment_input
                 .update(cx, |input, cx| input.set_content("", cx));
-        }
-    }
-
-    /// A Boss rotation re-keyed the chat's session: `from` is retired, `to`
-    /// its replacement, and `from`'s mounted rows repaint under
-    /// `boss-history-message-` keys once the swap splices them in. Retarget
-    /// the rotating chat's live pins to those keys and stamp their
-    /// provenance the way `annotate_selection` does for pins made on
-    /// history rows outright — left alone, the frame's prune reads them as
-    /// foreign messages on the successor, drops them, and closes the
-    /// floating editor mid-draft. The open editor, its in-progress comment
-    /// text, and the pin's never-confirmed state are untouched — only the
-    /// anchor moves. The parked and draft-serialized copies of the retired
-    /// chat's set migrate as well, so a session switch or a restart's
-    /// restore finds the same pins rather than dropping them.
-    pub(super) fn migrate_boss_annotations(
-        &mut self,
-        key: DaemonKey,
-        from: Uuid,
-        to: Uuid,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(retired) = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == from)
-        else {
-            return;
-        };
-        let author = self
-            .boss_ui
-            .states
-            .get(&key)
-            .map(|state| state.identity.name.clone());
-        let mut moved = false;
-        // The live transcript set belongs to the rotating chat only while it
-        // is the one on screen; other surfaces' live sets are untouched.
-        if self.annotation_session == Some(from) {
-            moved |= {
-                let mut annotations = self.transcript_selection.annotations.borrow_mut();
-                retarget_annotations_to_history(&mut annotations.items, retired, &author)
-            };
-            self.annotation_session = Some(to);
-            // A parked set for the successor folds in with the migrated
-            // pins; sorting by id keeps the submission's "Annotation N"
-            // numbering in creation order.
-            if let Some(parked) = self.transcript_annotations.remove(&to) {
-                let mut annotations = self.transcript_selection.annotations.borrow_mut();
-                annotations.items.extend(parked);
-                annotations.items.sort_by_key(|annotation| annotation.id);
-                moved = true;
-            }
-        }
-        if let Some(mut parked) = self.transcript_annotations.remove(&from) {
-            moved |= retarget_annotations_to_history(&mut parked, retired, &author);
-            let merged = self.transcript_annotations.entry(to).or_default();
-            merged.extend(parked);
-            merged.sort_by_key(|annotation| annotation.id);
-        }
-        // The draft slots too: `migrate_boss_composer_draft` re-keys the
-        // `from` draft onto `to`, carrying whatever its serialized
-        // annotations say — they need the same retarget or a later restore
-        // replays pins no row can claim. Check both slots so the order the
-        // two migrations run in cannot matter.
-        for slot in [from, to] {
-            if let Some(draft) = self.composer_drafts.sessions.get_mut(&slot) {
-                moved |=
-                    retarget_draft_annotations_to_history(&mut draft.annotations, retired, &author);
-            }
-        }
-        if moved {
-            self.schedule_composer_draft_save(cx);
-            cx.notify();
         }
     }
 
@@ -3849,7 +3633,7 @@ mod tests {
         pinned.message_id = message_id;
         pinned.spans[0].key =
             TextKey::new(format!("boss-history-message-{session_id}:{message_id}"), 0);
-        pinned.history = Some(HistorySource {
+        pinned.history = Some(crate::md::selection::HistorySource {
             session_id,
             turn,
             author: None,
@@ -4195,291 +3979,4 @@ mod tests {
         assert_eq!(preview_span_source_range(&view, content, &span), None);
     }
 
-    /// The retired boss chat as `migrate_boss_annotations` finds it in
-    /// `state.sessions`: archived, still carrying its messages and turns.
-    fn retired_chat(id: u128) -> (AgentSession, Uuid) {
-        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-        session.id = Uuid::from_u128(id);
-        session.boss_managed = true;
-        session.archived_at = Some(1);
-        let turn_id = Uuid::new_v4();
-        session.turns.push(waku_protocol::model::AgentTurn {
-            id: turn_id,
-            turn_count: 4,
-            status: TurnStatus::Completed,
-            provider_turn_started: true,
-            provider_started_at: None,
-            provider_resume_at: None,
-            interruption: None,
-            started_at: 10,
-            completed_at: Some(20),
-            checkpoint: None,
-        });
-        let message_id = session.push_message(MessageRole::Assistant, "the quoted answer");
-        session.messages.last_mut().expect("pushed message").turn_id = Some(turn_id);
-        (session, message_id)
-    }
-
-    /// A pin made on the retired chat's live transcript row: the shape an
-    /// open "Add to chat" editor sits over when the rotation lands.
-    fn live_chat_pin(id: u64, message_id: Uuid, text: &str, comment: &str) -> TranscriptAnnotation {
-        let mut pin = annotation(id, text, comment);
-        pin.message_id = message_id;
-        pin.spans[0].key = TextKey::new(format!("message-{message_id}"), 2);
-        pin
-    }
-
-    #[test]
-    fn boss_rotation_retargets_live_pins_onto_history_rows() {
-        let (retired, message_id) = retired_chat(7);
-        let earlier = history_annotation(
-            1,
-            Uuid::from_u128(9),
-            Uuid::new_v4(),
-            Some(1),
-            "old",
-            "settled",
-        );
-        let file = file_annotation(2, "src/main.rs", "run();", 0..6, 1, 1, "");
-        let mut foreign = annotation(4, "elsewhere", "");
-        foreign.message_id = Uuid::new_v4();
-        let mut items = vec![
-            live_chat_pin(3, message_id, "the quoted answer", "half-typed note"),
-            earlier,
-            file,
-            foreign,
-        ];
-
-        assert!(retarget_annotations_to_history(
-            &mut items,
-            &retired,
-            &Some("Boss".into())
-        ));
-        // A second pass — the drain and the refresh can both run the
-        // migration — moves nothing.
-        assert!(!retarget_annotations_to_history(
-            &mut items,
-            &retired,
-            &Some("Boss".into())
-        ));
-
-        let pin = &items[0];
-        assert_eq!(
-            pin.spans[0].key.row.as_ref(),
-            format!("boss-history-message-{}:{message_id}", retired.id)
-        );
-        // The element index, excerpt, and in-progress comment are untouched.
-        assert_eq!(pin.spans[0].key.index, 2);
-        assert_eq!(pin.comment, "half-typed note");
-        let history = pin.history.as_ref().expect("provenance stamped");
-        assert_eq!(history.session_id, retired.id);
-        assert_eq!(history.turn, Some(4));
-        assert_eq!(history.author.as_deref(), Some("Boss"));
-        assert!(history.created_at.is_some());
-        // An earlier-chat pin, a file pin, and a message the retired chat
-        // does not own all stay put.
-        assert_eq!(
-            items[1].history.as_ref().map(|history| history.session_id),
-            Some(Uuid::from_u128(9))
-        );
-        assert!(items[2].history.is_none());
-        assert!(items[3].history.is_none());
-    }
-
-    #[test]
-    fn boss_rotation_retargets_serialized_draft_pins() {
-        use crate::persistence::ComposerDraftAnnotationSpan;
-
-        let (retired, message_id) = retired_chat(7);
-        let mut items = vec![
-            ComposerDraftAnnotation {
-                id: 1,
-                message_id,
-                spans: vec![ComposerDraftAnnotationSpan {
-                    row: format!("message-{message_id}"),
-                    index: 0,
-                    start: 0,
-                    end: 5,
-                    text: "the q".into(),
-                    block_break: false,
-                }],
-                comment: "staged note".into(),
-                file: None,
-                history: None,
-            },
-            // A record for a message the retired chat does not own stays.
-            ComposerDraftAnnotation {
-                id: 2,
-                message_id: Uuid::new_v4(),
-                spans: vec![],
-                comment: String::new(),
-                file: None,
-                history: None,
-            },
-        ];
-        assert!(retarget_draft_annotations_to_history(
-            &mut items, &retired, &None
-        ));
-        assert_eq!(
-            items[0].spans[0].row,
-            format!("boss-history-message-{}:{message_id}", retired.id)
-        );
-        assert_eq!(items[0].comment, "staged note");
-        assert_eq!(
-            items[0].history.as_ref().map(|history| history.session_id),
-            Some(retired.id)
-        );
-        assert_eq!(items[0].history.as_ref().and_then(|h| h.turn), Some(4));
-        assert!(items[1].history.is_none());
-    }
-
-    /// Uses the real markdown registry, floating surface, and input entity.
-    /// The controlled key migration is not a live daemon/provider rotation.
-    #[gpui::test]
-    fn boss_rotation_editor_stays_mounted_during_delayed_hydration(cx: &mut gpui::TestAppContext) {
-        use crate::md::render::{Ctx, Metrics, Palette, frame_reset, markdown};
-
-        struct Harness {
-            row: String,
-            markdown: MarkdownView,
-            selection: TranscriptSelection,
-            input: Entity<TextInput>,
-        }
-        impl Render for Harness {
-            fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-                let palette = Palette::from_theme(&Theme::dark());
-                let ctx = Ctx::new(
-                    self.row.clone(),
-                    &palette,
-                    Metrics::BODY,
-                    self.selection.clone(),
-                );
-                let anchor = {
-                    let annotations = self.selection.annotations.borrow();
-                    annotations.items.first().and_then(|pin| {
-                        annotation_spans_anchor_union(
-                            &self.selection,
-                            Bounds::new(Point::default(), window.viewport_size()),
-                            &pin.spans,
-                        )
-                    })
-                };
-                div()
-                    .w(px(500.0))
-                    .flex()
-                    .flex_col()
-                    .child(frame_reset(self.selection.clone()))
-                    .children(markdown(&self.markdown, &ctx))
-                    .when_some(anchor, |root, anchor| {
-                        root.child(deferred(FloatingSurface::new(
-                            div()
-                                .debug_selector(|| "rotation-editor".into())
-                                .w(px(280.0))
-                                .child(self.input.clone())
-                                .into_any_element(),
-                            anchor,
-                            MenuAlign::BelowLeft,
-                            px(6.0),
-                            px(8.0),
-                        )))
-                    })
-            }
-        }
-        cx.update(crate::input::init);
-        let (retired, message_id) = retired_chat(7);
-        let (view, cx) = cx.add_window_view(|window, cx| {
-            let mut markdown = MarkdownView::new();
-            markdown.set_text("the quoted answer", false);
-            let input = cx.new(|cx| {
-                let mut input = TextInput::new(window, cx).submit_on_enter();
-                input.set_content("partial draft", cx);
-                input
-            });
-            Harness {
-                row: format!("message-{message_id}"),
-                markdown,
-                selection: TranscriptSelection::default(),
-                input,
-            }
-        });
-        cx.run_until_parked();
-        view.update(cx, |view, cx| {
-            let entry = view.selection.registry.borrow().entries()[0].clone();
-            let mut pin = live_chat_pin(1, message_id, "the quoted answer", "");
-            pin.spans[0].key = entry.key;
-            view.selection.annotations.borrow_mut().items.push(pin);
-            view.selection.annotations.borrow_mut().editing = Some(1);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("rotation-editor").is_some());
-        let input = view.read_with(cx, |view, _| view.input.clone());
-        cx.update(|window, cx| window.focus(&input.read(cx).focus(), cx));
-        view.update(cx, |view, cx| {
-            assert!(retarget_annotations_to_history(
-                &mut view.selection.annotations.borrow_mut().items,
-                &retired,
-                &Some("Boss".into()),
-            ));
-            cx.notify();
-        });
-        // Several predecessor frames while hydration is delayed.
-        for _ in 0..3 {
-            cx.run_until_parked();
-            assert!(cx.debug_bounds("rotation-editor").is_some());
-            cx.update(|window, cx| assert!(input.read(cx).focus().is_focused(window)));
-            view.update(cx, |view, cx| {
-                let registry = view.selection.registry.borrow();
-                let entry = &registry.entries()[0];
-                assert_eq!(
-                    view.selection
-                        .annotations
-                        .borrow()
-                        .wash_spans(&entry.key)
-                        .count(),
-                    1
-                );
-                let rect = text_range_bounds(&entry.geometry, &(0..1))[0];
-                assert_eq!(annotation_hit_at(&view.selection, rect.center()), Some(1));
-                cx.notify();
-            });
-        }
-        cx.simulate_keystrokes("end x");
-        cx.read_entity(&input, |input, _| {
-            assert_eq!(input.content(), "partial draftx")
-        });
-        view.update(cx, |view, cx| {
-            view.row = format!("boss-history-message-{}:{message_id}", retired.id);
-            let pin = &view.selection.annotations.borrow().items[0];
-            assert_eq!(pin.quoted_text(), "the quoted answer");
-            assert_eq!(pin.message_id, message_id);
-            assert_eq!(pin.history.as_ref().unwrap().session_id, retired.id);
-            assert_eq!(pin.history.as_ref().unwrap().turn, Some(4));
-            cx.notify();
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("rotation-editor").is_some());
-        cx.update(|window, cx| assert!(input.read(cx).focus().is_focused(window)));
-        cx.read_entity(&input, |input, _| {
-            assert_eq!(input.content(), "partial draftx")
-        });
-        // The alias cannot attach the staged pin to another chat's message
-        // or to a different text element within the same message.
-        view.read_with(cx, |view, _| {
-            let annotations = view.selection.annotations.borrow();
-            let key = &annotations.items[0].spans[0].key;
-            assert!(!key.matches_annotation_key(&TextKey::new(
-                format!("message-{}", Uuid::new_v4()),
-                key.index,
-            )));
-            assert!(!key.matches_annotation_key(&TextKey::new(
-                format!("message-{message_id}"),
-                key.index + 1,
-            )));
-            assert!(!key.matches_annotation_key(&TextKey::new(
-                format!("boss-history-message-{}:{message_id}", Uuid::new_v4()),
-                key.index,
-            )));
-        });
-    }
 }

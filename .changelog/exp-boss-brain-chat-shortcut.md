@@ -1,0 +1,1 @@
+- Press Command-N from any Boss Brain section to return to that Boss’s chat.

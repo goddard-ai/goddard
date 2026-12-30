@@ -117,6 +117,8 @@ pub fn init(cx: &mut App) {
 /// `git log` page size for the commits section; more arrive as the list
 /// scrolls to its end.
 const GIT_PANEL_COMMIT_PAGE: usize = 100;
+/// Resolve the open card first, then alternate between the closest rows.
+const PREVIEW_OFFSETS: [isize; 5] = [0, -1, 1, -2, 2];
 const GIT_PANEL_FILE_ROW_HEIGHT: f32 = 26.0;
 const GIT_PANEL_COMMIT_ROW_HEIGHT: f32 = 26.0;
 /// How far a file row's diff preview crosses the panel's left edge — the
@@ -316,6 +318,8 @@ pub(super) struct GitPanelState {
     /// Load or operation failure, shown under the commit box.
     pub error: Option<String>,
     pub commits: Vec<CommitEntry>,
+    commit_previews: HashMap<String, CommitEntry>,
+    last_page_scroll: Pixels,
     commit_search: GitCommitSearch,
     pub commits_loading: bool,
     /// Base ref requested for the history list when a task is choosing its
@@ -324,6 +328,8 @@ pub(super) struct GitPanelState {
     /// New-task drafts list the selected base branch rather than the
     /// currently checked-out branch.
     pub commits_from_base: bool,
+    /// Browsing history never changes the draft's starting ref.
+    preview_override: Option<String>,
     /// `git log` returned a short page — the history is exhausted.
     pub commits_exhausted: bool,
     /// The collapsed upstream section above the log: commits the tracking
@@ -339,6 +345,15 @@ pub(super) struct GitPanelState {
     pub commits_scrollbar: Rc<ScrollbarState>,
     pub action_focus: FocusHandle,
     pub land_focus: FocusHandle,
+}
+
+impl GitPanelState {
+    fn history_base(&self) -> Option<String> {
+        self.preview_override
+            .as_ref()
+            .or(self.commit_base.as_ref())
+            .cloned()
+    }
 }
 
 struct GitCommitSearch {
@@ -404,10 +419,12 @@ impl GitPanelDiffHover {
     }
 }
 
-/// A commit row's tooltip; the message and stats already rode in with the
-/// list, so hover only schedules the card.
+/// History rows have the message immediately. Opening the card resolves its line counts.
 pub(super) struct GitPanelCommitHover {
     pub sha: String,
+    history_index: Option<usize>,
+    pending: VecDeque<String>,
+    loading: Option<String>,
     row_hovered: bool,
     card_hovered: bool,
     pub open: bool,
@@ -702,9 +719,13 @@ impl Waku {
         self.transcript_control_focus("git-panel-content", cx)
     }
 
+    pub(super) fn git_commit_overview_focus(&self, cx: &mut App) -> FocusHandle {
+        self.transcript_control_focus("git-commit-overview", cx)
+    }
+
     fn focus_after_git_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.git_commit_overview_visible() {
-            let focus = self.transcript_control_focus("git-commit-overview", cx);
+            let focus = self.git_commit_overview_focus(cx);
             window.focus(&focus, cx);
         } else if let Some(terminal) = self
             .selected_terminal
@@ -838,10 +859,13 @@ impl Waku {
             snapshot_loading: false,
             error: None,
             commits: Vec::new(),
+            commit_previews: HashMap::new(),
+            last_page_scroll: px(0.0),
             commit_search: GitCommitSearch::new(search_input),
             commits_loading: false,
             commit_base,
             commits_from_base,
+            preview_override: None,
             commits_exhausted: false,
             upstream_expanded: false,
             upstream_commits: Vec::new(),
@@ -881,9 +905,10 @@ impl Waku {
     /// Whether the visible workspace chooser is still selecting the base for
     /// a new task rather than the checked-out branch of an existing session.
     fn selected_session_commits_from_base(&self) -> bool {
-        self.selected_session().is_some_and(|session| {
-            super::worktrees::workspace_picks_base(&session.workspace, Some(session))
-        })
+        self.standalone_git_panel_terminal().is_none()
+            && self.selected_session().is_some_and(|session| {
+                super::worktrees::workspace_picks_base(&session.workspace, Some(session))
+            })
     }
 
     /// The agent invocation for generated commit messages — the same
@@ -952,9 +977,12 @@ impl Waku {
         let Some(panel) = self.git_panel.as_mut() else {
             return;
         };
-        panel.id = Uuid::new_v4();
-        if panel.workspace != workspace {
+        if history_changed {
             panel.commit_search.file = None;
+            panel.commit_search.all_refs = false;
+            panel.preview_override = None;
+        }
+        if panel.workspace != workspace {
             panel.history_maximized = false;
             panel.expand_clean = false;
         }
@@ -963,6 +991,30 @@ impl Waku {
         panel.commit_base = commit_base;
         panel.commits_from_base = commits_from_base;
         panel.invocation = invocation;
+        self.reset_git_panel_target(history_changed, cx);
+    }
+
+    fn browse_git_preview(&mut self, id: Uuid, branch: Option<String>, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.as_mut() else {
+            return;
+        };
+        if panel.id != id || !panel.commits_from_base || panel.preview_override == branch {
+            return;
+        }
+        panel.preview_override = branch;
+        panel.commit_search.all_refs = false;
+        self.reset_git_panel_target(true, cx);
+    }
+
+    fn reset_git_panel_target(&mut self, history_changed: bool, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.as_mut() else {
+            return;
+        };
+        panel.id = Uuid::new_v4();
+        panel.upstream_expanded = false;
+        self.git_panel_unstaged_prompt = false;
+        self.git_panel_land_prompt = None;
+        self.git_panel_sync_conflict = None;
         panel.snapshot = None;
         panel.error = None;
         // Fetches in flight for the old checkout are discarded by the id
@@ -970,6 +1022,8 @@ impl Waku {
         panel.snapshot_loading = false;
         panel.commits_loading = false;
         panel.commits.clear();
+        panel.commit_previews.clear();
+        panel.last_page_scroll = px(0.0);
         panel.commits_exhausted = false;
         if history_changed {
             panel.commits_scroll = ScrollHandle::new();
@@ -992,6 +1046,15 @@ impl Waku {
         let Some(panel) = self.git_panel.as_mut() else {
             return;
         };
+        // A draft can share the local checkout's path. Its status and
+        // mutation controls must never be loaded for a base preview.
+        if panel.commits_from_base {
+            let workspace = panel.workspace.clone();
+            if self.branch_snapshots.peek(&workspace).is_none() {
+                self.branch_snapshot_for_workspace(&workspace, cx);
+            }
+            return;
+        }
         if panel.snapshot_loading {
             return;
         }
@@ -1146,12 +1209,31 @@ impl Waku {
 
     /// The commits list scrolled to its end: pull the next page.
     fn ensure_more_git_panel_commits(&mut self, cx: &mut Context<Self>) {
-        let Some(panel) = self.git_panel.as_ref() else {
+        let Some(panel) = self.git_panel.as_mut() else {
             return;
         };
-        if panel.commits_loading || panel.commits_exhausted {
+        if panel.commits_loading || panel.commits_exhausted || panel.commits.is_empty() {
             return;
         }
+        // The scroll handle still describes the previous layout on the first
+        // frame after appending. Require new movement before requesting more.
+        let scrolled = -panel.commits_scroll.offset().y;
+        let max = panel.commits_scroll.max_offset().y;
+        if max <= px(0.0) || max - scrolled > px(160.0) {
+            panel.last_page_scroll = px(0.0);
+            return;
+        }
+        if scrolled <= panel.last_page_scroll {
+            return;
+        }
+        self.load_more_git_panel_commits(cx);
+    }
+
+    fn load_more_git_panel_commits(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.as_mut() else {
+            return;
+        };
+        panel.last_page_scroll = -panel.commits_scroll.offset().y;
         let skip = panel.commits.len();
         self.fetch_git_panel_commits(skip, GIT_PANEL_COMMIT_PAGE, true, cx);
     }
@@ -1172,7 +1254,7 @@ impl Waku {
         panel.commits_loading = true;
         let panel_id = panel.id;
         let workspace = panel.workspace.clone();
-        let base = panel.commit_base.clone();
+        let base = panel.history_base();
         let commits_from_base = panel.commits_from_base;
         let Some(client) = self.workspace_client_for_path(&workspace) else {
             if let Some(panel) = self.git_panel.as_mut() {
@@ -1191,12 +1273,14 @@ impl Waku {
                             base,
                             skip,
                             limit,
+                            metadata_only: Some(true),
                         }
                     } else {
                         WorkspaceOperation::ListCommits {
                             cwd: workspace,
                             skip,
                             limit,
+                            metadata_only: Some(true),
                         }
                     };
                     client.request(operation)
@@ -1212,6 +1296,9 @@ impl Waku {
                 panel.commits_loading = false;
                 match result {
                     Ok(WorkspaceResult::Commits { entries }) => {
+                        if panel.commits_from_base {
+                            panel.error = None;
+                        }
                         panel.commits_exhausted = entries.len() < limit;
                         if append {
                             panel.commits.extend(entries);
@@ -1268,7 +1355,7 @@ impl Waku {
             CommitSearchScope::AllRefs
         } else if panel.commits_from_base {
             CommitSearchScope::Base {
-                branch: panel.commit_base.clone(),
+                branch: panel.history_base(),
             }
         } else {
             CommitSearchScope::Head
@@ -1354,7 +1441,7 @@ impl Waku {
         let Some(panel) = self
             .git_panel
             .as_ref()
-            .filter(|panel| panel.snapshot.is_some())
+            .filter(|panel| panel.commits_from_base || panel.snapshot.is_some())
         else {
             return false;
         };
@@ -1736,6 +1823,16 @@ impl Waku {
         session_id: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
+        self.push_workspace_with_archive(workspace, session_id, false, cx);
+    }
+
+    pub(super) fn push_workspace_with_archive(
+        &mut self,
+        workspace: PathBuf,
+        session_id: Option<Uuid>,
+        queued: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some((op_id, workspace)) =
             self.begin_workspace_op(GitPanelPending::Pushing, workspace, cx)
         else {
@@ -1745,11 +1842,8 @@ impl Waku {
             let toast_id = self.show_progress_toast(tr!("commit.pushing"), PROGRESS_TOAST_DURATION);
             if let Some(op) = self.git_panel_operation.as_mut() {
                 op.toast_id = Some(toast_id);
-                op.archive_follow_up = Some(push_base::ArchiveFollowUp {
-                    session_id,
-                    queued: false,
-                });
             }
+            self.prepare_push_archive(op_id, session_id, workspace.clone(), None, queued, cx);
         }
         let Some(client) = self.workspace_client_for_path(&workspace) else {
             self.finish_git_panel_op(
@@ -2452,7 +2546,7 @@ impl Waku {
         result: Result<WorkspaceResult, anyhow::Error>,
         cx: &mut Context<Self>,
     ) {
-        let Some(op) = self
+        let Some(mut op) = self
             .git_panel_operation
             .take_if(|operation| operation.id == op_id)
             .or_else(|| {
@@ -2467,6 +2561,11 @@ impl Waku {
             let (content, notice) = landing::landing_transcript_outcome(&result);
             self.update_landing_transcript(session, op.id, content, notice, true);
         }
+        // Undo also cancels the archive carried by any later retry.
+        let offered_archive = op.archive_follow_up.is_some();
+        op.archive_follow_up = op
+            .archive_follow_up
+            .filter(|follow| follow.current(&self.sidebar_intents));
         if op.archive_follow_up.is_some() {
             let pushed = matches!(
                 (&op.pending, &result),
@@ -2730,7 +2829,7 @@ impl Waku {
             }
             Ok(result) => {
                 if op.pending == GitPanelPending::Pushing
-                    && op.archive_follow_up.is_some()
+                    && offered_archive
                     && matches!(result, WorkspaceResult::Ack)
                 {
                     self.settle_operation_toast(
@@ -2798,15 +2897,25 @@ impl Waku {
                 if matches!(
                     op.pending,
                     GitPanelPending::PushingBase | GitPanelPending::SyncingBase
-                ) {
+                ) || op
+                    .archive_follow_up
+                    .and_then(push_base::ArchiveFollowUp::requested)
+                    .is_some()
+                {
                     // Transcript pushes have no panel to carry an error —
                     // the failure modal is their surface, whatever went
                     // wrong.
                     self.dismiss_operation_toast(op.toast_id);
-                    let kind = if op.pending == GitPanelPending::SyncingBase {
-                        push_base::PushBaseFailureKind::Sync
+                    let kind = match op.pending {
+                        GitPanelPending::SyncingBase => push_base::PushBaseFailureKind::Sync,
+                        GitPanelPending::Pushing => push_base::PushBaseFailureKind::Workspace,
+                        _ => push_base::PushBaseFailureKind::Push,
+                    };
+                    let archive_task = if op.pending == GitPanelPending::SyncingBase {
+                        self.push_base_retry.take().and_then(|(_, _, task)| task)
                     } else {
-                        push_base::PushBaseFailureKind::Push
+                        op.archive_follow_up
+                            .and_then(push_base::ArchiveFollowUp::requested)
                     };
                     self.open_push_base_failure(
                         op.workspace.clone(),
@@ -2814,6 +2923,7 @@ impl Waku {
                         None,
                         error.to_string(),
                         kind,
+                        archive_task,
                         cx,
                     );
                 } else {
@@ -3228,7 +3338,13 @@ impl Waku {
         .detach();
     }
 
-    fn git_panel_commit_row_hovered(&mut self, sha: String, hovered: bool, cx: &mut Context<Self>) {
+    fn git_panel_commit_row_hovered(
+        &mut self,
+        sha: String,
+        history_index: Option<usize>,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(hover) = self
             .git_panel_commit_hover
             .as_mut()
@@ -3236,12 +3352,29 @@ impl Waku {
         {
             hover.row_hovered = hovered;
         } else if hovered {
+            let previous = self.git_panel_commit_hover.take();
+            let open = previous
+                .as_ref()
+                .filter(|hover| hover.open)
+                .and_then(|hover| hover.history_index)
+                .zip(history_index)
+                .is_some_and(|(old, new)| {
+                    PREVIEW_OFFSETS
+                        .iter()
+                        .any(|&offset| old.checked_add_signed(offset) == Some(new))
+                });
             self.git_panel_commit_hover = Some(GitPanelCommitHover {
                 sha,
+                history_index,
+                pending: VecDeque::new(),
+                loading: previous.and_then(|hover| hover.loading),
                 row_hovered: true,
                 card_hovered: false,
-                open: false,
+                open,
             });
+            if open {
+                self.prefetch_git_commit_previews(cx);
+            }
             cx.notify();
         } else {
             return;
@@ -3279,11 +3412,97 @@ impl Waku {
                 if show {
                     if let Some(hover) = this.git_panel_commit_hover.as_mut() {
                         hover.open = true;
+                        this.prefetch_git_commit_previews(cx);
                     }
                 } else {
                     this.git_panel_commit_hover = None;
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn prefetch_git_commit_previews(&mut self, cx: &mut Context<Self>) {
+        let (Some(panel), Some(hover)) = (&self.git_panel, &mut self.git_panel_commit_hover) else {
+            return;
+        };
+        // Search and upstream rows already include their counts.
+        let Some(index) = hover.history_index else {
+            return;
+        };
+        if panel
+            .commits
+            .get(index)
+            .is_none_or(|entry| entry.sha != hover.sha)
+        {
+            return;
+        }
+        // Moving the pointer replaces queued work. Only the current lookup
+        // may finish outside the new window, even during a fast sweep.
+        hover.pending = PREVIEW_OFFSETS
+            .iter()
+            .filter_map(|&offset| panel.commits.get(index.checked_add_signed(offset)?))
+            .filter(|entry| {
+                !panel.commit_previews.contains_key(&entry.sha)
+                    && hover.loading.as_ref() != Some(&entry.sha)
+            })
+            .map(|entry| entry.sha.clone())
+            .collect();
+        self.load_next_git_commit_preview(cx);
+    }
+
+    fn load_next_git_commit_preview(&mut self, cx: &mut Context<Self>) {
+        let (Some(panel), Some(hover)) = (&self.git_panel, &mut self.git_panel_commit_hover) else {
+            return;
+        };
+        if !hover.open || hover.loading.is_some() {
+            return;
+        }
+        let Some(sha) = hover.pending.pop_front() else {
+            return;
+        };
+        let panel_id = panel.id;
+        let cwd = panel.workspace.clone();
+        hover.loading = Some(sha.clone());
+        let Some(client) = self.workspace_client_for_path(&cwd) else {
+            if let Some(hover) = &mut self.git_panel_commit_hover {
+                hover.loading = None;
+            }
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let request_sha = sha.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(WorkspaceOperation::CommitEntry {
+                        cwd,
+                        sha: request_sha,
+                    })
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(panel) = this.git_panel.as_mut().filter(|panel| panel.id == panel_id)
+                else {
+                    return;
+                };
+                if let Ok(WorkspaceResult::CommitEntry { entry }) = result {
+                    panel.commit_previews.insert(entry.sha.clone(), entry);
+                    if this
+                        .git_panel_commit_hover
+                        .as_ref()
+                        .is_some_and(|hover| hover.open && hover.sha == sha)
+                    {
+                        cx.notify();
+                    }
+                }
+                if let Some(hover) = &mut this.git_panel_commit_hover
+                    && hover.loading.as_ref() == Some(&sha)
+                {
+                    hover.loading = None;
+                    this.load_next_git_commit_preview(cx);
+                }
             });
         })
         .detach();
@@ -3311,10 +3530,7 @@ impl Waku {
             return;
         };
         self.open_commit_diff(panel.workspace.clone(), entry, cx);
-        window.focus(
-            &self.transcript_control_focus("git-commit-overview", cx),
-            cx,
-        );
+        window.focus(&self.git_commit_overview_focus(cx), cx);
     }
 
     fn navigate_git_commit(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -3554,7 +3770,11 @@ impl Waku {
                 format!("{}\n\n{body}", entry.subject)
             }
         });
-        let open_sha = full_sha.clone();
+        let open_sha = if crate::model::ReferenceContext::decode_reference(sha).is_some() {
+            sha.to_owned()
+        } else {
+            full_sha.clone()
+        };
         let waku = cx.entity().downgrade();
         let mut items = vec![MenuItem::new(
             tr!("git_panel.copy_commit_hash"),
@@ -3597,8 +3817,8 @@ impl Waku {
             && self.big_picture.rush_session_id().is_none()
             && let Some(entry) = self.git_panel.as_ref().and_then(|panel| {
                 panel
-                    .commits
-                    .iter()
+                    .commit_previews
+                    .values()
                     .find(|entry| commit_entry_matches(entry, sha))
                     .cloned()
             })
@@ -3629,7 +3849,17 @@ impl Waku {
         let key = sha.to_owned();
         let requested_sha = sha.to_owned();
         let request_sha = reference_sha(sha).to_owned();
-        let Some(client) = self.workspace_client_for_path(&workspace) else {
+        let daemon = reference
+            .as_ref()
+            .and_then(|_| self.transcript_boss_chat_key());
+        let client = match daemon {
+            Some(key) => self
+                .daemons
+                .supervisor(key)
+                .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+            None => self.workspace_client_for_path(&workspace),
+        };
+        let Some(client) = client else {
             return;
         };
         self.transcript_commit_details
@@ -3815,10 +4045,18 @@ impl Waku {
             }
         });
         if let Some((context, _)) = crate::model::ReferenceContext::decode_reference(sha) {
-            let Some(client) = self.workspace_client_for_path(context.workspace()) else {
+            let daemon = self.transcript_boss_chat_key();
+            let client = match daemon {
+                Some(key) => self
+                    .daemons
+                    .supervisor(key)
+                    .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+                None => self.workspace_client_for_path(context.workspace()),
+            };
+            let Some(client) = client else {
                 return;
             };
-            let session_id = self.selected_session().map(|session| session.id);
+            let session_id = self.transcript_session_id();
             let request_sha = entry.sha.clone();
             cx.spawn(async move |this, cx| {
                 let result = cx
@@ -3842,9 +4080,9 @@ impl Waku {
                     .await;
                 let _ = this.update(cx, |this, cx| match result {
                     Ok((path, entry)) => {
-                        if this.selected_session().map(|session| session.id) == session_id {
+                        if this.transcript_session_id() == session_id {
                             if review_tab {
-                                this.open_right_panel_commit_review(path, &entry.sha, cx);
+                                this.open_right_panel_commit_review_on(path, &entry.sha, daemon, cx);
                             } else {
                                 this.open_commit_diff(path, &entry, cx);
                             }
@@ -3884,9 +4122,7 @@ impl Waku {
         daemon: Option<waku_client::DaemonKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.qa_window.as_ref().is_some_and(|qa| {
-            qa.record.checkout.commit.sha != sha || qa.record.checkout.worktree.path != workspace
-        }) {
+        if self.qa_window.is_some() {
             return;
         }
         self.transcript_commit_hover = None;
@@ -4128,9 +4364,12 @@ impl Waku {
                         cx,
                     ))
             })
-            .when(self.git_panel.is_some(), |element| {
-                element.child(self.render_git_panel_top(width, window, cx))
-            })
+            .when(
+                self.git_panel.as_ref().is_some_and(|panel| {
+                    !panel.commits_from_base || self.git_commit_overview_visible()
+                }),
+                |element| element.child(self.render_git_panel_top(width, window, cx)),
+            )
             .child(self.render_git_panel_body(width, cx))
     }
 
@@ -4629,14 +4868,7 @@ impl Waku {
                 .child(tr!("git_panel.no_task"))
                 .into_any_element();
         };
-        // The commits list fetches as it fills: an end-reaching viewport —
-        // including one whose content has not overflowed yet — pulls the next
-        // page until `git log` comes back short.
-        let commits_near_end = {
-            let scrolled = -panel.commits_scroll.offset().y;
-            panel.commits_scroll.max_offset().y - scrolled <= px(160.0)
-        };
-        if commits_near_end && !panel.commit_search.active() {
+        if !panel.commit_search.active() && !(panel.commits_from_base && panel.error.is_some()) {
             self.ensure_more_git_panel_commits(cx);
         }
         let Some(panel) = self.git_panel.as_ref() else {
@@ -4645,6 +4877,17 @@ impl Waku {
 
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         match panel.snapshot.as_ref() {
+            None if panel.commits_from_base => {
+                if let Some(error) = &panel.error {
+                    body = body.child(
+                        div()
+                            .p(px(10.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.danger)
+                            .child(error.clone()),
+                    );
+                }
+            }
             None if panel.snapshot_loading && panel.error.is_none() => {
                 body = body.child(div().flex_1().flex().items_center().justify_center().child(
                     motion::spin(icon("icons/loader-circle.svg", 14.0, theme.text_tertiary)),
@@ -5661,14 +5904,121 @@ impl Waku {
         section.into_any_element()
     }
 
+    fn previewing_git_base(&self) -> bool {
+        self.git_panel
+            .as_ref()
+            .is_some_and(|panel| panel.commits_from_base)
+    }
+
+    pub(super) fn git_panel_origin(&self) -> Option<&str> {
+        let panel = self.git_panel.as_ref()?;
+        if panel.commits_from_base {
+            self.selected_branch_snapshot()?.origin_url.as_deref()
+        } else {
+            panel.snapshot.as_ref()?.origin_url.as_deref()
+        }
+    }
+
+    fn preview_base_label(&self, panel: &GitPanelState) -> String {
+        panel
+            .commit_base
+            .clone()
+            .or_else(|| {
+                let snapshot = self.selected_branch_snapshot()?;
+                // Worktree creation uses origin/HEAD even when its local branch is missing.
+                if let Some(remote) = &snapshot.remote_default
+                    && snapshot.default_branch.as_ref() != Some(remote)
+                {
+                    return Some(format!("origin/{remote}"));
+                }
+                snapshot
+                    .default_branch
+                    .clone()
+                    .or_else(|| snapshot.detached_head.clone())
+            })
+            .unwrap_or_else(|| tr!("git_panel.search_default_base"))
+    }
+
+    fn render_git_preview_branch(
+        &self,
+        panel: &GitPanelState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let handle = self.menu_handle("git-preview-branch", cx);
+        let weak = cx.entity().downgrade();
+        let id = panel.id;
+        let base = self.preview_base_label(panel);
+        let current = panel.preview_override.clone();
+        let label = current.clone().unwrap_or_else(|| base.clone());
+        let branches = self.branch_snapshots.peek(&panel.workspace);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .pb(px(6.0))
+            .child(icon("icons/git-branch.svg", 11.0, theme.text_tertiary))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(sp(12.0))
+                    .text_color(theme.text_secondary)
+                    .child(if current.is_none() {
+                        tr!("git_panel.base_branch")
+                    } else {
+                        tr!("git_panel.browsing")
+                    }),
+            )
+            .child(dropdown_menu(
+                MenuChip::new("git-preview-branch")
+                    .label(label.clone())
+                    .tooltip(label)
+                    .height(px(26.0))
+                    .min_w_0()
+                    .outlined()
+                    .selected(handle.is_open()),
+                "git-preview-branch-menu",
+                &handle,
+                MenuAlign::BelowRight,
+                move |_| {
+                    let item = |label: String, branch: Option<String>| {
+                        let weak = weak.clone();
+                        let selected = current == branch;
+                        MenuItem::new(label, move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.browse_git_preview(id, branch.clone(), cx)
+                            });
+                        })
+                        .selected(selected)
+                    };
+                    let mut items = vec![item(
+                        format!("{} ({})", base, tr!("git_panel.base_branch")),
+                        None,
+                    )];
+                    if let Some(Ok(Some(snapshot))) = branches.as_deref() {
+                        items.extend(
+                            snapshot
+                                .branches
+                                .iter()
+                                .filter(|entry| entry.name != base)
+                                .map(|entry| item(entry.name.clone(), Some(entry.name.clone()))),
+                        );
+                    }
+                    items
+                },
+            ))
+            .into_any_element()
+    }
+
     fn render_git_commit_search_input(&self, panel: &GitPanelState, cx: &mut Context<Self>) -> Div {
         let theme = Theme::current(cx);
         let handle = self.menu_handle("git-commit-search-scope", cx);
         let branch_scope = if panel.commits_from_base {
             panel
-                .commit_base
+                .preview_override
                 .clone()
-                .unwrap_or_else(|| tr!("git_panel.search_default_base"))
+                .unwrap_or_else(|| self.preview_base_label(panel))
         } else {
             panel
                 .snapshot
@@ -5905,11 +6255,14 @@ impl Waku {
                 tr!("git_panel.commits"),
                 &theme,
             ))
+            .when(panel.commits_from_base, |section| {
+                section.child(self.render_git_preview_branch(panel, cx))
+            })
             .when_some(panel.snapshot.as_ref(), |section, snapshot| {
                 section.child(Self::git_panel_branch_row(snapshot, &theme))
             })
             .when(
-                panel.snapshot.is_some() || panel.snapshot_loading,
+                panel.commits_from_base || panel.snapshot.is_some() || panel.snapshot_loading,
                 |section| section.child(self.render_git_commit_search_input(panel, cx)),
             )
             .child(
@@ -6027,6 +6380,25 @@ impl Waku {
                     .text_color(theme.text_tertiary)
                     .child(tr!("git_panel.no_commits")),
             );
+        } else if !panel.commits_exhausted {
+            // Also reachable without scrolling on tall displays and after a failed page.
+            let focus = self.transcript_control_focus("git-panel-more-commits", cx);
+            rows = rows.child(
+                div()
+                    .id("git-panel-more-commits")
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .h(px(28.0))
+                    .px(px(10.0))
+                    .flex()
+                    .items_center()
+                    .text_size(sp(12.0))
+                    .text_color(theme.text_secondary)
+                    .hover(|style| style.bg(theme.overlay_strong))
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .child(tr!("git_panel.load_older"))
+                    .on_activation(cx, |this, _, cx| this.load_more_git_panel_commits(cx)),
+            );
         }
         rows
     }
@@ -6047,7 +6419,14 @@ impl Waku {
             .git_panel_commit_hover
             .as_ref()
             .is_some_and(|hover| hover.sha == entry.sha && hover.open)
-            .then(|| self.render_git_panel_commit_popover(entry, width, focus.clone(), cx));
+            .then(|| {
+                let preview = self
+                    .git_panel
+                    .as_ref()
+                    .and_then(|panel| panel.commit_previews.get(&entry.sha))
+                    .unwrap_or(entry);
+                self.render_git_panel_commit_popover(preview, width, focus.clone(), cx)
+            });
         let sha = entry.sha.clone();
         let entry_for_click = entry.clone();
         div()
@@ -6108,7 +6487,7 @@ impl Waku {
                 }
             })
             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                this.git_panel_commit_row_hovered(sha.clone(), *hovered, cx);
+                this.git_panel_commit_row_hovered(sha.clone(), lane.map(|_| index), *hovered, cx);
             }))
             .on_activation(cx, move |this, window, cx| {
                 this.open_git_panel_commit_diff(&entry_for_click, window, cx);
@@ -6761,10 +7140,7 @@ impl Waku {
         // `…/commit/<sha>` and `#<n>` issue links only make sense when the
         // workspace's origin remote is a github.com repository.
         let github_base = self
-            .git_panel
-            .as_ref()
-            .and_then(|panel| panel.snapshot.as_ref())
-            .and_then(|snapshot| snapshot.origin_url.as_deref())
+            .git_panel_origin()
             .and_then(branches::github_remote_base);
         let (subject_text, subject_linked) = linkified_commit_text(
             "git-panel-commit-modal-subject-text",
@@ -6946,7 +7322,7 @@ impl Waku {
         div()
             .id("git-panel-commit-view")
             .debug_selector(|| "git-panel-commit-view".into())
-            .track_focus(&self.transcript_control_focus("git-commit-overview", cx))
+            .track_focus(&self.git_commit_overview_focus(cx))
             .key_context(COMMIT_OVERVIEW_CONTEXT)
             .on_action(
                 cx.listener(|this, _: &PreviousCommitSearchResult, window, cx| {
@@ -7122,21 +7498,25 @@ impl Waku {
                             .text_color(theme.danger)
                             .child(format!("-{}", file.deletions)),
                     )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!(
-                                "git-panel-commit-modal-open-{}",
-                                line.file_index
+                    .when(!self.previewing_git_base(), |row| {
+                        row.child(
+                            icon_button(
+                                SharedString::from(format!(
+                                    "git-panel-commit-modal-open-{}",
+                                    line.file_index
+                                )),
+                                "icons/external-link.svg",
+                                theme,
+                            )
+                            .tooltip(Tooltip::text(self.open_commit_file_tooltip()))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.open_commit_file(&open_path, None, cx);
+                                    cx.stop_propagation();
+                                },
                             )),
-                            "icons/external-link.svg",
-                            theme,
                         )
-                        .tooltip(Tooltip::text(self.open_commit_file_tooltip()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_commit_file(&open_path, None, cx);
-                            cx.stop_propagation();
-                        })),
-                    )
+                    })
                     .hover(|style| style.bg(theme.overlay_strong))
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -7176,6 +7556,9 @@ impl Waku {
                 let Some(file) = snapshot.files.get(line.file_index) else {
                     return row;
                 };
+                if self.previewing_git_base() {
+                    return row;
+                }
                 // A double-click opens the file at the row's shown line —
                 // the postimage number, falling back to the preimage for
                 // deletions.

@@ -192,6 +192,9 @@ impl Waku {
                                 Err(_) => {}
                             }
                         }
+                        if selected && downgraded {
+                            waku.sync_git_panel_workspace(cx);
+                        }
                         if selected || downgraded {
                             cx.notify();
                         }

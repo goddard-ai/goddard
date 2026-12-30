@@ -1,0 +1,1 @@
+- Fixed Continue silently failing when a task reopened after a disconnect before its first prompt reached the agent.

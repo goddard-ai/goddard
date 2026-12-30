@@ -4,9 +4,9 @@ use super::*;
 use anyhow::{anyhow, bail};
 use uuid::Uuid;
 use waku_protocol::boss::{
-    Assignment, AssignmentSettle, AssignmentVerdict, BossEmployee, BossOutcome, BossState,
-    CompletionConflict, DEFAULT_AFTER_SUCCESS, EmployeeLifecycle, ExpiryCause, HandoffResolution,
-    NewOutcome, OutcomeAssignment, OutcomeHandoff, OutcomeReminder, OutcomeState,
+    Assignment, AssignmentSettle, AssignmentVerdict, AssistantDelivery, BossEmployee, BossOutcome,
+    BossState, CompletionConflict, DEFAULT_AFTER_SUCCESS, EmployeeLifecycle, ExpiryCause,
+    HandoffResolution, NewOutcome, OutcomeAssignment, OutcomeHandoff, OutcomeReminder, OutcomeState,
     OutcomeTransition, OutcomeWait, PlanActor,
 };
 
@@ -21,7 +21,8 @@ impl BossService {
         success_criteria: &str,
     ) -> anyhow::Result<BossOutcome> {
         self.require_owner(caller)?;
-        let task = Self::new_outcome_record(title, success_criteria)?;
+        let mut task = Self::new_outcome_record(title, success_criteria)?;
+        task.reminder_coordinator = caller.filter(|id| self.is_chat_coordinator(*id));
         self.update(|state| {
             state.outcomes.push(task.clone());
             Ok(())
@@ -49,6 +50,7 @@ impl BossService {
             snoozed_until: None,
             last_activity_at: now,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: now,
             completed_at: None,
@@ -155,6 +157,7 @@ impl BossService {
                 OutcomeState::Open => {}
             }
             entry.state = state;
+            entry.unattended_since = None;
             entry.completion_conflict = None;
             entry.last_activity_at = now;
             entry.history.push(OutcomeTransition {
@@ -302,6 +305,9 @@ impl BossService {
                 wait
             });
             entry.snoozed_until = snoozed_until;
+            if entry.wait_shields(now) {
+                entry.unattended_since = None;
+            }
             entry.last_activity_at = now;
             updated = Some(entry.clone());
             Ok(())
@@ -367,6 +373,7 @@ impl BossService {
                 after_success,
                 prerequisites,
                 plan,
+                None,
             )?;
             Ok(())
         })?;
@@ -381,7 +388,27 @@ impl BossService {
         after_success: Option<String>,
         prerequisites: Vec<Uuid>,
         plan: Option<Uuid>,
+        delivery: Option<AssistantDelivery>,
     ) -> anyhow::Result<Option<Assignment>> {
+        let report_only = delivery == Some(AssistantDelivery::ReportOnly);
+        if delivery.is_some() {
+            anyhow::ensure!(
+                delivery != Some(AssistantDelivery::Answer),
+                "answer delivery is only supported for Assistants"
+            );
+            anyhow::ensure!(
+                outcome_id.is_some() || new_outcome.is_some(),
+                "Actor delivery requires an outcome"
+            );
+            anyhow::ensure!(
+                !finishes_outcome,
+                "Actor delivery conflicts with finishesOutcome"
+            );
+            anyhow::ensure!(
+                !report_only || after_success.is_none(),
+                "reportOnly delivery conflicts with afterSuccess"
+            );
+        }
         if new_outcome.is_some() {
             anyhow::ensure!(
                 outcome_id.is_none(),
@@ -512,7 +539,8 @@ impl BossService {
         }
         Ok(Some(Assignment {
             outcome_id,
-            after_success: if finishes_outcome {
+            delivery,
+            after_success: if finishes_outcome || report_only {
                 String::new()
             } else {
                 let intent = after_success.unwrap_or_default();
@@ -625,6 +653,9 @@ impl BossService {
         if !succeeded || task.terminal() {
             return AssignmentFinish::Quiet;
         }
+        if assignment.delivery == Some(AssistantDelivery::ReportOnly) {
+            return AssignmentFinish::Reported;
+        }
         let attempt = employee
             .ticket
             .as_ref()
@@ -687,8 +718,7 @@ impl BossService {
     /// `unattended_since` — set when the task first enters an eligible
     /// stretch, cleared when it leaves — then return the tasks whose
     /// reminder is due for delivery. Callers deliver and then call
-    /// [`BossService::mark_outcomes_reminded`] so repeats respect the daily
-    /// cadence and a new period re-arms.
+    /// [`BossService::mark_outcomes_reminded`] once per period.
     pub fn scan_outcome_reminders(&self, now: u64) -> anyhow::Result<Vec<Uuid>> {
         let mut due = Vec::new();
         self.update(|state| {
@@ -701,6 +731,14 @@ impl BossService {
                 }
                 if eligible && task.reminder_due(now) {
                     due.push(task.id);
+                } else if eligible
+                    && let Some(reminder) = &mut task.last_reminder
+                    && Some(reminder.unattended_since) == task.unattended_since
+                    && reminder.escalated_at.is_none()
+                    && now.saturating_sub(reminder.at.max(task.last_activity_at))
+                        >= waku_protocol::boss::OUTCOME_ESCALATION_DELAY
+                {
+                    reminder.escalated_at = Some(now);
                 }
             }
             Ok(())
@@ -708,9 +746,7 @@ impl BossService {
         Ok(due)
     }
 
-    /// Record that `tasks` were included in a delivered reminder — pins
-    /// the covered unattended period so the next reminder for the same
-    /// stretch waits the daily interval while a new period re-arms.
+    /// Mark the current period after durable enqueue, even if launch failed.
     pub fn mark_outcomes_reminded(&self, tasks: &[Uuid], now: u64) -> anyhow::Result<()> {
         self.update(|state| {
             for id in tasks {
@@ -720,6 +756,7 @@ impl BossService {
                     task.last_reminder = Some(OutcomeReminder {
                         unattended_since,
                         at: now,
+                        escalated_at: None,
                     });
                 }
             }
@@ -776,6 +813,11 @@ fn recorded_settle(employee: &BossEmployee) -> Option<AssignmentSettle> {
     })
 }
 
+fn follow_up_intent(assignment: &Assignment) -> Option<String> {
+    (!assignment.finishes_outcome && assignment.delivery != Some(AssistantDelivery::ReportOnly))
+        .then(|| assignment.after_success.clone())
+}
+
 /// Append or refresh the outcome's durable row for an admission — a
 /// summon enqueue, a requeue's fresh generation, and the legacy roster
 /// push all record here so the row lands in the same durable write as
@@ -801,14 +843,27 @@ pub(super) fn record_assignment_admission(
     else {
         return;
     };
+    // Inline newOutcome summons create the outcome and its first assignment
+    // together. Keep that coordinator even if another takes over later.
+    if task.reminder_coordinator.is_none() && task.assignments.is_empty() {
+        let supervisor = employee.supervisor_id;
+        task.reminder_coordinator = state
+            .chat_requests
+            .iter()
+            .rev()
+            .find(|request| {
+                request.coordinator_session == Some(supervisor)
+                    || request.employees.contains(&supervisor)
+            })
+            .and_then(|request| request.coordinator_session);
+    }
     let row = OutcomeAssignment {
         session: employee.session_id,
         generation,
         identity: Some(employee.identity.clone()),
         job_title: Some(employee.job_title.clone()),
         finishes_outcome: Some(assignment.finishes_outcome),
-        // A finisher carries no follow-up intent by admission contract.
-        after_success: (!assignment.finishes_outcome).then(|| assignment.after_success.clone()),
+        after_success: follow_up_intent(assignment),
         prerequisites: assignment.prerequisites.clone(),
         // The admission's own entry time — `queued_at` is the current
         // generation's queued-stint start; `created_at` is the original
@@ -878,7 +933,7 @@ pub(super) fn record_assignment_settle(state: &mut BossState, employee: &BossEmp
             identity: Some(employee.identity.clone()),
             job_title: Some(employee.job_title.clone()),
             finishes_outcome: Some(assignment.finishes_outcome),
-            after_success: (!assignment.finishes_outcome).then(|| assignment.after_success.clone()),
+            after_success: follow_up_intent(assignment),
             prerequisites: assignment.prerequisites.clone(),
             // `created_at` dates the original summon — only the first
             // generation may claim it; later admissions keep `queued_at`
@@ -1107,8 +1162,7 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                         identity: Some(employee.identity.clone()),
                         job_title: Some(employee.job_title.clone()),
                         finishes_outcome: Some(assignment.finishes_outcome),
-                        after_success: (!assignment.finishes_outcome)
-                            .then(|| assignment.after_success.clone()),
+                        after_success: follow_up_intent(assignment),
                         prerequisites: assignment.prerequisites.clone(),
                         assigned_at: None,
                         settled: Some(settle),
@@ -1132,8 +1186,8 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                 if row.finishes_outcome.is_none() {
                     row.finishes_outcome = Some(assignment.finishes_outcome);
                 }
-                if row.after_success.is_none() && !assignment.finishes_outcome {
-                    row.after_success = Some(assignment.after_success.clone());
+                if row.after_success.is_none() {
+                    row.after_success = follow_up_intent(assignment);
                 }
                 if row.prerequisites.is_empty() {
                     row.prerequisites = assignment.prerequisites.clone();
@@ -1159,8 +1213,7 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                         identity: Some(employee.identity.clone()),
                         job_title: Some(employee.job_title.clone()),
                         finishes_outcome: Some(assignment.finishes_outcome),
-                        after_success: (!assignment.finishes_outcome)
-                            .then(|| assignment.after_success.clone()),
+                        after_success: follow_up_intent(assignment),
                         prerequisites: assignment.prerequisites.clone(),
                         assigned_at: employee
                             .queued_at
@@ -1248,6 +1301,9 @@ mod tests {
             .unwrap();
         let mut expected = serde_json::to_value(employee).unwrap();
         expected["purpose"] = serde_json::json!("helping");
+        // This legacy fixture predates admission numbers. Opening assigns
+        // its first stable handle without changing the recorded purpose.
+        expected["number"] = serde_json::json!(1);
         drop(service);
         let reopened = BossService::open(root.clone()).unwrap();
         assert_eq!(
@@ -1392,6 +1448,91 @@ mod tests {
             OutcomeState::Completed,
             "the durable record outlives the service that wrote it"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_only_assignment_preserves_its_delivery_across_restart() {
+        use waku_protocol::boss_chat::{Prompt, RequestStatus, Routing};
+
+        let root = std::env::temp_dir().join(format!("boss-report-only-{}", Uuid::new_v4()));
+        let (service, boss) = outcome_fixture(&root);
+        let task = service
+            .create_outcome(None, "Ship the update", "Tests pass")
+            .unwrap();
+        let request = Uuid::new_v4();
+        service
+            .seed_chat_request(
+                Prompt {
+                    id: request,
+                    text: "Promote the update".into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    reply_excerpt: None,
+                    routing: Routing::Pending,
+                },
+                boss,
+            )
+            .unwrap();
+        let employee = service
+            .prepare_employee(
+                boss,
+                Some(service.document().personas[0].id),
+                "Promote the update".into(),
+                None,
+                false,
+                EmployeeGoal::Actor,
+                None,
+            )
+            .unwrap();
+        let admit = |finishes, intent| {
+            let mut ticket = test_ticket(Some(task.id));
+            ticket.local_write_approved = Some(false);
+            service.enqueue_assignment_with(
+                employee.clone(),
+                ticket,
+                None,
+                finishes,
+                intent,
+                Vec::new(),
+                Some(AssistantDelivery::ReportOnly),
+                Some(request),
+                None,
+            )
+        };
+        assert!(
+            admit(true, None)
+                .unwrap_err()
+                .to_string()
+                .contains("finishesOutcome")
+        );
+        assert!(
+            admit(false, Some("Review".into()))
+                .unwrap_err()
+                .to_string()
+                .contains("afterSuccess")
+        );
+        let admitted = admit(false, None).unwrap();
+        assert_eq!(service.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
+        drop(service);
+        let reopened = BossService::open(root.clone()).unwrap();
+        reopened.reserve_outstanding_chat_handoffs().unwrap();
+        assert_eq!(reopened.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
+        reopened.update_employee_ticket(admitted.session_id, |ticket| {
+            ticket.local_write_approved = Some(true);
+        }).unwrap();
+        assert_eq!(reopened.chat_coordinator_status(boss), Some(RequestStatus::Active));
+        assert_eq!(
+            settle_ok(&reopened, admitted.session_id),
+            AssignmentFinish::Reported
+        );
+        let task = outcome(&reopened, task.id);
+        assert_eq!(task.state, OutcomeState::Open);
+        assert!(task.handoffs.is_empty());
+        assert_eq!(task.assignments.len(), 1);
+        assert!(task.assignments[0].after_success.is_none());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1856,7 +1997,7 @@ mod tests {
 
     /// The reminder scan: eligibility requires an open outcome with no
     /// live work, pending handoff, conflict, or active wait — the grace
-    /// period then delivers once, and the mark sleeps the period a day.
+    /// period then delivers once and a day later the UI takes over.
     #[test]
     fn unattended_reminders_scan_mark_and_suppress() {
         let root = std::env::temp_dir().join(format!("boss-outcome-remind-{}", Uuid::new_v4()));
@@ -1879,7 +2020,7 @@ mod tests {
             .scan_outcome_reminders(now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE + 1)
             .unwrap();
         assert_eq!(due, vec![task.id]);
-        // A delivered mark sleeps repeats for the daily interval.
+        // The first reminder suppresses all repeats for this period.
         service
             .mark_outcomes_reminded(
                 &due,
@@ -1895,18 +2036,24 @@ mod tests {
         let due = service
             .scan_outcome_reminders(
                 now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE
-                    + waku_protocol::boss::OUTCOME_REMINDER_INTERVAL
+                    + waku_protocol::boss::OUTCOME_ESCALATION_DELAY
                     + 2,
             )
             .unwrap();
-        assert_eq!(due, vec![task.id], "the same period re-reminds daily");
+        assert!(due.is_empty());
+        let escalated = outcome(&service, task.id);
+        assert!(escalated.unattended_attention_at().is_some());
+        assert_eq!(
+            escalated.attention_evidence([], &[]),
+            (true, escalated.unattended_attention_at())
+        );
         // A live assignment ends eligibility outright — no reminder.
         let _employee = admit_on(&service, boss, task.id, false, None);
         assert!(
             service
                 .scan_outcome_reminders(
                     now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE
-                        + waku_protocol::boss::OUTCOME_REMINDER_INTERVAL
+                        + waku_protocol::boss::OUTCOME_ESCALATION_DELAY
                         + 3,
                 )
                 .unwrap()
@@ -1917,6 +2064,7 @@ mod tests {
             None,
             "live work clears the unattended stamp"
         );
+        assert_eq!(outcome(&service, task.id).unattended_attention_at(), None);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2031,7 +2179,7 @@ mod tests {
                 title.into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -2204,12 +2352,13 @@ mod tests {
                 "Ledger audit".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
         veteran.assignment = Some(Assignment {
             outcome_id: task.id,
+            delivery: None,
             after_success: DEFAULT_AFTER_SUCCESS.into(),
             finishes_outcome: false,
             prerequisites: Vec::new(),
@@ -2240,12 +2389,13 @@ mod tests {
                 "Reconcile the books".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
         legacy.assignment = Some(Assignment {
             outcome_id: task.id,
+            delivery: None,
             after_success: "report up".into(),
             finishes_outcome: false,
             prerequisites: Vec::new(),

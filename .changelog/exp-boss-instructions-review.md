@@ -1,0 +1,1 @@
+- Boss opens Pinned instructions on Active, with a project filter, separate suggestion review, and release history that records evidence and replacements.

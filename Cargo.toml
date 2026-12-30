@@ -10,12 +10,13 @@ name = "goddard"
 path = "src/main.rs"
 
 [workspace]
-members = ["scripts/hot-reload", "crates/waku-client", "crates/waku-core", "crates/waku-daemon", "crates/waku-protocol", "crates/waku-computer-use", "crates/waku-agent", "crates/waku-share", "crates/waku-memory-engine", "crates/waku-repo-map", "crates/waku-localization", "crates/waku-boss", "crates/waku-base", "crates/waku-exec", "crates/waku-git", "crates/waku-sessions", "crates/waku-drivers", "crates/waku-store", "crates/waku-vcs", "crates/waku-workspace", "crates/waku-server", "crates/waku-ui", "crates/waku-runtime", "crates/waku-runtime-codex", "crates/waku-runtime-devin", "crates/waku-runtime-host"]
+members = ["scripts/hot-reload", "crates/waku-client", "crates/waku-core", "crates/waku-daemon", "crates/waku-diagnostics", "crates/waku-protocol", "crates/waku-computer-use", "crates/waku-agent", "crates/waku-share", "crates/waku-memory-engine", "crates/waku-repo-map", "crates/waku-localization", "crates/waku-boss", "crates/waku-base", "crates/waku-exec", "crates/waku-git", "crates/waku-sessions", "crates/waku-drivers", "crates/waku-store", "crates/waku-vcs", "crates/waku-workspace", "crates/waku-server", "crates/waku-ui", "crates/waku-runtime", "crates/waku-runtime-codex", "crates/waku-runtime-devin", "crates/waku-runtime-host"]
 default-members = [
   ".",
   "crates/waku-client",
   "crates/waku-core",
   "crates/waku-daemon",
+  "crates/waku-diagnostics",
   "crates/waku-protocol",
   "crates/waku-computer-use",
   "crates/waku-agent",
@@ -80,6 +81,7 @@ waku-base = { path = "crates/waku-base" }
 waku-client = { path = "crates/waku-client" }
 waku-localization = { path = "crates/waku-localization" }
 waku-protocol = { path = "crates/waku-protocol" }
+waku-vcs = { path = "crates/waku-vcs" }
 waku-ui = { path = "crates/waku-ui" }
 # QR for the daemon connect link; default features pull renderers we paint
 # ourselves instead.
@@ -213,6 +215,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSProcessInfo",
   "NSString",
   "NSURL",
+  "NSUserDefaults",
+  "NSValue",
   "block2",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [

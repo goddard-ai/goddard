@@ -54,6 +54,19 @@ describe('composer preferences', () => {
     })).toBe(preferences)
   })
 
+  test('keeps the saved defaults when an agent-created task changes model', () => {
+    const preferences = rememberComposerSession(
+      readComposerPreferences(null, 'ws://first'),
+      { provider: 'codex', model: 'user-model' },
+    )
+    expect(rememberComposerSession(preferences, {
+      agent_created: true,
+      provider: 'claude',
+      model: 'agent-model',
+      reasoning_effort: 'high',
+    })).toBe(preferences)
+  })
+
   test('restores Fx as a valid remembered provider', () => {
     const storage = memoryStorage()
     const preferences = rememberComposerSession(

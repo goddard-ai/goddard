@@ -1,0 +1,1 @@
+- Click an outcome title in Boss Chat to open its originating request in the right panel when available.

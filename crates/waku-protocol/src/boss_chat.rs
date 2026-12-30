@@ -12,9 +12,38 @@ pub struct Prompt {
     pub text: String,
     pub submitted_at: u64,
     pub project_id: Option<Uuid>,
+    // A quoted event with its appearance, or a request ID alone for a direct panel send.
     pub reply_to: Option<Uuid>,
     pub reply_appearance: Option<Uuid>,
+    /// Bounded display text for the selected reply source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_excerpt: Option<String>,
     pub routing: Routing,
+}
+
+impl Prompt {
+    pub fn reply_target(&self) -> Option<ReplyTarget> {
+        Some(ReplyTarget {
+            event_id: self.reply_to?,
+            appearance_id: self.reply_appearance?,
+        })
+    }
+}
+
+pub fn reply_preview(text: &str) -> String {
+    let mut words = text.split_whitespace().peekable();
+    let mut normalized = std::iter::from_fn(|| {
+        let word = words.next()?;
+        let separator = words.peek().map(|_| ' ');
+        Some(word.chars().chain(separator))
+    })
+    .flatten();
+    let mut preview: String = normalized.by_ref().take(140).collect();
+    if normalized.next().is_some() {
+        preview.push_str(" […]");
+    }
+    preview
 }
 
 /// Current generation of the Boss-owned timeline. Legacy transcript rows
@@ -27,6 +56,14 @@ pub struct Timeline {
     #[serde(skip)]
     #[ts(skip)]
     pub has_older: bool,
+    /// Desktop-only provisional rows, excluded from read receipts and replies.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub live: std::collections::BTreeSet<Uuid>,
+    /// Service-only delivery receipts reconstructed from earlier generations.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub cleared_card_ids: std::sync::Arc<std::collections::BTreeSet<Uuid>>,
     pub generation: u64,
     pub messages: std::collections::BTreeMap<Uuid, crate::model::Message>,
     pub notices: std::collections::BTreeMap<Uuid, RequestNotice>,
@@ -47,6 +84,8 @@ pub enum RequestNotice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptedSubmission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<crate::PromptConfiguration>,
     pub id: Uuid,
     pub message: crate::model::Message,
     pub quote: Option<String>,
@@ -104,6 +143,20 @@ pub struct Request {
     /// An admitted coordinator turn remains pending until the runtime settles it.
     #[serde(default)]
     pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
+    /// Hidden coordinator turns keyed by employee report or handoff ID,
+    /// pointing to the original prompt. Reset on reopen.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[ts(skip)]
+    pub recovery_prompts: std::collections::BTreeMap<Uuid, Uuid>,
+    /// Private research continuations, including those superseded before delivery.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[ts(skip)]
+    pub internal_reports: std::collections::BTreeSet<Uuid>,
+    /// Private turns that resolve assignment handoffs. These are separate
+    /// from failed delegations and never spend a request's retry budget.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[ts(skip)]
+    pub handoff_turns: std::collections::BTreeSet<Uuid>,
     /// Follow-ups admitted after the request had completed or failed.
     #[serde(default)]
     pub resumed_prompts: std::collections::BTreeSet<Uuid>,
@@ -130,6 +183,13 @@ pub enum CoordinatorTurn {
 }
 
 impl Request {
+    pub fn following_up(&self) -> bool {
+        self.status == RequestStatus::Active
+            && self.handoff_turns.iter().any(|&id| {
+                self.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
+            })
+    }
+
     pub fn coordinator_turn(&self, prompt_id: Uuid) -> Option<CoordinatorTurn> {
         self.coordinator_turns
             .get(&prompt_id)
@@ -192,6 +252,26 @@ pub struct Event {
     pub content: EventContent,
 }
 
+impl Event {
+    /// Only an accepted employee success can trigger a completion alert.
+    /// Status replies and failure notices also use the Outcome presentation.
+    pub fn is_assignment_result(&self) -> bool {
+        matches!(self.content, EventContent::Outcome { completion: Some(_), .. })
+    }
+
+    /// A proposal produced in response to an explicit, non-approval reply.
+    pub fn revised_proposal_target(&self, prompt: &Prompt) -> Option<Uuid> {
+        if self.parent_id == Some(prompt.id)
+            && prompt.text != APPROVE_PROPOSAL
+            && self.content.is_proposal()
+        {
+            prompt.reply_to
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "BossChatAnswerIntent")]
@@ -201,6 +281,15 @@ pub enum AnswerIntent {
     Findings,
     Review,
     Summary,
+}
+
+/// The scope at publication stays fixed even when the parent later closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatCompletionScope")]
+pub enum CompletionScope {
+    Assignment,
+    Outcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -217,10 +306,49 @@ pub enum EventContent {
         #[ts(optional)]
         intent: Option<AnswerIntent>,
     },
+    Planning {
+        text: String,
+        coordinator_turn_id: Uuid,
+    },
     Blocker { text: String, urgent: bool },
     Decision { text: String },
-    Outcome { text: String },
+    Outcome {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        completion: Option<CompletionScope>,
+    },
     Deliverable { deliverable_id: Uuid },
+}
+
+/// The user result and the private report are independent deliveries.
+pub fn assignment_completion_event_id(report: Uuid) -> Uuid {
+    Uuid::from_u128(report.as_u128() ^ 0x41535349_474e_0000_0000_434f4d504c45)
+}
+
+/// Explicit user action submitted as a reply to the proposal's appearance.
+pub const APPROVE_PROPOSAL: &str = "I approve this proposal. Proceed with the work described in the quoted proposal.";
+
+pub fn has_proposal_heading(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        let heading = line.trim_start_matches('#');
+        heading.len() < line.len()
+            && heading.starts_with(' ')
+            && heading.trim().eq_ignore_ascii_case("Proposal")
+    })
+}
+
+impl EventContent {
+    pub fn is_proposal(&self) -> bool {
+        match self {
+            Self::Answer { text, intent } => {
+                *intent == Some(AnswerIntent::Proposal) || has_proposal_heading(text)
+            }
+            Self::Outcome { text, .. } => has_proposal_heading(text),
+            _ => false,
+        }
+    }
 }
 
 /// A transcript row. Repeated context shares the original event identity.

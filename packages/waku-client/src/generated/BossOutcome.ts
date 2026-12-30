@@ -84,9 +84,11 @@ lastActivityAt: number,
  */
 unattendedSince?: number,
 /**
- * The last delivered reminder for the current unattended period —
- * which period it covered and when it went out, so repeats hold to
- * the daily cadence and a reopened period reminds afresh.
+ * Coordinator responsible for the original request, when known.
+ */
+reminderCoordinator?: string,
+/**
+ * One reminder per unattended period. A new period re-arms delivery.
  */
 lastReminder?: OutcomeReminder, createdAt: number, completedAt?: number,
 /**

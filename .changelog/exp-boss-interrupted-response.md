@@ -1,0 +1,1 @@
+- Boss Chat no longer shows an unfinished response alongside the complete reply after Codex reconnects.

@@ -1,0 +1,9 @@
+[package]
+name = "waku-diagnostics"
+version = "0.1.0"
+edition = "2024"
+description = "Shared diagnostic redaction for Goddard clients and daemon"
+license = "GPL-3.0-only"
+
+[dependencies]
+dirs = "6.0"

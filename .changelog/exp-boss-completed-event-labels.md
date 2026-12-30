@@ -1,0 +1,1 @@
+- Collapsed Boss request cards now show whether work was delegated, updated, or resumed, and resolved blockers say Unblocked.

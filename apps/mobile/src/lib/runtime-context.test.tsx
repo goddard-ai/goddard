@@ -86,9 +86,9 @@ function fixture(options: { attached?: boolean; provider?: 'codex' | 'claude'; a
             composer_drafts_experiment_enabled: false,
             sandbox_experiment_enabled: false, sandbox_default_enabled: false,
             keep_awake: false, qa_branch: 'qa', auto_prompts: [],
-            boss_experiment_enabled: false, boss_rotation_disabled: false,
+            boss_experiment_enabled: false,
             counsel_experiment_enabled: false,
-            boss_rotation_context_threshold: 0.75, employee_chat_search_days: 3,
+            employee_chat_search_days: 3,
             wireframes_experiment_enabled: false,
             stable_runtime_experiment_enabled: false,
           } };

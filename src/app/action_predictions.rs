@@ -1715,6 +1715,7 @@ impl Waku {
             // prompt the chip sends.
             "implement-plan" => Some(("icons/chat.svg", tr!("suggestions.implement_plan"))),
             "approve-plan" => Some(("icons/chat.svg", tr!("boss.plan_finalize"))),
+            "boss-whats-next" => Some(("icons/chat.svg", tr!("boss.whats_next"))),
             "whats-next" => Some(("icons/chat.svg", tr!("suggestions.whats_next"))),
             "address-review" => Some(("icons/chat.svg", tr!("suggestions.address_review"))),
             "fix-ci" => Some(("icons/chat.svg", tr!("suggestions.fix_ci"))),
@@ -1779,6 +1780,23 @@ impl Waku {
     /// state. This path never starts a Git query.
     fn displayed_suggestion(&self) -> Option<DisplayedSuggestion> {
         let session = self.composer_session()?;
+        // Boss Chat can take a new request even while other work is running.
+        if let Some(key) = self.boss_chat_key_for(session) {
+            if !self.state.action_predictions_enabled
+                || self.state.disabled_suggested_actions.contains("whats-next")
+                || self.boss_ui.reply_drafts.contains_key(&key)
+            {
+                return None;
+            }
+            return Some(DisplayedSuggestion::Action(ActionSuggestion {
+                prediction_id: None,
+                session_id: session.id,
+                turn_id: None,
+                action: "boss-whats-next",
+                base: None,
+                preempts_status: false,
+            }));
+        }
         if let Some(follow_up) = self
             .git_panel_operation
             .as_ref()
@@ -1789,10 +1807,10 @@ impl Waku {
                 prediction_id: None,
                 session_id: session.id,
                 turn_id: None,
-                action: if follow_up.queued {
-                    "cancel-queued-archive"
-                } else {
-                    "archive-after-push"
+                action: match follow_up.state {
+                    push_base::PushArchive::Waiting => "archive-after-push",
+                    push_base::PushArchive::Queued => "cancel-queued-archive",
+                    push_base::PushArchive::Ready | push_base::PushArchive::Hidden(_) => "archive",
                 },
                 base: None,
                 preempts_status: true,
@@ -1860,7 +1878,9 @@ impl Waku {
         // ⌘⏎ fires the chip while the composer is empty — advertise the
         // chord exactly when it is bound, resolved as if the field were
         // focused (the binding lives on the TextInput context).
-        let shortcut_label = if self.composer_is_empty(cx) && !self.plan_approval_pending(session) {
+        let shortcut_label = if self.composer_is_empty(cx)
+            && !self.plan_approval_suggestion_available(session)
+        {
             ShortcutHint::action_in(&crate::input::SubmitSteer, &self.composer_focus(cx))
                 .resolve(window, cx)
         } else {
@@ -1962,6 +1982,15 @@ impl Waku {
         if &suggestion != expected {
             return;
         }
+        if suggestion.action == "boss-whats-next" {
+            self.submit_canned_prompt_to(
+                suggestion.session_id,
+                suggestion.action,
+                tr!("boss.whats_next_prompt"),
+                cx,
+            );
+            return;
+        }
         if let Some(prediction) = self
             .pending_action_predictions
             .iter_mut()
@@ -2002,7 +2031,11 @@ impl Waku {
                     && let Some(follow_up) = op.archive_follow_up.as_mut()
                     && follow_up.session_id == suggestion.session_id
                 {
-                    follow_up.queued = !follow_up.queued;
+                    follow_up.state = match follow_up.state {
+                        push_base::PushArchive::Waiting => push_base::PushArchive::Queued,
+                        push_base::PushArchive::Queued => push_base::PushArchive::Waiting,
+                        _ => return,
+                    };
                     cx.notify();
                 }
             }
@@ -2052,7 +2085,7 @@ impl Waku {
     /// showing, with the same layering `render_action_suggestion` draws —
     /// with one precedence: a pending plan approval owns the chord
     /// outright, since a planning session's meaningful action is the plan
-    /// flow's Finalize chip whatever else the lane is showing. Otherwise a
+    /// flow's review or approval chip whatever else the lane is showing. Otherwise a
     /// deterministic Git follow-up wins first; a settled turn's status row
     /// claims the slot after that and its leftmost chip is the one the
     /// chord hits. Land can fill an otherwise empty row. Returns whether a suggestion fired —
@@ -2068,8 +2101,8 @@ impl Waku {
         }
         let approval_session = self
             .composer_session()
-            .filter(|session| self.plan_approval_pending(session))
-            .map(|session| session.id);
+            .filter(|session| self.plan_approval_suggestion_available(session))
+            .map(|session| (session.id, self.planning_session_reviewed(session)));
         let displayed = self.displayed_suggestion();
         if approval_session.is_none() && displayed.is_none() {
             return false;
@@ -2079,8 +2112,8 @@ impl Waku {
         cx.defer(move |cx| {
             let _ = window_handle.update(cx, move |_, window, cx| {
                 let _ = waku.update(cx, |this, cx| {
-                    if let Some(session_id) = approval_session {
-                        this.request_plan_finalization(session_id, cx);
+                    if let Some((session_id, reviewed)) = approval_session {
+                        this.request_plan_finalization(session_id, reviewed, cx);
                         return;
                     }
                     match &displayed {

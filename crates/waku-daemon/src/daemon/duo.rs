@@ -90,9 +90,10 @@ impl WakuBackend {
                     requestId: \"{request_id}\", text: \"the result\"}}}}). \
                     Duo decides whether the result merits speaking to the user."
                 );
-                // The ordinary durable prompt queue preserves Duo attribution,
-                // waits behind Boss's open turn, and survives daemon restarts.
-                self.queue_agent_prompt(session.id, envelope, Some(session_id), events)?;
+                let mut message = crate::model::QueuedMessage::agent(envelope, Some(session_id));
+                message.id = request_id;
+                self.background_coordinator(session.id, &message)?;
+                self.wake_summon_queue();
                 Ok(BossResult::DuoDelegated {
                     request_id,
                     boss_session_id: session.id,
@@ -100,8 +101,10 @@ impl WakuBackend {
             }
             DuoOperation::Report { request_id, text } => {
                 anyhow::ensure!(
-                    caller.is_some_and(|id| self.boss.is_boss(id)),
-                    "only the active Boss can report to Duo"
+                    caller.is_some_and(|id| self.boss.is_chat_coordinator(id)
+                        && self.boss.document().chat_requests.iter().any(|request|
+                            request.id == request_id && request.coordinator_session == Some(id))),
+                    "only the assigned coordinator can report to Duo"
                 );
                 anyhow::ensure!(!text.trim().is_empty(), "Duo report requires text");
                 anyhow::ensure!(
@@ -345,11 +348,6 @@ mod tests {
         else {
             panic!("expected Boss session")
         };
-        // Both providers are in open turns: delivery must queue without
-        // starting a real provider in this deterministic persistence test.
-        backend
-            .agent
-            .note_driver_event(boss.id, &DriverEvent::TurnStarted);
         backend
             .agent
             .note_driver_event(duo.id, &DriverEvent::TurnStarted);
@@ -384,9 +382,13 @@ mod tests {
                 &events,
             )
             .unwrap();
+        let requests = backend.boss.document().chat_requests;
+        assert_eq!(requests.len(), 2);
+        let coordinator = requests[0].coordinator_session.unwrap();
+        assert_ne!(coordinator, boss.id);
         backend
             .handle_duo_operation(
-                Some(boss.id),
+                Some(coordinator),
                 DuoOperation::Report {
                     request_id,
                     text: "The first task is done".into(),
@@ -397,25 +399,17 @@ mod tests {
 
         let mut restored = backend.task_store.load().unwrap();
         assert_eq!(restored.selected_project, selection);
-        let boss_row = restored.session_mut(boss.id).unwrap();
-        backend.task_store.hydrate(boss_row).unwrap();
-        assert_eq!(boss_row.queued_messages.len(), 2);
-        assert!(
-            boss_row.queued_messages[0]
-                .content
-                .contains(&request_id.to_string())
-        );
-        assert!(
-            boss_row.queued_messages[0]
-                .content
-                .contains("Project context for this request:")
-        );
-        assert!(
-            !boss_row.queued_messages[1]
-                .content
-                .contains("Project context for this request:")
-        );
-        assert!(boss_row.queued_messages.iter().all(|message| message.source
+        let mut messages = Vec::new();
+        for request in requests {
+            let row = restored.session_mut(request.coordinator_session.unwrap()).unwrap();
+            backend.task_store.hydrate(row).unwrap();
+            assert_eq!(row.queued_messages.len(), 1);
+            messages.push(row.queued_messages[0].clone());
+        }
+        assert!(messages[0].content.contains(&request_id.to_string()));
+        assert!(messages[0].content.contains("Project context for this request:"));
+        assert!(!messages[1].content.contains("Project context for this request:"));
+        assert!(messages.iter().all(|message| message.source
             == waku_protocol::model::QueuedMessageSource::Agent {
                 sent_by: Some(duo.id)
             }));
@@ -431,7 +425,7 @@ mod tests {
         assert_eq!(
             duo_row.queued_messages[0].source,
             waku_protocol::model::QueuedMessageSource::Agent {
-                sent_by: Some(boss.id)
+                sent_by: Some(coordinator)
             }
         );
         assert!(backend.boss.document().employees.is_empty());
@@ -471,9 +465,7 @@ mod tests {
         else {
             panic!("expected Boss session")
         };
-        backend
-            .agent
-            .note_driver_event(boss.id, &DriverEvent::TurnStarted);
+        assert!(backend.boss.is_boss(boss.id));
         let script =
             r#"op(#{type: "duo", action: #{type: "delegate", prompt: "Work through Boss"}})"#;
         let BossResult::Eval { value, .. } = backend

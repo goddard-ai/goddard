@@ -95,14 +95,6 @@ boss_experiment_enabled: boolean,
  */
 counsel_experiment_enabled: boolean,
 /**
- * Disable automatic rotation of settled Boss chats. Off by default, including release builds.
- */
-boss_rotation_disabled: boolean,
-/**
- * Context fraction that makes a settled Boss session eligible to rotate.
- */
-boss_rotation_context_threshold: number,
-/**
  * Days of employee-chat history the command palette's "Search employee
  * chats" view reaches back — archived records included. `0` hides the
  * command; any other value bounds the search to chats with activity in

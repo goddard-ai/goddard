@@ -72,43 +72,11 @@ impl WakuBackend {
     /// full digest when the context router asked for one a steer-less or
     /// already-settled turn could not take.
     pub(super) fn boss_outbound_prompt(&self, session_id: Uuid, prompt: String) -> String {
-        // A rotated chat's first human prompt carries the same durable
-        // handoff as the daemon's queued-prompt path. It stays pending
-        // until provider transport acceptance — a `TurnStarted` — is
-        // recorded; submissions only mark the delivery attempted.
-        let handoff = if self.boss.is_boss(session_id)
-            && !super::prompt_delivery::boss_handoff_accepted(&self.boss, session_id)
-        {
-            self.task_state
-                .lock()
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .and_then(|session| session.pending_provider_context.clone())
-        } else {
-            None
-        };
-        let prompt = match handoff {
-            Some(context) if !prompt.contains(&context) => format!(
-                "{}\n\n{prompt}",
-                super::prompt_delivery::provider_context_block(&context)
-            ),
-            _ => prompt,
-        };
-        let answers = if self.boss.is_boss_principal(session_id) {
-            let document = self.boss.is_boss(session_id).then(|| self.boss.document());
-            let mut state = self.task_state.lock();
-            state.session_mut(session_id).and_then(|session| {
-                self.task_store.hydrate(session).ok()?;
-                let streamed = document.iter().flat_map(|state| {
-                    state.chat_appearances.iter().rev()
-                        .filter(|row| !row.repeated_context)
-                        .filter_map(|row| state.chat_timeline.messages.get(&row.event_id))
-                });
-                let legacy = session.messages.iter().rev().filter(|message| {
-                    !document.as_ref().is_some_and(|state| state.chat_timeline.messages.contains_key(&message.id))
-                });
-                let mut answers = streamed.chain(legacy)
+        let answers = if self.boss.is_chat_coordinator(session_id) {
+            let state = self.boss.document();
+            let mut answers = state.chat_appearances.iter().rev()
+                    .filter(|row| !row.repeated_context)
+                    .filter_map(|row| state.chat_timeline.messages.get(&row.event_id))
                     .filter_map(|message| {
                         let Some(crate::model::TranscriptNotice::BossAnswer { excerpt, .. }) =
                             &message.notice
@@ -127,8 +95,7 @@ impl WakuBackend {
                     .take(3)
                     .collect::<Vec<_>>();
                 answers.reverse();
-                (!answers.is_empty()).then(|| answers.join("\n\n"))
-            })
+            (!answers.is_empty()).then(|| answers.join("\n\n"))
         } else {
             None
         };
@@ -146,6 +113,7 @@ impl WakuBackend {
             &self.automations.document(),
             &self.boss,
             session_id,
+            None,
             prompt,
         )
     }
@@ -263,14 +231,19 @@ impl WakuBackend {
         events: &EventSink,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::{BossOperation, EmployeeGoal};
-        if matches!(
-            &operation,
-            BossOperation::Summon {
-                work_goal: EmployeeGoal::Errand | EmployeeGoal::Goal,
-                ..
-            }
-        ) {
-            bail!("new errands and goals are retired. Use boss assist or boss act.");
+        if let BossOperation::Summon {
+            work_goal: EmployeeGoal::Actor,
+            outcome_id,
+            new_outcome,
+            group_id,
+            ..
+        } = &operation
+        {
+            anyhow::ensure!(
+                outcome_id.is_some() || new_outcome.is_some(),
+                "an Actor requires an outcome"
+            );
+            anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
         }
         self.handle_boss_operation(caller, operation, events)
     }
@@ -311,7 +284,7 @@ impl WakuBackend {
                                 .map(waku_protocol::projects::CanonicalProject::of);
                         }
                     }
-                    if caller.is_some_and(|id| !self.boss.is_boss(id)) {
+                    if caller.is_some_and(|id| !self.boss.can_manage_instruction_pins(id)) {
                         state.instruction_pins.clear();
                     }
                     if caller.is_some() {
@@ -346,7 +319,10 @@ impl WakuBackend {
             operation,
             BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. }
         ) {
-            anyhow::ensure!(caller.is_none(), "only a human can manage host resources");
+            anyhow::ensure!(
+                caller.is_none_or(|id| self.boss.is_boss_principal(id)),
+                "only Boss or a human can manage host resources"
+            );
         }
         let was_active = self.boss.is_active();
         self.boss.activate()?;
@@ -379,15 +355,19 @@ impl WakuBackend {
         }
         match operation {
             BossOperation::GetChatPage { .. } | BossOperation::GetChatChanges { .. } => {
-                self.boss.handle(caller, operation)
+                let mut result = self.boss.handle(caller, operation)?;
+                if let BossResult::ChatPage { live, .. } = &mut result {
+                    *live = self.live_chat_messages();
+                }
+                Ok(result)
             }
             BossOperation::ChatViewport { viewport } => {
                 self.boss.set_chat_viewport(caller, viewport, events.source_subscription())
             }
-            BossOperation::SubmitChatPrompt { prompt, presentation, attachments } => {
+            BossOperation::SubmitChatPrompt { prompt, presentation, attachments, configuration } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can submit Boss Chat prompts");
                 Ok(BossResult::ChatRouting {
-                    routing: self.submit_chat_prompt(prompt, presentation, attachments, events)?,
+                    routing: self.submit_configured_chat_prompt(prompt, presentation, attachments, configuration, events)?,
                 })
             }
             BossOperation::StopChatRequest { request_id, expected_version } => {
@@ -618,6 +598,7 @@ impl WakuBackend {
                 purpose,
                 request_id,
                 needs_attention,
+                delivery,
             } => {
                 let (session_id, newly_admitted) = self.boss.with_operation_lock(|| {
                     self.summon_employee(
@@ -652,6 +633,7 @@ impl WakuBackend {
                         purpose,
                         request_id,
                         needs_attention,
+                        delivery,
                         events,
                     )
                 })?;
@@ -661,7 +643,7 @@ impl WakuBackend {
                 self.control_boss_employee(caller, session_id, action, events)
             }
             BossOperation::Resume { session_id } => {
-                self.boss.with_operation_lock(|| {
+                self.boss.with_employee_direction(caller, session_id, || {
                     // Same gate `control` uses — the human, the boss, or
                     // the employee's own supervisor decides.
                     self.boss.require_control(caller, session_id)?;
@@ -693,6 +675,7 @@ impl WakuBackend {
                 let caller =
                     caller.ok_or_else(|| anyhow!("only a Boss employee can report a blocker"))?;
                 let chain_bound = self.chain_binding(caller).is_some();
+                let previous = self.boss.direct_chat_blocker(caller, message.trim());
                 let (employee, chat_event) =
                     self.boss.report_blocker_with_chat(caller, message, !chain_bound)?;
                 if let Some(id) = chat_event {
@@ -709,7 +692,10 @@ impl WakuBackend {
                         ),
                         None,
                     )?;
-                    return Ok(BossResult::Saved);
+                    // Reposting the same visible blocker must not wake a second turn.
+                    if previous == Some(id) {
+                        return Ok(BossResult::Saved);
+                    }
                 }
                 // A chain-bound blocker stays quiet — the attempt's sealed
                 // disposition carries it as one incident's exception.
@@ -718,7 +704,7 @@ impl WakuBackend {
                 {
                     let prompt = format!(
                         "Employee {} ({}) reports a blocker that needs your attention: {}",
-                        employee.identity.name,
+                        employee.handle(),
                         employee.session_id,
                         employee.blocker.as_deref().unwrap_or_default()
                     );
@@ -735,6 +721,16 @@ impl WakuBackend {
                     )?;
                 }
                 Ok(BossResult::Saved)
+            }
+            BossOperation::InspectEmployee { selector, runtime } => {
+                let employee = self.boss.inspect_employee(caller, &selector)?;
+                let runtime = if runtime {
+                    self.boss.authorize_transcript(caller, employee.session_id)?;
+                    self.employee_snapshot(employee.session_id)?.map(Box::new)
+                } else {
+                    None
+                };
+                Ok(BossResult::EmployeeInspection { employee: Box::new(employee), runtime })
             }
             BossOperation::Transcript { session_id, turn } => {
                 self.boss.authorize_transcript(caller, session_id)?;
@@ -757,10 +753,8 @@ impl WakuBackend {
                 if caller.is_some_and(|id| !self.boss.is_counsel(id) && !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can search history");
                 }
-                // `None` scopes to the boss's reach — every retained record,
-                // archives included — for the human and the boss alike.
                 let result = self.history_search_scoped(
-                    None,
+                    caller,
                     &query,
                     project.as_deref(),
                     person.as_deref(),
@@ -802,22 +796,9 @@ impl WakuBackend {
                     }
                 }
             }
-            BossOperation::RetryRotation => {
-                anyhow::ensure!(
-                    caller.is_none(),
-                    "only the human can retry a Boss session refresh"
-                );
-                // No operation lock here — the reconciler takes it
-                // internally, and its own settle checks decide whether
-                // anything can move.
-                self.reconcile_boss_rotation(crate::model::unix_time())?;
-                Ok(BossResult::State {
-                    state: self.boss.document(),
-                })
-            }
             BossOperation::Clear => {
                 anyhow::ensure!(caller.is_none(), "only the human can clear the Boss chat");
-                self.clear_boss_chat_and_retire_sessions()
+                self.boss.with_operation_lock(|| self.clear_boss_chat())
             }
             BossOperation::TaskHandoffs => {
                 anyhow::ensure!(caller.is_none(), "only a human can inspect task handoffs");
@@ -941,9 +922,6 @@ impl WakuBackend {
                 if !duo && caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
                     bail!("only the boss, Duo, or a human can eval boss scripts");
                 }
-                // The scope keys on the boss session, so a human client and
-                // the boss itself share it; a replaced boss chat gets a
-                // fresh one.
                 let session = caller
                     .or_else(|| self.boss.document().session_id)
                     .unwrap_or_else(Uuid::nil);

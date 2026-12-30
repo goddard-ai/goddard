@@ -584,6 +584,12 @@ impl WakuBackend {
                 }
             };
             let sender = caller.or(boss.session_id);
+            let origin = caller.filter(|&id| self.boss.is_chat_coordinator(id)).and_then(|id| {
+                let state = self.task_state.lock();
+                let session = state.sessions.iter().find(|session| session.id == id)?;
+                let turn = session.active_turn_id()?;
+                Some((id, turn, super::boss_chat_routing::chat_turn_prompts(session, turn)))
+            });
             let plan = waku_protocol::boss::BossPlan {
                 approved_revisions: Vec::new(),
                 id: Uuid::new_v4(),
@@ -623,10 +629,16 @@ impl WakuBackend {
                 None,
                 seed,
                 events,
+                false,
                 None,
-                Some(plan),
+                Some(plan.clone()),
                 None,
             )?;
+            if let Some((coordinator, turn, inputs)) = origin {
+                self.boss.record_chat_planning_work(
+                    coordinator, turn, &inputs, &plan, crate::model::unix_time(),
+                )?;
+            }
             let session = self
                 .task_state
                 .lock()
@@ -642,16 +654,9 @@ impl WakuBackend {
         })
     }
 
-    /// `finalizePlan`: freeze a plan document once the user approves. A
-    /// planning session finalizes its own plan; the boss chat or a human
-    /// names the file. Scoped callers park a daemon-owned approval card on
-    /// the boss chat — the same contract `agentProposeArchive` uses — and
-    /// only the `finalize` answer stamps `finalized_at`, freezes writes,
-    /// and starts the post-approval grace period before archival. A human
-    /// caller is the approver, so a master-token call finalizes directly.
-    /// Freezing also queues the implementation handoff on the boss chat —
-    /// a durable hidden prompt naming the frozen doc — so the boss
-    /// coordinates the work from one surface.
+    /// `finalizePlan`: capture the exact reviewed document on human approval,
+    /// start the grace period before archival, and queue the implementation
+    /// handoff on Boss chat.
     pub(super) fn finalize_plan(
         &self,
         caller: Option<Uuid>,
@@ -664,8 +669,8 @@ impl WakuBackend {
         // Plan finalization is the human's call alone: agents can neither
         // approve their own work nor request the approval. The boundary
         // sits here at the daemon so every scoped path — boss op, eval
-        // dispatch, agent CLI — lands on it and no request card is ever
-        // created. The user-facing control calls with no caller.
+        // dispatch, agent CLI — lands on it. The approval controls call
+        // with no caller.
         if caller.is_some() {
             bail!("plan finalization is user-only — use the approve control in the app");
         }

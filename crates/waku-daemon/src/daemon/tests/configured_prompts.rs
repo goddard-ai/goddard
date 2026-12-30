@@ -492,7 +492,7 @@ fn durable_desktop_follow_ups_survive_stale_saves_and_runtime_replacement() {
     assert!(capture.prompts.lock().is_empty());
     assert_eq!(queue_ids(), [first.id, second.id]);
     assert!(matches!(send(runtime_id).unwrap(), ResponsePayload::Ack));
-    assert!(send(runtime_id).is_err());
+    assert!(matches!(send(runtime_id).unwrap(), ResponsePayload::Ack));
     assert_eq!(
         &*capture.prompts.lock(),
         std::slice::from_ref(&first.content)
@@ -660,6 +660,49 @@ fn configured_selection_survives_equal_revision_transcript_saves_and_cross_clien
     assert_eq!(session.model.as_deref(), Some("other-client"));
     backend.task_store.hydrate(session).unwrap();
     assert_eq!(session.model.as_deref(), Some("other-client"));
+
+    // A picker edit carries only the changed field. A model choice made
+    // against an old Full Access snapshot must preserve a newer restriction.
+    use waku_protocol::task_metadata::ConfigurationChange as Change;
+    let select = |change| TaskMetadataEdit::Select {
+        changes: vec![change],
+    };
+    let restricted = intent(
+        first_client,
+        3,
+        Some(selection("selected")),
+        select(Change::Mode(RuntimeMode::Ask)),
+    );
+    request(restricted.clone());
+    request(intent(
+        Uuid::new_v4(),
+        1,
+        Some(selection("selected")),
+        select(Change::Model {
+            provider: ProviderKind::Codex,
+            model: Some("latest".into()),
+            auto_route: false,
+            route_decision: None,
+        }),
+    ));
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        assert_eq!(session.runtime_mode, RuntimeMode::Ask);
+        assert_eq!(session.model.as_deref(), Some("latest"));
+    }
+    request(intent(
+        first_client,
+        4,
+        Some(selection("selected")),
+        select(Change::Mode(RuntimeMode::FullAccess)),
+    ));
+    request(restricted);
+    let mut restored = backend.task_store.load().unwrap();
+    let session = restored.session_mut(session_id).unwrap();
+    backend.task_store.hydrate(session).unwrap();
+    assert_eq!(session.runtime_mode, RuntimeMode::FullAccess);
+    assert_eq!(session.model.as_deref(), Some("latest"));
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }

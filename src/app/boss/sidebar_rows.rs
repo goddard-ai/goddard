@@ -74,8 +74,8 @@ impl Waku {
             .tab_index(0)
             .h(px(NavigationRow::IDENTITY.height(self.state.ui_font_size)))
             .w_full()
-            .pl(px(6.))
-            .pr(px(sidebar::BOSS_SIDEBAR_ROW_INSET))
+            .pl(px(6.0 + sidebar::SIDEBAR_ROW_HIGHLIGHT_OUTSET))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
             .flex()
             .items_center()
             .gap(px(NavigationRow::AVATAR_GAP))
@@ -125,7 +125,6 @@ impl Waku {
                         .cursor_pointer()
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .aria_label(label.clone())
                         .tooltip(Tooltip::text(label))
                         .on_activation(cx, move |this, _, cx| {
@@ -162,7 +161,6 @@ impl Waku {
                     .group_hover(row_group, |style| style.opacity(1.0))
                     .focus_visible(|style| style.opacity(1.0).bg(theme.focus_highlight()))
                     .hover(|style| style.bg(theme.overlay))
-                    .active(|style| style.bg(theme.overlay_strong))
                     .aria_label(tr!("boss.brain_label"))
                     .tooltip(Tooltip::text(tr!("boss.brain_label")))
                     .on_activation(cx, move |this, window, cx| {
@@ -215,6 +213,55 @@ impl Waku {
                 .child(icon("icons/hourglass.svg", 12.0, theme.text_secondary))
                 .into_any_element(),
         )
+    }
+
+    pub(in crate::app) fn render_boss_request_row(
+        &self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(session) = self.selected_session().filter(|session| session.id == id) else {
+            return div().into_any_element();
+        };
+        let theme = Theme::current(cx);
+        div()
+            .id(format!("boss-request-row-{id}"))
+            .debug_selector(|| format!("boss-request-row-{id}"))
+            .tab_index(0)
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
+            .w_full()
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 2.0))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
+            .flex()
+            .items_center()
+            .gap(px(NavigationRow::AVATAR_GAP))
+            .rounded(px(9.0))
+            .cursor_pointer()
+            .sidebar_selection(&theme, true, false)
+            .on_activation(cx, move |this, _, cx| this.select_session(id, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(NavigationRow::AVATAR))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("icons/message-square.svg", 16.0, theme.text_secondary)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ui_text(TextRole::RowTitle)
+                    .text_color(theme.text)
+                    .child(session.display_title().to_owned()),
+            )
+            .when_some(
+                self.session_status_indicator(session, &theme),
+                |row, status| row.child(Waku::sidebar_status_slot(status)),
+            )
+            .into_any_element()
     }
 
     pub(in crate::app) fn render_boss_employee_row(
@@ -385,8 +432,8 @@ impl Waku {
             .tab_index(0)
             .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .w_full()
-            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 2.))
-            .pr(px(8.0))
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 2.0))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
             .flex()
             .items_center()
             .gap(px(NavigationRow::AVATAR_GAP))
@@ -700,7 +747,6 @@ impl Waku {
                 .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
                 .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
                 .hover(|style| style.bg(theme.overlay))
-                .active(|style| style.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text_with_action(
                     tr!("session.archive"),
                     &ArchiveSession,
@@ -725,8 +771,8 @@ impl Waku {
             .tab_index(0)
             .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
             .w_full()
-            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 1.))
-            .pr(px(8.0))
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 1.0))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
             .flex()
             .items_center()
             .gap(px(7.))

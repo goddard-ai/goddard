@@ -11,10 +11,9 @@ import type { SessionStatus } from "./SessionStatus";
 export type AgentSessionSearchHit = { taskId: string, title: string,
 /**
  * The task's project name — the same value a `project:` filter
- * accepts. Boss searches span projects, so hits need it to be told
- * apart; project-scoped searches report it too.
+ * accepts.
  */
-project: string, provider: ProviderKind, status: SessionStatus, updatedAt: number,
+project: string, projectId: string | null, provider: ProviderKind, status: SessionStatus, updatedAt: number,
 /**
  * Which side of the conversation `snippet` came from.
  */

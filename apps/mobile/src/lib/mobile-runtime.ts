@@ -9,7 +9,7 @@ import type {
   RuntimeMode,
   SequencedEvent,
 } from '@waku/client';
-import { appendQueuedSteerPreview, attachmentPromptToken, promptConfigurationForSession, queuedMessageIsManagedGoal } from '@waku/client';
+import { appendQueuedSteerPreview, attachmentPromptToken, promptConfigurationForSession, promptTitle, queuedMessageIsManagedGoal } from '@waku/client';
 
 export interface MobileRuntimeClock {
   nowSeconds: () => number;
@@ -288,11 +288,4 @@ export function shouldApplyRuntimeEvent(
   return session.status === 'waiting' && (
     event.event.kind === 'permission' || event.event.kind === 'userInputRequested'
   );
-}
-
-function promptTitle(prompt: string): string | null {
-  let title = prompt.split(/\s+/u).filter(Boolean).slice(0, 7).join(' ');
-  if (!title) return null;
-  if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`;
-  return title;
 }

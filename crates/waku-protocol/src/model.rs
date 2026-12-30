@@ -1854,6 +1854,15 @@ pub enum LandConflictActivity {
     Resolving,
 }
 
+/// Identity of the latest reply eligible for the task's unread dot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+pub struct TaskCompletion {
+    pub turn_id: Uuid,
+    pub turn_count: usize,
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct AgentSession {
     pub id: Uuid,
@@ -1912,6 +1921,9 @@ pub struct AgentSession {
     /// spawning task so descendants stay together if an ancestor is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_group_root: Option<Uuid>,
+    /// Created through the agent CLI. Its settings are local to this task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_created: bool,
     pub provider: ProviderKind,
     /// Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1978,6 +1990,13 @@ pub struct AgentSession {
     /// then refreshed when the turn settles, whatever its outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_completion: Option<TaskCompletion>,
+    /// The daemon's read receipt. Only catalog responses need to carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen_task_completion: Option<Uuid>,
     /// When the session was archived, unix seconds. `None` while the session
     /// is active. Archived sessions are hidden from task lists and search,
     /// and are purged entirely once the archive outlives its retention
@@ -2029,6 +2048,9 @@ pub struct AgentSession {
     /// ordinary task.
     #[serde(default, skip_serializing_if = "is_false")]
     pub boss_managed: bool,
+    /// Private research results are available in the transcript without completion alerts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub internal_research: bool,
     /// The planning-session kind marker — `Some` only on boss-managed
     /// sessions opened through `createPlan`. Daemon-owned like
     /// `boss_managed`: client saves can never unset it or unfreeze a plan.
@@ -2123,12 +2145,8 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Context blocks the daemon prepends to a session's first visible prompt —
-/// `<project-map>`, then `<project-memory>`, then `<goddard-agent>`. They are
-/// provider-facing context,
-/// not user text, but a provider can still report them back as a title (Kimi
-/// echoes the prompt verbatim; Devin's stored placeholder can truncate inside
-/// a block), so anything deriving a title from prompt text drops them first.
+/// Removes daemon-injected context before deriving or accepting an automatic title.
+/// Providers can echo the full prompt or truncate it inside a context block.
 /// An opener whose closer was truncated away is removed only when nothing
 /// precedes it — a mid-title mention is real text.
 pub fn strip_injected_prompt_blocks(text: &str) -> String {
@@ -2139,6 +2157,9 @@ pub fn strip_injected_prompt_blocks(text: &str) -> String {
             "project-map",
             "project-memory",
             "goddard-agent",
+            "goddard-provider-context",
+            "goddard-boss-context",
+            "goddard-instruction-pins",
             "boss-persona",
             "goddard-counsel",
             "goddard-counsel-recent-sessions",
@@ -2180,6 +2201,7 @@ impl AgentSession {
             workspace_move: None,
             side_chat_of: None,
             spawn_group_root: None,
+            agent_created: false,
             provider,
             antigravity_acp: provider == ProviderKind::Antigravity,
             model: None,
@@ -2201,6 +2223,8 @@ impl AgentSession {
             created_at: now,
             updated_at: now,
             last_reply_at: None,
+            task_completion: None,
+            seen_task_completion: None,
             archived_at: None,
             pinned_at: None,
             dormant_at: None,
@@ -2211,6 +2235,7 @@ impl AgentSession {
             incognito: false,
             agent_rename_allowed: false,
             boss_managed: false,
+            internal_research: false,
             planning: None,
             detail_loaded: true,
             provider_cursor: None,
@@ -2256,6 +2281,7 @@ impl AgentSession {
             // row out of the task list.
             side_chat_of: self.side_chat_of,
             spawn_group_root: self.spawn_group_root,
+            agent_created: self.agent_created,
             provider: self.provider,
             antigravity_acp: self.antigravity_acp,
             model: self.model.clone(),
@@ -2278,6 +2304,8 @@ impl AgentSession {
             created_at: self.created_at,
             updated_at: self.updated_at,
             last_reply_at: self.last_reply_at,
+            task_completion: self.task_completion,
+            seen_task_completion: self.seen_task_completion,
             archived_at: self.archived_at,
             pinned_at: self.pinned_at,
             dormant_at: self.dormant_at,
@@ -2291,6 +2319,7 @@ impl AgentSession {
             // A list column: the sidebar keeps a retired employee's task
             // out of the ordinary rows without consulting the roster.
             boss_managed: self.boss_managed,
+            internal_research: self.internal_research,
             // A list column: planning rows badge and order on it.
             planning: self.planning.clone(),
             // Incognito sessions persist nowhere, so the client's skeleton
@@ -3405,7 +3434,37 @@ impl AgentSession {
         turn.completed_at = Some(completed_at);
         let result = (turn.id, turn.turn_count);
         self.last_reply_at = Some(completed_at);
+        if matches!(status, TurnStatus::Completed | TurnStatus::Failed)
+            && let Some(completion) = self.latest_readable_completion()
+        {
+            self.task_completion = Some(completion);
+        }
         Some(result)
+    }
+
+    /// Find the turn a read action can acknowledge in loaded conversation detail.
+    pub fn latest_readable_completion(&self) -> Option<TaskCompletion> {
+        if self.incognito
+            || self.boss_managed
+            || self.internal_research
+            || self.friend_peer_id.is_some()
+            || self
+                .thread_goal
+                .as_ref()
+                .is_some_and(|goal| goal.status == ThreadGoalStatus::Active)
+        {
+            return None;
+        }
+        let turn = self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed))?;
+        Some(TaskCompletion {
+            turn_id: turn.id,
+            turn_count: turn.turn_count,
+            at: turn.completed_at?,
+        })
     }
 
     /// Finish the running turn as interrupted by `who` — daemon and
@@ -3436,7 +3495,10 @@ impl AgentSession {
                 .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
                 .any(|message| {
                     message.turn_id == Some(turn)
-                        && matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                        && (matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                            || message.report_trigger.as_ref().is_some_and(|trigger| {
+                                matches!(trigger.kind, ReportTriggerKind::Blocker | ReportTriggerKind::FinishedWithBlocker)
+                            }))
                 })
     }
 
@@ -3517,6 +3579,12 @@ impl AgentSession {
             .map(|turn| turn.id)
             .collect::<std::collections::HashSet<_>>();
         self.turns.truncate(turn_count);
+        if self
+            .task_completion
+            .is_some_and(|completion| !retained.contains(&completion.turn_id))
+        {
+            self.task_completion = None;
+        }
         self.messages.retain(|message| {
             message
                 .turn_id
@@ -3583,6 +3651,8 @@ impl AgentSession {
         let mut fork = self.clone();
         fork.truncate_after_turn(turn_count);
         fork.work_activity = None;
+        fork.task_completion = None;
+        fork.seen_task_completion = None;
         let fork_id = Uuid::new_v4();
         let turn_ids = fork
             .turns
@@ -3612,7 +3682,9 @@ impl AgentSession {
         fork.agent_rename_allowed = false;
         // The fork is the user's ordinary task, whatever its source was.
         fork.boss_managed = false;
+        fork.internal_research = false;
         fork.spawn_group_root = None;
+        fork.agent_created = false;
         fork.auto_title = Some(fork_title.to_owned());
         fork.auto_title_is_prompt = false;
         fork.status = SessionStatus::Idle;
@@ -3715,7 +3787,7 @@ pub enum TranscriptNotice {
         project: String,
         outcome: Option<String>,
     },
-    /// An instruction that Boss sent in response to an Actor's blocker.
+    /// A public summary of a consequential decision Boss sent in response to an Actor's blocker.
     BossDecision { employee: Uuid, blocker: String },
     /// The workspace's commits were landed on `base` — rebase-or-merge
     /// integration plus a base fast-forward. `commits` is newest-first and
@@ -3984,7 +4056,7 @@ pub const BOSS_SUMMON_TOOL_NAME: &str = "boss_summon";
 #[serde(rename_all = "camelCase")]
 pub struct BossSummonCard {
     pub session_id: Uuid,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::boss::stored_employee_goal")]
     pub work_goal: crate::boss::EmployeeGoal,
     pub name: String,
     pub avatar_seed: String,
@@ -4555,6 +4627,19 @@ pub struct AgentTranscriptItem {
     pub content: String,
 }
 
+/// The resolved corpus requested by a task search, before transcript access checks.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AgentSessionSearchScope {
+    Project { project_id: Uuid },
+    OwnTask { task_id: Uuid },
+    AllProjects,
+}
+
 /// One hit [`crate::Command::AgentSearchSessions`] returns to a scoped agent
 /// caller: enough of a matching task to decide whether its transcript is
 /// worth reading in full.
@@ -4564,9 +4649,10 @@ pub struct AgentSessionSearchHit {
     pub task_id: Uuid,
     pub title: String,
     /// The task's project name — the same value a `project:` filter
-    /// accepts. Boss searches span projects, so hits need it to be told
-    /// apart; project-scoped searches report it too.
+    /// accepts.
     pub project: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
     pub provider: ProviderKind,
     pub status: SessionStatus,
     pub updated_at: u64,
@@ -7256,6 +7342,12 @@ mod tests {
             BossSummonCard::parse(&serde_json::to_string(&card).unwrap()),
             Some(card)
         );
+        let historical = serde_json::json!({
+            "sessionId": session_id, "workGoal": "goal", "name": "Alden", "avatarSeed": "seed-1"
+        });
+        let migrated = BossSummonCard::parse(&historical.to_string()).unwrap();
+        assert_eq!(migrated.session_id, session_id);
+        assert_eq!(migrated.work_goal, crate::boss::EmployeeGoal::Actor);
         // Older markers carried the bare session id, which also seeded the
         // summon-time avatar.
         let legacy = BossSummonCard::parse(&session_id.to_string()).unwrap();
@@ -7923,6 +8015,28 @@ mod tests {
             session.auto_title.as_deref(),
             Some("Strip <project-memory> blocks from titles")
         );
+    }
+
+    #[test]
+    fn context_only_prompts_and_provider_echoes_keep_the_title_available() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        let context = concat!(
+            "<goddard-provider-context>\n",
+            "<goddard-instruction-pins>\nPinned notes\n</goddard-instruction-pins>\n",
+            "</goddard-provider-context>\n\n",
+            "<goddard-boss-context>\nCurrent work\n</goddard-boss-context>",
+        );
+        session.set_title_from_prompt(context);
+        assert_eq!(session.display_title(), AgentSession::DEFAULT_TITLE);
+        assert!(!session.auto_title_is_prompt);
+
+        session.set_title_from_prompt("Fix the title lookup");
+        for echo in [context, "<goddard-provider-context>\nTruncated context"] {
+            assert!(!session.set_provider_title(Some(echo.into())));
+            assert_eq!(session.display_title(), "Fix the title lookup");
+        }
+        assert!(session.set_provider_title(Some("Repair task titles".into())));
+        assert_eq!(session.display_title(), "Repair task titles");
     }
 
     #[test]
@@ -8872,7 +8986,7 @@ mod tests {
     }
 
     #[test]
-    fn submitted_provider_context_stays_in_history_but_not_the_transcript() {
+    fn submitted_provider_context_stays_in_history_but_not_the_title_or_transcript() {
         let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
         let prompt = "<goddard-provider-context>\nContinue from Claude.\n</goddard-provider-context>\n\nPlease continue.";
         let message_id = Uuid::new_v4();
@@ -8885,6 +8999,7 @@ mod tests {
             None,
         ));
 
+        assert_eq!(session.display_title(), "Please continue.");
         let submitted = session.messages.last().unwrap();
         assert_eq!(submitted.content, prompt);
         assert_eq!(submitted.visible_content(), "Please continue.");

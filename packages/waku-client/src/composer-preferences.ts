@@ -92,10 +92,10 @@ export function rememberComposerSession(
   preferences: ComposerPreferences,
   session: Pick<
     AgentSession,
-    'provider' | 'model' | 'reasoning_effort' | 'service_tier' | 'context_window'
+    'provider' | 'model' | 'reasoning_effort' | 'service_tier' | 'context_window' | 'agent_created'
   >,
 ): ComposerPreferences {
-  if (!session.model) return preferences
+  if (session.agent_created || !session.model) return preferences
   const reasoningEffort = session.reasoning_effort ?? null
   const serviceTier = session.service_tier ?? null
   const contextWindow = session.context_window ?? null

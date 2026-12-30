@@ -17,6 +17,7 @@ import type { SessionPlanning } from "./SessionPlanning";
 import type { SessionStatus } from "./SessionStatus";
 import type { SessionWorkspace } from "./SessionWorkspace";
 import type { SuspendedProviderSession } from "./SuspendedProviderSession";
+import type { TaskCompletion } from "./TaskCompletion";
 import type { TaskWorkActivity } from "./TaskWorkActivity";
 import type { ThreadGoal } from "./ThreadGoal";
 import type { TranscriptBlock } from "./TranscriptBlock";
@@ -86,7 +87,11 @@ side_chat_of?: string | null,
  * The first task in this task's agent-spawned group. Copied from the
  * spawning task so descendants stay together if an ancestor is removed.
  */
-spawn_group_root?: string | null, provider: ProviderKind,
+spawn_group_root?: string | null,
+/**
+ * Created through the agent CLI. Its settings are local to this task.
+ */
+agent_created?: boolean, provider: ProviderKind,
 /**
  * Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
  */
@@ -155,7 +160,11 @@ updated_at: number,
  * Activity time of the newest turn. Set as soon as the user submits it,
  * then refreshed when the turn settles, whatever its outcome.
  */
-last_reply_at?: number | null,
+last_reply_at?: number | null, task_completion?: TaskCompletion,
+/**
+ * The daemon's read receipt. Only catalog responses need to carry it.
+ */
+seen_task_completion?: string,
 /**
  * When the session was archived, unix seconds. `None` while the session
  * is active. Archived sessions are hidden from task lists and search,
@@ -214,6 +223,10 @@ agent_rename_allowed?: boolean,
  * ordinary task.
  */
 boss_managed?: boolean,
+/**
+ * Private research results are available in the transcript without completion alerts.
+ */
+internal_research?: boolean,
 /**
  * The planning-session kind marker — `Some` only on boss-managed
  * sessions opened through `createPlan`. Daemon-owned like

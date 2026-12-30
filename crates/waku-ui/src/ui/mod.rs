@@ -613,7 +613,6 @@ impl MenuChip {
     /// Compact model selector. Keep the same keyboard and pointer target.
     pub fn compact(mut self) -> Self {
         self.compact = true;
-        self.icon_size = 14.;
         self
     }
 
@@ -836,9 +835,11 @@ mod tests {
         let settings = MenuChip::new("settings").outlined();
         let model = MenuChip::new("model").height(px(28.)).compact();
         assert!(!regular.compact && !settings.compact);
-        assert_eq!((regular.icon_size, settings.icon_size), (12., 12.));
+        assert_eq!(
+            (regular.icon_size, settings.icon_size, model.icon_size),
+            (12., 12., 12.)
+        );
         assert!(model.compact && model.caret);
-        assert_eq!(model.icon_size, 14.);
         assert_eq!(model.height, Some(px(28.)));
     }
 

@@ -1,0 +1,1 @@
+- Boss Chat now reads recent messages and results in order and keeps more of long answers when you follow up.

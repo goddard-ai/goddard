@@ -12,7 +12,7 @@ use super::model_picker::{
 };
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{Card, DesktopStyle};
+use crate::ui::style::{Card, DesktopStyle, TextRole};
 use waku_client::friends::{TransferDirection, TransferInfo, TransferStatus};
 
 use anyhow::Context as _;
@@ -531,8 +531,8 @@ pub(super) fn session_awaits_continue(session: &AgentSession) -> bool {
 /// A stopped turn the provider never confirmed is still holding its prompt:
 /// Continue resends that prompt rather than nudging a provider session that
 /// has no context for it. The returned ids name the dead turn and its user
-/// message — the caller unwinds the turn so the retry takes its transcript
-/// slot and re-keys the message's sent annotations onto the resend.
+/// message. Full transcripts can reuse its slot. Paged transcripts retain the
+/// original turn so the daemon can validate the retry against saved history.
 pub(super) fn undelivered_turn_resend(
     session: &AgentSession,
 ) -> Option<(Uuid, Uuid, ComposerSubmission)> {
@@ -2414,7 +2414,7 @@ impl Waku {
                     session.provider_locked() && !self.session_detail_is_ready(session)
                 })
                 .map(|session| session.provider),
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
+            ModelPickerTarget::AutomationEditor => None,
         }
     }
 
@@ -2430,13 +2430,6 @@ impl Waku {
                     self.session_model_combo(session)
                         .map(|(model, effort, fast)| (session.provider, model, effort, fast))
                 })
-            }
-            ModelPickerTarget::QaSetup => {
-                let setup = self.qa_setup.as_ref()?;
-                setup
-                    .model
-                    .clone()
-                    .map(|model| (setup.provider, model, None, false))
             }
             ModelPickerTarget::AutomationEditor => {
                 let editor = self.automations_editor.as_ref()?;
@@ -2461,7 +2454,7 @@ impl Waku {
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_) => {
                 PickerGranularity::Combos
             }
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => {
+            ModelPickerTarget::AutomationEditor => {
                 PickerGranularity::Models
             }
         }
@@ -2763,13 +2756,9 @@ impl Waku {
         let service_tiers = model.service_tiers.clone();
         let context_windows = model.context_windows.clone();
         let trigger = MenuChip::new(controls.chip_id("model-traits"))
+            .compact()
             .when(fast, |trigger| trigger.icon("icons/zap.svg", theme.accent))
             .label(trigger_label)
-            .label_color(if fast {
-                theme.accent
-            } else {
-                theme.text_tertiary
-            })
             .caret(false);
         if !controls.model_pickers {
             return Some(trigger.disabled(true).into_any_element());
@@ -2918,6 +2907,7 @@ impl Waku {
         let provider_sandboxable = provider.supports_sandbox();
         let provider_cloud = provider.supports_cloud();
         let trigger = MenuChip::new(controls.chip_id("runtime-mode"))
+            .compact()
             // Non-local sessions trade the mode glyph for the
             // environment's — the same icon the badge wears while the
             // task runs. The experiment gate keeps a hidden feature
@@ -2930,7 +2920,6 @@ impl Waku {
                 },
                 theme.text_tertiary,
             )
-            .icon_size(14.0)
             .label(selected_mode.label())
             .caret(false);
         if !controls.interactive {
@@ -3128,6 +3117,7 @@ impl Waku {
         let selected_label = self.agent_preset_label_for_session(session)?;
         let theme = Theme::current(cx);
         let trigger = MenuChip::new(controls.chip_id("agent-preset"))
+            .compact()
             .icon("icons/bot.svg", theme.text_tertiary)
             .label(selected_label)
             .caret(false);
@@ -3277,9 +3267,8 @@ impl Waku {
                 .items_center()
                 .gap(px(6.0))
                 .cursor_default()
-                .text_size(sp(12.5))
-                .line_height(sp(14.0))
-                .text_color(color)
+                .ui_text(TextRole::Compact)
+                .text_color(theme.text_secondary)
                 .child(icon("icons/target.svg", 10.5, color))
                 .child(div().max_w(px(220.0)).truncate().child(label))
                 .hover(|element| element.bg(theme.overlay))
@@ -3891,7 +3880,6 @@ impl Waku {
         text: String,
         cx: &mut Context<Self>,
     ) {
-        let owner = self.rotated_draft_key(owner);
         if self.composer_draft_key() == Some(owner) {
             self.stage_wireframe_feedback(text, cx);
             return;
@@ -3927,7 +3915,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn stage_text_block(
+    pub(super) fn stage_text_block(
         &mut self,
         text: String,
         label: Option<&str>,
@@ -4664,36 +4652,8 @@ impl Waku {
         else {
             return;
         };
-        // A request opens its existing coordinator in a regular side panel.
-        // It accepts direct messages, but closing the tab must not delete it.
-        let is_side_chat = session.is_side_chat()
-            || self.boss_ui.request_sessions.contains(&session_id);
-        let ready = self.session_detail_is_ready(session);
-        let employee_command = (!is_side_chat && ready)
-            .then(|| self.employee_panel_command(session_id))
-            .flatten();
-        if let Some(command) = employee_command {
-            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
-                match self.composer_target(&command) {
-                    boss::ComposerTarget::Boss => {
-                        self.submit_boss_composer_command(command, submission, steer, cx);
-                    }
-                    target => self.submit_composer_employee_send(
-                        command,
-                        target,
-                        submission,
-                        if steer {
-                            waku_client::AgentPromptDelivery::Interrupt
-                        } else {
-                            waku_client::AgentPromptDelivery::Queue
-                        },
-                        cx,
-                    ),
-                }
-            }
-            return;
-        }
-        if !is_side_chat {
+        if !session.is_side_chat() {
+            let ready = self.session_detail_is_ready(session);
             if let Some(chat) = self.side_chat_composers.get(&session_id) {
                 chat.composer
                     .update(cx, |composer, cx| composer.set_content(prompt, cx));
@@ -5003,6 +4963,7 @@ impl Waku {
         if let Some(session) = self.state.session_mut(session_id) {
             session.service_tier = Some(next_tier.clone());
         }
+        self.record_selection(session_id, vec![waku_protocol::task_metadata::ConfigurationChange::Tier(Some(next_tier.clone()))]);
         self.state.last_service_tier = Some(next_tier);
         self.apply_session_options(session_id, cx);
         self.show_success_toast(tr!(if enabled {
@@ -5107,7 +5068,7 @@ impl Waku {
         let session_id = session.id;
         let was_incognito = session.incognito;
         let draft_key =
-            self.rotated_draft_key(crate::persistence::ComposerDraftKey::for_session(session));
+            crate::persistence::ComposerDraftKey::for_session(session);
         if !was_incognito {
             let return_focus = self.composer_focus(cx);
             if self.require_incognito_disclosure(
@@ -5309,22 +5270,8 @@ impl Waku {
             && !self.boss_ui.reply_drafts.contains_key(&key)
             && let Some(state) = self.boss_ui.states.get(&key)
         {
-            use waku_protocol::boss_chat::EventContent;
-            let text = state.chat_prompts.iter()
-                .find(|prompt| prompt.id == target.event_id).map(|prompt| prompt.text.as_str())
-                .or_else(|| {
-                    let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
-                    match &event.content {
-                        EventContent::Answer { text, .. }
-                        | EventContent::Blocker { text, .. }
-                        | EventContent::Decision { text }
-                        | EventContent::Outcome { text } => Some(text.as_str()),
-                        EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
-                            .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
-                    }
-                });
-            if let Some(text) = text {
-                let excerpt = crate::model::truncate_chars(text.lines().next().unwrap_or_default(), 140);
+            if let Some(text) = boss_reply_source_text(state, target) {
+                let excerpt = boss_composer_reply_excerpt(text);
                 self.boss_ui.reply_drafts.insert(key, (target, excerpt));
             }
         }
@@ -5538,8 +5485,7 @@ impl Waku {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(sp(13.0))
-                .line_height(sp(16.0))
+                .ui_text(TextRole::Compact)
                 .text_color(theme.text_secondary)
                 .child(icon("icons/ghost.svg", 14.0, theme.text_tertiary))
                 .child(tr!("session.incognito"))
@@ -5617,10 +5563,11 @@ impl Waku {
             } else {
                 super::right_panel::file_icon_for_path(&attachment.mention)
             };
+            let tile_radius = px(10.0);
             let mut tile = div()
                 .id(controls.chip_id(&format!("composer-attachment-{index}")))
                 .relative()
-                .rounded(px(10.0))
+                .rounded(tile_radius)
                 .overflow_hidden()
                 .border(hairline())
                 .border_color(theme.border_subtle)
@@ -5686,6 +5633,7 @@ impl Waku {
                             .child(
                                 img(attachment_image.clone())
                                     .size_full()
+                                    .rounded(tile_radius - hairline())
                                     .object_fit(ObjectFit::Cover),
                             ),
                     );
@@ -6230,8 +6178,8 @@ impl Waku {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
             let retryable = !session.is_busy() && message.durable;
-            let interactive = !agent_owned && !optimistic;
-            let steer_control = ((steerable || retryable) && interactive).then(|| {
+            let interactive = !agent_owned;
+            let steer_control = ((steerable || retryable) && interactive && !optimistic).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"
@@ -6530,7 +6478,7 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == session_id),
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
+            ModelPickerTarget::AutomationEditor => None,
         }
     }
 
@@ -6539,7 +6487,7 @@ impl Waku {
         let session_id = match self.model_picker_target {
             ModelPickerTarget::Composer => return self.composer_session_mut(),
             ModelPickerTarget::SideChat(session_id) => session_id,
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => return None,
+            ModelPickerTarget::AutomationEditor => return None,
         };
         self.state.session_mut(session_id)
     }
@@ -6960,11 +6908,6 @@ impl Waku {
         )
     }
 
-    /// The composer card — rounded field, chip row, send/stop button —
-    /// shared by the session column and a side chat's panel copy.
-    /// `surface` decides which session the card reports and where its
-    /// submit goes: a side chat's copy leaves out the affordances that
-    /// belong to the main draft and gives each side chat its own attachments.
     #[track_caller]
     fn render_boss_reply_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = self.composer_session().and_then(|session| self.boss_chat_key_for(session))?;
@@ -6973,7 +6916,7 @@ impl Waku {
         let focus = self.transcript_control_focus("dismiss-boss-reply", cx);
         Some(div()
             .mx(px(12.0))
-            .px(px(8.0))
+            .pl(px(8.0))
             .rounded(px(6.0))
             .bg(theme.overlay)
             .flex()
@@ -6987,6 +6930,7 @@ impl Waku {
                 .id("dismiss-boss-reply")
                 .track_focus(&focus)
                 .tab_index(0)
+                .flex_none()
                 .p(px(5.0))
                 .rounded(px(5.0))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -7001,6 +6945,11 @@ impl Waku {
             .into_any_element())
     }
 
+    /// The composer card — rounded field, chip row, send/stop button —
+    /// shared by the session column and a side chat's panel copy.
+    /// `surface` decides which session the card reports and where its
+    /// submit goes: a side chat's copy leaves out the affordances that
+    /// belong to the main draft and gives each side chat its own attachments.
     pub(super) fn render_composer_card(
         &self,
         surface: &ComposerCard,
@@ -7064,14 +7013,7 @@ impl Waku {
             // A scratchpad holding speech counts as draft — its send is
             // the same one Enter performs while the panel is up.
             || (interactive && self.voice_scratchpad_sendable());
-        let panel_employee = match surface {
-            ComposerCard::Main => None,
-            ComposerCard::SideChat { session_id, .. } => Some(*session_id),
-        };
-        let boss_command = match panel_employee {
-            Some(id) => self.employee_panel_command(id),
-            None => self.composer_boss_command(),
-        };
+        let boss_command = interactive.then(|| self.composer_boss_command()).flatten();
         let employee_control = boss_command
             .as_ref()
             .and_then(|command| self.employee_prompt_control(command));
@@ -7126,8 +7068,8 @@ impl Waku {
         // The chrome artwork marks the sends that land on a boss surface:
         // the boss chat and planning sessions' own cards, plus the main
         // card while an armed boss command reroutes its submission to the
-        // boss chat — a viewed employee or an armed deliverable riding
-        // along as context. A chip-picked employee leaves the boss path
+        // boss chat with a deliverable riding along as context. An employee
+        // destination leaves the boss path
         // entirely, so its send keeps the plain filled disc too.
         let boss_send = session.is_some_and(|session| self.session_is_boss_owned(session))
             || boss_command.as_ref().is_some_and(|command| {
@@ -7313,12 +7255,7 @@ impl Waku {
                                         cx,
                                     );
                                     if let Some(key) = key {
-                                        this.set_composer_target_for(
-                                            key,
-                                            Some(successor),
-                                            panel_employee.map(|_| successor),
-                                            cx,
-                                        );
+                                        this.set_composer_target_for(key, Some(successor), cx);
                                     }
                                 }),
                         ),
@@ -7348,9 +7285,11 @@ impl Waku {
                     // An armed boss command names its destination before
                     // the model picker — the chips still describe the
                     // viewed session.
-                    .children(boss_command.as_ref().and_then(|command| {
-                        self.render_boss_command_chip(command, panel_employee, cx)
-                    }))
+                    .children(
+                        boss_command
+                            .as_ref()
+                            .and_then(|command| self.render_boss_command_chip(command, cx)),
+                    )
                     .child(self.render_attachment_control(surface, &controls, cx))
                     .child(self.render_provider_model_control(&controls, cx))
                     .children(self.render_model_traits_control(&controls, cx))
@@ -7883,25 +7822,8 @@ impl Waku {
             !session.is_some_and(|session| session.is_busy()) && !self.branch_operation_pending;
         let picks_base = worktrees::workspace_picks_base(&workspace, session);
         let snapshot = self.branch_snapshot_for_workspace(&workspace_path, cx)?;
-        let selected_branch = workspace_selected_branch(&snapshot, &workspace, picks_base);
-        // A detached HEAD reads as a bare SHA; name the base it sits on.
-        let branch_label = if snapshot.current.is_none() {
-            let base = match &workspace {
-                SessionWorkspace::NewWorktree { base_branch }
-                | SessionWorkspace::Worktree { base_branch, .. } => base_branch
-                    .clone()
-                    .or_else(|| snapshot.default_branch.clone()),
-                SessionWorkspace::Local => snapshot.default_branch.clone(),
-            };
-            match base {
-                Some(base) if base != selected_branch => {
-                    format!("{selected_branch} ({base})")
-                }
-                _ => selected_branch.clone(),
-            }
-        } else {
-            selected_branch.clone()
-        };
+        let selected_branch = workspace_selected_branch(&snapshot, &workspace, picks_base)?;
+        let branch_label = format_workspace_branch_label(&snapshot, &workspace, &selected_branch);
 
         let weak = cx.entity().downgrade();
         let search = self.branch_search.clone();
@@ -8351,10 +8273,11 @@ impl Waku {
             .to_path_buf();
         let snapshot = self.branch_snapshot_for_workspace(&workspace_path, cx)?;
         let picks_base = worktrees::workspace_picks_base(&session.workspace, Some(session));
+        let selected_branch = workspace_selected_branch(&snapshot, &session.workspace, picks_base)?;
         Some(format_workspace_branch_label(
             &snapshot,
             &session.workspace,
-            picks_base,
+            &selected_branch,
         ))
     }
 
@@ -9271,20 +9194,18 @@ impl Waku {
             .iter()
             .find(|project| project.id == session.project_id)
             .cloned();
-        let project_name = project
+        let project_label = project
             .as_ref()
             .map(|project| self.composer_project_label(project))
             .unwrap_or_else(|| tr!("project.choose_project"));
+        let project_icon = if self.is_remote_project(session.project_id) {
+            "icons/server.svg"
+        } else {
+            "icons/folder.svg"
+        };
         let project_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-project"))
-            .icon(
-                if self.is_remote_project(session.project_id) {
-                    "icons/server.svg"
-                } else {
-                    "icons/folder.svg"
-                },
-                theme.text_tertiary,
-            )
-            .label(project_name)
+            .icon(project_icon, theme.text_tertiary)
+            .label(project_label)
             .caret(false)
             .disabled(true)
             .max_w(px(190.0));
@@ -9313,33 +9234,34 @@ impl Waku {
             )
             .max_w(px(180.0));
 
-        let branch_label = self
-            .workspace_branch_label(&session, cx)
-            .unwrap_or_else(|| match &workspace {
-                SessionWorkspace::NewWorktree { base_branch } => base_branch
-                    .clone()
-                    .unwrap_or_else(|| tr!("branches.detached_head")),
-                SessionWorkspace::Worktree {
-                    branch,
-                    base_branch,
-                    ..
-                } => branch
-                    .clone()
-                    .or_else(|| base_branch.clone())
-                    .unwrap_or_else(|| tr!("branches.detached_head")),
-                SessionWorkspace::Local => tr!("branches.detached_head"),
-            });
-        let workspace_gitless = session
-            .workspace
-            .path()
-            .or_else(|| project.as_ref().map(|project| project.path.as_path()))
-            .is_some_and(|path| self.workspace_path_confirmed_non_git(path));
-        let branch_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-branch"))
-            .icon("icons/git-branch.svg", theme.text_tertiary)
-            .label(branch_label)
-            .caret(false)
-            .disabled(true)
-            .max_w(px(210.0));
+        let branch_chip = if self.session_is_boss_owned(&session) {
+            None
+        } else {
+            let branch_label = self.workspace_branch_label(&session, cx);
+            let workspace_gitless = workspace
+                .path()
+                .or_else(|| project.as_ref().map(|project| project.path.as_path()))
+                .is_some_and(|path| self.workspace_path_confirmed_non_git(path));
+            branch_label
+                .or_else(|| match &workspace {
+                    SessionWorkspace::NewWorktree { base_branch } => base_branch.clone(),
+                    SessionWorkspace::Worktree {
+                        branch,
+                        base_branch,
+                        ..
+                    } => branch.clone().or_else(|| base_branch.clone()),
+                    SessionWorkspace::Local => None,
+                })
+                .filter(|_| !workspace_gitless)
+                .map(|label| {
+                    MenuChip::new(format!("side-chat-{session_id}-workspace-branch"))
+                        .icon("icons/git-branch.svg", theme.text_tertiary)
+                        .label(label)
+                        .caret(false)
+                        .disabled(true)
+                        .max_w(px(210.0))
+                })
+        };
         let usage_meter = self.render_usage_meter_for(
             &session,
             format!("side-chat-{session_id}-usage-meter"),
@@ -9366,10 +9288,7 @@ impl Waku {
                     .gap(px(2.0))
                     .child(project_chip)
                     .child(workspace_chip)
-                    // A workspace that is not a Git repository has no branch
-                    // to describe — the chip would otherwise read "Detached
-                    // HEAD" as a fallback.
-                    .when(!workspace_gitless, |row| row.child(branch_chip))
+                    .children(branch_chip)
                     .child(div().flex_1())
                     .children(usage_meter),
             )
@@ -9380,7 +9299,7 @@ fn workspace_selected_branch(
     snapshot: &BranchSnapshot,
     workspace: &SessionWorkspace,
     picks_base: bool,
-) -> String {
+) -> Option<String> {
     match workspace {
         SessionWorkspace::Local => snapshot.display_branch().map(str::to_owned),
         SessionWorkspace::NewWorktree { base_branch } => base_branch
@@ -9399,15 +9318,13 @@ fn workspace_selected_branch(
             .or_else(|| branch.clone())
             .or_else(|| snapshot.detached_head.clone()),
     }
-    .unwrap_or_else(|| tr!("branches.detached_head"))
 }
 
 fn format_workspace_branch_label(
     snapshot: &BranchSnapshot,
     workspace: &SessionWorkspace,
-    picks_base: bool,
+    selected_branch: &str,
 ) -> String {
-    let selected_branch = workspace_selected_branch(snapshot, workspace, picks_base);
     if snapshot.current.is_none() {
         let base = match workspace {
             SessionWorkspace::NewWorktree { base_branch }
@@ -9418,10 +9335,10 @@ fn format_workspace_branch_label(
         };
         match base {
             Some(base) if base != selected_branch => format!("{selected_branch} ({base})"),
-            _ => selected_branch,
+            _ => selected_branch.to_owned(),
         }
     } else {
-        selected_branch
+        selected_branch.to_owned()
     }
 }
 
@@ -10730,6 +10647,34 @@ fn composer_content_is_empty(
     annotations_empty: bool,
 ) -> bool {
     text.trim().is_empty() && attachments_empty && inline_atoms_empty && annotations_empty
+}
+
+pub(super) fn boss_reply_source_text(
+    state: &waku_protocol::boss::BossState,
+    target: waku_protocol::boss_chat::ReplyTarget,
+) -> Option<&str> {
+    use waku_protocol::boss_chat::EventContent;
+    if let Some(message) = state.chat_timeline.messages.get(&target.event_id) {
+        return (!message.hidden).then(|| message.visible_content());
+    }
+    state.chat_prompts.iter()
+        .find(|prompt| prompt.id == target.event_id).map(|prompt| prompt.text.as_str())
+        .or_else(|| {
+            let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
+            match &event.content {
+                EventContent::Answer { text, .. }
+                | EventContent::Blocker { text, .. }
+                | EventContent::Decision { text }
+                | EventContent::Outcome { text, .. }
+                | EventContent::Planning { text, .. } => Some(text.as_str()),
+                EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
+                    .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
+            }
+        })
+}
+
+pub(super) fn boss_composer_reply_excerpt(markdown: &str) -> String {
+    waku_protocol::boss_chat::reply_preview(&waku_ui::md::parser::reply_quote_text(markdown))
 }
 
 #[cfg(test)]

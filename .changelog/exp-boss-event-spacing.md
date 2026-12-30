@@ -1,0 +1,1 @@
+- Consecutive events in Boss Chat now have the same space between them as the space above a new prompt.

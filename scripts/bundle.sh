@@ -188,6 +188,35 @@ if [ ! -d "$sparkle_framework_source" ]; then
   mv "$sparkle_staging" "$sparkle_cache_entry"
 fi
 
+# Package a reproducible VM runner in release and nightly builds.
+if [ "$profile" != "debug" ]; then
+  shuru_source="${GODDARD_SHURU_BIN:-}"
+  if [ -z "$shuru_source" ]; then
+    shuru_version="0.13.0"
+    shuru_sha256="186fa9685995e81356d5d5424768398e83b092a543f2a5c4276a64dedb28443d"
+    shuru_cache="$waku_cache/shuru/$shuru_version"
+    shuru_source="$shuru_cache/shuru"
+    if [ ! -x "$shuru_source" ]; then
+      mkdir -p "$shuru_cache"
+      (
+        shuru_staging="$(mktemp -d "$shuru_cache/.staging.XXXXXX")"
+        trap 'rm -rf "$shuru_staging"' EXIT
+        shuru_archive="$shuru_staging/shuru.tar.gz"
+        curl -fsSL --retry 3 -o "$shuru_archive" \
+          "https://github.com/superhq-ai/shuru/releases/download/v$shuru_version/shuru-v$shuru_version-darwin-aarch64.tar.gz"
+        echo "$shuru_sha256  $shuru_archive" | shasum -a 256 -c - >/dev/null
+        tar -xzf "$shuru_archive" -C "$shuru_staging" shuru
+        chmod 755 "$shuru_staging/shuru"
+        mv -f "$shuru_staging/shuru" "$shuru_source"
+      )
+    fi
+  fi
+  if [ ! -x "$shuru_source" ]; then
+    echo "bundle: no executable Shuru binary at $shuru_source" >&2
+    exit 1
+  fi
+fi
+
 # Daemon-only rebuilds clone a complete runtime, retaining the app and helpers.
 # The watcher always selects a destination distinct from every live lane.
 if [ -n "${GODDARD_BUNDLE_SOURCE:-}" ]; then
@@ -207,16 +236,8 @@ else
   cp "$cargo_target_dir/$profile/goddard-agent" "$agent_executable"
   chmod 755 "$agent_executable"
   if [ "$profile" != "debug" ]; then
-    # The sandbox VM runner travels with the bundled daemon. The build machine
-    # supplies it via GODDARD_SHURU_BIN or the default install location; it
-    # must carry the virtualization entitlement to boot VMs once signed.
-    shuru_source="${GODDARD_SHURU_BIN:-$HOME/.local/bin/shuru}"
-    if [ -x "$shuru_source" ]; then
-      cp "$shuru_source" "$shuru_executable"
-      chmod 755 "$shuru_executable"
-    else
-      echo "bundle: no shuru binary at $shuru_source — sandboxed sessions will ask users to install it" >&2
-    fi
+    cp "$shuru_source" "$shuru_executable"
+    chmod 755 "$shuru_executable"
   fi
   cp resources/Info.plist "$contents/Info.plist"
   cp "resources/$icon_file" "$contents/Resources/AppIcon.icns"

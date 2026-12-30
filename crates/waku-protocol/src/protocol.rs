@@ -29,7 +29,7 @@ use crate::usage::PlanUsage;
 use crate::usage_history::{UsageHistory, UsageWindow};
 use crate::workspace::{WorkspaceOperation, WorkspaceResult};
 
-pub const PROTOCOL_VERSION: u32 = 22;
+pub const PROTOCOL_VERSION: u32 = 23;
 pub const MAX_WIRE_MESSAGE_BYTES: usize = 48 * 1024 * 1024;
 pub const DAEMON_TOKEN_ENV: &str = "GODDARD_DAEMON_TOKEN";
 pub const DAEMON_ADDRESS_ENV: &str = "GODDARD_DAEMON_ADDRESS";
@@ -144,6 +144,28 @@ pub struct Request {
     pub command: Command,
 }
 
+impl Request {
+    /// The desktop scopes the acknowledged first save to the task about to start.
+    /// Bulk saves use a nil envelope session and may carry incremental tails.
+    pub fn task_registration_id(&self) -> Option<Uuid> {
+        let Command::SaveTaskState {
+            sessions,
+            live_session_ids,
+            session_tails,
+            ..
+        } = &self.command else {
+            return None;
+        };
+        (!self.request_id.is_nil()
+            && !self.session_id.is_nil()
+            && self.runtime_id.is_nil()
+            && matches!(sessions.as_slice(), [session] if session.id == self.session_id && session.detail_loaded)
+            && live_session_ids.as_slice() == [self.session_id]
+            && session_tails.is_empty())
+        .then_some(self.session_id)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayCursor {
@@ -231,6 +253,21 @@ pub enum Command {
     /// second app. It observes the session actor without starting, replacing,
     /// or otherwise mutating the provider process.
     AttachSession,
+    /// Read the daemon's receipt for a stable prompt message ID.
+    LookupSubmission {
+        submission_id: Uuid,
+    },
+    /// Validate a composer send under the session lifecycle gate. The request
+    /// runtime is the expected owner (nil for a cold start). A missing tail
+    /// requests a fresh, bounded latest page.
+    CheckSubmission {
+        project_id: Uuid,
+        provider: ProviderKind,
+        history_generation: u64,
+        last_turn_id: Option<Uuid>,
+        last_turn_count: usize,
+        interrupted: bool,
+    },
     /// Select transcript detail for this connection. A nil session enables
     /// summary-only delivery by default; real sessions receive an ordered
     /// snapshot before their new delivery mode takes effect.
@@ -454,6 +491,10 @@ pub enum Command {
         dirs: Vec<PathBuf>,
     },
     LoadTaskState,
+    SetTaskCompletionRead {
+        turn_id: Uuid,
+        read: bool,
+    },
     ApplySidebarIntent {
         intent: crate::sidebar_intent::SidebarIntent,
     },
@@ -981,21 +1022,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<usize>,
     },
-    /// Scoped agent credential only: search the transcripts of the tasks in
-    /// the caller's own project — the same corpus the command palette's
-    /// session search scans. The boss credential is the exception: its
-    /// search spans every project the daemon knows, and its `project:`
-    /// filters may name any of them. `query` is free text plus `field:value`
-    /// filters (`project:`, `status:`, `archived:`, `limit:`); see
-    /// [`crate::persistence::parse_session_message_search`]. `last_turns`
-    /// narrows each task's corpus to its most recent turns — the units
-    /// [`Self::AgentReadSession`] numbers — dropping messages outside a
-    /// turn entirely. Hits identify tasks for [`Self::AgentReadSession`]
-    /// to open.
+    /// Search readable task transcripts, defaulting to the caller's project
+    /// or its own transcript if projectless. Explicit scope is selected by
+    /// `project`, `all_projects`, or the `project:` query filter.
+    /// The query also accepts `status:`, `archived:`, and `limit:` filters.
+    /// `last_turns` restricts each task to its most recent numbered turns.
     AgentSearchSessions {
         query: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_turns: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_projects: bool,
     },
     /// Scoped agent credential only: search retained work history — the
     /// read-only discovery surface behind `goddard-agent history search`.
@@ -1203,8 +1242,8 @@ pub enum Command {
 }
 
 /// Where an agent-created task runs. Mirrors the New Task flow's workspace
-/// choices; `Adopt` is summon-only — a task created by an agent always
-/// starts fresh, so only a Boss summon may attach an existing worktree.
+/// choices. Only a Boss summon can attach an existing checkout using
+/// `Adopt` or `Existing`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentWorkspace {
@@ -1217,6 +1256,8 @@ pub enum AgentWorkspace {
     /// `adopt_worktree`. The new employee lands in the checkout as the
     /// previous owner left it — uncommitted state included.
     Adopt,
+    /// An existing linked worktree borrowed by an Assistant.
+    Existing,
 }
 
 /// How an agent prompt reaches the target session.
@@ -1769,6 +1810,9 @@ pub struct SubprocessLabelSample {
     rename_all_fields = "camelCase"
 )]
 pub enum ResponsePayload {
+    SubmissionAcceptance {
+        accepted: bool,
+    },
     SidebarIntent {
         result: crate::sidebar_intent::SidebarIntentResult,
     },
@@ -1788,6 +1832,8 @@ pub enum ResponsePayload {
         sha: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backup: Option<crate::landing::MergeSubmitBackupOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup_warning: Option<String>,
     },
     MergeSubmitBackupProject {
         project: crate::landing::MergeSubmitBackupProject,
@@ -1813,6 +1859,13 @@ pub enum ResponsePayload {
     },
     ManagedGoalTurnClaimed {
         claimed: bool,
+    },
+    /// A matching owner and tail need only the saved header. Otherwise the
+    /// caller installs the canonical latest page before sending or attaching.
+    SubmissionState {
+        runtime_id: Option<Uuid>,
+        header: Box<AgentSession>,
+        refresh: Option<crate::transcript::TranscriptWindow>,
     },
     SessionRuntime {
         runtime_id: Option<Uuid>,
@@ -2032,6 +2085,8 @@ pub enum ResponsePayload {
     /// command palette ranks session matches.
     AgentSessionSearch {
         hits: Vec<AgentSessionSearchHit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<crate::model::AgentSessionSearchScope>,
     },
     /// The hits and coverage an `agentHistorySearch` resolved — sources
     /// the caller may open, each carrying the excerpt that earned it.
@@ -2488,6 +2543,7 @@ mod tests {
         let response = ResponsePayload::AgentMergeSubmitted {
             sha: "0123456789abcdef".into(),
             backup: None,
+            cleanup_warning: None,
         };
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["type"], "agentMergeSubmitted");

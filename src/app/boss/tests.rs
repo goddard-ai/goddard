@@ -18,6 +18,128 @@ use super::*;
 use waku_client::boss::{BossDeliverable, BossResourcePolicy};
 
 #[test]
+fn boss_chat_animates_live_arrivals_without_replaying_history() {
+    use waku_protocol::boss_chat::Appearance;
+
+    let appearance = |id| Appearance {
+        id: Uuid::from_u128(id),
+        event_id: Uuid::from_u128(id),
+        group_id: Uuid::from_u128(id),
+        repeated_context: false,
+        priority_after: None,
+        priority_before: None,
+    };
+    let (history, first, reply, last) = (appearance(1), appearance(2), appearance(3), appearance(4));
+    let reply_id = reply.id;
+    let mut previous = boss_state_for_queue_test();
+    previous.chat_timeline.has_older = true;
+    previous.chat_timeline.events.extend([first.id, last.id]);
+    previous.chat_appearances = vec![first.clone(), last.clone()];
+
+    let mut next = previous.clone();
+    next.revision += 1;
+    next.chat_timeline.has_older = false;
+    next.chat_timeline.events.extend([history.id, reply_id]);
+    next.chat_appearances = vec![history, first, reply, last];
+
+    let mut reader = BossChatReading::default();
+    let now = Instant::now();
+    reader.record_arrivals(&previous, &next, now);
+    assert_eq!(reader.arrivals, HashMap::from([(reply_id, now)]));
+
+    reader.record_arrivals(&next, &next, now + BOSS_CHAT_ARRIVAL_FADE);
+    assert!(reader.arrivals.is_empty());
+}
+
+#[test]
+fn boss_chat_assignment_result_claims_only_new_originals_across_paging_and_restart() {
+    use super::assignment_results::new_assignment_results;
+    use waku_protocol::boss_chat::{Appearance, CompletionScope, Event, EventContent};
+
+    let mut desktop = PersistedState::empty();
+    let mut page = boss_state_for_queue_test();
+    page.session_id = Some(Uuid::new_v4());
+    let request = Uuid::new_v4();
+    let employee = Uuid::new_v4();
+    let append = |state: &mut BossState, completion| {
+        let id = Uuid::new_v4();
+        state.chat_timeline.events.insert(id);
+        state.chat_events.push(Event {
+            id,
+            request_id: request,
+            created_at: 1,
+            project_id: None,
+            task_id: Some(employee),
+            outcome_id: None,
+            parent_id: Some(request),
+            content: EventContent::Outcome { text: "Update".into(), completion },
+        });
+        state.chat_appearances.push(Appearance {
+            id, event_id: id, group_id: id, repeated_context: false,
+            priority_after: None, priority_before: None,
+        });
+        id
+    };
+    page.chat_timeline.has_older = true;
+    append(&mut page, None); // Ordinary status update.
+    let mut next = page.clone();
+    let history = append(&mut next, Some(CompletionScope::Outcome));
+    next.chat_appearances.swap(0, 1);
+    let result = append(&mut next, Some(CompletionScope::Assignment));
+    let live = append(&mut next, Some(CompletionScope::Outcome));
+    next.chat_timeline.live.insert(live);
+    append(&mut next, Some(CompletionScope::Assignment));
+    next.chat_appearances.last_mut().unwrap().repeated_context = true;
+    let arrivals = new_assignment_results(&mut desktop, Some(&page), &next);
+    assert_eq!(arrivals.iter().map(|event| event.id).collect::<Vec<_>>(), [result]);
+    assert_eq!(desktop.boss_chat_received_results, HashSet::from([history, result]));
+    assert!(desktop.boss_chat_seen_events.is_empty());
+    assert!(new_assignment_results(&mut desktop, None, &next).is_empty());
+
+    // A result that settled offline must still be delivered on first sync.
+    next.chat_timeline.live.clear();
+    let arrivals = new_assignment_results(&mut desktop, None, &next);
+    assert_eq!(arrivals.iter().map(|event| event.id).collect::<Vec<_>>(), [live]);
+    desktop.boss_chat_received_results.remove(&live);
+    desktop.boss_chat_seen_events.insert(live);
+    assert!(new_assignment_results(&mut desktop, None, &next).is_empty());
+}
+
+#[test]
+fn instruction_views_keep_project_obligations_and_suggestions_separate() {
+    use super::instruction_pins::PinView;
+    use waku_protocol::instruction_pins::{InstructionPin, InstructionPinState};
+
+    let project = Uuid::new_v4();
+    let mut pin = InstructionPin {
+        id: Uuid::new_v4(),
+        revision: 1,
+        instruction: "Pause deployments".into(),
+        retire_when: "Human approves release".into(),
+        project_id: None,
+        retire_on: None,
+        source: None,
+        state: InstructionPinState::Candidate,
+        created_at: 1,
+        updated_at: 1,
+        resolution: None,
+    };
+    assert!(!PinView::default().includes(&pin, Some(project)));
+    assert!(PinView::Review.includes(&pin, Some(project)));
+    pin.state = InstructionPinState::Active;
+    assert!(PinView::Active.includes(&pin, Some(project)));
+    assert!(!PinView::Review.includes(&pin, Some(project)));
+    pin.project_id = Some(Uuid::new_v4());
+    assert!(!PinView::Active.includes(&pin, Some(project)));
+    assert!(PinView::Active.includes(&pin, None));
+    pin.project_id = Some(project);
+    assert!(PinView::Active.includes(&pin, Some(project)));
+    pin.state = InstructionPinState::Superseded;
+    assert!(!PinView::Active.includes(&pin, Some(project)));
+    assert!(PinView::History.includes(&pin, Some(project)));
+}
+
+#[test]
 fn employee_sidebar_details_follow_the_session_workspace_and_activity() {
     let now = 1_000;
     let mut employee = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
@@ -78,7 +200,6 @@ fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::new_v4(),
@@ -92,7 +213,6 @@ fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         persona_defaults: Default::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
         retired_employees: Default::default(),
@@ -339,6 +459,8 @@ fn plan_document_deliverables_stay_out_of_the_library() {
 
 fn boss_employee(created_at: Option<u64>) -> waku_protocol::boss::BossEmployee {
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose: None,
         assignment_kind: Default::default(),
         plan_binding: None,
@@ -354,7 +476,7 @@ fn boss_employee(created_at: Option<u64>) -> waku_protocol::boss::BossEmployee {
         },
         job_title: String::new(),
         persona_id: Uuid::new_v4(),
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         created_at,
         icon: None,
         permissions: PersonaPermissions::default(),
@@ -362,6 +484,7 @@ fn boss_employee(created_at: Option<u64>) -> waku_protocol::boss::BossEmployee {
         pinned_files: Vec::new(),
         workspace_transition: false,
         expired_at: None,
+        retired_at: None,
         needs_attention: false,
         attention_viewed_at: None,
         blocker: None,
@@ -755,7 +878,7 @@ fn ticket(
     blocked_by: Vec<waku_protocol::boss::AdmissionBlocker>,
 ) -> waku_protocol::boss::SummonTicket {
     waku_protocol::boss::SummonTicket {
-        require_verification: false,
+        local_write_approved: None,
         checks: Vec::new(),
         sequence,
         generation: 1,
@@ -770,10 +893,12 @@ fn ticket(
         adopt_worktree: None,
         resources: waku_protocol::resources::ResourceSet::default(),
         allow_burst: false,
+        internal_research: false,
         human_interaction: false,
         force_start: false,
         composer_receipts: Vec::new(),
         assistant_prompt: None,
+        full_access: false,
         pending_prompts: Vec::new(),
         transferred_prompt_ids: Vec::new(),
         group_id: None,
@@ -797,6 +922,8 @@ fn employee(
 ) -> waku_protocol::boss::BossEmployee {
     let session_id = Uuid::from_u128(id);
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose: None,
         assignment_kind: Default::default(),
         plan_binding: None,
@@ -812,7 +939,7 @@ fn employee(
         },
         job_title: "Tester".into(),
         persona_id: Uuid::from_u128(u128::MAX - 1),
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         created_at: None,
         icon: None,
         permissions: PersonaPermissions::default(),
@@ -820,6 +947,7 @@ fn employee(
         pinned_files: Vec::new(),
         workspace_transition: false,
         expired_at: None,
+        retired_at: None,
         needs_attention: false,
         attention_viewed_at: None,
         blocker: None,
@@ -852,12 +980,50 @@ fn outcome(id: u128) -> waku_protocol::boss::BossOutcome {
         snoozed_until: None,
         last_activity_at: 0,
         unattended_since: None,
+        reminder_coordinator: None,
         last_reminder: None,
         created_at: 0,
         completed_at: None,
         history: Vec::new(),
         assignments: Vec::new(),
     }
+}
+
+#[test]
+fn tasks_keep_the_original_coordinator_and_resolve_legacy_assignments() {
+    let mut state = deliverable_state(0, None);
+    let original = Uuid::from_u128(11);
+    let supervisor = Uuid::from_u128(12);
+    let employee = Uuid::from_u128(13);
+    state.chat_requests.push(
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::from_u128(14),
+            "version": 1,
+            "status": "completed",
+            "bossSessions": [supervisor],
+            "coordinatorSession": supervisor,
+            "employees": [employee]
+        }))
+        .unwrap(),
+    );
+    let mut first = outcome(1);
+    first.reminder_coordinator = Some(original);
+    first.assignments.push(settled_row(
+        13,
+        waku_protocol::boss::AssignmentVerdict::Finished,
+        false,
+    ));
+    let mut legacy = outcome(2);
+    legacy.assignments.clone_from(&first.assignments);
+    // Even with the same title, the third task has no known owner.
+    state.outcomes = vec![first, legacy, outcome(3)];
+    assert_eq!(
+        outcome_coordinators(&state),
+        HashMap::from([
+            (Uuid::from_u128(1), original),
+            (Uuid::from_u128(2), supervisor),
+        ])
+    );
 }
 
 fn settled_row(
@@ -922,6 +1088,7 @@ fn outcome_attention_outlives_the_roster_record() {
     };
     member.employee.assignment = Some(waku_protocol::boss::Assignment {
         outcome_id: task.id,
+        delivery: None,
         after_success: String::new(),
         finishes_outcome: false,
         prerequisites: Vec::new(),
@@ -933,6 +1100,7 @@ fn outcome_attention_outlives_the_roster_record() {
     let mut failed_member = member;
     failed_member.employee.expiry = Some(waku_protocol::boss::EmployeeExpiry {
         completion_report_id: None,
+            failure_reason: None,
         cause: waku_protocol::boss::ExpiryCause::Failed,
         resumable: true,
         parked_prompts: 0,
@@ -1358,6 +1526,17 @@ fn queued_card_copy_tracks_the_ticket_state() {
         ))
     );
 
+    // A forced start never hides the folder being approved.
+    let mut pending = plain.clone();
+    let local = pending.ticket.as_mut().unwrap();
+    local.force_start = true;
+    local.project = "/projects/plain".into();
+    local.local_write_approved = Some(false);
+    let (phase, headline, secondary) = queued_card_copy(&pending, None, false);
+    assert_eq!(phase, QueuedCardPhase::Waiting);
+    assert_eq!(headline, tr!("boss.local_write_request"));
+    assert_eq!(secondary.as_deref(), Some("/projects/plain"));
+
     // A committed startNow — flagged on the ticket or still in flight —
     // reads Starting while admission has not reported a blocker.
     let mut forced = plain.clone();
@@ -1438,20 +1617,12 @@ fn boss_chat_session(project: Uuid, id: Uuid, archived: bool) -> AgentSession {
     session
 }
 
-fn resolve_composer_without_rotation_pushes(context: BossCommandContext) -> BossComposerSend {
+fn resolve_composer_from_catalog(context: BossCommandContext) -> BossComposerSend {
     let identity = boss_state_for_queue_test().identity;
     let old = Uuid::new_v4();
     let next = Uuid::new_v4();
-    // Both app caches still describe the pre-rotation chat. The old
-    // resolver cannot discover the replacement from this snapshot.
-    let cached = vec![boss_chat_session(identity.id, old, false)];
-    assert_eq!(
-        live_boss_chat_session(&cached, &HashSet::from([identity.id]), &HashMap::new(), old),
-        old
-    );
     let mut active = boss_chat_session(identity.id, next, false);
     active.reasoning_effort = Some("high".into());
-    active.pending_provider_context = Some("rotation handoff".into());
     let mut project = Project::from_path(std::env::temp_dir());
     project.id = identity.id;
     let mut submission = ComposerSubmission::plain("keep this draft".into());
@@ -1503,10 +1674,6 @@ fn resolve_composer_without_rotation_pushes(context: BossCommandContext) -> Boss
     assert_eq!(requests, 2);
     assert_eq!(send.command.session_id, next);
     assert_eq!(resolved.reasoning_effort.as_deref(), Some("high"));
-    assert_eq!(
-        resolved.pending_provider_context.as_deref(),
-        Some("rotation handoff")
-    );
     assert_eq!(send.submission.prompt, "keep this draft");
     assert_eq!(
         send.submission.display_content.as_deref(),
@@ -1517,16 +1684,16 @@ fn resolve_composer_without_rotation_pushes(context: BossCommandContext) -> Boss
 }
 
 #[test]
-fn employee_composer_rotation_without_pushes_resolves_active_chat_and_keeps_context() {
+fn employee_composer_resolves_active_chat_and_keeps_context() {
     let employee = Uuid::new_v4();
-    let send = resolve_composer_without_rotation_pushes(BossCommandContext::Employee(employee));
+    let send = resolve_composer_from_catalog(BossCommandContext::Employee(employee));
     assert!(matches!(send.command.context, BossCommandContext::Employee(id) if id == employee));
 }
 
 #[test]
-fn deliverable_composer_rotation_without_pushes_resolves_active_chat_and_keeps_context() {
+fn deliverable_composer_resolves_active_chat_and_keeps_context() {
     let path = PathBuf::from("/boss/reports/summary.md");
-    let send = resolve_composer_without_rotation_pushes(BossCommandContext::Deliverable {
+    let send = resolve_composer_from_catalog(BossCommandContext::Deliverable {
         path: path.clone(),
         name: "Summary".into(),
         directory: false,
@@ -1539,7 +1706,7 @@ fn deliverable_composer_rotation_without_pushes_resolves_active_chat_and_keeps_c
 }
 
 #[test]
-fn composer_rotation_lookup_failure_keeps_draft_and_armed_context() {
+fn composer_lookup_failure_keeps_draft_and_armed_context() {
     let employee = Uuid::new_v4();
     let old = Uuid::new_v4();
     let mut send = BossComposerSend {
@@ -1568,7 +1735,7 @@ fn composer_rotation_lookup_failure_keeps_draft_and_armed_context() {
 }
 
 #[test]
-fn composer_rotation_rejects_a_chat_archived_during_lookup() {
+fn composer_rejects_a_chat_archived_during_lookup() {
     let identity = boss_state_for_queue_test().identity;
     let old = Uuid::new_v4();
     let next = boss_chat_session(identity.id, Uuid::new_v4(), false);
@@ -1607,329 +1774,18 @@ fn composer_rotation_rejects_a_chat_archived_during_lookup() {
 }
 
 #[test]
-fn employee_chat_submission_after_rotation_targets_the_live_chat() {
-    // The employee-page composer armed while the document still named
-    // the retired chat: the catalog already carries the swap, so the
-    // send resolves to the replacement rather than landing on the
-    // archived session the daemon refuses.
+fn cataloged_boss_open_only_activates_the_recorded_live_chat() {
     let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let sessions = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, false),
-    ];
-    let identities = HashSet::from([project]);
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &HashMap::new(), old),
-        next
-    );
-    // The same resolution settles a draft parked on the retired chat —
-    // a follow-up queued before the swap.
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &HashMap::from([(old, next)]), old),
-        next
-    );
-    // With no replacement in the catalog yet the recorded chat stands —
-    // the send proceeds on the id it armed with.
-    let unswapped = vec![boss_chat_session(project, old, false)];
-    assert_eq!(
-        live_boss_chat_session(&unswapped, &identities, &HashMap::new(), old),
-        old
-    );
-}
-
-#[test]
-fn deliverable_submission_after_rotation_targets_the_live_chat() {
-    // The deliverable page armed the command before the refresh landed:
-    // the recorded swap resolves the retired chat to its replacement
-    // even while the catalog still shows the old row unarchived.
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let sessions = vec![
-        boss_chat_session(project, old, false),
-        boss_chat_session(project, next, false),
-    ];
-    let identities = HashSet::from([project]);
-    let rotated = HashMap::from([(old, next)]);
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &rotated, old),
-        next
-    );
-    // Chained rotations follow to the live chat.
-    let newer = Uuid::new_v4();
-    let rotated = HashMap::from([(old, next), (next, newer)]);
-    let chained = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, true),
-        boss_chat_session(project, newer, false),
-    ];
-    assert_eq!(
-        live_boss_chat_session(&chained, &identities, &rotated, old),
-        newer
-    );
-}
-
-#[test]
-fn rotation_activation_lands_on_the_live_chat_not_the_archive() {
-    // A visit, a Back hop, or a pending activation aimed at the retired
-    // chat lands on its successor — the session swap is not a
-    // navigation boundary.
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let sessions = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, false),
-    ];
-    let identities = HashSet::from([project]);
-    assert_eq!(
-        boss_chat_activation_target(&sessions, &identities, &HashMap::new(), old),
-        next
-    );
-    // A recorded swap alone cannot redirect — the successor's row must
-    // be in the catalog before a landing may aim at it.
-    let retired_only = vec![boss_chat_session(project, old, true)];
-    assert_eq!(
-        boss_chat_activation_target(
-            &retired_only,
-            &identities,
-            &HashMap::from([(old, next)]),
-            old
-        ),
-        old
-    );
-    // The live chat, unrelated sessions, and non-chat boss surfaces
-    // keep their own target.
-    assert_eq!(
-        boss_chat_activation_target(&sessions, &identities, &HashMap::new(), next),
-        next
-    );
-    let unrelated = Uuid::new_v4();
-    assert_eq!(
-        boss_chat_activation_target(&sessions, &identities, &HashMap::new(), unrelated),
-        unrelated
-    );
-}
-
-#[test]
-fn rotation_poisoned_back_entries_report_dead() {
-    // `/clear`'s landing can record the retired chat while its swap is
-    // still mid-flight. Once the successor is on screen that entry only
-    // resolves back to the same surface — it is dead, and so is an
-    // entry whose session left the catalog entirely.
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let sessions = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, false),
-    ];
-    let identities = HashSet::from([project]);
-    assert!(dead_navigation_task_entry(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        old,
-        Some(next)
-    ));
-    // The same entry is a real hop from anywhere else — Back still
-    // lands on the live replacement.
-    assert!(!dead_navigation_task_entry(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        old,
-        Some(Uuid::new_v4())
-    ));
-    // A session the catalog dropped wedges the activation lookup
-    // outright — the entry must be skipped too.
-    assert!(dead_navigation_task_entry(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        Uuid::new_v4(),
-        None
-    ));
-    // The live chat, unrotated ids, and pages keep their entries.
-    assert!(!dead_navigation_task_entry(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        next,
-        Some(Uuid::new_v4())
-    ));
-    assert!(!dead_navigation_task_entry(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        next,
-        None
-    ));
-}
-
-#[test]
-fn rotation_retargeting_never_touches_employee_sessions_or_live_chats() {
-    let project = Uuid::new_v4();
-    let employee_project = Uuid::new_v4();
-    let chat = Uuid::new_v4();
-    let archived_employee = Uuid::new_v4();
-    let sibling_employee = Uuid::new_v4();
-    let sessions = vec![
-        boss_chat_session(project, chat, false),
-        boss_chat_session(employee_project, archived_employee, true),
-        boss_chat_session(employee_project, sibling_employee, false),
-    ];
-    let identities = HashSet::from([project]);
-    // An archived employee keeps its own id — its project is not a
-    // boss workspace, so a live colleague in it is not a replacement.
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &HashMap::new(), archived_employee),
-        archived_employee
-    );
-    // A live recorded chat answers itself even with a stale rotation
-    // map — the session that still takes prompts wins.
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &HashMap::new(), chat),
-        chat
-    );
-    // Planning sessions are a different boss-owned kind; an archived
-    // one never retargets onto the chat.
-    let mut planning = boss_chat_session(project, Uuid::new_v4(), true);
-    planning.planning = Some(crate::model::SessionPlanning {
-        plan_file: "plans/auth.md".into(),
-        idea: "Auth".into(),
-        label: waku_client::WireTranslation::new("boss.planning_label", []),
-        finalized_at: None,
-    });
-    let sessions = vec![planning, boss_chat_session(project, chat, false)];
-    assert_eq!(
-        live_boss_chat_session(&sessions, &identities, &HashMap::new(), sessions[0].id),
-        sessions[0].id
-    );
-}
-
-#[test]
-fn cataloged_boss_open_activates_the_live_chat() {
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let identities = HashSet::from([project]);
-    // A live pointer activates straight from the client's copy.
-    let sessions = vec![boss_chat_session(project, old, false)];
-    assert_eq!(
-        cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
-            .map(|session| session.id),
-        Some(old)
-    );
-    // A pointer still naming the retired chat activates its cataloged
-    // replacement instead of landing on the archive.
-    let sessions = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, false),
-    ];
-    assert_eq!(
-        cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old))
-            .map(|session| session.id),
-        Some(next)
-    );
-}
-
-#[test]
-fn cataloged_boss_open_rejects_a_stale_pointer() {
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
-    let identities = HashSet::from([project]);
-    // The retired chat with no cataloged replacement is a stale
-    // pointer — activating it would land the click on the archive.
-    let sessions = vec![boss_chat_session(project, old, true)];
-    assert!(
-        cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(old)).is_none()
-    );
-    // A recorded swap alone cannot make the retired pointer safe: the
-    // replacement's row must be in the catalog first.
-    assert!(
-        cataloged_boss_open_session(
-            &sessions,
-            &identities,
-            &HashMap::from([(old, next)]),
-            Some(old),
-        )
-        .is_none()
-    );
-    // A pointer naming a session the catalog has not received — and no
-    // pointer at all — park the same way.
-    assert!(
-        cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), Some(next)).is_none()
-    );
-    assert!(cataloged_boss_open_session(&sessions, &identities, &HashMap::new(), None).is_none());
-}
-
-#[test]
-fn queued_boss_open_survives_a_rotation_repoint() {
-    let project = Uuid::new_v4();
-    let old = Uuid::new_v4();
-    let next = Uuid::new_v4();
+    let id = Uuid::new_v4();
     let other = Uuid::new_v4();
     let identities = HashSet::from([project]);
     let sessions = vec![
-        boss_chat_session(project, old, true),
-        boss_chat_session(project, next, false),
+        boss_chat_session(project, id, true),
+        boss_chat_session(project, other, false),
     ];
-    // An unchanged selection re-issues, and so does a selection the
-    // repoint moved onto the parked chat's live replacement.
-    assert!(queued_boss_open_still_applies(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        Some(old),
-        Some(old)
-    ));
-    assert!(queued_boss_open_still_applies(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        Some(old),
-        Some(next)
-    ));
-    // The recorded swap carries the repoint across a catalog that still
-    // shows the predecessor unarchived.
-    let staged = vec![
-        boss_chat_session(project, old, false),
-        boss_chat_session(project, next, false),
-    ];
-    assert!(queued_boss_open_still_applies(
-        &staged,
-        &identities,
-        &HashMap::from([(old, next)]),
-        Some(old),
-        Some(next)
-    ));
-    // A genuinely different destination is a departure — the parked
-    // open must not drag the user back.
-    assert!(!queued_boss_open_still_applies(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        Some(old),
-        Some(other)
-    ));
-    assert!(!queued_boss_open_still_applies(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        None,
-        Some(other)
-    ));
-    assert!(queued_boss_open_still_applies(
-        &sessions,
-        &identities,
-        &HashMap::new(),
-        None,
-        None
-    ));
+    assert!(cataloged_boss_open_session(&sessions, &identities, Some(id)).is_none());
+    assert!(cataloged_boss_open_session(&sessions, &identities, None).is_none());
+    assert_eq!(cataloged_boss_open_session(&sessions, &identities, Some(other)).unwrap().id, other);
 }
 
 fn boss_state_for_queue_test() -> BossState {
@@ -1942,7 +1798,6 @@ fn boss_state_for_queue_test() -> BossState {
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::from_u128(u128::MAX - 2),
@@ -1956,7 +1811,6 @@ fn boss_state_for_queue_test() -> BossState {
         persona_defaults: Default::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
         retired_employees: Default::default(),
@@ -2257,48 +2111,7 @@ fn employee_composer_retry_keeps_identity_and_stale_replies_keep_newer_submissio
 }
 
 #[test]
-fn employee_composer_interaction_requires_the_current_chats_explicit_switch() {
-    let viewed = Uuid::new_v4();
-    let other = Uuid::new_v4();
-    let context = BossCommandContext::Employee(viewed);
-    assert!(employee_composer_interaction(
-        &context,
-        Some(viewed),
-        Some(viewed),
-        true
-    ));
-    for (selected, target, switched) in [
-        (Some(viewed), Some(viewed), false), // ordinary/global pick
-        (Some(other), Some(viewed), true),   // another chat
-        (Some(viewed), Some(other), true),   // another employee
-        (Some(viewed), None, true),          // switched back to Boss
-        (None, Some(viewed), true),
-    ] {
-        assert!(!employee_composer_interaction(
-            &context, selected, target, switched
-        ));
-    }
-    let deliverable = BossCommandContext::Deliverable {
-        path: PathBuf::from("report.md"),
-        name: "Report".into(),
-        directory: false,
-    };
-    assert!(!employee_composer_interaction(
-        &deliverable,
-        Some(viewed),
-        Some(viewed),
-        true
-    ));
-}
-
-/// An employee chat's composer names only the boss and its own
-/// employee: a pick made for a colleague elsewhere resolves unpicked
-/// while the command answers to this page — the send commands the
-/// boss rather than landing on a recipient the menu cannot offer.
-/// The chat's own employee keeps its pick, live or stale, and other
-/// armed contexts keep the whole roster's picks.
-#[test]
-fn employee_chat_composer_target_scopes_the_pick_to_its_employee() {
+fn employee_composer_always_targets_its_chat_employee() {
     let chat = Uuid::new_v4();
     let coworker = Uuid::new_v4();
     let employee_context = BossCommandContext::Employee(chat);
@@ -2307,29 +2120,18 @@ fn employee_chat_composer_target_scopes_the_pick_to_its_employee() {
         name: "Summary".into(),
         directory: false,
     };
-    // The chat's own employee keeps its pick — live or stale.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Live(chat)),
-        ComposerTargetPick::Live(id) if id == chat
-    ));
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Stale(chat)),
-        ComposerTargetPick::Stale(id) if id == chat
-    ));
-    // A colleague's pick — live or stale — reads unpicked on this page.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Live(coworker)),
-        ComposerTargetPick::Unpicked
-    ));
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Stale(coworker)),
-        ComposerTargetPick::Unpicked
-    ));
-    // Nothing picked stays unpicked.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Unpicked),
-        ComposerTargetPick::Unpicked
-    ));
+    for pick in [
+        ComposerTargetPick::Unpicked,
+        ComposerTargetPick::Live(chat),
+        ComposerTargetPick::Stale(chat),
+        ComposerTargetPick::Live(coworker),
+        ComposerTargetPick::Stale(coworker),
+    ] {
+        assert!(matches!(
+            composer_target_pick_for_context(&employee_context, pick),
+            ComposerTargetPick::Live(id) if id == chat
+        ));
+    }
     // Other armed contexts keep the whole roster's picks.
     assert!(matches!(
         composer_target_pick_for_context(

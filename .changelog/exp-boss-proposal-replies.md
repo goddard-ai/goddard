@@ -1,0 +1,1 @@
+- Boss Chat collapses proposals when you reply, keeps approval available until a linked revision arrives, and shows the revision as a new proposal.

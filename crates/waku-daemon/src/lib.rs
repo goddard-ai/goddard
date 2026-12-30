@@ -23,7 +23,6 @@ pub mod automations;
 pub mod boss;
 pub use waku_store::boss_context;
 pub mod boss_eval;
-pub mod boss_rotation;
 pub use waku_drivers::cloud;
 pub use waku_exec::command_env;
 pub use waku_git::checkpoint;

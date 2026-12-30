@@ -143,7 +143,8 @@ pub fn employee_roster(
                 employee.identity.name.to_lowercase(),
                 format!(
                     "{} ({}) — {provider}/{model}, {status}{expiry} {elapsed}, {location}{flags}",
-                    employee.identity.name, employee.job_title
+                    employee.handle(),
+                    employee.job_title
                 ),
                 status,
                 queued,
@@ -399,7 +400,7 @@ pub fn work_context(
                 .unwrap_or("idle");
             digest.push_str(&format!(
                 "  - {} ({}) — {status}{}{}\n",
-                entry.identity.name,
+                entry.handle(),
                 truncate_chars(&entry.job_title, TITLE_CAP),
                 if entry.expired() { " — finished" } else { "" },
                 if entry.blocker.is_some() {
@@ -408,6 +409,16 @@ pub fn work_context(
                     ""
                 },
             ));
+            if let Some(link) = &entry.assignment {
+                digest.push_str(&format!("    outcome: {}\n", link.outcome_id));
+            }
+            if let Some(text) = entry
+                .blocker
+                .as_deref()
+                .or_else(|| entry.expiry.as_ref()?.pending_question.as_deref())
+            {
+                digest.push_str(&format!("    blocker: {}\n", truncate_chars(text, 240)));
+            }
         }
         if extra > 0 {
             digest.push_str(&format!(
@@ -416,9 +427,8 @@ pub fn work_context(
         }
     }
     if !boss.outcomes.is_empty() {
-        // Durable task records ride the digest so a rotated boss session
-        // still discovers the handoffs it owes decisions on — the record
-        // outlives whichever chat delivered the result.
+        // Include unresolved handoffs so coordinators can discover decisions
+        // that predate their own request.
         // Attention reads like the panel's: the stamped evidence set —
         // conflict, unresolved members, orphaned settled failures, a
         // paused chain's unhandled exception — minus whatever an active
@@ -521,7 +531,7 @@ pub fn work_context(
 
 fn bounded_brief(mut brief: String, cap: usize) -> String {
     if brief.chars().count() > cap {
-        let tail = "\n…Work brief shortened. Use `goddard-agent boss context` or `boss roster` and targeted transcript reads for details; `goddard-agent boss projects list` returns the complete registered project catalog.\n";
+        let tail = "\n…Work brief shortened. Use `goddard-agent boss context` or `boss roster` and `boss inspect EMPLOYEE_ID` for details; `goddard-agent boss projects list` returns the complete registered project catalog.\n";
         brief = truncate_chars(&brief, cap - tail.chars().count());
         if let Some(line_end) = brief.rfind('\n') {
             brief.truncate(line_end);
@@ -703,7 +713,6 @@ mod tests {
             chat_events: Vec::new(),
             chat_appearances: Vec::new(),
             chat_read_position: None,
-            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),
@@ -717,7 +726,6 @@ mod tests {
             persona_defaults: Default::default(),
             persona_default_notice: None,
             session_id: Some(Uuid::new_v4()),
-            rotation: None,
             personas: Vec::new(),
             employees: Vec::new(),
             retired_employees: Default::default(),
@@ -774,6 +782,8 @@ mod tests {
 
     fn employee(session_id: Uuid, name: &str, expired: bool, supervisor_id: Uuid) -> BossEmployee {
         BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,
@@ -789,7 +799,7 @@ mod tests {
             },
             job_title: "Engineer".into(),
             persona_id: Uuid::new_v4(),
-            work_goal: EmployeeGoal::Errand,
+            work_goal: EmployeeGoal::Actor,
             created_at: None,
             icon: None,
             permissions: PersonaPermissions::default(),
@@ -797,6 +807,7 @@ mod tests {
             pinned_files: Vec::new(),
             workspace_transition: false,
             expired_at: expired.then(unix_time),
+            retired_at: None,
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,
@@ -996,6 +1007,7 @@ mod tests {
                     instruction: "A private user obligation".into(),
                     retire_when: "User releases it".into(),
                     project_id: None,
+                    all_projects: Some(true),
                     retire_on: None,
                     source_session_id: None,
                     source_message_id: None,
@@ -1093,6 +1105,7 @@ mod tests {
             snoozed_until: None,
             last_activity_at: 0,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: 0,
             completed_at: None,

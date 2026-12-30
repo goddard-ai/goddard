@@ -1,0 +1,1 @@
+- Press Command-W to leave an open Boss request while it keeps running.

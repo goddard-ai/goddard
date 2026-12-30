@@ -661,7 +661,7 @@ impl Waku {
                 }
             }
         }
-        self.record_selected_configuration(session_id);
+        self.record_model_configuration(session_id, true);
         self.state.mark_session_dirty(session_id);
         if let Some((class, provider_map, target)) = class_record {
             self.record_route_class(session_id, class, provider_map, target, cx);

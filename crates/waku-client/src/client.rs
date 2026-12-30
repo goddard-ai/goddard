@@ -396,9 +396,8 @@ impl DaemonClient {
     }
 
     /// One bounded slice of the flattened transcript — the task-open,
-    /// history-page, and search-reveal read. Callers gate on
-    /// [`Self::transcript_windows_available`] and fall back to
-    /// `HydrateSession` when the daemon predates windows.
+    /// history-page, and search-reveal read. Retry stale pages with a fresh
+    /// cursor instead of requesting the whole session.
     pub fn read_transcript_window(
         &self,
         request: waku_protocol::transcript::TranscriptWindowRequest,
@@ -818,7 +817,7 @@ impl DaemonClient {
             let ResponsePayload::Boss { result } = self.request(
                 Uuid::nil(), Uuid::nil(), Command::Boss { operation },
             )? else { anyhow::bail!("unexpected Boss Chat response") };
-            let BossResult::ChatPage { mut state, cursor, reset, positions } = result else {
+            let BossResult::ChatPage { mut state, cursor, reset, positions, live } = result else {
                 anyhow::bail!("expected Boss Chat page")
             };
             if !reset {
@@ -831,7 +830,24 @@ impl DaemonClient {
                 .is_some_and(|id| !state.chat_appearances.iter().any(|row| row.id == id));
             *cache = Some((cursor, state));
             if !unread_outside {
-                return Ok(cache.as_ref().unwrap().1.clone());
+                // Live rows must never shift the insertion indices of the next delta.
+                let mut view = cache.as_ref().unwrap().1.clone();
+                for event in live {
+                    if !view.chat_timeline.events.insert(event.id) {
+                        continue;
+                    }
+                    view.chat_timeline.live.insert(event.id);
+                    view.chat_appearances.push(waku_protocol::boss_chat::Appearance {
+                        id: event.id,
+                        event_id: event.id,
+                        group_id: event.id,
+                        repeated_context: false,
+                        priority_after: None,
+                        priority_before: None,
+                    });
+                    view.chat_events.push(event);
+                }
+                return Ok(view);
             }
             extend = true;
         }

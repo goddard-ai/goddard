@@ -1,0 +1,1 @@
+- Fixed new tasks getting stuck on “Starting agent…” while other tasks save long conversations.

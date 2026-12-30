@@ -10,11 +10,11 @@ scope, and a retirement condition. Edits and releases check a per-pin revision;
 retired records cannot be reactivated. The user can release a pin explicitly.
 Boss retirement records evidence; supersession links another active pin.
 
-Only main Boss and human operations can access pins. The daemon verifies new
+Only active Boss request coordinators and humans can manage pins. The daemon verifies new
 Boss sources against retained visible human messages, excluding employee
 reports, notices, hidden injections, and assistant content. All employee and
 planning State replies redact pins, including deputy replies with Boss grants.
-Saved excerpts retain provenance if Clear later deletes the original chat.
+Saved excerpts retain provenance when Clear hides the source message.
 
 Candidate detection runs at visible human prompt submission. Conservative
 wording checks avoid quoted and fenced material. A configured Jev backend may
@@ -25,11 +25,11 @@ lease is released. Deduplication includes retired sources so replay cannot
 resurrect an obligation. There are at most 32 pending candidates.
 
 All applicable active pins (8,000 characters total, refusing overflow) and at
-most four candidate previews ride every main Boss outbound prompt. A current
+most four candidate previews ride each outbound Boss coordinator prompt. A current
 work brief (6,000 characters) comes from daemon outcomes and task snapshots;
 pending decisions precede project inventory. The optional full digest is
-bounded at 12,000 characters. Rotation carries only two 1,000-character recent
-messages and a predecessor pointer; history stays on demand.
+bounded at 12,000 characters. Each coordinator tracks its own recent
+prompts and deferred digest. History stays available on demand.
 Each pin snapshot explicitly supersedes earlier snapshots. After the final
 release, an empty-active snapshot still rides the prompt so old provider
 context cannot keep the released obligation binding.

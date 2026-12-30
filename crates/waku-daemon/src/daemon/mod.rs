@@ -197,9 +197,7 @@ const ARCHIVED_SESSION_RETENTION_SECONDS: u64 = 30 * 24 * 60 * 60;
 /// Past this window [`WakuBackend::start_archive_detail_prune`] rewrites the
 /// stored session so activities survive only as skeletons — kind, title and
 /// status stay, while tool output, arguments, reasoning, diffs and images
-/// go. Messages are a separate table and are never pruned. Boss chats are
-/// exempt: rotation archives a chat the user still reads, so a chat in the
-/// Boss project keeps its payloads until the outer purge removes it.
+/// go. Messages are stored separately. Boss workspace payloads are exempt.
 const ARCHIVED_DETAIL_RETENTION_SECONDS: u64 = 7 * 24 * 60 * 60;
 
 /// Employee evidence survives expiry (including roster retirement) for at
@@ -495,14 +493,11 @@ type RuntimeForwardHook = Arc<
         + Send
         + Sync,
 >;
-#[cfg(test)]
-type RotationObserver = Arc<dyn Fn(waku_boss::rotation_oracle::RotationObservation) + Send + Sync>;
 
 #[derive(Default)]
 struct RuntimeLifecycles {
     /// One daemon-wide cadence, so concurrent hidden streams share a write.
     stream_checkpoint: Mutex<Option<std::time::Instant>>,
-    admission: Arc<crate::server::idle_shutdown::IdleShutdownGate>,
     locks: Mutex<HashMap<Uuid, Arc<ReentrantMutex<std::cell::Cell<Option<Uuid>>>>>>,
     shutting_down: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -511,8 +506,6 @@ struct RuntimeLifecycles {
     event_applying: Mutex<Option<Arc<dyn Fn(Uuid, Uuid) + Send + Sync>>>,
     #[cfg(test)]
     task_view_detail_read: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
-    #[cfg(test)]
-    rotation_observer: Mutex<Option<RotationObserver>>,
 }
 
 impl RuntimeLifecycles {
@@ -628,6 +621,7 @@ pub struct WakuBackend {
     /// a visible prompt to each boss principal session — the attribution a
     /// `terminal` op needs, since the agent-scoped `goddard-agent`
     /// connection that delivers the op carries no subscriber of its own.
+    accepted_submissions: Mutex<std::collections::HashSet<(Uuid, Uuid)>>,
     boss_prompt_subscribers: Mutex<HashMap<Uuid, u64>>,
     /// Summon-queue wake channel — the scheduler thread parks on the
     /// condvar between passes; summons, policy writes, releases, and the
@@ -636,6 +630,8 @@ pub struct WakuBackend {
     /// Guards spawning the scheduler thread — `set_event_source` and lazy
     /// Boss activation may both reach it.
     summon_scheduler_started: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    synthetic_employee_driver: std::sync::atomic::AtomicBool,
     /// Tests root their own broker ledger rather than the host's.
     pub(crate) broker_root: Mutex<Option<PathBuf>>,
     /// Set once the backend is inside its `Arc` — the stable-runtime
@@ -701,7 +697,7 @@ impl WakuBackend {
 const SUMMON_RECONCILE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How often the scheduler pass scans outcome records for unattended-task
-/// reminders — far finer than the fifteen-minute grace needs, and the
+/// reminders — far finer than the one-hour grace needs, and the
 /// idle-park bound while any outcome exists.
 const OUTCOME_REMINDER_TICK: u64 = 60;
 
@@ -735,7 +731,6 @@ mod agent_tasks;
 mod boss_ops;
 mod boss_chat_routing;
 mod boss_task_handoffs;
-mod boss_rotation;
 mod catalog_ops;
 mod chain_exec;
 mod chain_handoff;

@@ -1,0 +1,1 @@
+- Reopening a Codex task now restores its saved goal before Codex reconnects.

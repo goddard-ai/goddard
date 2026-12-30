@@ -137,6 +137,13 @@ pub(super) enum SidebarGroup {
 }
 
 impl SidebarGroup {
+    fn is_employee_group(self) -> bool {
+        matches!(
+            self,
+            Self::Outcomes | Self::Errands | Self::Waiting | Self::Employees
+        )
+    }
+
     pub(super) fn element_key(self) -> SharedString {
         match self {
             Self::Rushed => "rushed".into(),
@@ -393,10 +400,11 @@ fn session_date_group(timestamp: u64, dates: SidebarDateContext) -> SessionDateG
     }
 }
 
-fn session_group_header(theme: &Theme, height: f32) -> Div {
+#[track_caller]
+pub(super) fn session_group_header(theme: &Theme, height: f32) -> Div {
     div()
         .h(px(height))
-        .px(px(SIDEBAR_GROUP_HEADER_INSET))
+        .px(px(SIDEBAR_ROW_PADDING))
         .flex()
         .items_center()
         .ui_text(TextRole::Section)
@@ -754,8 +762,8 @@ fn updater_button_available_content(
 }
 
 pub(super) const SIDEBAR_SESSION_ROW_GAP: f32 = NavigationRow::STANDARD.after;
-/// Includes the gap above a roster label. Only task groups need a separate spacer.
 const SIDEBAR_ROSTER_HEADER_HEIGHT: f32 = 26.;
+const SIDEBAR_ROSTER_HEADER_TOP_GAP: f32 = 3.5;
 const SIDEBAR_ACTION_ROW_HEIGHT: f32 = 30.0;
 /// Separation above each action button in the sidebar stack. Kept inside the
 /// list row — like the session row gap — so measured and estimated heights
@@ -774,20 +782,65 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// tighter cap than a project group's since the section is a jump rail, not
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
-const SIDEBAR_HISTORY_GUTTER: f32 = 8.0;
-// Task highlights extend past the other history rows by this amount per side.
-const SIDEBAR_TASK_HIGHLIGHT_OUTSET: f32 = 2.0;
-const SIDEBAR_TASK_RIGHT_PADDING: f32 = 8.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET;
-const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
-const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
-pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
+const SIDEBAR_ROW_GUTTER: f32 = 8.0;
+// Move the row edges outward while keeping their contents in the same columns.
+pub(super) const SIDEBAR_ROW_HIGHLIGHT_OUTSET: f32 = 2.0;
+pub(super) const SIDEBAR_ROW_PADDING: f32 = 8.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET;
+
+/// Shared geometry for task buttons in the sidebar and Boss Tasks.
+#[track_caller]
+pub(super) fn task_row_frame(id: SharedString, height: Pixels) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .w_full()
+        .min_w_0()
+        .px(px(SIDEBAR_ROW_PADDING))
+        .h(height)
+        .py(px(NavigationRow::STANDARD.inset))
+        .rounded(px(9.0))
+        .cursor_default()
+}
+
+/// Keep the gap outside the hit area but inside the virtual list's measured item.
+#[track_caller]
+pub(super) fn task_list_item(row: impl IntoElement) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .pb(px(SIDEBAR_SESSION_ROW_GAP))
+        .child(row)
+}
+
+#[track_caller]
+pub(super) fn task_row_title(theme: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .whitespace_normal()
+        .line_clamp(1)
+        .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+        .ui_text(TextRole::RowTitle)
+        .text_color(theme.text)
+}
+
+#[track_caller]
+pub(super) fn task_row_detail() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .min_h(sp(15.0))
+        .ui_text(TextRole::Detail)
+}
+
 const BOSS_SIDEBAR_ROW_GAP: f32 = NavigationRow::AVATAR_GAP;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
 /// A grouped row indents just far enough to align its title's first glyph
 /// with the group label's: header inset + icon width + icon-to-label gap.
 pub(super) const SIDEBAR_GROUP_CHILD_PADDING: f32 =
-    SIDEBAR_GROUP_HEADER_INSET + SIDEBAR_GROUP_ICON_WIDTH + SIDEBAR_GROUP_ICON_GAP;
+    SIDEBAR_ROW_PADDING + SIDEBAR_GROUP_ICON_WIDTH + SIDEBAR_GROUP_ICON_GAP;
 /// How long a new employee's row waits for its avatar raster before
 /// showing anyway — long enough to cover a queued render, short enough
 /// that a failed or starved job cannot hide the row for long.
@@ -1703,6 +1756,8 @@ pub(super) enum SidebarRow {
     ErrandsShowMore(waku_client::DaemonKey),
     EmployeesShowMore(waku_client::DaemonKey),
     Boss(waku_client::DaemonKey),
+    /// The active coordinator in its Boss's section while its task is open.
+    BossRequest(Uuid),
     Counsel(waku_client::DaemonKey),
     /// A daemon-managed planning session — the boss's own document, so the
     /// row sits under the boss like an employee but carries the plan's idea
@@ -1899,28 +1954,36 @@ fn sidebar_header_height(group: SidebarGroup) -> f32 {
     }
 }
 
+fn sidebar_header_top_gap(group: SidebarGroup) -> f32 {
+    match group {
+        SidebarGroup::Terminals | SidebarGroup::Deliverables => SIDEBAR_ACTION_ROW_GAP,
+        SidebarGroup::Planning
+        | SidebarGroup::Errands
+        | SidebarGroup::Outcomes
+        | SidebarGroup::Waiting
+        | SidebarGroup::Employees => SIDEBAR_ROSTER_HEADER_TOP_GAP,
+        _ => 0.,
+    }
+}
+
 fn sidebar_row_height(row: SidebarRow, font_size: f32) -> Pixels {
     px(match row {
         SidebarRow::Search | SidebarRow::Projects | SidebarRow::Inbox => {
             SIDEBAR_ACTION_ROW_HEIGHT + SIDEBAR_ACTION_ROW_GAP
         }
         SidebarRow::Header(group) => {
-            let top = if matches!(group, SidebarGroup::Terminals | SidebarGroup::Deliverables) {
-                SIDEBAR_ACTION_ROW_GAP
-            } else {
-                0.
-            };
             let bottom = if group == SidebarGroup::Deliverables {
                 SIDEBAR_GROUP_HEADER_BOTTOM_GAP
             } else {
                 0.
             };
-            top + sidebar_header_height(group) + bottom
+            sidebar_header_top_gap(group) + sidebar_header_height(group) + bottom
         }
         SidebarRow::Session(_)
         | SidebarRow::Deliverable(..)
         | SidebarRow::Employee(_)
         | SidebarRow::Planning(_)
+        | SidebarRow::BossRequest(_)
         | SidebarRow::Terminal(_) => NavigationRow::STANDARD.step(font_size),
         SidebarRow::Boss(_) | SidebarRow::Counsel(_) => NavigationRow::IDENTITY.step(font_size),
         SidebarRow::BossShowMore(_)
@@ -1949,26 +2012,29 @@ pub(super) struct SidebarStickyTask {
 }
 
 impl SidebarStickyTask {
-    fn height(self, font_size: f32, rows: &[SidebarRow]) -> Pixels {
-        sidebar_row_height(rows[self.header], font_size)
-            + sidebar_row_height(rows[self.task], font_size)
+    fn height(
+        self,
+        row_height: impl Fn(SidebarRow) -> Pixels + Copy,
+        rows: &[SidebarRow],
+    ) -> Pixels {
+        row_height(rows[self.header]) + row_height(rows[self.task])
     }
 
     fn needs_sticky(
         self,
-        font_size: f32,
+        row_height: impl Fn(SidebarRow) -> Pixels + Copy,
         rows: &[SidebarRow],
         top: ListOffset,
         height: Pixels,
     ) -> bool {
-        let mut space = height - self.height(font_size, rows);
+        let mut space = height - self.height(row_height, rows);
         if space <= Pixels::ZERO || top.item_ix >= self.pinned_end {
             return false;
         }
         space += top.offset_in_item;
         // Stop at the viewport edge even if there are thousands of pinned tasks.
         for (offset, row) in rows[top.item_ix..self.pinned_end].iter().enumerate() {
-            space -= sidebar_row_height(*row, font_size);
+            space -= row_height(*row);
             if space < Pixels::ZERO {
                 return top.item_ix + offset >= self.pinned_start;
             }
@@ -1998,16 +2064,16 @@ fn sidebar_offscreen_edge(list: &ListState, index: usize) -> Option<SidebarEdge>
 }
 
 fn sidebar_bottom_aligned_offset(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     rows: &[SidebarRow],
     target: usize,
     viewport_height: Pixels,
 ) -> ListOffset {
     let mut item_ix = target;
-    let mut height = sidebar_row_height(rows[target], font_size);
+    let mut height = row_height(rows[target]);
     while item_ix > 0 && height < viewport_height {
         item_ix -= 1;
-        height += sidebar_row_height(rows[item_ix], font_size);
+        height += row_height(rows[item_ix]);
     }
     ListOffset {
         item_ix,
@@ -2016,7 +2082,7 @@ fn sidebar_bottom_aligned_offset(
 }
 
 fn sidebar_reveal_offset(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     rows: &[SidebarRow],
     index: usize,
     top: ListOffset,
@@ -2029,14 +2095,14 @@ fn sidebar_reveal_offset(
         rows[top.item_ix..index]
             .iter()
             .copied()
-            .map(|row| sidebar_row_height(row, font_size))
+            .map(row_height)
             .sum::<Pixels>()
             - top.offset_in_item
     } else {
         -rows[index..top.item_ix.min(rows.len())]
             .iter()
             .copied()
-            .map(|row| sidebar_row_height(row, font_size))
+            .map(row_height)
             .sum::<Pixels>()
             - top.offset_in_item
     };
@@ -2045,9 +2111,9 @@ fn sidebar_reveal_offset(
             item_ix: index,
             offset_in_item: Pixels::ZERO,
         })
-    } else if item_top + sidebar_row_height(rows[index], font_size) > viewport_height {
+    } else if item_top + row_height(rows[index]) > viewport_height {
         Some(sidebar_bottom_aligned_offset(
-            font_size,
+            row_height,
             rows,
             index,
             viewport_height,
@@ -2058,28 +2124,28 @@ fn sidebar_reveal_offset(
 }
 
 fn reveal_sidebar_list_row(
-    font_size: f32,
+    row_height: impl Fn(SidebarRow) -> Pixels + Copy,
     list: &ListState,
     rows: &[SidebarRow],
     index: usize,
     sticky_task: Option<SidebarStickyTask>,
     history_height: Pixels,
 ) {
-    // Changed rows may not have measured bounds yet. Fixed sidebar heights
+    // Changed rows may not have measured bounds yet. Computed sidebar heights
     // let us check visibility without mistaking an unmeasured row for a hidden one.
     let top = list.logical_scroll_top();
     let mut height = history_height;
     if let Some(sticky) =
-        sticky_task.filter(|sticky| sticky.needs_sticky(font_size, rows, top, height))
+        sticky_task.filter(|sticky| sticky.needs_sticky(row_height, rows, top, height))
     {
         if index == sticky.task {
             return;
         }
         if index < sticky.pinned_end {
-            height -= sticky.height(font_size, rows);
+            height -= sticky.height(row_height, rows);
         }
     }
-    if let Some(offset) = sidebar_reveal_offset(font_size, rows, index, top, height) {
+    if let Some(offset) = sidebar_reveal_offset(row_height, rows, index, top, height) {
         list.scroll_to(offset);
     }
 }
@@ -2123,6 +2189,16 @@ fn splice_sidebar_rows(
             .min(rows.len().saturating_sub(1)),
         offset_in_item: top.offset_in_item,
     });
+}
+
+pub(super) enum SessionRowSurface {
+    Sidebar {
+        grouped_by_project: bool,
+        group_alt: bool,
+        hovered: bool,
+    },
+    BigPicture,
+    Palette,
 }
 
 impl Waku {
@@ -2210,7 +2286,6 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .hover(|element| element.bg(theme.overlay))
-            .active(|element| element.bg(theme.overlay_strong))
             .tooltip(Tooltip::text_with_action(
                 tr!("menu.toggle_sidebar"),
                 &ToggleSidebar,
@@ -2331,7 +2406,6 @@ impl Waku {
             .when(enabled, |element| {
                 element
                     .hover(|element| element.bg(theme.overlay))
-                    .active(|element| element.bg(theme.overlay_strong))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -2393,6 +2467,7 @@ impl Waku {
         };
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .w(px(26.0))
             .h(px(26.0))
             .flex_none()
@@ -2406,7 +2481,6 @@ impl Waku {
             .when(enabled, |element| {
                 element
                     .hover(|element| element.bg(theme.overlay))
-                    .active(|element| element.bg(theme.overlay_strong))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -2494,7 +2568,6 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .when(menu_open, |element| element.bg(theme.overlay_strong))
                 .hover(|element| element.bg(theme.overlay))
-                .active(|element| element.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text(tr!("sidebar.options")))
                 .child(icon("icons/ellipsis.svg", 14.0, theme.text_secondary)),
             "sidebar-options-menu",
@@ -2619,7 +2692,7 @@ impl Waku {
             .w_full()
             .h(px(SIDEBAR_ACTION_ROW_HEIGHT))
             .flex_none()
-            .px(px(4.0))
+            .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
             .rounded(px(9.0))
             .flex()
             .items_center()
@@ -2674,7 +2747,7 @@ impl Waku {
             .h(px(SIDEBAR_ACTION_ROW_HEIGHT))
             .flex_none()
             .mb(px(SIDEBAR_ACTION_ROW_GAP))
-            .px(px(4.0))
+            .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
             .rounded(px(9.0))
             .bg(theme.accent)
             .flex()
@@ -2683,7 +2756,6 @@ impl Waku {
             .cursor_default()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|element| element.bg(theme.accent.opacity(0.85)))
-            .active(|element| element.bg(theme.accent.opacity(0.7)))
             .child(
                 div()
                     .size(px(20.0))
@@ -2832,7 +2904,6 @@ impl Waku {
                 element.bg(theme.sidebar_item_background)
             })
             .hover(|element| element.bg(theme.overlay))
-            .active(|element| element.bg(theme.overlay_strong))
             .tooltip(Tooltip::text_with_action(
                 tr!("sidebar.automations"),
                 &ToggleAutomationsPage,
@@ -3166,7 +3237,6 @@ impl Waku {
                             .justify_center()
                             .cursor_default()
                             .hover(|element| element.bg(theme.overlay))
-                            .active(|element| element.bg(theme.overlay_strong))
                             .tooltip(Tooltip::text_with_action(
                                 tr_cow!("common.settings"),
                                 &OpenSettings,
@@ -3190,7 +3260,6 @@ impl Waku {
                             .justify_center()
                             .cursor_default()
                             .hover(|element| element.bg(theme.overlay))
-                            .active(|element| element.bg(theme.overlay_strong))
                             .tooltip(Tooltip::text(tr!("shortcuts.title")))
                             .child(icon("icons/keyboard.svg", 14.0, theme.text_tertiary))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3595,7 +3664,6 @@ impl Waku {
                 .justify_center()
                 .cursor_default()
                 .hover(|element| element.bg(theme.overlay))
-                .active(|element| element.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text(tr!(
                     "friends.transfers_active",
                     count = count
@@ -4061,7 +4129,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .px(px(10.0))
+                    .px(px(SIDEBAR_ROW_GUTTER))
                     .when_some(
                         self.focused_project_id().and_then(|project_id| {
                             self.state
@@ -4140,6 +4208,38 @@ impl Waku {
             )
     }
 
+    fn sidebar_can_preview_draft(&self, id: Uuid) -> bool {
+        self.state.sidebar_composer_drafts && self.sidebar_preview_selection() != Some(id)
+    }
+
+    fn sidebar_session_height(&self, id: Uuid) -> Pixels {
+        let font_size = self.state.ui_font_size;
+        let height = px(NavigationRow::STANDARD.height(font_size));
+        // Only started tasks appear as session rows, so their drafts are keyed by task ID.
+        if self.sidebar_can_preview_draft(id)
+            && self
+                .composer_drafts
+                .sessions
+                .get(&id)
+                .is_some_and(|draft| !draft.text.trim().is_empty())
+        {
+            height
+                + px(NavigationRow::STANDARD.line_gap)
+                + sp(TextRole::Detail.metrics().1).to_pixels(px(font_size))
+        } else {
+            height
+        }
+    }
+
+    fn sidebar_item_height(&self, row: SidebarRow) -> Pixels {
+        match row {
+            SidebarRow::Session(id) => {
+                self.sidebar_session_height(id) + px(SIDEBAR_SESSION_ROW_GAP)
+            }
+            _ => sidebar_row_height(row, self.state.ui_font_size),
+        }
+    }
+
     fn render_sidebar_history(
         &self,
         rows: Rc<Vec<SidebarRow>>,
@@ -4149,13 +4249,11 @@ impl Waku {
         let list_state = self.sidebar_list_state.clone();
         let scrollbar_state = self.sidebar_scrollbar.clone();
         let fallback = self.sidebar_sticky_task.get();
-        let font_size = self.state.ui_font_size;
-
         canvas(
             move |bounds, window, cx| {
                 let viewport = Bounds::from_corners(
-                    bounds.origin + point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
-                    bounds.bottom_right() - point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
+                    bounds.origin + point(px(SIDEBAR_ROW_GUTTER), Pixels::ZERO),
+                    bounds.bottom_right() - point(px(SIDEBAR_ROW_GUTTER), Pixels::ZERO),
                 );
                 let mut list = list(list_state.clone(), {
                     let rows = rows.clone();
@@ -4179,12 +4277,23 @@ impl Waku {
                     cx,
                 );
 
-                let active = waku.upgrade().and_then(|entity| {
-                    entity.update(cx, |this, _| {
-                        this.sidebar_history_height.set(viewport.size.height);
-                        this.sidebar_active_row_index(&rows)
+                let (active, sticky) = waku
+                    .upgrade()
+                    .map(|entity| {
+                        entity.update(cx, |this, _| {
+                            this.sidebar_history_height.set(viewport.size.height);
+                            let sticky = fallback.filter(|task| {
+                                task.needs_sticky(
+                                    |row| this.sidebar_item_height(row),
+                                    &rows,
+                                    list_state.logical_scroll_top(),
+                                    viewport.size.height,
+                                )
+                            });
+                            (this.sidebar_active_row_index(&rows), sticky)
+                        })
                     })
-                });
+                    .unwrap_or_default();
                 let active_bounds = active.and_then(|index| list_state.bounds_for_item(index));
                 let mut visible = viewport;
                 let mut place_edge = |edge,
@@ -4269,14 +4378,7 @@ impl Waku {
                     None => (None, None),
                 };
                 if below.is_none()
-                    && let Some(task) = fallback.filter(|task| {
-                        task.needs_sticky(
-                            font_size,
-                            &rows,
-                            list_state.logical_scroll_top(),
-                            viewport.size.height,
-                        )
-                    })
+                    && let Some(task) = sticky
                 {
                     below = place_edge(
                         SidebarEdge::Below,
@@ -4345,7 +4447,7 @@ impl Waku {
             return;
         };
         if let Some(offset) = sidebar_reveal_offset(
-            self.state.ui_font_size,
+            |row| self.sidebar_item_height(row),
             &rows,
             index,
             self.sidebar_list_state.logical_scroll_top(),
@@ -4372,7 +4474,7 @@ impl Waku {
             .position(|row| *row == SidebarRow::Terminal(terminal_id))
         {
             reveal_sidebar_list_row(
-                self.state.ui_font_size,
+                |row| self.sidebar_item_height(row),
                 &self.sidebar_list_state,
                 &rows,
                 index,
@@ -4382,8 +4484,9 @@ impl Waku {
         }
     }
 
-    /// A landed task opens its group on selection. A dormant task stays dormant
-    /// but needs a visible row to highlight. Under Date grouping dormant sessions sit
+    /// A landed task opens its group unless it belongs to an employee.
+    /// A dormant task stays dormant but needs a visible row to highlight.
+    /// Under Date grouping dormant sessions sit
     /// in the Dormant section, so it opens and reveals older tasks if needed.
     /// Under Project grouping the session's dormant tail raises its reveal count
     /// far enough to include the row. Neither wakes the task.
@@ -4405,6 +4508,9 @@ impl Waku {
             && !self.session_is_rushed(session_id)
             && sidebar_landed_recency(session).is_some()
         {
+            if self.session_is_employee(session) {
+                return;
+            }
             self.set_sidebar_group_collapsed(SidebarGroup::Landed, false, cx);
             let rows = self.sidebar_rows_cached();
             if !rows.contains(&SidebarRow::Session(session_id))
@@ -4771,6 +4877,15 @@ impl Waku {
         fingerprint = mix(fingerprint, u64::from(dates.day_start_hour));
         fingerprint = mix(fingerprint, dates.calendar_year as u64);
         fingerprint = mix(fingerprint, self.boss_ui.revision);
+        let active_request = self
+            .active_boss_request_session()
+            .map(|id| (self.daemons.session_owner(id), id));
+        if let Some((owner, id)) = active_request {
+            fingerprint = mix_uuid(fingerprint, id);
+            if let waku_client::DaemonKey::Remote(host) = owner {
+                fingerprint = mix_uuid(fingerprint, host);
+            }
+        }
         fingerprint = mix(fingerprint, self.sidebar_intents.revision);
         // Pending archives stay hidden even if another update still carries
         // an unarchived session. HashMap iteration must not affect the cache.
@@ -5124,7 +5239,7 @@ impl Waku {
                 HashMap::new()
             };
             let (rows, collapsed_members, deliverables_unread, sticky_task) =
-                self.sidebar_rows(dates, &roots);
+                self.sidebar_rows(dates, &roots, active_request);
             // A rebuilt snapshot can move the armed group-local Option
             // header — validate it before rows re-render against the drift.
             self.sidebar_group_alt_engagement(&rows);
@@ -5146,6 +5261,7 @@ impl Waku {
         &self,
         dates: SidebarDateContext,
         roots: &HashMap<Uuid, Uuid>,
+        active_request: Option<(waku_client::DaemonKey, Uuid)>,
     ) -> (
         Vec<SidebarRow>,
         HashMap<SidebarGroup, Vec<Uuid>>,
@@ -5310,6 +5426,9 @@ impl Waku {
             let boss_rows_start = rows.len();
             for key in &self.boss_ui.hosts {
                 rows.push(SidebarRow::Boss(*key));
+                if let Some((_, id)) = active_request.filter(|(owner, _)| owner == key) {
+                    rows.push(SidebarRow::BossRequest(id));
+                }
                 // Planning sessions group directly under the boss and above
                 // its employees — they are the boss's own work, not
                 // delegated tasks. The fold flag is shared across hosts like
@@ -5435,9 +5554,11 @@ impl Waku {
                 .map(SidebarRow::Counsel)
                 .peekable();
             if counsel_rows.peek().is_some()
-                && rows[boss_rows_start..]
-                    .iter()
-                    .any(|row| matches!(row, SidebarRow::Employee(_)))
+                && rows[boss_rows_start..].iter().any(|row| match row {
+                    SidebarRow::Employee(_) => true,
+                    SidebarRow::Header(group) => group.is_employee_group(),
+                    _ => false,
+                })
             {
                 rows.push(SidebarRow::GroupSpacer);
             }
@@ -5899,6 +6020,7 @@ impl Waku {
                 self.render_boss_employee_show_more(key, SidebarGroup::Employees, cx)
             }
             SidebarRow::Boss(key) => self.render_boss_sidebar_row(key, cx),
+            SidebarRow::BossRequest(id) => self.render_boss_request_row(id, cx),
             SidebarRow::Counsel(key) => self.render_counsel_sidebar_row(key, cx),
             SidebarRow::Planning(session_id) => {
                 let shortcut_index = (self.sidebar_shortcut_hints
@@ -5980,15 +6102,6 @@ impl Waku {
                 }))
                 .into_any_element(),
         };
-        let element = if matches!(row, SidebarRow::Session(_)) {
-            element
-        } else {
-            div()
-                .w_full()
-                .px(px(SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-                .child(element)
-                .into_any_element()
-        };
         // While a mouse activation is live, any row outside the armed group ends it
         // on entry — the arm survives only inside the group's own header and
         // member rows. A keyboard engagement ignores the pointer entirely.
@@ -6016,13 +6129,7 @@ impl Waku {
     ) -> Div {
         let theme = Theme::current(cx);
         let collapsed = self.sidebar_group_collapsed(group);
-        let employee_group = matches!(
-            group,
-            SidebarGroup::Errands
-                | SidebarGroup::Outcomes
-                | SidebarGroup::Waiting
-                | SidebarGroup::Employees
-        );
+        let employee_group = group.is_employee_group();
         // A folded group keeps its hidden rows' unread signal: the same dot a
         // session or terminal row earns for an unseen completion surfaces on
         // the header. Pinned terminals stay visible through the fold, so they
@@ -6334,7 +6441,6 @@ impl Waku {
                             style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                         })
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .tooltip(if group == SidebarGroup::Terminals {
                             Tooltip::text_with_hint(
                                 tr!("right_panel.new_terminal"),
@@ -6419,7 +6525,6 @@ impl Waku {
                                 style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                             })
                             .hover(|style| style.bg(theme.overlay))
-                            .active(|style| style.bg(theme.overlay_strong))
                             .aria_label(tr!("sidebar.deliverables_view_all"))
                             .tooltip(Tooltip::text(tr!("sidebar.deliverables_view_all")))
                             .child(icon("icons/brain.svg", 14.0, theme.text_secondary))
@@ -6503,7 +6608,6 @@ impl Waku {
                             style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                         })
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .aria_label(tr!("sidebar.group_option_peek"))
                         .tooltip(Tooltip::text(tr!("sidebar.group_option_peek")))
                         .child(icon(
@@ -6576,7 +6680,7 @@ impl Waku {
         })
         .when(action_row, |element| {
             element
-                .px(px(4.0))
+                .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
                 .rounded(px(9.0))
                 .ui_text(TextRole::Action)
         })
@@ -6584,7 +6688,7 @@ impl Waku {
             employee_group || group == SidebarGroup::Deliverables,
             |element| {
                 element
-                    .pr(px(BOSS_SIDEBAR_ROW_INSET))
+                    .pr(px(SIDEBAR_ROW_PADDING))
                     .gap(px(BOSS_SIDEBAR_ROW_GAP))
             },
         )
@@ -6600,7 +6704,6 @@ impl Waku {
         )
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.sidebar_item_background))
-        .active(|style| style.bg(theme.overlay_strong))
         .child(
             div()
                 .flex_1()
@@ -6608,10 +6711,6 @@ impl Waku {
                 .h(px(22.0))
                 .flex()
                 .items_center()
-                // Lower the label without moving the eye and status hit areas.
-                .when(employee_group || group == SidebarGroup::Planning, |label| {
-                    label.relative().top(px(3.5))
-                })
                 .gap(px(if action_row {
                     8.0
                 } else {
@@ -6815,7 +6914,7 @@ impl Waku {
 
         div()
             .w_full()
-            .when(action_row, |element| element.pt(px(SIDEBAR_ACTION_ROW_GAP)))
+            .pt(px(sidebar_header_top_gap(group)))
             .when(group == SidebarGroup::Deliverables, |row| {
                 row.pb(px(SIDEBAR_GROUP_HEADER_BOTTOM_GAP))
             })
@@ -6970,6 +7069,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(2.0))
+            .my(px(1.0))
             // Keep letter fallbacks sized for the small avatar box.
             .text_size(sp(18.0))
             .children(faces.into_iter().map(|(identity, expired)| {
@@ -7243,16 +7343,20 @@ impl Waku {
         } else {
             tr!("sidebar.show_older_tasks", count = count)
         };
+        let theme = Theme::current(cx);
         let content = div()
             .flex()
             .items_center()
             .gap(px(5.0))
-            .child(icon("icons/eye.svg", 12.0, Theme::current(cx).text_tertiary).flex_none())
+            .child(
+                icon("icons/eye.svg", 12.0, theme.text_tertiary)
+                    .group_hover("sidebar-fold-button", |style| style.text_color(theme.text)),
+            )
             .child(label);
         self.render_sidebar_fold_button(
             group,
             content,
-            SIDEBAR_FLAT_TASK_INSET,
+            SIDEBAR_ROW_PADDING,
             cx,
             move |this, window, cx| {
                 this.expand_sidebar_older_tasks(group, cx);
@@ -7303,6 +7407,7 @@ impl Waku {
             .clone();
         let button = div()
             .id(SharedString::from(format!("sidebar-show-more-{group_key}")))
+            .group("sidebar-fold-button")
             .track_focus(&focus)
             .tab_index(0)
             .tab_stop(true)
@@ -7432,6 +7537,7 @@ impl Waku {
     }
 
     fn set_sidebar_grouping(&mut self, grouping: SidebarGrouping, cx: &mut Context<Self>) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_grouping == grouping {
             return;
         }
@@ -7453,6 +7559,7 @@ impl Waku {
         ordering: SidebarProjectOrdering,
         cx: &mut Context<Self>,
     ) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_project_ordering == ordering {
             return;
         }
@@ -7550,6 +7657,7 @@ impl Waku {
     }
 
     fn set_sidebar_ordering(&mut self, ordering: SidebarOrdering, cx: &mut Context<Self>) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_ordering == ordering {
             return;
         }
@@ -7686,17 +7794,19 @@ impl Waku {
         let left_padding = if grouped_by_project {
             SIDEBAR_GROUP_CHILD_PADDING
         } else {
-            SIDEBAR_FLAT_TASK_INSET
+            SIDEBAR_ROW_PADDING
         };
         let renaming = self.session_rename == Some(session_id);
         let waku = cx.entity().downgrade();
         let menu = self.menu_handle(format!("session-{session_id}"), cx);
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
-        let row = div()
-            .id(SharedString::from(format!("session-{}", session.id)))
+        let row = task_row_frame(
+            SharedString::from(format!("session-{}", session.id)),
+            self.sidebar_session_height(session_id),
+        );
+        let row = row
             .debug_selector(|| format!("session-row-{}", session.id))
-            .relative()
             // GPUI also reports hover after layout moves a row under a
             // stationary pointer, so the actions can take space on the next frame.
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -7708,20 +7818,15 @@ impl Waku {
                 this.set_transcript_preload_hover(session_id, *hovered, cx);
                 cx.notify();
             }))
-            .w_full()
-            .min_w_0()
-            .pl(px(left_padding + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-            .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
-            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
-            .py(px(NavigationRow::STANDARD.inset))
-            .rounded(px(9.0))
-            .cursor_default()
+            .pl(px(left_padding))
             .sidebar_selection(&theme, selected, multi_selected)
             .child(self.render_session_row_body(
                 session_id,
-                grouped_by_project,
-                group_alt,
-                Some(self.sidebar_hovered_session == Some(session_id)),
+                SessionRowSurface::Sidebar {
+                    grouped_by_project,
+                    group_alt,
+                    hovered: self.sidebar_hovered_session == Some(session_id),
+                },
                 cx,
             ))
             .when(!renaming, |element| {
@@ -7902,6 +8007,7 @@ impl Waku {
                         .icon("icons/pencil.svg"),
                         MenuItem::new(tr!("rush.toggle"), move |_, cx| {
                             let _ = rush_waku.update(cx, |waku, cx| {
+                                waku.hold_sidebar_peek();
                                 waku.toggle_rush(session_id, cx);
                             });
                         })
@@ -7933,6 +8039,7 @@ impl Waku {
                             ),
                             move |_, cx| {
                                 let _ = unread_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     for target in &unread_targets {
                                         waku.mark_session_unread(*target, cx);
                                     }
@@ -7949,6 +8056,7 @@ impl Waku {
                             ),
                             move |_, cx| {
                                 let _ = copy_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     waku.copy_sessions_working_directory(&copy_targets, cx);
                                 });
                             },
@@ -7966,6 +8074,7 @@ impl Waku {
                                 ),
                                 move |_, cx| {
                                     let _ = move_waku.update(cx, |waku, cx| {
+                                        waku.hold_sidebar_peek();
                                         for target in &move_targets {
                                             waku.move_session_to_worktree(*target, None, cx);
                                         }
@@ -8019,6 +8128,7 @@ impl Waku {
                         items.push(
                             MenuItem::new(tr!("session.reclaim_space"), move |window, cx| {
                                 let _ = reclaim_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     waku.open_reclaim_dialog(window, cx);
                                 });
                             })
@@ -8034,6 +8144,7 @@ impl Waku {
                             ),
                             move |window, cx| {
                                 let _ = archive_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     let deliverables =
                                         waku.sidebar_deliverable_multi_selection_targets();
                                     waku.archive_sidebar_targets(
@@ -8056,6 +8167,7 @@ impl Waku {
                             ),
                             move |window, cx| {
                                 let _ = remove_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     for target in &remove_targets {
                                         waku.remove_session(*target, window, cx)
                                     }
@@ -8069,11 +8181,32 @@ impl Waku {
             )
         };
 
-        div()
-            .relative()
-            .w_full()
-            .pb(px(SIDEBAR_SESSION_ROW_GAP))
-            .child(row)
+        task_list_item(row)
+            // Keep the outline visible over selection and bridge only gaps within the group.
+            .when(connects_above || connects_below, |element| {
+                let color = theme.text.opacity(0.16);
+                let gap = px(SIDEBAR_SESSION_ROW_GAP);
+                let outline = div()
+                    .debug_selector(|| format!("sidebar-related-task-outline-{session_id}"))
+                    .absolute()
+                    .inset_0()
+                    .when(!connects_below, |edge| edge.bottom(gap));
+                if !multi_selected && connects_above != connects_below {
+                    return element.child(outline.child(crate::ui::style::sidebar_group_end(
+                        !connects_above,
+                        gap,
+                        color,
+                    )));
+                }
+                element.child(
+                    outline
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(color)
+                        .when(!connects_above, |edge| edge.border_t_1().rounded_t(px(9.0)))
+                        .when(!connects_below, |edge| edge.border_b_1().rounded_b(px(9.0))),
+                )
+            })
             .when(
                 selected
                     && self
@@ -8129,7 +8262,7 @@ impl Waku {
                         .child(
                             div()
                                 .h_full()
-                                .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
+                                .pr(px(SIDEBAR_ROW_PADDING))
                                 .rounded_tr(px(9.0))
                                 .rounded_br(px(9.0))
                                 .bg(fade)
@@ -8153,18 +8286,6 @@ impl Waku {
                                         ))),
                                 ),
                         ),
-                )
-            })
-            .when(connects_above || connects_below, |element| {
-                element.child(
-                    div()
-                        .debug_selector(|| format!("sidebar-related-task-line-{session_id}"))
-                        .absolute()
-                        .left(px(left_padding / 2.0 - 1.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-                        .top(px(if connects_above { 0.0 } else { 5.0 }))
-                        .bottom(px(if connects_below { 0.0 } else { 5.0 }))
-                        .w(px(1.5))
-                        .bg(theme.text_secondary.opacity(0.55)),
                 )
             })
             .into_any_element()
@@ -8315,24 +8436,177 @@ impl Waku {
             .child(indicator)
     }
 
-    /// The body a session row shares between the sidebar and a Big Picture
-    /// card header: title plus status/archive on top, project or branch
-    /// detail below, and — while the composer-drafts setting is on, the task
-    /// holds one, and the task isn't selected — the draft's text on its own
-    /// line in between.
-    /// `grouped_by_project` swaps the detail line into branch mode the way a
-    /// project-grouped sidebar does.
-    pub(super) fn render_session_row_body(
+    fn session_row_controls(
         &self,
-        session_id: Uuid,
-        grouped_by_project: bool,
+        session: &AgentSession,
+        group_name: &SharedString,
         group_alt: bool,
         sidebar_hovered: Option<bool>,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        // Group-local Option stacks with a physical hold — either one swaps
-        // in the alternate details and retasks the pin control.
+    ) -> [AnyElement; 2] {
+        let session_id = session.id;
+        let pinned = session.pinned_at.is_some();
+        let dormant = self.session_dormant_now(session);
+        let theme = Theme::current(cx);
         let alt_effective = self.sidebar_alt_held || group_alt;
+        let archive_focus = self
+            .sidebar_session_archive_focuses
+            .borrow_mut()
+            .entry(session_id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        // The archive control borrows the status slot: it stays zero-width
+        // until the row is hovered or the button takes keyboard focus.
+        let archive_button = div()
+            .id(SharedString::from(format!("session-archive-{session_id}")))
+            .debug_selector(|| format!("session-archive-{session_id}"))
+            .track_focus(&archive_focus)
+            .tab_index(0)
+            .flex_none()
+            .w_0()
+            .h(sp(TextRole::RowTitle.metrics().1))
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .opacity(0.0)
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
+            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
+            .hover(|style| style.bg(theme.overlay))
+            .tooltip(Tooltip::text_with_action(
+                tr!("session.archive"),
+                &ArchiveSession,
+            ))
+            .child(icon("icons/archive.svg", 12.0, theme.text_secondary))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.archive_session(session_id, window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    this.archive_session(session_id, window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        let pin_focus = self
+            .sidebar_session_pin_focuses
+            .borrow_mut()
+            .entry(session_id)
+            .or_insert_with(|| cx.focus_handle())
+            .clone();
+        // The pin control shares the archive control's reveal: zero-width
+        // until the row is hovered or the button takes keyboard focus.
+        // Holding Option retasks the pin control: on an ordinary row it
+        // sweeps to Dormant, on a dormant row it restores. The click still
+        // reads the event's own modifiers so a press that lands before the
+        // modifiers-changed repaint sweeps too.
+        let pin_button = div()
+            .id(SharedString::from(format!("session-pin-{session_id}")))
+            .debug_selector(|| format!("session-pin-{session_id}"))
+            .track_focus(&pin_focus)
+            .tab_index(0)
+            .flex_none()
+            .w_0()
+            .h(sp(TextRole::RowTitle.metrics().1))
+            .overflow_hidden()
+            .rounded(px(4.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_default()
+            .opacity(0.0)
+            .when(sidebar_hovered == Some(true), |element| {
+                element.w(px(20.0)).opacity(1.0)
+            })
+            .when(sidebar_hovered.is_none(), |element| {
+                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
+            })
+            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
+            .hover(|style| style.bg(theme.overlay))
+            .when(!alt_effective, |element| {
+                element.tooltip(Tooltip::text_with_action(
+                    if pinned {
+                        tr!("session.unpin")
+                    } else {
+                        tr!("session.pin")
+                    },
+                    &ToggleSessionPin,
+                ))
+            })
+            .when(alt_effective, |element| {
+                element.tooltip(Tooltip::text(if dormant {
+                    tr!("session.restore")
+                } else {
+                    tr!("session.sweep")
+                }))
+            })
+            .child(icon(
+                if alt_effective {
+                    if dormant {
+                        "icons/rotate-cw.svg"
+                    } else {
+                        "icons/broom.svg"
+                    }
+                } else if pinned {
+                    "icons/pin-filled.svg"
+                } else {
+                    "icons/pin.svg"
+                },
+                12.0,
+                theme.text_secondary,
+            ))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                if event.modifiers().alt || this.sidebar_alt_held || group_alt {
+                    if dormant {
+                        this.restore_dormant_sessions(&[session_id], cx);
+                    } else {
+                        this.sweep_session(session_id, window, cx);
+                    }
+                } else {
+                    let _ = this.toggle_session_pin(session_id, cx);
+                }
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    let _ = this.toggle_session_pin(session_id, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        [
+            pin_button.into_any_element(),
+            archive_button.into_any_element(),
+        ]
+    }
+
+    /// Palette rows keep the standard project detail and status visible.
+    /// The palette owns all interaction and reserves two lines per task.
+    pub(super) fn render_session_row_body(
+        &self,
+        session_id: Uuid,
+        surface: SessionRowSurface,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let interactive = !matches!(surface, SessionRowSurface::Palette);
+        let (grouped_by_project, group_alt, sidebar_hovered) = match surface {
+            SessionRowSurface::Sidebar {
+                grouped_by_project,
+                group_alt,
+                hovered,
+            } => (grouped_by_project, group_alt, Some(hovered)),
+            SessionRowSurface::BigPicture => (false, false, None),
+            SessionRowSurface::Palette => (false, false, Some(false)),
+        };
+        let alt_effective = interactive && (self.sidebar_alt_held || group_alt);
         let theme = Theme::current(cx);
         let Some(session) = self
             .state
@@ -8347,8 +8621,6 @@ impl Waku {
             .projects
             .iter()
             .find(|project| project.id == session.project_id);
-        let pinned = session.pinned_at.is_some();
-        let dormant = self.session_dormant_now(session);
         // A friend delivery labels its sender under the title — in any
         // grouping, ahead of the project name or branch the slot would
         // otherwise show.
@@ -8431,8 +8703,8 @@ impl Waku {
         } else {
             px(6.0)
         };
-        let rename_input =
-            (self.session_rename == Some(session_id)).then(|| self.session_rename_input.clone());
+        let rename_input = (interactive && self.session_rename == Some(session_id))
+            .then(|| self.session_rename_input.clone());
         let title = if let Some(rename_input) = rename_input {
             div()
                 .id(SharedString::from(format!(
@@ -8458,38 +8730,28 @@ impl Waku {
                 .child(rename_input)
                 .into_any_element()
         } else {
-            div()
+            task_row_title(&theme)
                 .id(SharedString::from(format!("session-title-{session_id}")))
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .line_clamp(1)
-                .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                .ui_text(TextRole::RowTitle)
-                .text_color(theme.text)
-                .on_click(
-                    cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            this.begin_session_rename(session_id, window, cx);
-                            cx.stop_propagation();
-                        }
-                    }),
-                )
+                .debug_selector(|| format!("session-title-{session_id}"))
+                .when(interactive, |title| {
+                    title.on_click(cx.listener(
+                        move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() == 2 {
+                                this.begin_session_rename(session_id, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                })
                 .when(has_indicator, |element| element.mr(indicator_margin))
                 .child(SharedString::from(localized_session_title(session)))
                 .into_any_element()
         };
         // The selected task's composer already shows the text, so the row
         // previews drafts only for sessions that aren't selected.
-        let draft_preview = (self.state.sidebar_composer_drafts
-            && !sidebar_session_selected(
-                self.state.selected_session,
-                self.pending_session_activation
-                    .map(|pending| pending.session_id),
-                session_id,
-            ))
-        .then(|| sidebar_draft_preview(&self.composer_drafts, session))
-        .flatten();
+        let draft_preview = (interactive && self.sidebar_can_preview_draft(session_id))
+            .then(|| sidebar_draft_preview(&self.composer_drafts, session))
+            .flatten();
         let pull_request_badge = self
             .state
             .github
@@ -8519,143 +8781,10 @@ impl Waku {
         // model and reasoning effort this session is configured to use.
         // `session_options` resolves packed model suffixes and rejects traits
         // the selected model does not support, matching the driver options.
-        let model_detail =
-            alt_effective.then(|| self.session_sidebar_model_detail(session));
+        let model_detail = alt_effective.then(|| self.session_sidebar_model_detail(session));
         let has_detail_label = detail_label.is_some() || model_detail.is_some();
         let group_name = SharedString::from(format!("session-row-{session_id}"));
-        let archive_focus = self
-            .sidebar_session_archive_focuses
-            .borrow_mut()
-            .entry(session_id)
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        // The archive control borrows the status slot: it stays zero-width
-        // until the row is hovered or the button takes keyboard focus.
-        let archive_button = div()
-            .id(SharedString::from(format!("session-archive-{session_id}")))
-            .track_focus(&archive_focus)
-            .tab_index(0)
-            .flex_none()
-            .w_0()
-            .h(sp(TextRole::RowTitle.metrics().1))
-            .overflow_hidden()
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_default()
-            .opacity(0.0)
-            .when(sidebar_hovered == Some(true), |element| {
-                element.w(px(20.0)).opacity(1.0)
-            })
-            .when(sidebar_hovered.is_none(), |element| {
-                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
-            })
-            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
-            .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
-            .tooltip(Tooltip::text_with_action(
-                tr!("session.archive"),
-                &ArchiveSession,
-            ))
-            .child(icon("icons/archive.svg", 12.0, theme.text_secondary))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                this.archive_session(session_id, window, cx);
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    this.archive_session(session_id, window, cx);
-                    cx.stop_propagation();
-                }
-            }));
-        let pin_focus = self
-            .sidebar_session_pin_focuses
-            .borrow_mut()
-            .entry(session_id)
-            .or_insert_with(|| cx.focus_handle())
-            .clone();
-        // The pin control shares the archive control's reveal: zero-width
-        // until the row is hovered or the button takes keyboard focus.
-        // Holding Option retasks the pin control: on an ordinary row it
-        // sweeps to Dormant, on a dormant row it restores. The click still
-        // reads the event's own modifiers so a press that lands before the
-        // modifiers-changed repaint sweeps too.
-        let pin_button = div()
-            .id(SharedString::from(format!("session-pin-{session_id}")))
-            .track_focus(&pin_focus)
-            .tab_index(0)
-            .flex_none()
-            .w_0()
-            .h(sp(TextRole::RowTitle.metrics().1))
-            .overflow_hidden()
-            .rounded(px(4.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_default()
-            .opacity(0.0)
-            .when(sidebar_hovered == Some(true), |element| {
-                element.w(px(20.0)).opacity(1.0)
-            })
-            .when(sidebar_hovered.is_none(), |element| {
-                element.group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
-            })
-            .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
-            .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
-            .when(!alt_effective, |element| {
-                element.tooltip(Tooltip::text_with_action(
-                    if pinned {
-                        tr!("session.unpin")
-                    } else {
-                        tr!("session.pin")
-                    },
-                    &ToggleSessionPin,
-                ))
-            })
-            .when(alt_effective, |element| {
-                element.tooltip(Tooltip::text(if dormant {
-                    tr!("session.restore")
-                } else {
-                    tr!("session.sweep")
-                }))
-            })
-            .child(icon(
-                if alt_effective {
-                    if dormant {
-                        "icons/rotate-cw.svg"
-                    } else {
-                        "icons/broom.svg"
-                    }
-                } else if pinned {
-                    "icons/pin-filled.svg"
-                } else {
-                    "icons/pin.svg"
-                },
-                12.0,
-                theme.text_secondary,
-            ))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                if event.modifiers().alt || this.sidebar_alt_held || group_alt {
-                    if dormant {
-                        this.restore_dormant_sessions(&[session_id], cx);
-                    } else {
-                        this.sweep_session(session_id, window, cx);
-                    }
-                } else {
-                    let _ = this.toggle_session_pin(session_id, cx);
-                }
-            }))
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    let _ = this.toggle_session_pin(session_id, cx);
-                    cx.stop_propagation();
-                }
-            }));
+
         div()
             .when(sidebar_hovered.is_none(), |element| {
                 element.group(group_name.clone())
@@ -8674,8 +8803,15 @@ impl Waku {
                     .ui_text(TextRole::RowTitle)
                     .relative()
                     .child(title)
-                    .child(pin_button)
-                    .child(archive_button)
+                    .when(interactive, |row| {
+                        row.children(self.session_row_controls(
+                            session,
+                            &group_name,
+                            group_alt,
+                            sidebar_hovered,
+                            cx,
+                        ))
+                    })
                     .when(has_indicator, |element| {
                         // The indicators are pinned to the row's right edge
                         // rather than participating in the flex flow: the
@@ -8692,11 +8828,10 @@ impl Waku {
                                 .items_center()
                                 .justify_center()
                                 .gap(px(4.0))
-                                .when(sidebar_hovered == Some(true), |element| {
-                                    element.invisible()
-                                })
+                                .when(sidebar_hovered == Some(true), |element| element.invisible())
                                 .when(sidebar_hovered.is_none(), |element| {
-                                    element.group_hover(group_name.clone(), |style| style.invisible())
+                                    element
+                                        .group_hover(group_name.clone(), |style| style.invisible())
                                 })
                                 .when(session.incognito, |element| {
                                     element.child(
@@ -8736,16 +8871,18 @@ impl Waku {
                         .ui_text(TextRole::Detail)
                         .text_color(draft_color)
                         .child(icon("icons/pencil.svg", 12.0, draft_color))
-                        .child(div().flex_1().min_w_0().truncate().child(preview)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .debug_selector(|| format!("session-draft-{session_id}"))
+                                .child(preview),
+                        ),
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .min_h(sp(15.0))
-                    .ui_text(TextRole::Detail)
+                task_row_detail()
                     .when_some(model_detail, |element, label| {
                         element
                             .child(provider_mark(session.provider, 12.5, theme.text_tertiary))
@@ -9366,7 +9503,6 @@ impl Waku {
                                 .text_color(theme.text_secondary)
                                 .text_size(sp(12.5))
                                 .hover(|element| element.bg(theme.overlay))
-                                .active(|element| element.bg(theme.overlay_strong))
                                 .child(icon("icons/x.svg", 11.0, theme.text_tertiary))
                                 .child(tr_cow!("project.no_project"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -9634,7 +9770,6 @@ mod tests {
             chat_appearances: Vec::new(),
             chat_read_position: None,
             counsel: Default::default(),
-            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),
@@ -9648,7 +9783,6 @@ mod tests {
             persona_defaults: Default::default(),
             persona_default_notice: None,
             session_id: None,
-            rotation: None,
             personas: Vec::new(),
             employees: Vec::new(),
             retired_employees: Default::default(),
@@ -11281,13 +11415,14 @@ mod tests {
             item_ix: 20,
             offset_in_item: px(7.0),
         };
-        let height = sidebar_row_height(rows[20], 14.);
+        let row_height = |row| sidebar_row_height(row, 14.);
+        let height = row_height(rows[20]);
         // This also holds immediately after splicing, before rows are measured.
-        assert!(sidebar_reveal_offset(14., &rows, 21, top, height * 4.0).is_none());
-        let above = sidebar_reveal_offset(14., &rows, 20, top, height * 4.0).unwrap();
+        assert!(sidebar_reveal_offset(row_height, &rows, 21, top, height * 4.0).is_none());
+        let above = sidebar_reveal_offset(row_height, &rows, 20, top, height * 4.0).unwrap();
         assert_eq!(above.item_ix, 20);
         assert_eq!(above.offset_in_item, px(0.0));
-        let below = sidebar_reveal_offset(14., &rows, 24, top, height * 4.0).unwrap();
+        let below = sidebar_reveal_offset(row_height, &rows, 24, top, height * 4.0).unwrap();
         assert_eq!(below.item_ix, 21);
         assert_eq!(below.offset_in_item, px(0.0));
     }
@@ -11427,7 +11562,7 @@ mod tests {
         let mut rows = Vec::new();
         append_sidebar_planning_group(&mut rows, &[id], false);
         append_sidebar_employee_group(&mut rows, Outcomes, key, &[id], &[], false, 0);
-        assert_eq!(rows.into_iter().map(height).sum::<Pixels>(), px(150.));
+        assert_eq!(rows.into_iter().map(height).sum::<Pixels>(), px(157.));
         for row in [
             Session(id),
             Terminal(id),
@@ -11452,7 +11587,12 @@ mod tests {
         rows.push(SidebarRow::GroupSpacer);
 
         let index = sidebar_session_row_index(&rows, target).unwrap();
-        let offset = sidebar_bottom_aligned_offset(14., &rows, index, px(400.0));
+        let offset = sidebar_bottom_aligned_offset(
+            |row| sidebar_row_height(row, 14.),
+            &rows,
+            index,
+            px(400.0),
+        );
 
         assert_eq!(index, 32);
         assert_eq!(offset.item_ix, 24);

@@ -8,6 +8,7 @@ pub use waku_server::{
     TaskNotifier,
 };
 
+mod delivery;
 mod status;
 use status::StatusJobs;
 use std::collections::HashMap;
@@ -35,11 +36,11 @@ use waku_share::friends::{
 use waku_share::projects::{
     IncomingShare, Integration, OutgoingShare, ShareStore, SharedRepo, SyncLink, normalize_origin,
 };
-use waku_share::{EndpointId, RelayMode, ShareNode, TempTag};
+use waku_share::{EndpointId, RelayMode, ShareNode};
 
 /// How long a probe verdict stays fresh before a surface should re-dial.
 const PROBE_CACHE_MS: u64 = 30_000;
-/// A probe gives the dial this long before declaring the peer unreachable.
+/// Bound each independent presence check.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Daemon→runtime command timeout. Transfers can legitimately take longer —
 /// those complete asynchronously and the command returns after the offer is
@@ -54,10 +55,6 @@ const ONLINE_WAIT: Duration = Duration::from_secs(10);
 /// Bound on the receiver's done receipt — it is courtesy bookkeeping, not
 /// part of the verified download.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(30);
-/// An outgoing transfer's only completion signal is the receiver's
-/// TransferDone receipt; past this it is declared stalled. A late receipt
-/// still flips the row back to Done.
-const TRANSFER_STALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Local ref poll cadence — detects commits landing on synced branches
 /// (auto-push) and manual pushes completing (push notices). Pure local
 /// reads, so it can stay quick.
@@ -353,15 +350,11 @@ struct ShareInner {
     /// The daemon's project list for origin matching, installed once.
     resolver: Option<RepoResolver>,
     transfers: Vec<TransferInfo>,
-    /// node id string → (last probe verdict, when taken). Presence is lazy.
-    probes: HashMap<String, (bool, u64)>,
+    presence: HashMap<EndpointId, delivery::Presence>,
     /// Friend-request decisions the UI hasn't answered yet.
     pending: HashMap<String, tokio::sync::oneshot::Sender<RequestDecision>>,
-    /// ticket string → outgoing transfer id, so `TransferDone` can match.
-    outgoing_tickets: HashMap<String, Uuid>,
-    /// transfer id → temp tag keeping the offered blob pinned against GC
-    /// for the transfer's lifetime.
-    outgoing_tags: HashMap<Uuid, TempTag>,
+    jobs: HashMap<Uuid, delivery::Job>,
+    unpin: Option<tokio::sync::mpsc::UnboundedSender<Uuid>>,
     transfer_hook: Option<TransferHook>,
     chat_hook: Option<ChatHook>,
     status: StatusJobs,
@@ -397,9 +390,8 @@ impl ShareInner {
                 .values()
                 .map(|f| {
                     let id = f.node_id.to_string();
-                    let online = self.probes.get(&id).is_some_and(|(ok, at)| {
-                        *ok && now_ms().saturating_sub(*at) < PROBE_CACHE_MS
-                    });
+                    let presence = self.presence.get(&f.node_id);
+                    let online = presence.is_some_and(|p| p.online && now_ms().saturating_sub(p.checked) < PROBE_CACHE_MS);
                     FriendInfo {
                         status_policy: store
                             .status_policies
@@ -408,6 +400,8 @@ impl ShareInner {
                             .unwrap_or_default(),
                         status_draft: self.status.drafts.get(&f.node_id).cloned(),
                         status_pending: self.status.active.contains_key(&f.node_id),
+                        nearby: online && presence.is_some_and(|p| p.nearby),
+                        connecting: !online && presence.is_some_and(|p| p.probing),
                         node_id: id,
                         name: f.name.clone(),
                         nickname: f.nickname.clone(),
@@ -549,10 +543,10 @@ impl ShareService {
                 share_store: Arc::new(Mutex::new(ShareStore::load(&dir).unwrap_or_default())),
                 resolver: None,
                 transfers: Vec::new(),
-                probes: HashMap::new(),
+                presence: HashMap::new(),
                 pending: HashMap::new(),
-                outgoing_tickets: HashMap::new(),
-                outgoing_tags: HashMap::new(),
+                jobs: HashMap::new(),
+                unpin: None,
                 transfer_hook: None,
                 chat_hook: None,
                 status: StatusJobs::default(),
@@ -640,6 +634,17 @@ impl ShareService {
             }
         }
         inner.snapshot()
+    }
+
+    pub(crate) fn resume_friends(self: &Arc<Self>) {
+        if !self.state.lock().store.lock().friends.is_empty()
+            || self.dir.join("outbox").read_dir().is_ok_and(|mut files| {
+                files
+                    .any(|f| f.is_ok_and(|f| f.path().extension().is_some_and(|ext| ext == "json")))
+            })
+        {
+            self.kickstart();
+        }
     }
 
     /// Begin binding the endpoint without blocking the caller on
@@ -790,6 +795,15 @@ impl ShareService {
             let saved = store.save();
             drop(store);
             inner.status.invalidate(id);
+            inner.presence.remove(&id);
+            let jobs = inner
+                .jobs
+                .iter()
+                .filter_map(|(&key, job)| (job.peer == id).then_some(key))
+                .collect::<Vec<_>>();
+            for key in jobs {
+                inner.finish(key, TransferStatus::Cancelled)?;
+            }
             saved?;
         }
         // Their session feeds die with the friendship.
@@ -2145,9 +2159,8 @@ fn run_runtime(
         state.lock().friend_code = friend_code;
         publish(&state, &sink);
 
-        // The ShareNode Arc is filled after spawn; offer tasks wait on it.
-        let node: Arc<tokio::sync::Mutex<Option<Arc<ShareNode>>>> =
-            Arc::new(tokio::sync::Mutex::new(None));
+        // Avoid a node → protocol → node ownership cycle.
+        let node: Arc<std::sync::OnceLock<std::sync::Weak<ShareNode>>> = Arc::default();
 
         // The sync worker serializes all share git. Jobs arrive from
         // commands and the protocol handlers; peer messages it wants sent
@@ -2214,163 +2227,10 @@ fn run_runtime(
                     let sink = sink.clone();
                     let node = node.clone();
                     let dir = dir.clone();
-                    tokio::spawn(async move {
-                        let id = Uuid::new_v4();
-                        {
-                            let mut s = state.lock();
-                            s.transfers.push(TransferInfo {
-                                id,
-                                direction: TransferDirection::Incoming,
-                                peer_id: offer.from.to_string(),
-                                peer_name: offer.name.clone(),
-                                // Sender-chosen display title — the file
-                                // name on offers from older peers.
-                                title: offer
-                                    .title
-                                    .clone()
-                                    .filter(|title| !title.is_empty())
-                                    .unwrap_or_else(|| offer.file_name.clone()),
-                                file_name: Some(sanitize_link_component(
-                                    &offer.file_name,
-                                    "files",
-                                )),
-                                note: offer.note.clone(),
-                                status: TransferStatus::Transferring,
-                                bytes_done: 0,
-                                bytes_total: offer.size,
-                                dest_dir: None,
-                                session_id: None,
-                            });
-                        }
-                        publish(&state, &sink);
-                        let node = match node.lock().await.clone() {
-                            Some(node) => node,
-                            None => {
-                                // Runtime gone — fail the row instead of
-                                // panicking the task and stranding it.
-                                {
-                                    let mut s = state.lock();
-                                    if let Some(t) = s
-                                        .transfers
-                                        .iter_mut()
-                                        .find(|t| t.id == id)
-                                    {
-                                        t.status = TransferStatus::Failed;
-                                    }
-                                }
-                                publish(&state, &sink);
-                                return;
-                            }
-                        };
-                        let progress = {
-                            let state = state.clone();
-                            let sink = sink.clone();
-                            let mut last_publish = std::time::Instant::now();
-                            move |done: u64| {
-                                {
-                                    let mut s = state.lock();
-                                    if let Some(t) =
-                                        s.transfers.iter_mut().find(|t| t.id == id)
-                                    {
-                                        t.bytes_done = done;
-                                    }
-                                }
-                                // Chunks can land faster than frames; cap the
-                                // broadcast at ~4 Hz. Completion publishes
-                                // unconditionally below.
-                                if last_publish.elapsed() >= Duration::from_millis(250) {
-                                    last_publish = std::time::Instant::now();
-                                    publish(&state, &sink);
-                                }
-                            }
-                        };
-                        let result = async {
-                            let ticket: waku_share::Ticket = offer.ticket.parse()?;
-                            node.fetch(&ticket, progress).await?;
-                            let dest_dir = dir.join("transfers").join(id.to_string());
-                            std::fs::create_dir_all(&dest_dir)?;
-                            // Wire-supplied name — scrubbed to one safe
-                            // component so an offer can't write outside
-                            // this transfer's folder.
-                            let dest =
-                                dest_dir.join(sanitize_link_component(&offer.file_name, "files"));
-                            node.export(ticket.hash_and_format(), &dest).await?;
-                            // The done receipt is courtesy bookkeeping for
-                            // the sender — the bytes are already verified on
-                            // disk, so a missed callback must not fail the
-                            // transfer or hide the file.
-                            let notified = tokio::time::timeout(
-                                NOTIFY_TIMEOUT,
-                                friends::notify_transfer_done(
-                                    node.endpoint(),
-                                    ticket.addr().clone(),
-                                    &offer.ticket,
-                                ),
-                            )
-                            .await;
-                            match notified {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => eprintln!(
-                                    "share: done-notify for transfer {id} failed: {error:#}"
-                                ),
-                                Err(_) => eprintln!(
-                                    "share: done-notify for transfer {id} timed out"
-                                ),
-                            }
-                            anyhow::Ok(dest_dir)
-                        }
-                        .await;
-                        let (hook, notifier) = {
-                            let mut s = state.lock();
-                            if let Some(t) = s.transfers.iter_mut().find(|t| t.id == id) {
-                                match &result {
-                                    Ok(dest) => {
-                                        t.status = TransferStatus::Done;
-                                        t.dest_dir = Some(dest.clone());
-                                    }
-                                    Err(error) => {
-                                        eprintln!(
-                                            "share: incoming transfer {id} from {} failed: {error:#}",
-                                            offer.name
-                                        );
-                                        t.status = TransferStatus::Failed;
-                                    }
-                                }
-                            }
-                            let transfer = s.transfers.iter().find(|t| t.id == id).cloned();
-                            (
-                                transfer
-                                    .filter(|t| t.status == TransferStatus::Done)
-                                    .and_then(|t| {
-                                        let peer_name =
-                                            resolved_peer_name(&s, &t.peer_id, &t.peer_name);
-                                        s.transfer_hook.clone().map(|h| (t, peer_name, h))
-                                    }),
-                                s.task_notifier.clone(),
-                            )
-                        };
-                        if let Some((transfer, ..)) = &hook {
-                            link_transfer(&state, transfer);
-                        }
-                        if let Some((transfer, peer_name, hook)) = hook {
-                            let session_id = hook(&transfer, &peer_name);
-                            if let Some(session_id) = session_id {
-                                let mut s = state.lock();
-                                if let Some(t) =
-                                    s.transfers.iter_mut().find(|t| t.id == id)
-                                {
-                                    t.session_id = Some(session_id);
-                                }
-                            }
-                            if let Some(notifier) = notifier {
-                                notifier();
-                            }
-                        }
-                        publish(&state, &sink);
-                    });
+                    tokio::spawn(delivery::receive(state, sink, node, dir, offer));
                 })
             },
-            // on_done: match the outgoing transfer by its ticket string.
+            // on_done: match the authenticated friend and delivery ID (legacy peers echo the ticket).
             {
                 let state = state.clone();
                 let sink = sink.clone();
@@ -2379,12 +2239,8 @@ fn run_runtime(
                         let mut s = state.lock();
                         s.store.lock().mark_seen(&from);
                         let _ = s.store.lock().save();
-                        if let Some(id) = s.outgoing_tickets.remove(&ticket) {
-                            if let Some(t) = s.transfers.iter_mut().find(|t| t.id == id) {
-                                t.status = TransferStatus::Done;
-                                t.bytes_done = t.bytes_total;
-                            }
-                            s.outgoing_tags.remove(&id);
+                        if let Err(err) = s.receipt(from, &ticket) {
+                            eprintln!("share: recording receipt: {err}");
                         }
                     }
                     publish(&state, &sink);
@@ -2392,6 +2248,10 @@ fn run_runtime(
             },
             store.clone(),
         )
+        .with_delivery_check({
+            let dir = dir.clone();
+            move |peer, id| delivery::destination(&dir, peer, id).is_dir()
+        })
         .with_project_handlers(
             // on_share: the friend's full shared set — the worker
             // reconciles incoming shares and any links they fed.
@@ -2602,8 +2462,27 @@ fn run_runtime(
                 return Ok(());
             }
         };
+        let _ = node.set(Arc::downgrade(&share_node));
+        let delivery = delivery::Delivery {
+            node: share_node.clone(),
+            state: state.clone(),
+            sink: sink.clone(),
+            dir: dir.join("outbox"),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        state.lock().unpin = Some(tx);
+        let cleanup = share_node.clone();
+        tokio::spawn(async move {
+            while let Some(id) = rx.recv().await {
+                if let Err(err) = cleanup.store().tags().delete(format!("friends/{id}")).await {
+                    eprintln!("share: releasing {id}: {err}");
+                }
+            }
+        });
+        delivery.restore().await?;
+        let discovery = delivery.clone();
+        tokio::spawn(async move { discovery.discover().await });
         drop(ready_tx.send(Ok(())));
-        *node.lock().await = Some(share_node.clone());
 
         // Open friend watches: session id → the pump task's abort handle.
         // `UnwatchFriendSession` aborts; the task removes itself on exit.
@@ -2678,21 +2557,9 @@ fn run_runtime(
             match cmd {
                 ShareCommand::Shutdown => break,
                 ShareCommand::Probe { node_id, reply } => {
-                    let fresh = state
-                        .lock()
-                        .probes
-                        .get(&node_id)
-                        .is_some_and(|(_, at)| now_ms().saturating_sub(*at) < PROBE_CACHE_MS);
-                    if !fresh && let Ok(id) = node_id.parse::<EndpointId>() {
-                        let ok = friends::probe(share_node.endpoint(), id, PROBE_TIMEOUT).await;
-                        let mut s = state.lock();
-                        s.probes.insert(node_id.clone(), (ok, now_ms()));
-                        if ok {
-                            s.store.lock().mark_seen(&id);
-                            let _ = s.store.lock().save();
-                        }
+                    if let Ok(peer) = node_id.parse() {
+                        delivery.probe(peer, false);
                     }
-                    publish(&state, &sink);
                     let _ = reply.send(Ok(()));
                 }
                 ShareCommand::SendRequest { code, name, reply } => {
@@ -2821,126 +2688,24 @@ fn run_runtime(
                     note,
                     reply,
                 } => {
-                    let result = async {
-                        let id: EndpointId = node_id.parse()?;
-                        // Mint the ticket once the endpoint reports a
-                        // dialable address — an early ticket can carry no
-                        // relay path. Bounded so LAN/discovery-only sends
-                        // still proceed when no relay answers.
-                        let _ = tokio::time::timeout(
-                            ONLINE_WAIT,
-                            share_node.wait_online(),
-                        )
-                        .await;
-                        let (ticket, tag, size) = share_node.provide(&path).await?;
-                        let file_name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| {
-                                if path.is_dir() { "folder" } else { "file" }.into()
-                            });
-                        // The sender owns the display title — the dialog's
-                        // field, defaulting to the file name.
-                        let title = title.filter(|t| !t.trim().is_empty());
-                        let ticket_str = ticket.to_string();
-                        let transfer_id = Uuid::new_v4();
-                        {
-                            let mut s = state.lock();
-                            let peer_name = s
-                                .store
-                                .lock()
-                                .friends
-                                .get(&id)
-                                .map(|f| f.name.clone())
-                                .unwrap_or_default();
-                            s.outgoing_tickets.insert(ticket_str.clone(), transfer_id);
-                            s.outgoing_tags.insert(transfer_id, tag);
-                            s.transfers.push(TransferInfo {
-                                id: transfer_id,
-                                direction: TransferDirection::Outgoing,
-                                peer_id: node_id.clone(),
-                                peer_name,
-                                title: title.clone().unwrap_or_else(|| file_name.clone()),
-                                file_name: Some(file_name.clone()),
-                                note: note.clone(),
-                                status: TransferStatus::Transferring,
-                                bytes_done: 0,
-                                bytes_total: size,
-                                dest_dir: None,
-                                session_id: None,
-                            });
-                        }
-                        publish(&state, &sink);
-                        let our_name = state.lock().store.lock().display_name.clone();
-                        tokio::time::timeout(
-                            OFFER_TIMEOUT,
-                            friends::send_offer(
-                                share_node.endpoint(),
-                                id,
-                                &our_name,
-                                &file_name,
-                                title,
-                                size,
-                                note,
-                                &ticket_str,
-                            ),
-                        )
-                        .await
-                        .map_err(|_| anyhow::anyhow!("offer timed out"))??;
-                        // The receiver's TransferDone is the only completion
-                        // signal an outgoing transfer gets — if it never
-                        // lands, fail the row instead of leaving it at "0 B"
-                        // forever. A late receipt still flips it to Done.
-                        {
-                            let state = state.clone();
-                            let sink = sink.clone();
-                            tokio::spawn(async move {
-                                tokio::time::sleep(TRANSFER_STALL_TIMEOUT).await;
-                                {
-                                    let mut s = state.lock();
-                                    if let Some(t) =
-                                        s.transfers.iter_mut().find(|t| {
-                                            t.id == transfer_id
-                                                && t.status == TransferStatus::Transferring
-                                        })
-                                    {
-                                        t.status = TransferStatus::Failed;
-                                    }
-                                }
-                                publish(&state, &sink);
-                            });
-                        }
-                        anyhow::Ok(())
-                    }
-                    .await;
-                    if let Err(error) = &result {
-                        eprintln!("share: send to {node_id} failed: {error:#}");
-                        let mut s = state.lock();
-                        let failed_id = s
-                            .transfers
-                            .iter_mut()
-                            .rev()
-                            .find(|t| {
-                                t.direction == TransferDirection::Outgoing
-                                    && t.peer_id == node_id
-                                    && t.status == TransferStatus::Transferring
-                            })
-                            .map(|t| {
-                                t.status = TransferStatus::Failed;
-                                t.id
-                            });
-                        if let Some(failed_id) = failed_id {
-                            s.outgoing_tags.remove(&failed_id);
-                        }
-                    }
-                    publish(&state, &sink);
-                    let _ = reply.send(result);
+                    let delivery = delivery.clone();
+                    tokio::spawn(async move {
+                        let result =
+                            async { delivery.enqueue(node_id.parse()?, path, title, note).await }
+                                .await;
+                        let _ = reply.send(result);
+                    });
                 }
-                ShareCommand::RequestStatus {peer, reply} => {
+                ShareCommand::RequestStatus { peer, reply } => {
                     let endpoint = share_node.endpoint().clone();
                     tokio::spawn(async move {
-                        let result = tokio::time::timeout(OFFER_TIMEOUT, friends::request_status(&endpoint, peer))
-                            .await.context("status request timed out").and_then(|r| r);
+                        let result = tokio::time::timeout(
+                            OFFER_TIMEOUT,
+                            friends::request_status(&endpoint, peer),
+                        )
+                        .await
+                        .context("status request timed out")
+                        .and_then(|r| r);
                         let _ = reply.send(result);
                     });
                 }
@@ -3020,15 +2785,9 @@ fn run_runtime(
                     let _ = reply.send(result);
                 }
                 ShareCommand::CancelTransfer { id, reply } => {
-                    {
-                        let mut s = state.lock();
-                        if let Some(t) = s.transfers.iter_mut().find(|t| t.id == id) {
-                            t.status = TransferStatus::Cancelled;
-                        }
-                        s.outgoing_tags.remove(&id);
-                    }
+                    let result = state.lock().finish(id, TransferStatus::Cancelled);
                     publish(&state, &sink);
-                    let _ = reply.send(Ok(()));
+                    let _ = reply.send(result);
                 }
                 ShareCommand::ShareProject {
                     node_id,

@@ -1,0 +1,1 @@
+- Fixed jumps when scrolling quickly through Boss Chat, dragging the scrollbar, or scrolling back past a request that changed while offscreen. Older messages load after you release the scrollbar.

@@ -1,7 +1,7 @@
 //! Rust transport and lifecycle support for clients of `goddard-daemon`.
 //!
-//! This crate intentionally depends on [`waku_protocol`] and [`waku_share`]
-//! (for LAN discovery) only, so GUI and CLI clients cannot accidentally
+//! Workspace dependencies are limited to [`waku_protocol`], [`waku_share`],
+//! and [`waku_diagnostics`] so GUI and CLI clients cannot accidentally
 //! reach daemon-owned filesystem, Git, database, or provider
 //! implementations.
 
@@ -24,8 +24,9 @@ pub use discover::DaemonDiscovery;
 pub use process::{
     DEFAULT_EXPOSED_DAEMON_PORT, DaemonExit, DaemonExposureSettings, DaemonProcess, DaemonRecovery,
     DaemonRecoveryCause, DaemonRecoveryOutcome, DaemonStatus, DaemonSupervisor,
-    parse_allowed_origins, redact_daemon_diagnostic,
+    parse_allowed_origins,
 };
+pub use waku_diagnostics::redact_daemon_diagnostic;
 pub use waku_protocol::*;
 pub use workspace_client::WorkspaceClient;
 

@@ -237,6 +237,7 @@ fn active_chain(session: &ParsedSession, provider: ProviderKind) -> Vec<&NativeE
 }
 
 fn title_from_prompt(prompt: &str) -> String {
+    let prompt = waku_protocol::model::strip_injected_prompt_blocks(prompt);
     let mut title = prompt
         .split_whitespace()
         .take(8)
@@ -244,6 +245,9 @@ fn title_from_prompt(prompt: &str) -> String {
         .join(" ");
     if title.chars().count() > 58 {
         title = format!("{}…", title.chars().take(57).collect::<String>());
+    }
+    if title.is_empty() {
+        return waku_protocol::model::AgentSession::DEFAULT_TITLE.to_owned();
     }
     title
 }
@@ -257,8 +261,8 @@ fn summary_from_session(
         .into_iter()
         .find(|entry| entry.kind == "message" && entry.role.as_deref() == Some("user"))
         .and_then(|entry| entry.text.as_deref())
-        .map(title_from_prompt)
-        .filter(|title| !title.is_empty());
+        .filter(|prompt| !prompt.trim().is_empty())
+        .map(title_from_prompt);
     let title = session
         .title
         .clone()

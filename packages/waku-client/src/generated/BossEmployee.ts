@@ -13,14 +13,21 @@ import type { PlanBlockerNotice } from "./PlanBlockerNotice";
 import type { PlanReadiness } from "./PlanReadiness";
 import type { SummonTicket } from "./SummonTicket";
 
-export type BossEmployee = { sessionId: string, supervisorId: string, identity: BossIdentity, jobTitle: string, personaId: string,
+export type BossEmployee = {
 /**
- * The work kind fixed at summon; records written before it existed
- * deserialize as `Errand`.
+ * Stable across re-admission and renaming. Allocated from the admission sequence.
+ */
+number?: number,
+/**
+ * Notification routing only. Never grants supervisor permissions.
+ */
+controllerId?: string, sessionId: string, supervisorId: string, identity: BossIdentity, jobTitle: string, personaId: string,
+/**
+ * The employee role fixed at summon.
  */
 workGoal: EmployeeGoal,
 /**
- * Unix timestamp of the summon — the Goals page's started time.
+ * Unix timestamp of the summon.
  * `None` on records older than the field.
  */
 createdAt?: number | null,
@@ -51,10 +58,13 @@ pinnedFiles: Array<string>,
  */
 workspaceTransition: boolean,
 /**
- * Unix timestamp when the employee finished. Retired after one hour
- * unless the boss assigns the employee another prompt first.
+ * Unix timestamp when the employee finished.
  */
 expiredAt?: number | null,
+/**
+ * Unix timestamp when the employee left the roster. Cleared on revival.
+ */
+retiredAt?: number | null,
 /**
  * The summoner flagged this employee for the user's attention — a
  * backstop for work that must not complete unnoticed. A flagged

@@ -1,0 +1,1 @@
+- Opening a collapsed activity at the bottom of a task transcript keeps the activity header in place.

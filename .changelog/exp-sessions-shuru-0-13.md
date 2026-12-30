@@ -1,0 +1,1 @@
+- Sandboxed sessions in the macOS release now ship with Shuru 0.13.0.

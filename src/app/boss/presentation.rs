@@ -908,7 +908,7 @@ impl Waku {
                     .border_color(theme.separator)
                     .child(filter)
                     .child(div().flex_1())
-                    .child(self.render_boss_capacity_menu(key, cx)),
+                    .child(self.render_boss_capacity_menu(key, None, cx)),
             )
             .when(view == BossEmployeesView::History, |page| {
                 page.child(self.render_boss_history_toolbar(key, cx))
@@ -930,11 +930,16 @@ impl Waku {
     }
     /// The read-only Capacity menu — model limits and host resources with
     /// live usage and queued waiters, no editing.
-    fn render_boss_capacity_menu(&self, key: DaemonKey, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_boss_capacity_menu(
+        &self,
+        key: DaemonKey,
+        live: Option<&waku_client::resources::ResourcePolicy>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = Theme::current(cx);
         let handle = self.menu_handle("boss-capacity", cx);
         let mut lines = Vec::new();
-        let mut host_line = None;
+        let mut host_policy = live;
         if let Some(state) = self.boss_ui.states.get(&key) {
             use waku_protocol::boss::EmployeeLifecycle;
             for limit in &state.resource_policy.model_limits {
@@ -976,19 +981,24 @@ impl Waku {
                     )
                 });
             }
-            if let Some(host) = &state.resource_policy.host {
-                host_line = Some(tr!(
-                    "boss.capacity_host_line",
-                    devices = host.resident_devices,
-                    builds = host.native_builds,
-                    desktop = host.desktop_input
-                ));
-            }
+            host_policy = host_policy.or(state.resource_policy.host.as_ref());
         }
+        let host_line = host_policy.map(|host| {
+            tr!(
+                "boss.capacity_host_line",
+                devices = host.resident_devices,
+                builds = host.native_builds,
+                desktop = host.desktop_input
+            )
+        });
         dropdown_menu(
             MenuChip::new("boss-capacity-trigger")
                 .icon("icons/gauge.svg", theme.text_tertiary)
-                .label(tr!("boss.capacity"))
+                .label(if live.is_some() {
+                    tr!("resources.limits")
+                } else {
+                    tr!("boss.capacity")
+                })
                 .outlined()
                 .background(theme.raised)
                 .height(px(24.0))
@@ -1103,10 +1113,8 @@ impl Waku {
             now: unix_time(),
             status: Some(status),
             status_marker: Some(status_marker),
-            attention: self.boss_ui.attention.contains(&id),
             focus: None,
             navigable: true,
-            nested: false,
             aria: None,
         })
     }

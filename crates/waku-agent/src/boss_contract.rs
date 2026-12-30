@@ -22,7 +22,7 @@ pub(super) fn availability(path: &str) -> Value {
             json!({"roles":["counsel","human"],"conditions":["Boss experiment enabled","Counsel drafts, delivers human-approved instructions, and records reported completion; only the human client can approve, defer, or dismiss recommendations","send is Counsel-only and carries the record's stored instruction at the approved revision — never a freshly worded message"]})
         }
         path if path.starts_with("boss instructions ") => {
-            json!({"roles":["boss","human"],"conditions":["Only the live Boss chat can use scoped credentials","Employee and planning credentials cannot read or modify user obligations","Boss-created pins must cite a visible original human message"]})
+            json!({"roles":["boss","human"],"conditions":["Only active Boss request coordinators can use scoped credentials for pins","Employee and planning credentials cannot read or modify user obligations","Boss-created pins must cite a visible original human message"]})
         }
         "boss open" | "boss plan finalize" | "boss persona keep" | "boss persona adopt" => {
             json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":if path == "boss plan finalize" {"Approve control in the app"} else if path == "boss open" {"Open Boss in the app"} else {"Settings > Boss > Personas"},"notes":"Every scoped agent credential is rejected; listing this contract grants no authority."})
@@ -48,13 +48,17 @@ pub(super) fn availability(path: &str) -> Value {
         "boss act" => {
             json!({"roles":["boss","planning","human","employee"],"conditions":["Boss experiment enabled","Employee requires summonEmployees grant and active supervisor","Employee permissions are clamped to its grants","--boss-authority grants Boss-level operation authority for the admission — boss or human callers only, fixed at summon, ends with the assignment"]})
         }
-        "boss prompt" | "boss stop" | "boss resume" => {
+        "boss steer" | "boss prompt" | "boss stop" | "boss resume" => {
             json!({"roles":["boss","planning","human","employee-supervisor"],"conditions":["Target is an owned employee; scoped caller is active","resume requires an expired record"]})
         }
         "boss transcript" => {
             json!({"roles":["boss","planning","human","employee"],"conditions":["Employee may read itself and supervised descendants only"]})
         }
-        "boss view" | "boss persona list" | "boss persona show" | "boss roster" => {
+        "boss inspect" => {
+            json!({"roles":["boss","planning","human","employee"],"conditions":["Limited to visible employees and authorized transcript details"]})
+        }
+        "boss view" | "boss persona list" | "boss persona show"
+        | "boss roster" => {
             json!({"roles":if path == "boss roster" {json!(["boss","planning","human"])} else {json!(["boss","planning","human","employee"])},"notes":"Employee views are filtered to its visible roles and employees; roster --all uses that filtered view."})
         }
         "boss projects list" | "boss projects resolve" => {
@@ -72,6 +76,9 @@ pub(super) fn availability(path: &str) -> Value {
         path if path.starts_with("boss memory ") || path.starts_with("memory ") => {
             json!({"roles":["boss","planning","human","employee","task"],"conditions":["Named bucket and operation must be granted","Project access does not grant personal bucket access","Bucket creation and migration require owner authority"]})
         }
+        "boss employee access" => {
+            json!({"roles":["boss","human"],"conditions":["Verified employees require Auto"]})
+        }
         path if path.starts_with("boss employee ") => {
             json!({"roles":["boss","planning","human","employee-supervisor"],"conditions":["Target employee is controlled by caller","Grant increases cannot exceed employee supervisor's grants","Identity rename/icon require owner authority"]})
         }
@@ -79,7 +86,7 @@ pub(super) fn availability(path: &str) -> Value {
             json!({"roles":["boss","planning","human"],"conditions":["Boss experiment enabled","Daemon enforces operation-specific authority"]})
         }
         "create" => {
-            json!({"roles":["boss","task","human"],"conditions":["Explicit human request","Boss means the active Boss chat; planning sessions, Counsel and employees cannot create ordinary tasks"]})
+            json!({"roles":["task","human"],"conditions":["Explicit human request","Boss delegates to employees even for normal task requests"]})
         }
         "resource acquire" | "resource run" => {
             json!({"roles":["task","employee","human"],"conditions":["Boss delegates resource execution to employees"]})
@@ -140,14 +147,16 @@ pub(super) fn enrich_leaf(path: &str, mut leaf: Value) -> Value {
             json!({"type":"UUID","optional":true,"conflictsWith":"--new-outcome-json[-file]"}),
         );
         object.insert("--after-success".into(), json!({"type":"string","optional":true,"default":waku_protocol::boss::DEFAULT_AFTER_SUCCESS}));
+        object.insert("--delivery".into(), json!({"enum":["reportOnly","internal"],"optional":true,"notes":"Direct Boss Chat assignments publish the result and request follow-up by default. Use reportOnly when publication is the only next step, or internal for private intermediate work."}));
         object.insert("--boss-authority".into(), json!({"type":"boolean flag","default":false,"notes":"Boss or human callers only; Boss-authorized operations accept the employee's credential for this admission. Ends at expiry, cleared by re-admission, cannot be passed to a new summon or added through permissions editing"}));
         leaf["constraints"] = json!([
             "--item requires --plan; plan and item must be open",
             "Exactly one of --outcome-id or --new-outcome-json[-file] is required",
             "Nonempty prerequisites require --outcome-id and accepted sibling success",
             "--finishes-outcome requires outcome success criteria, a single live finisher, and no --after-success",
+            "--delivery requires an active Boss Chat coordinator and conflicts with --finishes-outcome. reportOnly excludes --after-success. internal excludes --needs-attention.",
             "--request-id retries return the original employee; different input with the same key fails",
-            "By default, verified Auto and a managed worktree are required. Adopt requires --adopt-worktree owned by a finished employee",
+            "Actors require verified Auto and a managed Git worktree or human approval outside Git. Adopt requires --adopt-worktree owned by a finished employee",
             "--boss-authority is rejected for employee callers, including employees already holding it",
             "Resources must fit total host capacity; contention queues",
             "Effort must be supported by the resolved provider/model"
@@ -160,7 +169,7 @@ pub(super) fn enrich_leaf(path: &str, mut leaf: Value) -> Value {
         } else {
             "actor"
         };
-        leaf["outputs"] = json!({"json":{"name":"persona name or null; not the assigned employee identity","id":"accepted employee UUID","provider":"resolved provider or null","model":"resolved model or null","effort":"resolved effort or null","workGoal":role,"project":"resolved project path","workspace":"worktree|adopt|local (only when the human disabled verification)","state":"queued|dispatching|working|finishing|expired","decision":"queued|checking|running|blocked|stopped","admission":"{provider,model,reasoningEffort,queuePosition,blockedBy,requireVerification,checks} or null"},"notes":"Inspect admission.checks for verified Auto, read/write limits, managed checkout and blocked attempts. Queued work has not started. A blocked launch prints the evidence and exits unsuccessfully."});
+        leaf["outputs"] = json!({"json":{"name":"persona name or null; not the assigned employee identity","id":"accepted employee UUID","provider":"resolved provider or null","model":"resolved model or null","effort":"resolved effort or null","workGoal":role,"project":"resolved project path","workspace":"worktree|adopt|existing (Assistant only)|local","state":"queued|dispatching|working|finishing|expired","decision":"queued|checking|running|blocked|stopped","admission":"{workspace,provider,model,reasoningEffort,queuePosition,blockedBy,checks} or null"},"notes":"Inspect admission.checks for verified Auto, read/write limits, managed checkout and blocked attempts. Queued work has not started. A blocked launch prints the evidence and exits unsuccessfully."});
     }
     if path == "boss plan finalize" {
         leaf["inputs"]["PLAN_FILE"] = json!({"positional":true,"required":true,"type":"relative plan path","notes":"Unscoped human calls must name the file; scoped agents are rejected"});
@@ -204,6 +213,7 @@ pub(super) fn aggregate() -> Value {
                 "boss instructions show",
                 "boss instructions pin",
                 "boss instructions edit",
+                "boss instructions activate",
                 "boss instructions retire",
             ],
             "view" => &[
@@ -212,6 +222,8 @@ pub(super) fn aggregate() -> Value {
                 "boss persona show",
                 "boss resource-policy show",
             ],
+            "inspectEmployee" => &["boss inspect"],
+            "createOutcome" => &["boss outcome"],
             "roster" => &["boss roster"],
             "context" => &["boss context"],
             "open" => &["boss open"],
@@ -219,7 +231,12 @@ pub(super) fn aggregate() -> Value {
             "browse" => &["boss browse"],
             "terminal" => &["boss terminal"],
             "finalizePlan" => &["boss plan finalize"],
-            "summon" => &["boss assist", "boss act"],
+            "summon" => &[
+                "boss assist",
+                "boss act",
+                "boss spawn assistant",
+                "boss spawn actor",
+            ],
             "automation" => &[
                 "boss automation list",
                 "boss automation create",
@@ -234,7 +251,9 @@ pub(super) fn aggregate() -> Value {
             "setPlanOutcome" => &["boss plan outcome"],
             "control" => &[
                 "boss prompt",
+                "boss steer",
                 "boss stop",
+                "boss employee access",
                 "boss employee model",
                 "boss employee permissions",
                 "boss employee workspace",
@@ -245,7 +264,7 @@ pub(super) fn aggregate() -> Value {
             "resume" => &["boss resume"],
             "reportBlocker" => &["boss report-blocker"],
             "transcript" => &["boss transcript"],
-            "historySearch" => &["history search"],
+            "historySearch" => &["history search", "boss search"],
             "rename" => &["boss rename"],
             "renameEmployee" => &["boss employee rename"],
             "regenerateAvatar" => &["boss avatar regenerate"],
@@ -285,37 +304,21 @@ pub(super) fn aggregate() -> Value {
         let client_owned = matches!(
             name,
             "setAvatarStyle"
-                | "setEmployeeDefaults"
                 | "pinDeliverable"
                 | "sweepDeliverable"
                 | "archiveDeliverable"
                 | "markDeliverableViewed"
                 | "markGoalsViewed"
         );
-        let human_only = matches!(
-            name,
-            "open" | "finalizePlan" | "setAvatarStyle" | "setEmployeeDefaults"
-        );
+        let human_only = matches!(name, "open" | "finalizePlan" | "setAvatarStyle");
         let output = match name {
             "counsel" => "counsel",
-            "view"
-            | "rename"
-            | "renameEmployee"
-            | "regenerateAvatar"
-            | "setAvatarStyle"
-            | "setEmployeeDefaults"
-            | "upsertPersona"
-            | "deletePersona"
-            | "setEmployeeIcon"
-            | "updatePlanItems"
-            | "setPlanItemState"
-            | "setPlanOutcome"
-            | "createOutcome"
-            | "setOutcomeState"
-            | "resolveHandoff"
-            | "setOutcomeWaiting"
-            | "attachPlan" => "state",
+            "view" | "rename" | "renameEmployee" | "regenerateAvatar" | "setAvatarStyle"
+            | "upsertPersona" | "deletePersona" | "setEmployeeIcon" | "updatePlanItems"
+            | "setPlanItemState" | "setPlanOutcome" | "createOutcome" | "setOutcomeState"
+            | "resolveHandoff" | "setOutcomeWaiting" | "attachPlan" => "state",
             "open" | "createPlan" => "session",
+            "inspectEmployee" => "employeeInspection",
             "roster" => "roster",
             "context" => "context",
             "browse" => "browse",
@@ -352,7 +355,7 @@ pub(super) fn aggregate() -> Value {
                 .cloned()
                 .expect("operation result tag exists")
         };
-        operations.insert(name.into(), json!({"commandPaths":paths,"inputContract":input,"actionAvailability":if name == "duo" { json!({"open":{"roles":["human"],"scopedAgentCallable":false},"delegate":{"roles":["duo"],"scopedAgentCallable":true},"report":{"roles":["boss"],"scopedAgentCallable":true}}) } else if name == "personaDefault" { json!({"keep":{"roles":["human"],"scopedAgentCallable":false},"adopt":{"roles":["human"],"scopedAgentCallable":false},"chooseEmployeeBase":{"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Settings > Boss > Personas","cli":false}}) } else { Value::Null },"outputContract":output_contract,"access":{"clientOwned":client_owned,"humanOnly":human_only,"cli":!paths.is_empty(),"scripting":script},"availability":if name == "duo" { json!({"roles":["duo","boss","human"],"conditions":["Action-specific principal checks apply; Duo delegates to Boss, and only the active Boss reports back"]}) } else { paths.first().map(|path| availability(path)).unwrap_or_else(|| if human_only {json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":if name == "setEmployeeDefaults" {"Settings > Boss > Employee defaults"} else {"Avatar style selector in the app"}})} else if client_owned {json!({"roles":["boss","planning","human"],"preferredRoute":"Client app","notes":"Client-owned protocol state; generic script op retains owner checks; no CLI leaf is invented"})} else {json!({"roles":["boss","planning","human"],"conditions":["Owner authority"]})}) }}));
+        operations.insert(name.into(), json!({"commandPaths":paths,"inputContract":input,"actionAvailability":if name == "duo" { json!({"open":{"roles":["human"],"scopedAgentCallable":false},"delegate":{"roles":["duo"],"scopedAgentCallable":true},"report":{"roles":["boss"],"scopedAgentCallable":true}}) } else if name == "personaDefault" { json!({"keep":{"roles":["human"],"scopedAgentCallable":false},"adopt":{"roles":["human"],"scopedAgentCallable":false},"chooseEmployeeBase":{"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Settings > Boss > Personas","cli":false}}) } else { Value::Null },"outputContract":output_contract,"access":{"clientOwned":client_owned,"humanOnly":human_only,"cli":!paths.is_empty(),"scripting":script},"availability":if name == "duo" { json!({"roles":["duo","boss","human"],"conditions":["Action-specific principal checks apply; Duo delegates to Boss, and only the active Boss reports back"]}) } else { paths.first().map(|path| availability(path)).unwrap_or_else(|| if human_only {json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":"Avatar style selector in the app"})} else if client_owned {json!({"roles":["boss","planning","human"],"preferredRoute":"Client app","notes":"Client-owned protocol state; generic script op retains owner checks; no CLI leaf is invented"})} else {json!({"roles":["boss","planning","human"],"conditions":["Owner authority"]})}) }}));
     }
     let mut commands = super::schema()["commands"].clone();
     // All currently advertised companions are useful in the comprehensive guide;
@@ -384,7 +387,7 @@ fn script_examples() -> Value {
 }
 
 fn constraint_contract() -> Value {
-    json!({"summon":["workGoal must be assistant or actor; use assist or act","Actor requires exactly one of outcomeId or newOutcome; Assistant accepts neither","finishesOutcome requires an outcome with explicit success criteria and no other live finisher; conflicts with afterSuccess","prerequisites require existing outcomeId and sibling assignment UUIDs","item requires plan; unknown/closed outcome or plan and done/dropped items reject","requestId retries must carry identical fields","worktree defaults to repository base; adopt requires finished-owner adoptWorktree","PermissionOverrides inherit per field and clamp employee supervisor grants","resources must fit host capacity; contested resources queue","priority is stored but FIFO is unchanged"],"setOutcomeState":["completed requires nonempty evidence and no pending handoffs","cancelled stops live assignments; open reopens"],"resolveHandoff":["Handoff must be pending on outcome","assign references an existing follow-up assignment","completeOutcome requires evidence; other pending handoffs block completion"],"attachPlan":["Plan must be approved; attaching does not start work or change outcome state"],"setOutcomeWaiting":["waiting=null clears wait; snoozedUntil=null clears snooze","until.at and snoozedUntil are Unix timestamps; dependency waits persist until resolved/cleared"],"control":["setPlan fields are tri-state: omitted keeps, null clears; changing plan without item drops allocation","setWorkspace requires worktree under the default verification policy; worktree requires baseBranch","setModel provider/model must exist in catalog; omitted effort resolves target default","setPermissions updates per field; cannot exceed supervisor grants","steer supports optional jobTitle; CLI boss prompt --delivery steer cannot retitle, use script control"],"personaDefault":["keep, adopt and chooseEmployeeBase require human client; scoped agents are rejected","Choose base in Settings > Boss > Personas; no CLI command is invented"],"finalizePlan":["Human client only; all scoped agent calls rejected without creating an approval request","Unscoped human call requires planFile; approval freezes document"],"setResourcePolicy":["expectedRevision must match; liveLimit >= 0; hardCap >= liveLimit","Lowering caps does not stop active work"],"files":["Relative paths only; traversal and symlinks rejected","Finalized plan documents are frozen; persona Markdown uses persona upsert"],"automation":["update requires existing id; create ignores supplied id","Workspace worktree requires baseBranch; existing requires sessionId","Schedule fields must be in range; scheduled/webhook configuration is validated by daemon"]})
+    json!({"summon":["workGoal must be assistant or actor; use assist or act","Actor requires exactly one of outcomeId or newOutcome; Assistant accepts neither","finishesOutcome requires an outcome with explicit success criteria and no other live finisher. It excludes afterSuccess and delivery","Direct Boss Chat Actors accept delivery reportOnly without afterSuccess or internal without needsAttention. Assistants accept answer or internal.","prerequisites require existing outcomeId and sibling assignment UUIDs","item requires plan; unknown/closed outcome or plan and done/dropped items reject","requestId retries must carry identical fields","worktree defaults to repository base; adopt requires finished-owner adoptWorktree; existing requires an Assistant and an absolute linked checkout path in adoptWorktree","PermissionOverrides inherit per field and clamp employee supervisor grants","resources must fit host capacity; contested resources queue","priority is stored but FIFO is unchanged"],"setOutcomeState":["completed requires nonempty evidence and no pending handoffs","cancelled stops live assignments; open reopens"],"resolveHandoff":["Handoff must be pending on outcome","assign references an existing follow-up assignment","completeOutcome requires evidence; other pending handoffs block completion"],"attachPlan":["Plan must be approved; attaching does not start work or change outcome state"],"setOutcomeWaiting":["waiting=null clears wait; snoozedUntil=null clears snooze","until.at and snoozedUntil are Unix timestamps; dependency waits persist until resolved/cleared"],"control":["setPlan fields are tri-state: omitted keeps, null clears; changing plan without item drops allocation","setWorkspace requires worktree; worktree requires baseBranch","setModel provider/model must exist in catalog; omitted effort resolves target default","setPermissions updates per field; cannot exceed supervisor grants","steer supports optional jobTitle; CLI boss prompt --delivery steer cannot retitle, use script control"],"personaDefault":["keep, adopt and chooseEmployeeBase require human client; scoped agents are rejected","Choose base in Settings > Boss > Personas; no CLI command is invented"],"finalizePlan":["Human client only; all scoped agent calls rejected without creating an approval request","Unscoped human call requires planFile; approval freezes document"],"setResourcePolicy":["expectedRevision must match; liveLimit >= 0; hardCap >= liveLimit","Lowering caps does not stop active work"],"files":["Relative paths only; traversal and symlinks rejected","Finalized plan documents are frozen; persona Markdown uses persona upsert"],"automation":["update requires existing id; create ignores supplied id","Workspace worktree requires baseBranch; existing requires sessionId","Schedule fields must be in range; scheduled/webhook configuration is validated by daemon"]})
 }
 
 #[cfg(test)]

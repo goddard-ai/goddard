@@ -1,0 +1,1 @@
+- Three-finger swipes on macOS now use system page gestures to move back and forward between tasks, even when the pointer is over an embedded view.

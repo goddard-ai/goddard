@@ -1,0 +1,1 @@
+- Boss Chat brings a new delegation and the start of its answer into view, then keeps your place as replies grow. Use New messages to jump to the first reply you missed.

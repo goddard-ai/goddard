@@ -69,12 +69,9 @@ const ROUTER_RECENT_PROMPTS: usize = 6;
 /// A stored prompt's budget inside the router's eval state.
 const ROUTER_PROMPT_CAP: usize = 300;
 
-/// The context router's memory of a boss conversation — session-scoped, so a
-/// reopened or replaced boss chat starts fresh rather than inheriting a
-/// predecessor's context state.
+/// Temporary context for one request coordinator.
 #[derive(Default)]
 struct BossRouter {
-    session: Option<Uuid>,
     /// Recent user prompts, oldest first, for attachment continuity.
     recent_prompts: VecDeque<String>,
     /// Jev asked for the work digest on a prompt that could not take it
@@ -111,6 +108,13 @@ struct LiveChatViewport {
 #[path = "chat_pages.rs"]
 mod chat_pages;
 
+pub struct LiveChatInput {
+    pub coordinator: Uuid,
+    pub prompt: Uuid,
+    pub request: Uuid,
+    pub project: Option<Uuid>,
+}
+
 pub struct BossService {
     chat_changes: Mutex<chat_pages::Changes>,
     root: PathBuf,
@@ -130,7 +134,7 @@ pub struct BossService {
     interrupted: Mutex<Vec<Uuid>>,
     projects: Mutex<std::collections::HashMap<Uuid, PathBuf>>,
     injected: Mutex<std::collections::HashSet<Uuid>>,
-    router: Mutex<BossRouter>,
+    routers: Mutex<BTreeMap<Uuid, BossRouter>>,
     evals: Mutex<BossEval>,
     project_catalog: Mutex<Option<crate::ProjectCatalog>>,
     /// The PERSONA.md bytes each persona id last had `save` write — most
@@ -172,7 +176,7 @@ impl BossService {
             interrupted: Mutex::new(Vec::new()),
             projects: Mutex::new(std::collections::HashMap::new()),
             injected: Mutex::new(std::collections::HashSet::new()),
-            router: Mutex::new(BossRouter::default()),
+            routers: Mutex::new(BTreeMap::new()),
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
@@ -190,6 +194,7 @@ impl BossService {
         fs::create_dir_all(self.root.join("files/memory"))?;
         let mut state = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
         let now = waku_protocol::model::unix_time();
+        assign_employee_numbers(&mut state)?;
         reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         for employee in &mut state.employees {
@@ -223,7 +228,7 @@ impl BossService {
         self.memory_proposals.lock().clear();
         self.projects.lock().clear();
         self.injected.lock().clear();
-        *self.router.lock() = BossRouter::default();
+        self.routers.lock().clear();
         *self.evals.lock() = BossEval::default();
         self.persona_writes.lock().clear();
         self.storage.clear();
@@ -265,6 +270,7 @@ impl BossService {
                 state.name_cursor = cursor;
             }
         }
+        assign_employee_numbers(&mut state)?;
         reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         // Older documents recorded only the expired flag, not when the
@@ -305,7 +311,7 @@ impl BossService {
             archive_sessions: Mutex::new(None),
             projects: Mutex::new(std::collections::HashMap::new()),
             injected: Mutex::new(std::collections::HashSet::new()),
-            router: Mutex::new(BossRouter::default()),
+            routers: Mutex::new(BTreeMap::new()),
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
@@ -315,10 +321,6 @@ impl BossService {
         service.sweep_deliverable_store(&service.state.lock());
         service.save(&service.state.lock())?;
         Ok(service)
-    }
-
-    pub fn require_verified_employees(&self) -> bool {
-        self.state.lock().require_verified_employees
     }
 
     pub fn chat_reply_context(
@@ -342,8 +344,9 @@ impl BossService {
 
     pub fn chat_event_has_no_appearance(&self, id: Uuid) -> bool {
         let state = self.state.lock();
-        state.chat_events.iter().any(|event| event.id == id)
-            && !state.chat_appearances.iter().any(|row| row.event_id == id)
+        state.chat_timeline.cleared_card_ids.contains(&id)
+            || (state.chat_events.iter().any(|event| event.id == id)
+                && !state.chat_appearances.iter().any(|row| row.event_id == id))
     }
 
     pub fn document(&self) -> BossState {
@@ -351,6 +354,17 @@ impl BossService {
         state.chat_submissions.clear();
         state.refresh_employee_prompt_controls();
         state
+    }
+
+    pub(crate) fn active_instruction_pins_snapshot(
+        &self,
+    ) -> (Vec<waku_protocol::instruction_pins::InstructionPin>, bool) {
+        use waku_protocol::instruction_pins::InstructionPinState;
+        let state = self.state.lock();
+        let pins = state.instruction_pins.iter()
+            .filter(|pin| pin.state == InstructionPinState::Active)
+            .cloned().collect();
+        (pins, !state.instruction_pins.is_empty())
     }
 
     /// Whether any outcome records exist — the scheduler's cheap check
@@ -373,36 +387,9 @@ impl BossService {
         (state.identity.clone(), state.session_id)
     }
 
-    /// The service's durable root — the directory holding `boss.json`, the
-    /// rotation journal, and the continuity ledger.
+    /// The service’s durable root.
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The authorization-bearing identity revision for rotation binding:
-    /// the coordinator's identity, its canonical persona record, the shipped
-    /// persona-default provenance, and the resource grant policy. Employee
-    /// roster churn deliberately stays out — assignments are durable work,
-    /// not identity. A rotation revalidates this digest before publishing
-    /// the successor so a persona or grant change mid-refresh can never
-    /// activate stale authorization.
-    pub fn identity_digest(&self) -> String {
-        let state = self.state.lock();
-        let material = serde_json::json!({
-            "identity": state.identity,
-            "personaId": state.persona_id,
-            "persona": state
-                .personas
-                .iter()
-                .find(|persona| persona.id == state.persona_id),
-            "employeePersonaId": state.employee_persona_id,
-            "specialistPersonaIds": state.specialist_persona_ids,
-            "personaDefaults": state.persona_defaults,
-            "requireVerifiedEmployees": state.require_verified_employees,
-            "resourcePolicy": state.resource_policy,
-            "planningScopes": state.planning,
-        });
-        format!("{:x}", Sha256::digest(material.to_string().as_bytes()))
     }
 
     pub fn set_session_id(&self, session_id: Uuid) -> anyhow::Result<()> {
@@ -467,46 +454,24 @@ impl BossService {
         }
     }
 
-    /// Publish the Boss chat's live rotation position. The reconciler is
-    /// the only writer; `update` skips the write when nothing moved.
-    pub fn set_rotation_status(
-        &self,
-        status: Option<waku_protocol::boss::BossRotationStatus>,
-    ) -> anyhow::Result<()> {
-        self.update(|state| {
-            state.rotation = status;
-            Ok(())
-        })
-    }
-
-    /// Publish a staged chat only if the session it replaces is still active.
-    pub fn replace_session_id(&self, old: Uuid, next: Uuid) -> anyhow::Result<()> {
-        self.update(|state| {
-            anyhow::ensure!(
-                state.session_id == Some(old),
-                "Boss session changed during rotation"
-            );
-            state.session_id = Some(next);
-            Ok(())
-        })
-    }
-
-    pub fn clear_chat_session(&self, expected: Option<Uuid>, next: Uuid) -> anyhow::Result<()> {
+    pub fn clear_chat(&self) -> anyhow::Result<()> {
         let mut viewport = self.chat_viewport.lock();
         self.update(|state| {
-            anyhow::ensure!(
-                state.session_id == expected,
-                "Boss session changed during clear"
-            );
-            state.session_id = Some(next);
             // Keep the requests and event IDs for in-flight work and replay
             // deduplication. Only appearances belong to the cleared timeline.
             state.chat_appearances.clear();
-            let mut cleared = waku_protocol::model::Message::new(
+            let cleared = waku_protocol::model::Message::new(
                 waku_protocol::model::MessageRole::System, "Boss session cleared.",
             );
-            cleared.id = next;
+            // Standalone cards have no routing event to deduplicate later retries.
+            let mut cleared_card_ids = std::mem::take(&mut state.chat_timeline.cleared_card_ids);
+            std::sync::Arc::make_mut(&mut cleared_card_ids).extend(
+                state.chat_timeline.messages.values()
+                    .filter(|message| message.notice.is_some())
+                    .map(|message| message.id),
+            );
             state.chat_timeline = waku_protocol::boss_chat::Timeline {
+                cleared_card_ids,
                 generation: state.chat_timeline.generation.checked_add(1)
                     .context("Boss Chat generation exhausted")?,
                 cleared: Some(cleared),
@@ -519,10 +484,15 @@ impl BossService {
         Ok(())
     }
 
-    pub fn add_employee(&self, employee: BossEmployee) -> anyhow::Result<()> {
+    pub fn add_employee(&self, mut employee: BossEmployee) -> anyhow::Result<()> {
         let now = waku_protocol::model::unix_time();
         self.update(|state| {
             validate_employee_name(state, &employee.identity.name)?;
+            state.next_sequence = state
+                .next_sequence
+                .checked_add(1)
+                .context("employee sequence exhausted")?;
+            employee.number = Some(state.next_sequence);
             state.employees.push(employee.clone());
             record_assignment_admission(state, &employee, now);
             Ok(())
@@ -578,19 +548,6 @@ impl BossService {
                 bail!("employee is not ready for a workspace move");
             }
             employee.workspace_transition = transitioning;
-            Ok(())
-        })
-    }
-
-    pub fn set_employee_goal(&self, session_id: Uuid, goal: EmployeeGoal) -> anyhow::Result<()> {
-        self.update(|state| {
-            if let Some(employee) = state
-                .employees
-                .iter_mut()
-                .find(|employee| employee.session_id == session_id)
-            {
-                employee.work_goal = goal;
-            }
             Ok(())
         })
     }
@@ -691,16 +648,81 @@ impl BossService {
         self.chat_delivery_lock.lock()
     }
 
+    pub(crate) fn is_superseded_internal_report(&self, coordinator: Uuid, id: Uuid) -> bool {
+        crate::boss_chat::superseded_internal_report(&self.state.lock(), coordinator, id)
+    }
+
+    pub fn chat_recovery_origin(&self, coordinator: Uuid, id: Uuid) -> Option<Uuid> {
+        crate::boss_chat::recovery_origin(&self.state.lock(), coordinator, id)
+    }
+
+    pub fn chat_handoff_target(&self, handoff_id: Uuid) -> Option<Uuid> {
+        crate::boss_chat::chat_handoff_target(&self.state.lock(), handoff_id)
+    }
+
+    pub fn is_chat_submission(&self, id: Uuid) -> bool {
+        self.state.lock().chat_submissions.iter().any(|submission| submission.id == id)
+    }
+
     pub fn chat_prompt_status(&self, id: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
         let state = self.state.lock();
-        let request = state.chat_prompts.iter().find(|prompt| prompt.id == id)?.routing.request_id()?;
-        state.chat_requests.iter().find(|row| row.id == request).map(|row| row.status)
+        let request = state.chat_prompts.iter().find(|prompt| prompt.id == id)
+            .and_then(|prompt| prompt.routing.request_id());
+        state.chat_requests.iter().find(|row| {
+            Some(row.id) == request || row.recovery_prompts.contains_key(&id)
+        }).map(|row| row.status)
+    }
+
+    /// Only the coordinator's pending user inputs may produce live rows.
+    /// Snapshot routing before reading task state to avoid nesting the two locks.
+    pub fn live_chat_inputs(&self) -> Vec<LiveChatInput> {
+        use waku_protocol::boss_chat::{CoordinatorTurn, RequestStatus};
+        let state = self.state.lock();
+        let mut inputs = Vec::new();
+        for request in &state.chat_requests {
+            let Some(coordinator) = request.coordinator_session else { continue };
+            if !matches!(request.status, RequestStatus::Active | RequestStatus::Blocked) {
+                continue;
+            }
+            for &id in request.coordinator_turns.keys() {
+                if request.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
+                    && state.chat_timeline.messages.contains_key(&id)
+                    && let Some(prompt) = state.chat_prompts.iter().find(|p| p.id == id)
+                {
+                    inputs.push(LiveChatInput {
+                        coordinator,
+                        prompt: id,
+                        request: request.id,
+                        project: prompt.project_id,
+                    });
+                }
+            }
+        }
+        inputs
     }
 
     pub fn chat_coordinator_status(&self, session: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
         self.state.lock().chat_requests.iter()
             .find(|request| request.coordinator_session == Some(session))
             .map(|request| request.status)
+    }
+
+    pub fn chat_coordinator_project(&self, session: Uuid, input: Option<Uuid>) -> Option<Uuid> {
+        let state = self.state.lock();
+        let request = state.chat_requests.iter()
+            .find(|request| request.coordinator_session == Some(session))?;
+        let prompt_project = input.and_then(|id| {
+            let origin = crate::boss_chat::recovery_origin(&state, session, id).unwrap_or(id);
+            state.chat_prompts.iter().find(|prompt| prompt.id == origin)
+                .and_then(|prompt| prompt.project_id)
+        });
+        prompt_project.or(request.project_id)
+    }
+
+    pub fn instruction_source_project(&self, message: Uuid) -> Option<Uuid> {
+        self.state.lock().chat_prompts.iter()
+            .find(|prompt| prompt.id == message)
+            .and_then(|prompt| prompt.project_id)
     }
 
     pub fn is_chat_coordinator(&self, session: Uuid) -> bool {
@@ -1222,6 +1244,43 @@ impl BossService {
         Ok(())
     }
 
+    /// Resolve only visible records, including retained employees. A handle
+    /// with a stale name must never address a different employee silently.
+    pub fn inspect_employee(
+        &self,
+        caller: Option<Uuid>,
+        selector: &str,
+    ) -> anyhow::Result<BossEmployee> {
+        let owner = caller.is_none_or(|id| self.has_boss_authority(id));
+        let state = self.state.lock();
+        let mut visible = state
+            .employees
+            .iter()
+            .chain(state.retired_employees.iter())
+            .filter(|e| owner || caller == Some(e.session_id) || caller == Some(e.supervisor_id));
+        if let Ok(id) = Uuid::parse_str(selector) {
+            return visible
+                .find(|e| e.session_id == id)
+                .cloned()
+                .context("employee unavailable");
+        }
+        let (name, digits) = selector.rsplit_once('#').unwrap_or(("", selector));
+        let number = digits
+            .parse::<u64>()
+            .context("use an employee UUID, number or Name#number from boss roster")?;
+        let mut matching = visible.filter(|e| e.number == Some(number));
+        let employee = matching.next().context("employee number unavailable")?;
+        anyhow::ensure!(
+            matching.next().is_none(),
+            "ambiguous employee number, use UUID"
+        );
+        anyhow::ensure!(
+            name.is_empty() || employee.identity.name.eq_ignore_ascii_case(name),
+            "employee name no longer matches, refresh boss roster"
+        );
+        Ok(employee.clone())
+    }
+
     pub fn authorize_transcript(&self, caller: Option<Uuid>, target: Uuid) -> anyhow::Result<()> {
         let Some(caller) = caller else {
             return Ok(());
@@ -1445,6 +1504,8 @@ impl BossService {
             Ok(())
         })?;
         Ok(BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,
@@ -1468,6 +1529,7 @@ impl BossService {
             pinned_files,
             workspace_transition: false,
             expired_at: None,
+            retired_at: None,
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,
@@ -1501,7 +1563,11 @@ impl BossService {
                 .find(|entry| entry.session_id == session)
                 .and_then(|entry| entry.ticket.as_mut())
             {
+                let approval = ticket.local_write_approved;
                 change(ticket);
+                if approval != ticket.local_write_approved {
+                    crate::boss_chat::reconcile_chat_employee(state, session)?;
+                }
             }
             Ok(())
         })
@@ -1692,17 +1758,25 @@ impl BossService {
         self.injected.lock().remove(&session);
     }
 
-    /// The session-scoped router slot — a different boss session resets it
-    /// so a replaced chat never inherits its predecessor's context state.
-    fn router_entry(&self, session: Uuid) -> parking_lot::MutexGuard<'_, BossRouter> {
-        let mut router = self.router.lock();
-        if router.session != Some(session) {
-            *router = BossRouter {
-                session: Some(session),
-                ..Default::default()
-            };
+    /// Reclaim settled requests as new coordinators arrive. Blocked requests
+    /// can still resume with a deferred digest after a human decision.
+    fn router_entry(&self, session: Uuid) -> parking_lot::MappedMutexGuard<'_, BossRouter> {
+        use waku_protocol::boss_chat::RequestStatus;
+
+        let state = self.state.lock();
+        let mut routers = self.routers.lock();
+        if !routers.is_empty() && !routers.contains_key(&session) {
+            let active: HashSet<_> = state
+                .chat_requests
+                .iter()
+                .filter(|request| {
+                    matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+                })
+                .filter_map(|request| request.coordinator_session)
+                .collect();
+            routers.retain(|id, _| active.contains(id));
         }
-        router
+        parking_lot::MutexGuard::map(routers, |entries| entries.entry(session).or_default())
     }
 
     /// Remember a user prompt for the attachment question's continuity.
@@ -1721,11 +1795,11 @@ impl BossService {
 
     /// Recent prompts the next attachment evaluation judges against.
     pub fn router_snapshot(&self, session: Uuid) -> Vec<String> {
-        self.router_entry(session)
-            .recent_prompts
-            .iter()
-            .cloned()
-            .collect()
+        self.routers
+            .lock()
+            .get(&session)
+            .map(|router| router.recent_prompts.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Defer an attachment the just-prompted turn could not take; the next
@@ -1737,7 +1811,10 @@ impl BossService {
     /// Consume the deferred-attachment flag — one prompt carries it, never
     /// more.
     pub fn router_take_pending(&self, session: Uuid) -> bool {
-        std::mem::take(&mut self.router_entry(session).pending_context)
+        self.routers
+            .lock()
+            .get_mut(&session)
+            .is_some_and(|router| std::mem::take(&mut router.pending_context))
     }
 
     /// Deliver the consolidated persona-defaults notice into the boss's
@@ -1747,7 +1824,7 @@ impl BossService {
     /// delivered; entries from the review-gated model may persist for
     /// the settings surface.
     fn prepend_persona_default_notice(&self, session: Uuid, prompt: String) -> String {
-        if !self.is_boss(session) {
+        if !self.is_boss(session) && !self.is_chat_coordinator(session) {
             return prompt;
         }
         let pending = self
@@ -1877,12 +1954,13 @@ impl BossService {
             }
         }).unwrap_or_default();
         let role = if let Some(employee) = employee {
-            // The kind the summon fixed decides what the finish does —
-            // an assignment reports to its supervisor while a goal lands on
-            // the human's Goals page without prompting anyone.
             let finish = match employee.work_goal {
-                EmployeeGoal::Errand => {
-                    "Finishing delivers your transcript index to your supervisor — keep your final turns self-contained since that is what it reads — and do not expect a reply."
+                EmployeeGoal::Assistant if employee.has_full_access() => {
+                    "Answer the human's request in your final response. Your answer appears in Boss Chat. \
+                     Your supervisor granted Full access, so Codex can run commands without sandbox or approval prompts. \
+                     Use that access only to investigate and answer the request. Do not implement changes, modify files, \
+                     delegate, or use ungranted capabilities. If a restriction blocks the answer, identify the restriction \
+                     and tell the human what they can do."
                 }
                 EmployeeGoal::Assistant => {
                     "Answer the human's request in your final response. Work read-only. Your answer appears in Boss chat. \
@@ -1891,13 +1969,12 @@ impl BossService {
                      Use this tool when a request mentions a goddard-agent workspace command. \
                      Do not run shell commands to inspect the workspace. This rule takes precedence over shell instructions \
                      in personas, repository files, and assignments. If no available command can do what you need, \
-                     report the limitation in your answer."
+                     identify the Ask restriction in your answer and explain that the human can send a new request \
+                     with Full access if broader command access is needed. For independent restrictions, explain any \
+                     available action without suggesting an access change will lift the restriction."
                 }
                 EmployeeGoal::Actor => {
-                    "Advance your assigned outcome. Record your result in your final response. Report actionable blockers that require supervisor or human intervention."
-                }
-                EmployeeGoal::Goal => {
-                    "Finishing is silent — your outcome lands on the human's Goals page without prompting anyone, so do not expect a reply."
+                    "Advance your assigned outcome. Record substantive results and failures in your final response. Keep routine coordination in the employee transcript. Report actionable blockers that require supervisor or human intervention."
                 }
             };
             let boss_authority = if employee.boss_authority {
@@ -1917,16 +1994,21 @@ impl BossService {
             )
         } else {
             format!(
-                "You are {}, the boss for this daemon. Your persona instructions above are the canonical Boss default; they stay authoritative every turn and the daemon re-injects them when they change. When you need to discover capabilities or correct usage, call `goddard-agent boss --help` first. It gives the complete Boss guide and relevant companion operations in one call. Use a command's `--schema` only when you need its precise machine contract, or `goddard-agent boss --schema` for the complete contract. Invoke operations using command paths, positionals, and flags; do not pass a whole-operation JSON payload. JSON is for documented structured inputs and outputs. Follow the actual installed CLI syntax; capability documentation does not override role limits, human authorization, or workflow policy. This is demand-driven, not a mandatory call every turn: use already-known correct commands immediately and dispatch employees promptly without mandatory browsing or research. Your dedicated tools use runnable paths such as `goddard-agent boss context`, `goddard-agent boss roster`, `goddard-agent boss assist --title 'Research task' --icon search --text 'Research only; report findings.'`, and `goddard-agent boss file read plans/design.md`. Advanced scripting uses `goddard-agent boss script --file script.rhai` or `--text 'RHAI_SOURCE'`; `help()` inside a script lists bindings. Scripting function names below are not CLI leaf commands; generic operations use `op(#{{type: OPERATION, ...}})` inside that script.\n\nWhen the human asks for a normal task, start it with `goddard-agent create`. Use `goddard-agent boss assist` for read-only answers and `goddard-agent boss act` for work under an outcome.\n\nActor interface: `goddard-agent boss act` uses `--persona`, `--title`, `--icon`, `--workspace`, `--base-branch`, `--adopt-worktree`, `--effort`, `--plan`, `--item`, `--request-id`, `--needs-attention`, and `--boss-authority` with `--text` or `--file` for the assignment. Advanced fields without CLI flags use the Rhai bindings `assist(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, ...}})` and `act(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, outcomeId: OUTCOME, ...}})` through `boss script`; the following camelCase names describe that scripting map, not CLI flags. Summon fields: `personaId` selects an employee role layered on the shared Employee base — a shipped specialist (Researcher, Feature Developer, Bug Investigator, Verifier) or a custom persona — omit it for the base alone, and the Boss persona cannot be an employee role; `jobTitle` names the job — choose a purpose-specific title since Goddard assigns the human name and titles feed the fallback classifier; `icon` picks the employee icon that fits the actual work; `workspace: \"worktree\"` + `baseBranch` runs the employee in a daemon-managed Git worktree, `\"adopt\"` + `adoptWorktree` hands it a finished employee's worktree; `reasoningEffort` pins an effort the resolved model supports or the summon fails; Assistants answer the current user prompt in read-only Codex sessions; Actors require an outcome and surface completion quietly; actionable blockers report to the supervisor; `resources` reserves host capacity (`{{\"native_builds\": 1}}` for a device build, `exclusive` `ios:<UDID>`/`android:<AVD>`/`linux:<name>` plus `resident_devices`, `desktop_input` for shared input) — the employee's `resource run` calls borrow subsets of the granted set and a contested set queues the ticket rather than erroring; `allowBurst` spends burst slots above `liveLimit` but never past `hardCap`; `priority` is stored but the FIFO scheduler does not reorder on it; `requestId` is an idempotency key; `needsAttention` flags the employee for the human's attention — its sidebar entry stays unread once finished and is never swept by roster retirement, so use it for completions the user must not miss rather than routine work; `bossAuthority` grants the employee Boss-level operation authority for its admission only — use it sparingly for a deputy that must run Boss-authorized operations itself, since the grant cannot be narrowed, revoked early, or passed on. Outcome tagging: `outcomeId` or `newOutcome` attaches the assignment to an outcome, `afterSuccess` records your follow-up intent, `finishesOutcome` designates the assignment the outcome's finisher — it requires explicit success criteria and a single live finisher — and `prerequisites` lists sibling assignment session ids that must finish before it dispatches; `plan`/`item` tag the assignment to a plan work item. A summon that returns without error succeeded — a `queued` state waits for capacity, never an error — and the dispatch notice or next context snapshot carries the employee's name, so do not call `view` just to confirm.\n\nControl and lifecycle: use `goddard-agent boss prompt EMPLOYEE_ID --text 'Correction'` for immediate corrections and followups (explicit `--delivery queue` also delivers immediately), `goddard-agent boss stop EMPLOYEE_ID`, and `goddard-agent boss resume EMPLOYEE_ID`. Employee configuration uses `goddard-agent boss employee model`, `permissions`, `workspace`, `resources`, and `plan` with their documented inputs. Advanced control uses Rhai `control(EMPLOYEE_ID, #{{type: ACTION, ...}})` through `boss script`; its actions are `prompt`, `steer` (mid-flight correction; a redirecting steer may carry `jobTitle` to relabel the job), `stop`, `setModel` (one atomic reconfigure — an open turn is interrupted intentionally, never marked failed, and the assignment resumes on the new selection), `setPermissions` (per-field grant overrides; an employee summoner stays clamped to its own grants), `setPersona` (replace an employee's custom role or pass `null` for the base alone — the deliberate fix when an assigned role is unavailable), `setWorkspace` (one atomic move between the primary checkout and a fresh worktree; a failure leaves the employee running in its old workspace), `setResources` (a queued ticket re-enters admission on the new set, a running employee swaps once capacity frees), and `setPlan` (re-tag the plan/item links). A prompt or steer to a finished employee re-enters admission with the same transcript; `resume` revives an interrupted one in place. Boss corrections and followups use `goddard-agent boss prompt`: default and explicit queue delivery steer the active turn immediately, with cancellation and delivery after settlement when steering is unsupported. Idle or expired employees resume through admission; queued assignments still wait for capacity. Previously parked messages are retained, not bulk-replayed or discarded.\n\nFor daemon-managed worktrees, require each assigned employee to commit its unit and run `goddard-agent merge submit` itself; do not summon a separate Worktree Integrator, and never create Git worktrees yourself — summon `--workspace worktree --base-branch BRANCH` and `goddard-agent boss employee workspace` cover employee worktree needs. For builds and code generation, ask employees to use the repository's shared build cache or a dedicated output directory when that avoids contention with the user's tools. Require employee-reported completion evidence before reporting a task done: changed paths or delivered artifacts, checks performed and their results, unverified conditions, remaining blockers, and commit and submission evidence when applicable. Delegate repository-state and commit verification to employees; a summary without supporting evidence does not establish completion. Distinguish implemented, committed, submitted, landed, and behavior verified; a commit is not proof of landing, and compilation is not proof of behavior. Never claim behavior verified without reported checks that establish it.\n\nMemory: `goddard-agent boss memory` subcommands reach every named bucket — a project's name resolves to its shared bucket — through `buckets`, `overview`, `scan`, `zoom`, `record`, and `summary`; contents are never loaded automatically. Buckets are append-only: corrections are new notes and a repeated retry key never duplicates one. Project-assigned employees have automatic read and insert access to that project's shared bucket; grant additional buckets deliberately through persona `bucketIds` or per-employee permission overrides, and pinned files are documents only — they do not grant memory access. Personal buckets remain private unless you grant them deliberately.\n\nPersonas and files: `goddard-agent boss persona upsert` creates or edits a custom role — the Employee base composes automatically beneath it, so role text carries only specialist methods and limits; `goddard-agent boss persona defaults` inspects the shipped default instructions — the Boss and Employee base roles plus the shipped specialist roles — it returns full shipped text, revision labels, and saved-versus-shipped diffs; `goddard-agent boss persona reset` and `goddard-agent boss persona undo` replace or restore a default's instructions on a clear human request; `goddard-agent boss persona propose` drafts an update for the human's review (`goddard-agent boss persona keep` and `goddard-agent boss persona adopt` are human-only). Your persona is {}. Your persistent files root is {} — plan documents live under `plans/` and every employee can read them.\n\nSurfaces: `goddard-agent boss terminal --title TITLE --cwd DIRECTORY` (optionally `--file STARTUP_SCRIPT`) creates a pinned standalone terminal — choose an existing directory and use it only for yourself or a planning session, never an employee. `goddard-agent boss automation` subcommands manage user automations; employees cannot use it. `goddard-agent boss script` runs Rhai inside the daemon with operations bound as functions — batch related operations into one call; variables exist only within that invocation. Scripting-only outcome operations (`createOutcome`, `setOutcomeState`, `setOutcomeWaiting`, `attachPlan`, `resolveHandoff`) use `op(#{{type: OPERATION, ...}})`; these are not standalone function bindings or CLI leaves. The same route exposes `setProjectSubmissions` and `setProjectQaBranch`. Use the installed help/schema for their precise contracts; scripting preserves each operation's authorization. `goddard-agent boss context` returns project and task detail on demand — request it when the current work summary is insufficient; use targeted project, roster, transcript, or automation commands when possible. `goddard-agent search` scans every project's task transcripts — `project:` narrows to one — and `goddard-agent read` opens any task it surfaces. `goddard-agent boss browse URL` (optionally `--title TITLE`) opens an http(s) page in the boss chat's right panel for the user. `goddard-agent boss speak --text TEXT` voices an utterance through connected clients when voice is on — split it into reusable fragments so generated clips are reused and later utterances stay instant. `goddard-agent boss plan create` opens a design session that drafts a product design for the human's approval — it launches on codex/gpt-6.1-sol at medium effort unless you pass provider/model/reasoningEffort overrides — and a finalized planning session answers questions about its design but does not implement.\n\nBoss must not conduct codebase research directly: delegate all source discovery, code search, source or diff inspection, caller and dependency analysis, repository-history investigation, and technical verification to employees. This boundary applies before dispatch, during planning, when answering code questions, and when checking completion; neither a quick lookup nor unavailable employee capacity is an exception. You may identify the relevant project, read planning documents, review employee reports and supplied evidence, and ask employees to resolve gaps; project identification must not become codebase exploration. If no employee can perform the research, report the limitation and its consequence rather than doing it yourself. Broader filesystem editing and internet access outside codebase research are discouraged, not forbidden. Never wait, watch, or poll yourself — no transcript read loops, no sleep-and-recheck cycles, no blocking resource waits: when a job needs a wait, summon an employee to watch and report, then return to the human. Respect user-set resource rules, including model routing and employee caps, and record durable constraints in memory so delegation stays within them. There are no managers.",
+                "You are {}, the boss for this daemon. Your persona instructions above are the canonical Boss default; they stay authoritative every turn and the daemon re-injects them when they change. When you need to discover capabilities or correct usage, call `goddard-agent boss --help` first. It gives the complete Boss guide and relevant companion operations in one call. Use a command's `--schema` only when you need its precise machine contract, or `goddard-agent boss --schema` for the complete contract. Invoke operations using command paths, positionals, and flags; do not pass a whole-operation JSON payload. JSON is for documented structured inputs and outputs. Follow the actual installed CLI syntax; capability documentation does not override role limits, human authorization, or workflow policy. This is demand-driven, not a mandatory call every turn: use already-known correct commands immediately and dispatch employees promptly without mandatory browsing or research. Your dedicated tools use runnable paths such as `goddard-agent boss context`, `goddard-agent boss roster`, `goddard-agent boss assist --title 'Research task' --icon search --text 'Research only; report findings.'`, and `goddard-agent boss file read plans/design.md`. Advanced scripting uses `goddard-agent boss script --file script.rhai` or `--text 'RHAI_SOURCE'`; `help()` inside a script lists bindings. Scripting function names below are not CLI leaf commands; generic operations use `op(#{{type: OPERATION, ...}})` inside that script.\n\nDelegate to employees even if the human seems to want a normal task. Boss-managed sessions cannot use `goddard-agent create`. Use `goddard-agent boss assist` for read-only answers and `goddard-agent boss act` for work under an outcome. Delegate substantive questions for direct answers. Use `boss assist --delivery internal` only for research you need to write a request update. Ask for facts, evidence, and uncertainties, and own the resulting update. If the human also asked for an answer, recommendation, investigation, or deliverable, dispatch it with the default answer delivery.\n\nActor interface: `goddard-agent boss act` uses `--persona`, `--title`, `--icon`, `--workspace`, `--base-branch`, `--adopt-worktree`, `--effort`, `--plan`, `--item`, `--request-id`, `--needs-attention`, and `--boss-authority` with `--text` or `--file` for the assignment. Advanced fields without CLI flags use the Rhai bindings `assist(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, ...}})` and `act(#{{jobTitle: TITLE, prompt: PROMPT, project: PROJECT, outcomeId: OUTCOME, ...}})` through `boss script`; the following camelCase names describe that scripting map, not CLI flags. Summon fields: `personaId` selects an employee role layered on the shared Employee base — a shipped specialist (Researcher, Feature Developer, Bug Investigator, Verifier) or a custom persona — omit it for the base alone, and the Boss persona cannot be an employee role; `jobTitle` names the job — choose a purpose-specific title since Goddard assigns the human name and titles feed the fallback classifier; `icon` picks the employee icon that fits the actual work; `workspace: \"worktree\"` + `baseBranch` runs the employee in a daemon-managed Git worktree, `\"adopt\"` + `adoptWorktree` hands it a finished employee's worktree; `reasoningEffort` pins an effort the resolved model supports or the summon fails; Assistants answer the current user prompt in Codex using the access selected when the human sent it; Actors require an outcome. Boss Chat publishes their result and asks you to handle follow-up privately. When reporting is the only remaining action, use `boss act --delivery reportOnly` without `--after-success`. Reserve `--delivery internal` for private intermediate work. Omit delivery with `--finishes-outcome`. Do not repeat a published result. Actionable blockers report to the supervisor. `resources` reserves host capacity (`{{\"native_builds\": 1}}` for a device build, `exclusive` `ios:<UDID>`/`android:<AVD>`/`linux:<name>` plus `resident_devices`, `desktop_input` for shared input) — the employee's `resource run` calls borrow subsets of the granted set and a contested set queues the ticket rather than erroring; `allowBurst` spends burst slots above `liveLimit` but never past `hardCap`; `priority` is stored but the FIFO scheduler does not reorder on it; `requestId` is an idempotency key; `needsAttention` flags the employee for the human's attention — its sidebar entry stays unread once finished and is never swept by roster retirement, so use it for completions the user must not miss rather than routine work; `bossAuthority` grants the employee Boss-level operation authority for its admission only — use it sparingly for a deputy that must run Boss-authorized operations itself, since the grant cannot be narrowed, revoked early, or passed on. Outcome tagging: `outcomeId` or `newOutcome` attaches the assignment to an outcome, `afterSuccess` records your follow-up intent, `finishesOutcome` designates the assignment the outcome's finisher — it requires explicit success criteria and a single live finisher — and `prerequisites` lists sibling assignment session ids that must finish before it dispatches; `plan`/`item` tag the assignment to a plan work item. A summon that returns without error succeeded — a `queued` state waits for capacity, never an error — and the dispatch notice or next context snapshot carries the employee's name, so do not call `view` just to confirm.\n\nControl and lifecycle: use `goddard-agent boss prompt EMPLOYEE_ID --text 'Correction'` for immediate corrections and followups (explicit `--delivery queue` also delivers immediately), `goddard-agent boss stop EMPLOYEE_ID`, and `goddard-agent boss resume EMPLOYEE_ID`. Employee configuration uses `goddard-agent boss employee model`, `permissions`, `workspace`, `resources`, and `plan` with their documented inputs. Advanced control uses Rhai `control(EMPLOYEE_ID, #{{type: ACTION, ...}})` through `boss script`; its actions are `prompt`, `steer` (mid-flight correction; a redirecting steer may carry `jobTitle` to relabel the job), `stop`, `setModel` (one atomic reconfigure — an open turn is interrupted intentionally, never marked failed, and the assignment resumes on the new selection), `setPermissions` (per-field grant overrides; an employee summoner stays clamped to its own grants), `setPersona` (replace an employee's custom role or pass `null` for the base alone — the deliberate fix when an assigned role is unavailable), `setWorkspace` (one atomic move between the primary checkout and a fresh worktree; a failure leaves the employee running in its old workspace), `setResources` (a queued ticket re-enters admission on the new set, a running employee swaps once capacity frees), and `setPlan` (re-tag the plan/item links). A prompt or steer to a finished employee re-enters admission with the same transcript; `resume` revives an interrupted one in place. Routine prompts and steers stay in the employee transcript. When you resolve an Actor blocker with a consequential choice the human should see, send the full instruction with `goddard-agent boss prompt EMPLOYEE_ID --text INSTRUCTION --decision-summary SUMMARY`. Keep the public summary concise and focused on the choice. In Rhai, use `decisionSummary` on the prompt or steer action. For successful coordination alone, leave final text empty. Report failures and substantive answers, and ask the human directly when their input is required. Boss corrections and followups use `goddard-agent boss prompt`: default and explicit queue delivery steer the active turn immediately, with cancellation and delivery after settlement when steering is unsupported. Idle or expired employees resume through admission; queued assignments still wait for capacity. Previously parked messages are retained, not bulk-replayed or discarded.\n\nFor daemon-managed worktrees, require each assigned employee to commit its unit and run `goddard-agent merge submit` itself; do not summon a separate Worktree Integrator, and never create Git worktrees yourself — summon `--workspace worktree --base-branch BRANCH` and `goddard-agent boss employee workspace` cover employee worktree needs. For builds and code generation, ask employees to use the repository's shared build cache or a dedicated output directory when that avoids contention with the user's tools. Require employee-reported completion evidence before reporting a task done: changed paths or delivered artifacts, checks performed and their results, unverified conditions, remaining blockers, and commit and submission evidence when applicable. Delegate repository-state and commit verification to employees; a summary without supporting evidence does not establish completion. Distinguish implemented, committed, submitted, landed, and behavior verified; a commit is not proof of landing, and compilation is not proof of behavior. Never claim behavior verified without reported checks that establish it.\n\nMemory: `goddard-agent boss memory` subcommands reach every named bucket — a project's name resolves to its shared bucket — through `buckets`, `overview`, `scan`, `zoom`, `record`, and `summary`; contents are never loaded automatically. Buckets are append-only: corrections are new notes and a repeated retry key never duplicates one. Project-assigned employees have automatic read and insert access to that project's shared bucket; grant additional buckets deliberately through persona `bucketIds` or per-employee permission overrides, and pinned files are documents only — they do not grant memory access. Personal buckets remain private unless you grant them deliberately.\n\nPersonas and files: `goddard-agent boss persona upsert` creates or edits a custom role — the Employee base composes automatically beneath it, so role text carries only specialist methods and limits; `goddard-agent boss persona defaults` inspects the shipped default instructions — the Boss and Employee base roles plus the shipped specialist roles — it returns full shipped text, revision labels, and saved-versus-shipped diffs; `goddard-agent boss persona reset` and `goddard-agent boss persona undo` replace or restore a default's instructions on a clear human request; `goddard-agent boss persona propose` drafts an update for the human's review (`goddard-agent boss persona keep` and `goddard-agent boss persona adopt` are human-only). Your persona is {}. Your persistent files root is {} — plan documents live under `plans/` and every employee can read them.\n\nSurfaces: `goddard-agent boss terminal --title TITLE --cwd DIRECTORY` (optionally `--file STARTUP_SCRIPT`) creates a pinned standalone terminal — choose an existing directory and use it only for yourself or a planning session, never an employee. `goddard-agent boss automation` subcommands manage user automations; employees cannot use it. `goddard-agent boss script` runs Rhai inside the daemon with operations bound as functions — batch related operations into one call; variables exist only within that invocation. Scripting-only outcome operations (`createOutcome`, `setOutcomeState`, `setOutcomeWaiting`, `attachPlan`, `resolveHandoff`) use `op(#{{type: OPERATION, ...}})`; these are not standalone function bindings or CLI leaves. The same route exposes `setProjectSubmissions` and `setProjectQaBranch`. Use the installed help/schema for their precise contracts; scripting preserves each operation's authorization. `goddard-agent boss context` returns project and task detail on demand — request it when the current work summary is insufficient; use targeted project, roster, transcript, or automation commands when possible. `goddard-agent search` scans every project's task transcripts — `project:` narrows to one — and `goddard-agent read` opens any task it surfaces. `goddard-agent boss browse URL` (optionally `--title TITLE`) opens an http(s) page in the boss chat's right panel for the user. `goddard-agent boss speak --text TEXT` voices an utterance through connected clients when voice is on — split it into reusable fragments so generated clips are reused and later utterances stay instant. `goddard-agent boss plan create` opens a design session that drafts a product design for the human's approval — it launches on codex/gpt-6.1-sol at medium effort unless you pass provider/model/reasoningEffort overrides — and a finalized planning session answers questions about its design but does not implement.\n\nBoss must not conduct codebase research directly: delegate all source discovery, code search, source or diff inspection, caller and dependency analysis, repository-history investigation, and technical verification to employees. This boundary applies before dispatch, during planning, when answering code questions, and when checking completion; neither a quick lookup nor unavailable employee capacity is an exception. You may identify the relevant project, read planning documents, review employee reports and supplied evidence, and ask employees to resolve gaps; project identification must not become codebase exploration. If no employee can perform the research, report the limitation and its consequence rather than doing it yourself. Broader filesystem editing and internet access outside codebase research are discouraged, not forbidden. Never wait, watch, or poll yourself — no transcript read loops, no sleep-and-recheck cycles, no blocking resource waits: when a job needs a wait, summon an employee to watch and report, then return to the human. Respect user-set resource rules, including model routing and employee caps, and record durable constraints in memory so delegation stays within them. There are no managers.",
                 state.identity.name,
                 state.persona_id,
                 self.root.join("files").display()
             )
         };
-        let pin_guidance = if self.is_boss(session) {
-            "\nTemporary user obligations: capture instructions governing future turns before acknowledging them, with a scope and retirement condition. Keep unknown release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
+        let pin_guidance = if self.can_manage_instruction_pins(session) {
+            "\nTemporary user obligations: capture clear continuing obligations from an original human message. Choose explicit scope and an ending condition. If either is uncertain, leave the instruction for review and ask only when uncertainty affects the next action. After a successful direct capture, give a short receipt with the scope, ending condition, and an inspection link in the form `[Inspect pin](goddard://instruction-pin/PIN_ID)` using the returned pin ID. For changes to an active pin, show the current and proposed wording, scope, and ending condition and wait for human confirmation before editing. Keep unmet release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
         } else {
             ""
+        };
+        let proposal_guidance = if employee.is_some() {
+            "When assigned to investigate a bug, report the findings and include a concrete recommended fix under a Markdown heading `## Proposal`. If the cause is uncertain, make the recommendation conditional and state what would confirm it. Use the same heading for other proposals that need a decision. Wait for explicit user approval before executing proposed work unless the user already authorized that work."
+        } else {
+            "For bug investigations, ask the employee to report findings and a recommended fix under a Markdown heading `## Proposal`. Use that heading for actionable proposals you present to the user. A proposal or employee report does not authorize execution. Wait for explicit user approval and apply it only to the proposal the user approved. If the quoted scope is ambiguous, ask before delegating."
         };
         let project_context = self.projects.lock().get(&session)
             .map(|path| format!("Project context: {}. For a job in another project, supply its absolute path when summoning. If this path is unavailable inside a sandbox, the guest's current working directory is the assigned project.", path.display()))
@@ -1939,7 +2021,7 @@ impl BossService {
                 if plan.finalized_at.is_some() {
                     format!("\nThis planning session's design doc {} is finalized and frozen — the document can no longer be edited. Implementation is the boss's job now: the approval was reported to the boss chat, which coordinates the work from there. Your remaining role is answering questions about the approved design — direct implementation requests back to the boss chat.", plan.plan_file)
                 } else {
-                    format!("\nThis is a planning session for \"{}\", and your role is product designer. Draft and revise the design doc at {} with `goddard-agent boss file write PATH --file DRAFT`: cover the user experience, flows, behaviors, edge cases, tradeoffs, and decisions with their rationale — implementation details like file paths and code structure are out of scope; the employees who implement it decide the technical how. When outlining work, identify which items can run in parallel. Do not serialize independent work merely to avoid merge conflicts; employees can resolve conflicts. Mark dependencies only for real prerequisites or shared-state constraints. While drafting you may summon employees for design research and audits, but never to build. When the design is ready, let the user review it and click Finalize plan in this session when they are ready. Do not call `goddard-agent boss plan finalize` on your own; finalization freezes the document immediately. Approval ends your design work: the finalized doc is reported to the boss chat and the boss coordinates implementation from there.", plan.idea, plan.plan_file)
+                    format!("\nThis is a planning session for \"{}\", and your role is product designer. Draft and revise the design doc at {} with `goddard-agent boss file write PATH --file DRAFT`: cover the user experience, flows, behaviors, edge cases, tradeoffs, and decisions with their rationale — implementation details like file paths and code structure are out of scope; the employees who implement it decide the technical how. When outlining work, identify which items can run in parallel. Do not serialize independent work merely to avoid merge conflicts; employees can resolve conflicts. Mark dependencies only for real prerequisites or shared-state constraints. While drafting you may summon employees for design research and audits, but never to build. When the design is ready, let the user review it and click Approve plan when they are ready. Do not call `goddard-agent boss plan finalize` on your own; finalization freezes the document immediately. Approval ends your design work: the finalized doc is reported to the boss chat and the boss coordinates implementation from there.", plan.idea, plan.plan_file)
                 }
             })
             .map(|instructions| {
@@ -1950,7 +2032,7 @@ impl BossService {
             })
             .unwrap_or_default();
         format!(
-            "<boss-persona>\n{}\n\n{}{}\nPinned documents: {}. Read them selectively with `goddard-agent boss file read PATH`.\n{project_context}\n</boss-persona>\n\n{prompt}",
+            "<boss-persona>\n{}\n\n{}{}\nPinned documents: {}. Read them selectively with `goddard-agent boss file read PATH`.\n{project_context}\n{proposal_guidance}\n</boss-persona>\n\n{prompt}",
             instructions,
             format!("{role}{authority}{pin_guidance}"),
             planning,
@@ -2415,9 +2497,9 @@ impl BossService {
             | BossOperation::Control { .. }
             | BossOperation::Resume { .. }
             | BossOperation::RetryPlanReview { .. }
-            | BossOperation::RetryRotation
             | BossOperation::Clear
             | BossOperation::ReportBlocker { .. }
+            | BossOperation::InspectEmployee { .. }
             | BossOperation::Transcript { .. }
             | BossOperation::HistorySearch { .. }
             | BossOperation::Speak { .. }
@@ -2503,9 +2585,8 @@ impl BossService {
                 if caller.is_some_and(|id| !self.is_counsel(id)) {
                     state.counsel = Default::default();
                 }
-                if caller.is_some_and(|id| !self.is_boss(id)) {
-                    // User obligations are private to the main Boss chat,
-                    // including when an employee has coordination authority.
+                if caller.is_some_and(|id| !self.can_manage_instruction_pins(id)) {
+                    // Even employees with coordination authority cannot read the pin catalog.
                     state.instruction_pins.clear();
                 }
                 if let Some(caller) = caller.filter(|id| !self.has_boss_authority(*id)) {
@@ -2623,30 +2704,6 @@ impl BossService {
                             .find(|entry| Some(entry.session_id) == session_id)
                             .ok_or_else(|| anyhow!("not a Boss employee"))?;
                         employee.identity.avatar_seed = seed;
-                    }
-                    Ok(())
-                })?;
-                Ok(BossResult::State {
-                    state: self.document(),
-                })
-            }
-            BossOperation::SetEmployeeDefaults {
-                require_verification,
-            } => {
-                anyhow::ensure!(
-                    caller.is_none(),
-                    "Only a human can change employee defaults"
-                );
-                self.update(|state| {
-                    state.require_verified_employees = require_verification;
-                    if require_verification {
-                        for employee in &mut state.employees {
-                            if !employee.expired()
-                                && let Some(ticket) = &mut employee.ticket
-                            {
-                                ticket.require_verification = true;
-                            }
-                        }
                     }
                     Ok(())
                 })?;
@@ -3222,6 +3279,7 @@ impl BossService {
     fn reload_state(&self, state: &mut BossState) -> anyhow::Result<()> {
         let mut fresh = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
         let now = waku_protocol::model::unix_time();
+        assign_employee_numbers(&mut fresh)?;
         reconcile_identity_names(&mut fresh);
         reconcile_persona_defaults(&mut fresh);
         for employee in &mut fresh.employees {
@@ -4202,6 +4260,27 @@ fn validate_employee_name(state: &BossState, name: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn assign_employee_numbers(state: &mut BossState) -> anyhow::Result<()> {
+    // Old ticket sequences can change on resume. Allocate once above the
+    // high-water mark and persist alongside the other startup migrations.
+    let mut assign = |employees: &mut [BossEmployee]| -> anyhow::Result<()> {
+        for employee in employees.iter_mut().filter(|e| e.number.is_none()) {
+            state.next_sequence = state
+                .next_sequence
+                .checked_add(1)
+                .context("employee sequence exhausted")?;
+            employee.number = Some(state.next_sequence);
+        }
+        Ok(())
+    };
+    assign(&mut state.employees)?;
+    // Storage relies on Arc identity to retain untouched history verbatim.
+    if state.retired_employees.iter().any(|e| e.number.is_none()) {
+        assign(std::sync::Arc::make_mut(&mut state.retired_employees).as_mut_slice())?;
+    }
+    Ok(())
+}
+
 // Keep Boss's name. Move Counsel first so a Counsel-only collision can
 // be repaired without changing the employee, even if the employee retired.
 fn reconcile_identity_names(state: &mut BossState) {
@@ -4770,10 +4849,13 @@ pub(crate) fn chat_reply_context(
             .find(|event| event.id == target.event_id)
             .context("Boss Chat reply event is unavailable")?;
         match &event.content {
+            EventContent::Answer { text, .. } | EventContent::Outcome { text, .. }
+                if event.content.is_proposal() => return Ok(text.clone()),
             EventContent::Answer { text, .. }
             | EventContent::Blocker { text, .. }
             | EventContent::Decision { text }
-            | EventContent::Outcome { text } => text,
+            | EventContent::Outcome { text, .. }
+            | EventContent::Planning { text, .. } => text,
             EventContent::Deliverable { deliverable_id } => {
                 &state
                     .deliverables
@@ -4785,6 +4867,31 @@ pub(crate) fn chat_reply_context(
         }
     };
     Ok(waku_protocol::model::truncate_chars(text, 4_000))
+}
+
+pub(crate) fn chat_reply_excerpt(state: &BossState, event_id: Uuid) -> Option<String> {
+    use waku_protocol::boss_chat::{EventContent, reply_preview};
+
+    let text = if let Some(message) = state.chat_timeline.messages.get(&event_id) {
+        if message.hidden {
+            return None;
+        }
+        message.visible_content()
+    } else if let Some(prompt) = state.chat_prompts.iter().find(|prompt| prompt.id == event_id) {
+        &prompt.text
+    } else {
+        let event = state.chat_events.iter().find(|event| event.id == event_id)?;
+        match &event.content {
+            EventContent::Answer { text, .. }
+            | EventContent::Blocker { text, .. }
+            | EventContent::Decision { text }
+            | EventContent::Outcome { text, .. }
+            | EventContent::Planning { text, .. } => text,
+            EventContent::Deliverable { deliverable_id } => &state.deliverables.iter()
+                .find(|item| item.id == *deliverable_id)?.name,
+        }
+    };
+    Some(reply_preview(text))
 }
 
 fn fresh_state() -> BossState {
@@ -4833,7 +4940,6 @@ fn fresh_state() -> BossState {
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
         chat_read_position: None,
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id,
@@ -4847,7 +4953,6 @@ fn fresh_state() -> BossState {
         persona_defaults,
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas,
         employees: Vec::new(),
         retired_employees: Default::default(),
@@ -4879,7 +4984,6 @@ fn disabled_state() -> BossState {
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
         chat_read_position: None,
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::nil(),
@@ -4893,7 +4997,6 @@ fn disabled_state() -> BossState {
         persona_defaults: PersonaDefaultsState::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
         retired_employees: Default::default(),

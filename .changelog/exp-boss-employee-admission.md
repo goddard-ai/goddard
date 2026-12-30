@@ -1,1 +1,1 @@
-- Boss now checks Auto access and a separate managed Git worktree before employees start or resume. Job cards show the result, and Assistants keep read-only project access.
+- Boss Assistants read your project directly, and Actors edit in separate Git worktrees. Outside Git, approve direct edits in the Actor’s chat.

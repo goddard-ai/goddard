@@ -15,7 +15,15 @@ pub(super) fn record_boss_event(
     session_id: Uuid,
     event: &DriverEvent,
 ) -> anyhow::Result<()> {
-    record_event_with_prompt(task_state, task_store, session_id, event, &[], None)
+    record_event_locked(
+        &mut task_state.lock(),
+        task_store,
+        session_id,
+        event,
+        &[],
+        None,
+        false,
+    )
 }
 
 /// Persist composer presentation with the submission, before publishing it.
@@ -34,6 +42,7 @@ pub(super) fn record_event_with_prompt(
         event,
         attachments,
         presentation,
+        true,
     )
 }
 
@@ -44,6 +53,7 @@ fn record_event_locked(
     event: &DriverEvent,
     attachments: &[crate::model::MessageAttachment],
     presentation: Option<&waku_protocol::PromptPresentation>,
+    record_receipt: bool,
 ) -> anyhow::Result<()> {
     use crate::model::{ActivityItem, MessageRole, ReasoningBlock, TranscriptBlock};
     let Some(session) = state
@@ -287,6 +297,7 @@ fn record_event_locked(
             ));
         }
         DriverEvent::RichActivity(item) => {
+            waku_protocol::streaming::discard_retried_assistant_text(session, item);
             activity = Some(item.clone());
         }
         DriverEvent::GoalUpdated(goal) => {
@@ -393,10 +404,16 @@ fn record_event_locked(
         }
     }
     session.updated_at = crate::model::unix_time();
+    let incognito = session.incognito;
     state.mark_session_dirty(session_id);
-    if !stream_projection_event(event)
-        && let Err(error) = task_store.save(state)
-    {
+    let save = match event {
+        DriverEvent::PromptSubmitted { message_id, .. } if record_receipt && !incognito => {
+            task_store.save_submission(state, session_id, *message_id)
+        }
+        _ if !stream_projection_event(event) => task_store.save(state),
+        _ => Ok(()),
+    };
+    if let Err(error) = save {
         if let Some(previous) = durable_submission
             && let Some(session) = state.session_mut(session_id)
         {
@@ -422,9 +439,7 @@ fn stream_projection_event(event: &DriverEvent) -> bool {
 }
 
 /// Settle a durable user steer into the active turn under the same message id
-/// that identified its queued submission. A rotation that happens before the
-/// provider acknowledgement therefore carries the queue row; one that happens
-/// after acceptance carries the transcript message instead.
+/// that identified its queued submission.
 fn record_accepted_user_steer(
     task_state: &Mutex<PersistedState>,
     task_store: &StateStore,
@@ -548,173 +563,6 @@ mod recency_tests {
     }
 }
 
-/// The generation the rotation journal currently assigns a session, for
-/// binding transport and continuity observations to durable ownership.
-#[cfg(test)]
-fn boss_journal_generation(boss: &crate::boss::BossService, session_id: Uuid) -> Option<u64> {
-    let journal = crate::boss_rotation::RotationJournal::load(&boss.root().join("rotation.json"))
-        .unwrap_or_default();
-    if let Some(intent) = &journal.intent {
-        if intent.new_session_id == session_id {
-            return Some(intent.old_generation.saturating_add(1));
-        }
-        if intent.old_session_id == session_id {
-            return Some(intent.old_generation);
-        }
-    }
-    if boss.is_boss(session_id) {
-        return Some(journal.generation);
-    }
-    journal.rotations.iter().rev().find_map(|rotation| {
-        if rotation.new_session_id == session_id {
-            Some(rotation.old_generation.saturating_add(1))
-        } else if rotation.old_session_id == session_id {
-            Some(rotation.old_generation)
-        } else {
-            None
-        }
-    })
-}
-
-/// Compaction requests an ordinary refresh without revoking coordination.
-/// Reinstate canonical instructions on the next outbound prompt even if the
-/// current provider turn has not settled enough to rotate yet. Generic events
-/// cannot accept, reject or authorize replay of exact continuity packages.
-pub(super) fn boss_continuity_note_event(
-    boss: &crate::boss::BossService,
-    task_state: &Mutex<PersistedState>,
-    task_store: &StateStore,
-    session_id: Uuid,
-    event: &DriverEvent,
-) {
-    if !boss.is_boss(session_id) {
-        return;
-    }
-    use waku_boss::rotation_continuity::ContinuityLedger;
-    let path = boss.root().join("continuity.json");
-    let now = crate::model::unix_time();
-    match event {
-        // Generic activity/turn/error signals carry no exact package receipt.
-        // In particular process exit and failed turns leave acceptance unknown.
-        DriverEvent::RichActivity(item) if crate::model::is_context_compaction(item) => {
-            eprintln!(
-                "Boss compaction on session {session_id}: {}; refresh requested without fencing coordination",
-                item.title,
-            );
-            boss.reset_context(session_id);
-            boss.router_defer_context(session_id);
-            let recorded = ContinuityLedger::update(&path, |ledger| {
-                if !ledger.has_incident(session_id) {
-                    ledger.record_compaction_incident(
-                        session_id,
-                        now,
-                        format!("provider compaction activity: {}", item.title),
-                    );
-                    true
-                } else {
-                    false
-                }
-            });
-            match recorded {
-                Ok(true) => {
-                    let notice = (|| -> anyhow::Result<()> {
-                        let mut state = task_state.lock();
-                        if let Some(session) = state.session_mut(session_id) {
-                            task_store.hydrate(session)?;
-                            session.push_message(
-                                crate::model::MessageRole::System,
-                                "Boss context was compacted. Your instructions and active work are saved; a fresh session is pending.",
-                            );
-                            task_store.save(&mut state)?;
-                        }
-                        Ok(())
-                    })();
-                    if let Err(error) = notice {
-                        eprintln!("could not save the Boss compaction notice: {error:#}");
-                    }
-                }
-                Ok(false) => {}
-                Err(error) => eprintln!("could not record the Boss compaction incident: {error:#}"),
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Test-only conversion of the real provider event stream. The future guard
-/// can enrich these observations with its measured bound and logical
-/// delivery id without moving the provider-side observation point.
-#[cfg(test)]
-fn boss_rotation_driver_observation(
-    session_id: Uuid,
-    runtime_id: Uuid,
-    owner_generation: Option<u64>,
-    event: &DriverEvent,
-) -> Option<waku_boss::rotation_oracle::RotationObservation> {
-    use waku_boss::rotation_oracle::{
-        AdmissionBoundary, CompactionStage, ContextSample, ContextSampleSource, ProviderCompaction,
-        ProviderTransport, ProviderTransportStatus, RotationObservation,
-    };
-    match event {
-        DriverEvent::TurnStarted => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-turn:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Request,
-                status: ProviderTransportStatus::Accepted,
-            }))
-        }
-        DriverEvent::SteerAccepted { .. } => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-steer:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Continuation,
-                status: ProviderTransportStatus::Accepted,
-            }))
-        }
-        DriverEvent::SteerRejected { .. } => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-steer:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Continuation,
-                status: ProviderTransportStatus::Rejected,
-            }))
-        }
-        DriverEvent::UsageUpdated {
-            context_tokens,
-            context_window,
-        } => Some(RotationObservation::ContextSample(ContextSample {
-            session_id,
-            runtime_id,
-            owner_generation,
-            context_tokens: context_tokens.unwrap_or_default(),
-            context_window: *context_window,
-            source: ContextSampleSource::ProviderReport,
-        })),
-        DriverEvent::RichActivity(item) if crate::model::is_context_compaction(item) => Some(
-            RotationObservation::ProviderCompaction(ProviderCompaction {
-                session_id,
-                runtime_id,
-                owner_generation,
-                stage: if item.failed {
-                    CompactionStage::Failed
-                } else if item.complete {
-                    CompactionStage::Completed
-                } else {
-                    CompactionStage::Started
-                },
-            }),
-        ),
-        _ => None,
-    }
-}
-
 /// Record a turn's end the daemon ordered itself — a supervisor stop, a
 /// queued-ticket cancel, or a mid-flight reconfigure. The turn closes
 /// `Interrupted` attributed to the daemon, the session reads idle rather
@@ -736,6 +584,13 @@ pub(super) fn record_daemon_interrupt(
         return Ok(());
     };
     task_store.hydrate(session)?;
+    apply_daemon_interrupt(session, notice);
+    state.mark_session_dirty(session_id);
+    task_store.save(&mut state)?;
+    Ok(())
+}
+
+pub(super) fn apply_daemon_interrupt(session: &mut crate::model::AgentSession, notice: Option<&str>) {
     if session.active_turn_id().is_some() {
         session.interrupt_active_turn(crate::model::TurnInterruption::Daemon);
     }
@@ -758,9 +613,6 @@ pub(super) fn record_daemon_interrupt(
         }
     }
     session.updated_at = crate::model::unix_time();
-    state.mark_session_dirty(session_id);
-    task_store.save(&mut state)?;
-    Ok(())
 }
 
 fn normalize_reasoning(event: &mut DriverEvent, pending_newlines: &mut usize) {
@@ -893,7 +745,7 @@ fn checkpoint_stream(
     let restore = stream_rollback(session, batch);
     let result = batch
         .iter()
-        .try_for_each(|event| record_event_locked(state, store, id, event, &[], None))
+        .try_for_each(|event| record_event_locked(state, store, id, event, &[], None, false))
         .and_then(|()| Ok(store.save_stable_stream(state, owner, sequence)?));
     if result.is_err() {
         restore(
@@ -906,6 +758,92 @@ fn checkpoint_stream(
         }
     }
     result
+}
+
+#[test]
+fn codex_retry_keeps_completed_text_and_excludes_stream_fragments_after_reload() {
+    use crate::model::MessageRole;
+
+    let root = std::env::temp_dir().join(format!("codex-retry-{}", Uuid::new_v4()));
+    let store = StateStore::daemon(root.join("app.db"));
+    let mut state = PersistedState::fresh(root.join("repo"));
+    let session = &mut state.sessions[0];
+    session.provider = ProviderKind::Codex;
+    let id = session.id;
+    let turn = session.begin_turn("Check dev for matching commits");
+    store.save(&mut state).unwrap();
+    let state = Mutex::new(state);
+
+    let mut projection = crate::driver::NativeEventProjection::default();
+    projection.set_codex_thread(Some("thread".into()));
+    let delta = |id: &str, text: &str| {
+        serde_json::json!({
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": "thread", "turnId": "turn", "itemId": id, "delta": text}
+        })
+    };
+    let complete = |id: &str, text: &str| {
+        serde_json::json!({
+            "method": "item/completed",
+            "params": {"threadId": "thread", "turnId": "turn",
+                "item": {"type": "agentMessage", "id": id, "text": text}}
+        })
+    };
+    let retry = |thread: &str| {
+        serde_json::json!({
+            "method": "error",
+            "params": {"threadId": thread, "turnId": "turn", "willRetry": true,
+                "error": {"message": "Reconnecting"}}
+        })
+    };
+    let answer = "I’ll check dev for matching commits.";
+    for notification in [
+        complete("commentary", "I’m opening the repository."),
+        delta("attempt-1", "I’ll check"),
+        retry("thread"),
+        delta("attempt-2", "I’ll check dev"),
+        retry("thread"),
+        delta("attempt-2", answer),
+        retry("child"),
+        complete("attempt-2", answer),
+    ] {
+        for event in projection.project(ProviderKind::Codex, &notification) {
+            record_boss_event(&state, &store, id, &event).unwrap();
+        }
+    }
+    record_boss_event(
+        &state,
+        &store,
+        id,
+        &DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        },
+    )
+    .unwrap();
+    drop(state);
+
+    let saved = store.load_session_detail(id).unwrap().unwrap();
+    let visible: Vec<_> = saved
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Assistant && !message.hidden)
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(visible, ["I’m opening the repository.", answer]);
+    assert_eq!(
+        saved.messages.iter().filter(|message| {
+            message.role == MessageRole::Assistant && message.hidden
+        }).count(),
+        2
+    );
+    assert_eq!(
+        super::boss_chat_routing::chat_turn_messages(&saved, turn).into_iter()
+            .map(|(_, text)| text).collect::<Vec<_>>(),
+        ["I’m opening the repository.", answer]
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -986,9 +924,16 @@ pub(super) fn forward_driver_events(
     boss: Arc<crate::boss::BossService>,
     auto_prompts: Arc<AutoPromptService>,
     repo_maps: Arc<(Mutex<RepoMaps>, Condvar)>,
-    data_dir: std::path::PathBuf,
 ) {
     let lifecycle = lifecycles.session(session_id);
+    // Coalesce text bursts without losing the last fragment before a tool
+    // starts. Readers sample resident text, so no Boss database write is needed.
+    let mut chat_wake = None::<std::time::Instant>;
+    let schedule_chat = |wake: &mut Option<std::time::Instant>| {
+        if wake.is_none() && boss.is_chat_coordinator(session_id) {
+            *wake = Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        }
+    };
     let mut page_owner = None;
     let mut pending_reasoning_newlines = 0;
     let mut pending = std::collections::VecDeque::new();
@@ -997,7 +942,26 @@ pub(super) fn forward_driver_events(
         crate::persistence::StableLinkRow,
         crate::model::RuntimeEventCursor,
     )> = None;
-    while let Some(event) = pending.pop_front().or_else(|| event_receiver.recv().ok()) {
+    loop {
+        if chat_wake.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            chat_wake = None;
+            boss.notify_session_commit();
+        }
+        let event = if let Some(event) = pending.pop_front() {
+            event
+        } else if let Some(deadline) = chat_wake {
+            match event_receiver.recv_deadline(deadline) {
+                Ok(event) => event,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    boss.notify_session_commit();
+                    break;
+                }
+            }
+        } else {
+            let Ok(event) = event_receiver.recv() else { break };
+            event
+        };
         #[cfg(test)]
         if let Some(received) = lifecycles.event_received.lock().clone() {
             received(session_id, runtime_id);
@@ -1106,6 +1070,11 @@ pub(super) fn forward_driver_events(
                 if let Some(entry) = sessions.lock().get_mut(&session_id) {
                     entry.last_active = std::time::Instant::now();
                 }
+                if !stale && managed && batch.iter().any(|event| {
+                    matches!(event, DriverEvent::TextItem(_) | DriverEvent::TextDelta(_))
+                }) {
+                    schedule_chat(&mut chat_wake);
+                }
                 for event in batch {
                     let wire = event_to_wire(event).expect("text and reasoning serialize");
                     if events.send_ephemeral(wire).is_err() {
@@ -1153,37 +1122,9 @@ pub(super) fn forward_driver_events(
             && crate::model::is_context_compaction(item)
             && boss.is_boss_principal(session_id)
         {
-            // Provider-reported compaction on a Boss principal is durable
-            // lifecycle telemetry — the journal correlates it to the
-            // generation and surfaces the incident.
-            boss_rotation::record_boss_compaction_signal(
-                &data_dir,
-                session_id,
-                Some(runtime_id),
-                if item.failed {
-                    waku_boss::rotation_oracle::CompactionStage::Failed
-                } else if item.complete {
-                    waku_boss::rotation_oracle::CompactionStage::Completed
-                } else {
-                    waku_boss::rotation_oracle::CompactionStage::Started
-                },
-                crate::boss_rotation::CompactionOrigin::ProviderAutonomous,
-                crate::model::unix_time(),
-            );
+            boss.reset_context(session_id);
+            boss.router_defer_context(session_id);
         }
-        #[cfg(test)]
-        if boss.is_boss_principal(session_id)
-            && let Some(observation) = boss_rotation_driver_observation(
-                session_id,
-                runtime_id,
-                boss_journal_generation(&boss, session_id),
-                &event,
-            )
-            && let Some(observer) = lifecycles.rotation_observer.lock().clone()
-        {
-            observer(observation);
-        }
-        boss_continuity_note_event(&boss, &task_state, &task_store, session_id, &event);
         if let Some(entry) = sessions.lock().get_mut(&session_id) {
             entry.last_active = std::time::Instant::now();
         }
@@ -1265,6 +1206,9 @@ pub(super) fn forward_driver_events(
                     break;
                 }
             } else if !stale {
+                if managed && matches!(event, DriverEvent::TextItem(_) | DriverEvent::TextDelta(_)) {
+                    schedule_chat(&mut chat_wake);
+                }
                 if matches!(event, DriverEvent::TurnStarted) && boss.is_employee(session_id) {
                     let prompt = {
                         let state = task_state.lock();
@@ -1287,26 +1231,25 @@ pub(super) fn forward_driver_events(
                     && !interrupted
                     && boss.chat_coordinator_status(session_id).is_some()
                 {
+                    chat_wake = None;
                     let reply = {
                         let state = task_state.lock();
                         state.sessions.iter().find(|session| session.id == session_id)
                             .and_then(|session| {
                                 let turn = session.turns.last()?;
-                                let prompt = session.messages.iter().find(|message| {
-                                    message.turn_id == Some(turn.id) && message.role == crate::model::MessageRole::User
-                                })?;
-                                let text =
-                                    super::boss_chat_routing::chat_turn_response(session, turn.id);
+                                let prompts = super::boss_chat_routing::chat_turn_prompts(session, turn.id);
+                                let messages =
+                                    super::boss_chat_routing::chat_turn_messages(session, turn.id);
                                 Some((
                                     turn.id,
-                                    prompt.id,
+                                    prompts,
                                     turn.completed_at.unwrap_or(turn.started_at),
-                                    text,
+                                    messages,
                                 ))
                             })
                     };
-                    if let Some((turn, prompt, at, text)) = reply
-                        && boss.settle_chat_coordinator_turn(session_id, turn, prompt, at, *success, text).is_err()
+                    if let Some((turn, prompts, at, messages)) = reply
+                        && boss.settle_chat_coordinator_inputs(session_id, turn, &prompts, at, *success, messages).is_err()
                     {
                         eprintln!("could not record Boss Chat coordinator result {turn}");
                     }
@@ -1320,14 +1263,6 @@ pub(super) fn forward_driver_events(
                         }
                     }
                 }
-                let _ = super::instruction_pins::capture_boss_instruction_event(
-                    &lifecycles.admission,
-                    &boss,
-                    &task_state,
-                    &task_store,
-                    session_id,
-                    &event,
-                );
                 // A settled Counsel answer is what wakes the separate
                 // recommendation turn — Jev judges `answered` inside the
                 // hook, off the event pump.
@@ -1360,7 +1295,7 @@ pub(super) fn forward_driver_events(
         }
         let gate_consumed = plan_gate.as_ref().is_some_and(|gate| gate.observe(&event));
         let rejected_counsel_handoff = match &event {
-            DriverEvent::SteerRejected { message, .. } if !stale && boss.is_boss(session_id) => {
+            DriverEvent::SteerRejected { message, .. } if !stale && boss.is_chat_coordinator(session_id) => {
                 boss.document().counsel.session_id.filter(|counsel| {
                     agent.has_pending_steer_matching(session_id, |entry| {
                         entry.sender == Some(*counsel)
@@ -1502,26 +1437,12 @@ pub(super) fn forward_driver_events(
                 }
                 // A queue-drained prompt folded into the parked turn: its
                 // mirrored chip's wait is over even when the steer carried
-                // no sender (an automation run) to attribute. The echo can
-                // land on a retired Boss chat after the carry moved the
-                // chip to the successor — unmirror across the lineage so
-                // the parked copy cannot drain as a second report.
-                if let Some(queued_id) = steer.as_ref().and_then(|steer| steer.queued_id) {
-                    for target in boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ) {
-                        let removed = unmirror_agent_queued_prompt(
-                            &task_state,
-                            &task_store,
-                            target,
-                            queued_id,
-                        )
-                        .unwrap_or(false);
-                        if removed && sessions.lock().contains_key(&target) {
-                            send_agent_queue_changed(&task_state, &events, target);
-                        }
-                    }
+                // no sender to attribute.
+                if let Some(queued_id) = steer.as_ref().and_then(|steer| steer.queued_id)
+                    && unmirror_agent_queued_prompt(&task_state, &task_store, session_id, queued_id).unwrap_or(false)
+                    && sessions.lock().contains_key(&session_id)
+                {
+                    send_agent_queue_changed(&task_state, &events, session_id);
                 }
                 DriverEvent::SteerAccepted {
                     submission_id,
@@ -1670,6 +1591,15 @@ pub(super) fn forward_driver_events(
         } else {
             events.send(wire)
         };
+        if matches!(
+            settle,
+            Some(waku_protocol::boss::EmployeeSettle::TurnFinished)
+        ) && !managed
+            && !stale
+            && let Some(backend) = auto_prompts.backend()
+        {
+            backend.notify_task_state();
+        }
         if delivered.is_err() {
             break;
         }
@@ -1726,10 +1656,6 @@ pub(super) fn forward_driver_events(
                     &task_store,
                     &boss,
                     &automations,
-                    &boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ),
                 ) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -1799,10 +1725,6 @@ pub(super) fn forward_driver_events(
                     &task_store,
                     &boss,
                     &automations,
-                    &boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ),
                 ) {
                     Ok(true) => {}
                     Ok(false) => break,

@@ -60,6 +60,7 @@ import {
 } from './provider-probe-cache'
 import {
   isAgentQueuedMessage,
+  promptTitle,
   reduceRuntimeEvent,
   type PendingPermission,
   type PendingUserInput,
@@ -1076,7 +1077,7 @@ export function RuntimeProvider({ children }: { children: ReactNode }) {
             && !optimisticSession.auto_title
             && !optimisticSession.messages.some((message) => message.role === 'user')
           ) {
-            optimisticSession.auto_title = objective.split(/\s+/u).filter(Boolean).slice(0, 7).join(' ') || null
+            optimisticSession.auto_title = promptTitle(objective)
             optimisticSession.auto_title_is_prompt = Boolean(optimisticSession.auto_title)
           }
           optimisticSession.messages.push({

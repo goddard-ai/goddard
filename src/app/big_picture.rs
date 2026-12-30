@@ -747,7 +747,6 @@ impl Waku {
         // File the composer under the overlay's target before returning it
         // to the covered task.
         if let Some(key) = self.big_picture.draft_key.take() {
-            let key = self.rotated_draft_key(key);
             if !self.draft_key_incognito(key) {
                 let draft = self.current_composer_draft(Some(key), cx);
                 if self.composer_drafts.set(key, draft) {
@@ -857,7 +856,6 @@ impl Waku {
                 .new_task_project
                 .map(ComposerDraftKey::NewSession),
         }
-        .map(|key| self.rotated_draft_key(key))
     }
 
     /// Point the docked composer at the draft its current target owns: stash
@@ -870,7 +868,6 @@ impl Waku {
             return;
         }
         if let Some(previous) = self.big_picture.draft_key {
-            let previous = self.rotated_draft_key(previous);
             // Incognito drafts never enter the store — the text dies with
             // the mounted composer like the main lane's gate.
             if !self.draft_key_incognito(previous) {
@@ -1401,7 +1398,11 @@ impl Waku {
                     .border_color(theme.separator)
                     .rounded_t(px(CARD_RADIUS - 1.0))
                     .bg(theme.surface)
-                    .child(self.render_session_row_body(session_id, false, false, None, cx)),
+                    .child(self.render_session_row_body(
+                        session_id,
+                        sidebar::SessionRowSurface::BigPicture,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -1531,10 +1532,11 @@ impl Waku {
         let counsel = self
             .counsel_state_for_session(session_id)
             .map(|(_, state)| state);
+        let landing = self.transcript_landing_id(session_id);
         let visibility = self.transcript_tool_call_visibility();
         let fingerprint = transcript_rows_fingerprint(session, &self.expanded_turns, pending_turn)
             ^ transcript_activity_visibility_fingerprint(session, visibility).rotate_left(3)
-            ^ self.pending_prompt_fingerprint(session_id).rotate_left(1)
+            ^ self.pending_transcript_fingerprint(session_id).rotate_left(1)
             ^ counsel.map_or(0, |state| state.revision.rotate_left(2));
         let (kinds, refolded) = {
             let mut cache = self.big_picture.card_kinds.borrow_mut();
@@ -1547,10 +1549,8 @@ impl Waku {
                     &self.expanded_turns,
                     pending_turn,
                     visibility,
+                    landing,
                 );
-                if let Some(block) = live_activity_row_block(session, visibility) {
-                    folded.retain(|row| *row != TranscriptRowKind::TurnBlock(block));
-                }
                 if let Some(counsel) = counsel {
                     super::transcript::splice_counsel_rows(
                         &mut folded,
@@ -1788,7 +1788,9 @@ impl Waku {
                         });
                     let rendered = render_message(
                         MessageRender {
+                            boss_chat: false,
                             reply_button: None,
+                            reply_reference: None,
                             theme: &theme,
                             message: &message,
                             provider: session.provider,
@@ -1809,6 +1811,7 @@ impl Waku {
                                 .map(|index| self.pasted_text_attachment_view(message.id, index))
                                 .collect(),
                             attachments_can_reveal: !self.is_remote_session(session_id),
+                            assistant_body_override: None,
                             markdown: view,
                             display_content: message.visible_content(),
                             work_item_refs,
@@ -1843,8 +1846,6 @@ impl Waku {
             TranscriptRowKind::TurnFold(turn_id, failures) => {
                 self.render_card_turn_fold_row(session, turn_id, failures, &theme)
             }
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
@@ -1856,9 +1857,7 @@ impl Waku {
                 div().into_any_element()
             }
             TranscriptRowKind::WorkingIndicator => {
-                live_activity_row_block(session, self.transcript_tool_call_visibility())
-                    .map(|index| self.render_card_activities_row(session, index, &theme))
-                    .unwrap_or_else(|| self.render_card_working_indicator_row(session, &theme))
+                self.render_card_working_indicator_row(session, &theme)
             }
             // The wake marker reads as one quiet line in the overview.
             TranscriptRowKind::BossTrigger(anchor) => {
@@ -2372,7 +2371,14 @@ impl Waku {
                     self.cancel_session_turn(session_id, cx);
                     self.big_picture.rush_resumes.insert(session_id, generation);
                 }
-                self.record_selected_configuration(session_id);
+                if let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) {
+                    self.record_selection(
+                        session_id,
+                        vec![waku_protocol::task_metadata::ConfigurationChange::Tier(
+                            session.service_tier.clone(),
+                        )],
+                    );
+                }
                 self.apply_session_options_with_rush_resume(session_id, resume, cx);
                 self.save();
             }

@@ -1,0 +1,1 @@
+- Archive a task while its push finishes in the background when the branch has no incoming changes. If the push fails, the task returns with its worktree intact.

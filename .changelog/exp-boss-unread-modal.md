@@ -1,0 +1,1 @@
+- Enable unread event modals in Boss settings to review Boss updates outside Boss Chat with the Next Unread Completion shortcut.

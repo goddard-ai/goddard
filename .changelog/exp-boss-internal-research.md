@@ -1,0 +1,1 @@
+- Boss can gather research privately for request updates while direct Assistant answers still appear in Boss Chat.

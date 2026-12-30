@@ -1,0 +1,1 @@
+- Reduced the gap above the buttons and timestamp under sent messages in Boss Chat.

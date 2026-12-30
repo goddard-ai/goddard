@@ -395,10 +395,7 @@ impl WakuBackend {
             checkpoint_capture_locks: Mutex::new(HashMap::new()),
             checkout_history: checkout_history::CheckoutHistoryCache::default(),
             agent: Arc::new(crate::agent::AgentState::default()),
-            runtime_lifecycles: Arc::new(RuntimeLifecycles {
-                admission: idle_shutdown,
-                ..RuntimeLifecycles::default()
-            }),
+            runtime_lifecycles: Arc::new(RuntimeLifecycles::default()),
             #[cfg(test)]
             runtime_test_start: None,
             #[cfg(test)]
@@ -435,9 +432,12 @@ impl WakuBackend {
             automations,
             boss,
             auto_prompts,
+            accepted_submissions: Mutex::new(Default::default()),
             boss_prompt_subscribers: Mutex::new(HashMap::new()),
             summon_wake: Arc::new((Mutex::new(false), Condvar::new())),
             summon_scheduler_started: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            synthetic_employee_driver: Default::default(),
             broker_root: Mutex::new(None),
             weak_self: Mutex::new(Weak::new()),
             #[cfg(unix)]
@@ -485,6 +485,7 @@ impl WakuBackend {
                 }
             }
         }
+        backend.sweep_retired_employees(crate::model::unix_time());
         backend.purge_expired_archived_sessions();
         backend.start_scratch_sweep();
         backend.sweep_retired_plan_delivery();
@@ -630,6 +631,7 @@ impl WakuBackend {
         {
             eprintln!("goddard-daemon: could not spawn runtime staging thread: {error:#}");
         }
+        backend.share.resume_friends();
         Ok(backend)
     }
 
@@ -1245,7 +1247,7 @@ impl WakuBackend {
             let mut state = self.task_state.lock();
             let now = crate::model::unix_time();
             for id in session_ids {
-                // The active Boss chat is continuous; only rotation retires it.
+                // The chat surface persists independently of request tasks.
                 if self.boss.is_boss(*id) {
                     continue;
                 }
@@ -1381,6 +1383,83 @@ impl WakuBackend {
         Ok((ahead > 0).then(|| (path.clone(), "unlanded commits")))
     }
 
+    /// Both deadlines run from retirement, even if the daemon was offline
+    /// at day three or the task was archived manually.
+    pub(super) fn sweep_retired_employees(&self, now: u64) {
+        const ARCHIVE_AFTER: u64 = 3 * 24 * 60 * 60;
+        const DELETE_AFTER: u64 = 30 * 24 * 60 * 60;
+        let mut archive = HashMap::new();
+        let mut pending = Vec::new();
+        for employee in self.boss.retired_employees().iter() {
+            let Some(at) = employee.retired_at else {
+                continue;
+            };
+            let age = now.saturating_sub(at);
+            if age >= DELETE_AFTER {
+                // Even an unstarted or manually removed task can leave an identity.
+                pending.push((employee.session_id, at, true));
+            } else if age >= ARCHIVE_AFTER {
+                archive.insert(employee.session_id, at);
+            }
+        }
+        if !archive.is_empty() {
+            for session in &self.task_state.lock().sessions {
+                if session.archived_at.is_none()
+                    && session.active_turn_id().is_none()
+                    && let Some(&at) = archive.get(&session.id)
+                {
+                    pending.push((session.id, at, false));
+                }
+            }
+        }
+        for (id, at, delete) in pending {
+            if let Err(error) = self.sweep_retired_employee(id, at, delete) {
+                eprintln!("could not clean up retired employee {id}: {error:#}");
+            }
+        }
+    }
+
+    fn sweep_retired_employee(&self, id: Uuid, at: u64, delete: bool) -> anyhow::Result<()> {
+        // Requeue owns this same gate. A revived employee (including one
+        // retired again since the snapshot) must never inherit an old deadline.
+        let lifecycle = self.runtime_lifecycles.session(id);
+        let _owner = lifecycle.lock();
+        if self
+            .boss
+            .employee_including_retired(id)
+            .and_then(|e| e.retired_at)
+            != Some(at)
+        {
+            return Ok(());
+        }
+        if !delete {
+            return self.archive_sessions(&[id]);
+        }
+        let workspace = {
+            let state = self.task_state.lock();
+            if let Some(session) = state.sessions.iter().find(|s| s.id == id) {
+                if session.active_turn_id().is_some()
+                    || Self::employee_archive_blocker(session)?.is_some()
+                {
+                    return Ok(());
+                }
+                state
+                    .projects
+                    .iter()
+                    .find(|p| p.id == session.project_id)
+                    .map(|p| p.path.clone())
+                    .or_else(|| session.workspace.path().map(Path::to_path_buf))
+            } else {
+                None
+            }
+        };
+        if let Some(path) = workspace {
+            crate::checkpoint::delete_expired_session_refs(&path, &[id]);
+        }
+        self.remove_session(id)?;
+        self.boss.forget_retired_employee(id, at)
+    }
+
     /// Deletes archived tasks whose archive has outlived the retention
     /// window.
     ///
@@ -1396,7 +1475,15 @@ impl WakuBackend {
         let _sweep = self.archive_expiry_sweep.lock();
         let now = crate::model::unix_time();
         let cutoff = now.saturating_sub(ARCHIVED_SESSION_RETENTION_SECONDS);
-        let protected = protected_employee_transcripts(&self.boss.document(), now);
+        // Employee tasks have their own retirement clock, including when
+        // manually archived before the employee leaves the roster.
+        let boss = self.boss.document();
+        let protected: HashSet<_> = boss
+            .employees
+            .iter()
+            .chain(boss.retired_employees.iter())
+            .map(|employee| employee.session_id)
+            .collect();
         let expired = {
             let state = self.task_state.lock();
             let mut expired = Vec::new();

@@ -1,0 +1,1 @@
+- Reopening a task now fills the space above a short transcript with earlier messages when they’re available.

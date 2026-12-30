@@ -1,0 +1,1 @@
+- Boss Chat request assistants use the access selected when you send, even if you change the chat’s setting while a request is queued.

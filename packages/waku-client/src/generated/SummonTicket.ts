@@ -13,7 +13,7 @@ import type { ResourceSet } from "./ResourceSet";
  * Everything the deferred launch needs lives here so a restart re-creates
  * the pending admission idempotently rather than re-asking the boss.
  */
-export type SummonTicket = { requireVerification: boolean, checks: Array<EmployeeCheck>,
+export type SummonTicket = { localWriteApproved: boolean | null, checks: Array<EmployeeCheck>,
 /**
  * Queue order across the daemon — monotonic, never reused. The boss's
  * oldest queued sequence is the only entry that may dispatch.
@@ -73,7 +73,11 @@ forceStart: boolean,
  * Kept across generations so a lost-response retry cannot start a
  * second turn, including after expiry or daemon replacement.
  */
-composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null,
+composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null, internalResearch?: boolean,
+/**
+ * Inherited from a Boss-authorized supervisor when the employee was summoned.
+ */
+fullAccess?: boolean,
 /**
  * Prompts parked while the ticket waits — they join the dispatch
  * envelope in submission order and survive restart.

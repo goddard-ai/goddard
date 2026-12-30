@@ -1,0 +1,1 @@
+- Boss Chat keeps replies attached to the blocker you selected. If the employee’s task is unavailable, Boss receives the reply with the blocker’s context.

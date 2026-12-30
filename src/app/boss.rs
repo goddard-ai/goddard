@@ -19,13 +19,16 @@ use waku_protocol::chains::{
     ChainControl, ChainOperation, ChainStatus, ChainStep, EmployeeChain, StepStatus,
 };
 use waku_protocol::custom_commands::CustomCommandIcon;
+mod assignment_results;
 mod avatars;
+mod chat_scrollbar;
 mod deliverables;
 mod history_search;
 mod instruction_pins;
 mod presentation;
 mod sidebar_rows;
 mod submission;
+mod unread_modal;
 
 use avatars::{AvatarFaces, GazeFaces, gaze_eye_frame};
 use deliverables::boss_deliverable_rows;
@@ -36,14 +39,16 @@ use presentation::{boss_empty_state, boss_input};
 #[cfg(test)]
 pub(crate) use sidebar_rows::job_title_icon_paths;
 pub(super) use sidebar_rows::{
-    BOSS_EMPLOYEE_AVATAR, BOSS_EMPLOYEE_ROW_HEIGHT, boss_employee_avatar_element,
-    boss_employee_row_element, boss_sidebar_label, job_title_icon,
+    BOSS_EMPLOYEE_AVATAR, boss_employee_row_element, boss_sidebar_label, job_title_icon,
 };
 use sidebar_rows::{boss_employee_plan_chips, boss_queue_detail};
 use submission::ChatRetryPayload;
-pub(super) use submission::{
-    BossCommand, BossCommandContext, ComposerTarget, employee_composer_interaction,
-};
+pub(super) use submission::{BossCommand, BossCommandContext, ComposerTarget};
+
+pub(super) struct BossChatPreview {
+    pub(super) message: Message,
+    pub(super) reply: Option<(waku_protocol::boss_chat::ReplyTarget, Option<String>)>,
+}
 
 fn employee_attention_is_unread(employee: &BossEmployee) -> bool {
     employee.needs_attention
@@ -274,13 +279,14 @@ fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedStr
         .is_none_or(|check| check.generation != ticket.generation)
     {
         lines.push(format!(
-            "Requested {} · {} · {} · Auto unverified",
+            "Requested {} · {} · {} · {} unverified",
             ticket.provider.display_name(),
             ticket.model,
             ticket
                 .reasoning_effort
                 .as_deref()
-                .unwrap_or("default effort")
+                .unwrap_or("default effort"),
+            if ticket.full_access { "Full access" } else { "Auto" }
         ));
     }
     for check in ticket.checks.iter().rev() {
@@ -293,19 +299,24 @@ fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedStr
             check.effort.as_deref().unwrap_or("default effort")
         ));
         if let Some(runtime) = &check.verified {
-            let limits = if check.read_only {
-                "Read only"
+            let (mode, limits) = if !runtime.auto {
+                ("Full access", "")
+            } else if check.read_only {
+                ("Auto", " · Read only")
             } else {
-                "Workspace writes"
+                ("Auto", " · Workspace writes")
             };
             lines.push(format!(
-                "Auto verified by {} · {} · {} · {} · {}",
+                "{mode} verified by {} · {} · {} · {}{limits}",
                 runtime.source,
                 runtime.provider.display_name(),
                 runtime.model,
-                runtime.effort,
-                limits
+                runtime.effort
             ));
+            if runtime.managed_id.is_empty() {
+                lines.push(runtime.workspace.clone());
+                continue;
+            }
             lines.push(format!(
                 "{} · {} @ {}",
                 check.project,
@@ -369,8 +380,20 @@ enum BossDeliverablesFilter {
     Archived,
 }
 
+pub(super) struct BossChatWait {
+    pub prompt: Uuid,
+    pub card_shown: bool,
+    pub response: Option<Uuid>,
+    pub wheel: Option<Instant>,
+    pub scrollbar: u64,
+}
+
 #[derive(Default)]
 pub(super) struct BossChatReading {
+    pub waiting: Option<BossChatWait>,
+    pub space: Pixels,
+    pub after_card: Option<(Uuid, Pixels)>,
+    pub next_below: Cell<Option<Uuid>>,
     pub session: Option<Uuid>,
     pub revision: Option<u64>,
     pub marker: Option<Uuid>,
@@ -379,9 +402,16 @@ pub(super) struct BossChatReading {
     pub top: usize,
     pub wheel: Option<Instant>,
     pub scrollbar_input_revision: u64,
+    scrollbar_anchor: Rc<Cell<Option<chat_scrollbar::BossScrollbarAnchor>>>,
     pub indexed_state: Option<(DaemonKey, u64, usize)>,
     pub appearances: HashMap<Uuid, usize>,
-    pub replied: HashSet<Uuid>,
+    pub replies: HashMap<Uuid, usize>,
+    pub approved_proposals: HashSet<Uuid>,
+    pub superseded_proposals: HashSet<Uuid>,
+    pub approvable_proposals: HashSet<Uuid>,
+    pub proposal_approval_prompts: HashMap<Uuid, usize>,
+    pub settled_cards: HashSet<Uuid>,
+    pub expanded_cards: HashSet<Uuid>,
     pub expanded_quotes: HashSet<Uuid>,
     pub incoming: HashSet<Uuid>,
     pub unread: std::collections::BTreeSet<(usize, Uuid)>,
@@ -392,7 +422,119 @@ pub(super) struct BossChatReading {
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
     pub request_turns: HashMap<Uuid, usize>,
+    pub request_sessions: HashMap<Uuid, Uuid>,
+    pub outcome_requests: HashMap<Uuid, Uuid>,
     pub started_outcomes: HashMap<Uuid, Vec<usize>>,
+    pub arrivals: HashMap<Uuid, Instant>,
+}
+
+pub(super) const BOSS_CHAT_ARRIVAL_FADE: Duration = Duration::from_millis(220);
+
+impl BossChatReading {
+    fn observe_reply(&mut self, previous: &BossState, next: &BossState) {
+        use waku_protocol::boss_chat::{EventContent, RequestStatus};
+        if previous.identity.id != next.identity.id
+            || previous.chat_timeline.generation != next.chat_timeline.generation
+        {
+            self.waiting = None;
+            self.space = Pixels::ZERO;
+            return;
+        }
+        let Some(wait) = &mut self.waiting else { return };
+        let prompt = wait.prompt;
+        let request = next.chat_prompts.iter().find(|p| p.id == prompt)
+            .and_then(|p| p.routing.request_id()).unwrap_or(prompt);
+        if next.chat_requests.iter().any(|r| r.id == request
+            && matches!(r.status, RequestStatus::Cancelled | RequestStatus::Failed))
+        {
+            self.waiting = None;
+            return;
+        }
+        if wait.response.is_some() { return; }
+        // A live answer may appear without a revision bump. Ignore older pages
+        // and repeated context, and never skip an intervening answer.
+        let old = &previous.chat_timeline;
+        let first = previous.chat_appearances.first().map(|row| row.id);
+        let mut in_window = !old.has_older || first.is_none();
+        let mut events = next.chat_events.iter().filter(|event| {
+            !old.events.contains(&event.id) || old.live.contains(&event.id)
+                || matches!(&event.content, EventContent::Deliverable { deliverable_id }
+                    if !previous.deliverables.iter().any(|file| file.id == *deliverable_id))
+        }).map(|event| (event.id, event)).collect::<HashMap<_, _>>();
+        for row in &next.chat_appearances {
+            in_window |= Some(row.id) == first;
+            if events.is_empty() { break; }
+            if !in_window || row.repeated_context { continue; }
+            let Some(event) = events.remove(&row.event_id) else { continue };
+            if old.live.contains(&event.id)
+                && previous.chat_events.iter().any(|old_event| old_event.id == event.id
+                    && matches!(&old_event.content, EventContent::Answer { text, .. } if !text.trim().is_empty()))
+            {
+                continue;
+            }
+            match &event.content {
+                EventContent::Deliverable { deliverable_id } => {
+                    if !next.deliverables.iter().any(|file| file.id == *deliverable_id) { continue; }
+                }
+                EventContent::Answer { text, .. } | EventContent::Planning { text, .. }
+                | EventContent::Blocker { text, .. } | EventContent::Decision { text }
+                | EventContent::Outcome { text, .. } if text.trim().is_empty() => continue,
+                _ => {}
+            }
+            // Employee events link to the original request even for a follow-up.
+            // Its ticket disambiguates concurrent turns on that request.
+            let employee_prompt = event.task_id.and_then(|task| {
+                next.employees.iter().chain(next.retired_employees.iter())
+                    .find(|employee| employee.session_id == task)
+                    .and_then(|employee| employee.ticket.as_ref()?.assistant_prompt)
+            });
+            if employee_prompt.or(event.parent_id) == Some(prompt)
+                || (event.request_id == prompt && event.parent_id.is_none() && employee_prompt.is_none())
+            {
+                wait.response = Some(row.id);
+            } else {
+                self.waiting = None;
+            }
+            break;
+        }
+    }
+
+    fn record_arrivals(&mut self, previous: &BossState, next: &BossState, now: Instant) {
+        if previous.identity.id != next.identity.id
+            || previous.chat_timeline.generation != next.chat_timeline.generation
+        {
+            self.arrivals.clear();
+            return;
+        }
+        self.arrivals
+            .retain(|_, started| now.duration_since(*started) < BOSS_CHAT_ARRIVAL_FADE);
+        if next.revision <= previous.revision {
+            return;
+        }
+
+        // An expanded history page can arrive with live changes. Ignore the
+        // prepended history and keep new events anywhere in the prior window.
+        let mut rows = next.chat_appearances.as_slice();
+        if previous.chat_timeline.has_older
+            && let Some(first) = previous.chat_appearances.first()
+        {
+            let Some(start) = rows.iter().position(|row| row.id == first.id) else {
+                return;
+            };
+            rows = &rows[start..];
+        }
+        let old = &previous.chat_timeline;
+        let new = &next.chat_timeline;
+        self.arrivals.extend(rows.iter().filter_map(|row| {
+            let id = row.event_id;
+            (!row.repeated_context
+                && !old.events.contains(&id)
+                && !old.messages.contains_key(&id)
+                && (new.events.contains(&id)
+                    || new.messages.get(&id).is_some_and(|message| message.notice.is_some())))
+            .then_some((row.id, now))
+        }));
+    }
 }
 
 #[derive(Default)]
@@ -407,14 +549,16 @@ pub(super) struct BossChatViewportDelivery {
 }
 
 pub(super) struct BossUi {
+    unread_modal: unread_modal::UnreadModal,
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
     pub(super) transcript_task_count: Cell<usize>,
     pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
     pub(super) chat_working_since: HashMap<DaemonKey, u64>,
-    deferred_chat_refresh: Option<Uuid>,
     pub(super) chat_viewport: BossChatViewportDelivery,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
+    pub(super) proposal_approvals_in_flight: HashSet<(DaemonKey, Uuid)>,
+    pub(super) chat_previews: HashMap<DaemonKey, Vec<BossChatPreview>>,
     chat_retry: HashMap<DaemonKey, Vec<(Uuid, ChatRetryPayload)>>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
@@ -422,16 +566,18 @@ pub(super) struct BossUi {
     pub(super) counsel_review_expanded: HashMap<Uuid, u64>,
     pin_rows: HashMap<(DaemonKey, Uuid), waku_protocol::instruction_pins::InstructionPin>,
     pin_scope_labels: HashMap<(DaemonKey, Uuid), String>,
-    pin_history: HashSet<DaemonKey>,
+    pin_view: instruction_pins::PinView,
+    pin_project: Option<Uuid>,
+    pin_expanded: HashSet<(DaemonKey, Uuid)>,
+    pin_review_counts: HashMap<DaemonKey, usize>,
+    pin_verification: HashMap<DaemonKey, instruction_pins::PinVerification>,
+    pin_reveal: Option<(DaemonKey, Uuid)>,
     pin_editor: Option<instruction_pins::InstructionPinEditor>,
+    pub(super) reply_jump: Option<(DaemonKey, waku_protocol::boss_chat::ReplyTarget)>,
     pub chat_page_loading: HashSet<DaemonKey>,
     pub chat_page_failed: HashSet<DaemonKey>,
-    pub chat_history: HashMap<DaemonKey, super::boss_history::BossChatHistory>,
-    /// Scoped to building one archived row; composer and callbacks keep the live owner.
-    pub history_render_session: Cell<Option<Uuid>>,
     pub(super) outcome_rows: HashMap<DaemonKey, Arc<Vec<BossOutcomeRow>>>,
-    /// The Goals panel's single virtualized scroll surface. Fold and history
-    /// choices are honored per Boss daemon across snapshots.
+    /// One scroll surface for active tasks and finished history.
     pub(super) goals_list: ListState,
     pub(super) commits: super::boss_commits::BossCommits,
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
@@ -440,36 +586,17 @@ pub(super) struct BossUi {
     pub(super) goals_reveal: Option<(DaemonKey, Uuid)>,
     /// Selected project per Tasks host; no entry means all projects.
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
-    /// Normalized title query, mirrored from the search input on edits.
+    /// Normalized task or employee query, mirrored from the search input on edits.
     pub(super) goals_query: String,
     pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
-    pub(super) goals_collapsed: HashSet<(DaemonKey, BossGoalSection)>,
-    /// Daemons whose Pending section was seeded collapsed — the fold is a
-    /// first-visit default; toggles after that win freely.
-    pub(super) goals_collapsed_seeded: HashSet<DaemonKey>,
-    /// Sections whose age-folded rows the user revealed — honored per Boss
-    /// daemon and section across snapshots.
-    pub(super) goals_history_expanded: HashSet<(DaemonKey, BossGoalSection)>,
-    /// Outcome rows the user opened for assignment detail — honored per
-    /// Boss daemon across snapshots and section moves.
-    pub(super) goals_row_expanded: HashSet<(DaemonKey, Uuid)>,
-    /// A stable focus handle per focusable Goals item — outcome row,
-    /// expanded attempt entry, or section header — keyed by each item's
-    /// stable id. A row changing sections remounts between the two
-    /// virtualized lists; sharing one handle keeps `Window`'s focus on
-    /// the same element across the move, and seeding it into the list's
-    /// item records keeps a focused item rendering while it sits outside
-    /// the painted range. Handles are pruned as items leave the panel.
-    pub(super) goals_focus_handles: HashMap<(DaemonKey, String), FocusHandle>,
+    /// Only finished history can be folded. Open tasks stay visible regardless of age.
+    pub(super) goals_history_expanded: HashSet<DaemonKey>,
+    /// An outcome retains keyboard focus as it moves between sections.
+    pub(super) goals_focus_handles: HashMap<(DaemonKey, Uuid), FocusHandle>,
     pub projects: HashMap<Uuid, Project>,
     pub hosts: Vec<DaemonKey>,
     pub managed: HashSet<Uuid>,
     pub request_sessions: HashSet<Uuid>,
-    /// Rotated Boss chats: retired session id → replacement session id.
-    /// Composer draft keys resolve through this so a swap mid-draft re-keys
-    /// the slot instead of stranding the text on the archived row, and
-    /// submissions armed before the swap retarget to the live chat.
-    pub(super) rotated_chat_drafts: HashMap<Uuid, Uuid>,
     pub identities: HashMap<Uuid, BossIdentity>,
     /// Cached `ListBuckets` replies per daemon — the `@` mention pool's
     /// memory-bucket source. Fetched lazily the first time a boss surface's
@@ -534,8 +661,6 @@ pub(super) struct BossUi {
     /// another's. Absent means the armed command's default — the boss
     /// chat. Session ids keep a pick stable across roster reorders.
     pub(super) composer_targets: HashMap<DaemonKey, Uuid>,
-    /// Explicit Boss -> Employee switches made inside that employee's chat.
-    pub(super) employee_composer_interactions: HashMap<DaemonKey, Uuid>,
     /// Keep the submission identity through a lost reply and restored draft.
     pub(super) employee_composer_submissions:
         HashMap<Uuid, (Uuid, String, waku_client::AgentPromptDelivery)>,
@@ -666,24 +791,30 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            unread_modal: Default::default(),
             chat_reading: BossChatReading::default(),
             transcript_task_count: Cell::new(0),
             chat_workers: HashMap::new(),
             chat_working_since: HashMap::new(),
-            deferred_chat_refresh: None,
             chat_viewport: BossChatViewportDelivery::default(),
             reply_drafts: HashMap::new(),
             chat_retries_in_flight: HashSet::new(),
+            proposal_approvals_in_flight: HashSet::new(),
+            chat_previews: HashMap::new(),
             chat_retry: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
             pin_scope_labels: HashMap::new(),
-            pin_history: HashSet::new(),
+            pin_view: Default::default(),
+            pin_project: None,
+            pin_expanded: HashSet::new(),
+            pin_review_counts: HashMap::new(),
+            pin_verification: HashMap::new(),
+            pin_reveal: None,
             pin_editor: None,
+            reply_jump: None,
             chat_page_loading: HashSet::new(),
             chat_page_failed: HashSet::new(),
-            chat_history: HashMap::new(),
-            history_render_session: Cell::new(None),
             outcome_rows: HashMap::new(),
             goals_list: ListState::new(0, ListAlignment::Top, px(640.0)),
             commits: super::boss_commits::BossCommits::default(),
@@ -694,16 +825,12 @@ impl Default for BossUi {
             goals_project: HashMap::new(),
             goals_query: String::new(),
             task_handoffs: HashMap::new(),
-            goals_collapsed: HashSet::new(),
-            goals_collapsed_seeded: HashSet::new(),
             goals_history_expanded: HashSet::new(),
-            goals_row_expanded: HashSet::new(),
             goals_focus_handles: HashMap::new(),
             projects: HashMap::new(),
             hosts: Vec::new(),
             managed: HashSet::new(),
             request_sessions: HashSet::new(),
-            rotated_chat_drafts: HashMap::new(),
             identities: HashMap::new(),
             buckets: HashMap::new(),
             buckets_requested: RefCell::new(HashSet::new()),
@@ -728,7 +855,6 @@ impl Default for BossUi {
             sidebar_employee_idle_visible: HashMap::new(),
             command_deliverable: None,
             composer_targets: HashMap::new(),
-            employee_composer_interactions: HashMap::new(),
             employee_composer_submissions: HashMap::new(),
             pending_deliverable: None,
             deliverable_page: None,
@@ -804,16 +930,6 @@ struct WireBossBucket {
     purpose: String,
 }
 
-/// A Goals panel section, in display order. Only `EmployeeGoal::Goal`
-/// records reach these lists — errands never appear in the tab.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum BossGoalSection {
-    Pending,
-    Blocked,
-    InProgress,
-    Finished,
-}
-
 /// One daemon-owned outcome prepared for the Tasks panel — the durable
 /// record plus the roster members linked to it. The panel lists outcomes
 /// only: an assignment without `Assignment::outcome_id` produces no row,
@@ -823,6 +939,9 @@ pub(super) struct BossOutcomeRow {
     /// The durable record — outcome text, stored state, recorded waits,
     /// handoffs, and the chronological assignment history.
     pub outcome: waku_protocol::boss::BossOutcome,
+    /// Original request's side chat, resolved once per host snapshot.
+    pub coordinator: Option<Uuid>,
+    pub request_project: Option<Uuid>,
     /// Members linked by `Assignment::outcome_id` — live roster records
     /// first, then retired ones, each in roster order. Live records drive
     /// the status join; expired and retired ones still classify their
@@ -880,21 +999,13 @@ pub(super) struct BossEmployeePlanRecovery {
     pub retry: bool,
 }
 
-/// One employee row's prepared paint data — the Employees tab paints it
-/// through `boss_employee_row_element` while an expanded outcome's member
-/// list paints the sidebar-styled `boss_goal_employee_element` in the
-/// right panel, so both surfaces resolve the same record the same way.
+/// The Employees tab's prepared row.
 pub(super) struct BossEmployeeRow {
-    /// Element-id slot — "page" on the Employees tab, the outcome's
-    /// `outcome:session:generation` entry key inside an expanded row —
-    /// keeps the id unique when one employee shows on both surfaces.
     pub slot: String,
     /// The row's activation destination.
     pub session_id: Uuid,
     pub avatar: BossEmployeeAvatar,
     pub name: String,
-    /// Employee rows keep the job title here; outcome rows lead with it
-    /// and append their attempt and finisher context.
     pub detail: String,
     pub job_icon: &'static str,
     pub project: Option<String>,
@@ -905,18 +1016,54 @@ pub(super) struct BossEmployeeRow {
     /// The sidebar-style status marker — icon path and whether it spins,
     /// colored by `status`.
     pub status_marker: Option<(&'static str, bool)>,
-    /// Boss-flagged attention — the sidebar row's unread dot beside the
-    /// status marker.
-    pub attention: bool,
     /// Virtualized rows keep a persistent focus handle so a remount
     /// across sections holds focus; the page list's tab stop is `None`.
     pub focus: Option<FocusHandle>,
     /// Rows without a resolvable session stay inert — no pointer, tab
     /// stop, or activation.
     pub navigable: bool,
-    /// Nested under an outcome row — indented past its marker column.
-    pub nested: bool,
     pub aria: Option<String>,
+}
+
+/// Prefer the recorded origin even after a different coordinator takes over.
+/// Older outcomes can still be linked by assignment history or a chat event.
+/// Do not infer ownership from a title, project, or the current Boss session.
+fn outcome_coordinators(state: &BossState) -> HashMap<Uuid, Uuid> {
+    let requests: HashMap<_, _> = state
+        .chat_requests
+        .iter()
+        .filter_map(|r| Some((r.id, r.coordinator_session?)))
+        .collect();
+    let owners: HashMap<_, _> = state
+        .chat_requests
+        .iter()
+        .filter_map(|r| Some((r, r.coordinator_session?)))
+        .flat_map(|(r, session)| r.employees.iter().map(move |&id| (id, session)))
+        .collect();
+    let mut links = HashMap::new();
+    for outcome in &state.outcomes {
+        if let Some(session) = outcome.reminder_coordinator.or_else(|| {
+            outcome
+                .assignments
+                .iter()
+                .find_map(|a| owners.get(&a.session).copied())
+        }) {
+            links.insert(outcome.id, session);
+        }
+    }
+    for employee in state.employees.iter().chain(state.retired_employees.iter()) {
+        if let (Some(link), Some(&session)) =
+            (&employee.assignment, owners.get(&employee.session_id))
+        {
+            links.entry(link.outcome_id).or_insert(session);
+        }
+    }
+    for event in &state.chat_events {
+        if let (Some(id), Some(&session)) = (event.outcome_id, requests.get(&event.request_id)) {
+            links.entry(id).or_insert(session);
+        }
+    }
+    links
 }
 
 /// An outcome's attention flag and the newest stamp among its evidence —
@@ -943,6 +1090,7 @@ enum BossItem {
     InstructionPin {
         id: Uuid,
         revision: u64,
+        expanded: bool,
     },
     Employee(Uuid),
     Persona(Uuid),
@@ -988,7 +1136,6 @@ struct BossEditor {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum BossReply {
-    Instructions,
     InstructionsSaved,
     Open,
     List,
@@ -1014,7 +1161,6 @@ pub(super) enum BossReply {
     Resume,
     /// The paused-refresh banner's retry — confirms the dispatch and
     /// refreshes state like `Resume`.
-    RotationRetry,
     /// A `/clear` dispatch — its Session reply takes the same landing the
     /// boss row's Open gets: swap bookkeeping, catalog insert, activation.
     Clear,
@@ -1172,95 +1318,7 @@ fn boss_state_owning_session(
     })
 }
 
-/// The boss document's `session_id` trails the task catalog across a
-/// rotation: the retired chat is archived and its replacement pushed with
-/// the task state while the document only lands on the next boss load — and
-/// a submission parked on the retired chat keeps its id outright. Resolve a
-/// recorded boss chat to the live one while the client can tell them apart:
-/// the session itself while it still takes prompts, the swap the client
-/// already recorded, or the unarchived boss-managed chat that shares the
-/// retired chat's project — exactly one can be live, and planning sessions
-/// are a different kind. Anything else passes through.
-fn live_boss_chat_session(
-    sessions: &[AgentSession],
-    identities: &HashSet<Uuid>,
-    rotated: &HashMap<Uuid, Uuid>,
-    recorded: Uuid,
-) -> Uuid {
-    // A state refresh can land while the catalog still trails; follow
-    // recorded swaps to their end so chained rotations resolve too.
-    let mut resolved = recorded;
-    for _ in 0..8 {
-        match rotated.get(&resolved) {
-            Some(&next) if next != resolved => resolved = next,
-            _ => break,
-        }
-    }
-    let Some(entry) = sessions.iter().find(|session| session.id == resolved) else {
-        return resolved;
-    };
-    if entry.archived_at.is_none()
-        || !entry.boss_managed
-        || entry.planning.is_some()
-        || !identities.contains(&entry.project_id)
-    {
-        return resolved;
-    }
-    let mut replacements = sessions.iter().filter(|session| {
-        session.id != resolved
-            && session.boss_managed
-            && session.planning.is_none()
-            && session.project_id == entry.project_id
-            && session.archived_at.is_none()
-    });
-    match (replacements.next(), replacements.next()) {
-        (Some(session), None) => session.id,
-        _ => resolved,
-    }
-}
-
-/// The session an activation or selection should land on: a retired Boss
-/// chat's id resolves to its live replacement when the catalog already
-/// carries it — the rotation's session swap is not a navigation boundary.
-/// Anything else — a live chat, an unrelated session, a replacement the
-/// push has not delivered yet — answers the requested id.
-fn boss_chat_activation_target(
-    sessions: &[AgentSession],
-    identities: &HashSet<Uuid>,
-    rotated: &HashMap<Uuid, Uuid>,
-    requested: Uuid,
-) -> Uuid {
-    let resolved = live_boss_chat_session(sessions, identities, rotated, requested);
-    if resolved != requested && sessions.iter().any(|session| session.id == resolved) {
-        resolved
-    } else {
-        requested
-    }
-}
-
-/// Whether a recorded history hop to `id` can never move the view: the
-/// session left the catalog without a `remove`, or the id — possibly
-/// through a Boss rotation, whose swap is not a navigation boundary —
-/// already resolves to the task on screen. Taking the hop either wedges
-/// on the missing row or lands where the user is, so the entry only
-/// swallows a press while the button still reports history beneath it.
-pub(super) fn dead_navigation_task_entry(
-    sessions: &[AgentSession],
-    identities: &HashSet<Uuid>,
-    rotated: &HashMap<Uuid, Uuid>,
-    id: Uuid,
-    current: Option<Uuid>,
-) -> bool {
-    !sessions.iter().any(|session| session.id == id)
-        || Some(boss_chat_activation_target(
-            sessions, identities, rotated, id,
-        )) == current
-}
-
-/// Whether the session is a Boss chat a rotation retired — an archived,
-/// boss-managed, non-planning session inside a boss identity's workspace.
-/// The document's pointer may still name it while the swap's pushes are in
-/// flight, so it is never a surface to activate or restore.
+/// Archived Boss tasks are never valid navigation targets.
 fn is_retired_boss_chat(session: &AgentSession, identities: &HashSet<Uuid>) -> bool {
     session.archived_at.is_some()
         && session.boss_managed
@@ -1273,31 +1331,13 @@ fn is_retired_boss_chat(session: &AgentSession, identities: &HashSet<Uuid>) -> b
 fn cataloged_boss_open_session<'a>(
     sessions: &'a [AgentSession],
     identities: &HashSet<Uuid>,
-    rotated: &HashMap<Uuid, Uuid>,
     recorded: Option<Uuid>,
 ) -> Option<&'a AgentSession> {
-    let resolved = live_boss_chat_session(sessions, identities, rotated, recorded?);
+    let resolved = recorded?;
     sessions
         .iter()
         .find(|session| session.id == resolved)
         .filter(|session| !is_retired_boss_chat(session, identities))
-}
-
-/// Whether a parked boss `Open` still re-issues once the pipe frees — only
-/// while the selection sits where the click left it. A selection that moved
-/// to the recorded chat's live replacement is the rotation repointing
-/// underneath the click, not the user leaving the surface.
-fn queued_boss_open_still_applies(
-    sessions: &[AgentSession],
-    identities: &HashSet<Uuid>,
-    rotated: &HashMap<Uuid, Uuid>,
-    from: Option<Uuid>,
-    selected: Option<Uuid>,
-) -> bool {
-    selected == from
-        || from.zip(selected).is_some_and(|(from, selected)| {
-            live_boss_chat_session(sessions, identities, rotated, from) == selected
-        })
 }
 
 fn viewed_plan_just_finalized(
@@ -1323,69 +1363,16 @@ fn viewed_plan_just_finalized(
 }
 
 impl Waku {
-    // Only pre-stream rows can require a separate session detail refresh.
-    pub(super) fn refresh_boss_chat_transcript(&mut self, cx: &mut Context<Self>) {
-        self.boss_ui.deferred_chat_refresh = None;
-        self.index_boss_chat_rows();
-        let Some(key) = self.boss_chat_key() else { return };
-        let Some(state) = self.boss_ui.states.get(&key) else { return };
-        let Some(chat) = self.selected_session().filter(|chat| state.session_id == Some(chat.id)) else {
-            return;
-        };
-        let id = chat.id;
-        // A newer publish can overtake an earlier page or detail read.
-        // Coalesce those notifications and check again after the read lands.
-        let window = self.transcript_views.get(&id);
-        if self.session_hydrations.contains(id) || window.is_some_and(|view| view.loading_after) {
-            self.boss_ui.deferred_chat_refresh = Some(id);
-            return;
-        }
-        if !chat.detail_loaded || window.is_some_and(|view| view.has_more_after) {
-            return;
-        }
-        let visible: HashSet<_> = state.chat_appearances.iter()
-            .filter(|row| !row.repeated_context)
-            .map(|row| row.event_id)
-            .collect();
-        let prompt = state.chat_prompts.iter().rev().find(|p| visible.contains(&p.id) && !state.chat_timeline.messages.contains_key(&p.id));
-        // Coordinator responses are rendered directly from BossState.
-        let coordinators: HashSet<_> = state.chat_requests.iter()
-            .filter_map(|request| request.coordinator_session)
-            .collect();
-        let event = state.chat_events.iter().rev().find(|event| {
-            visible.contains(&event.id)
-                && !state.chat_timeline.events.contains(&event.id)
-                && !event.task_id.is_some_and(|task| coordinators.contains(&task))
-                && !matches!(event.content, waku_protocol::boss_chat::EventContent::Deliverable { .. })
-        });
-        // A cold window can exclude older unread messages. Leave those to
-        // the backward paging path that restores the reader's position.
-        let page_start = window
-            .filter(|view| view.has_more_before)
-            .and_then(|_| chat.messages.first())
-            .map_or(0, |message| message.created_at);
-        let targets = [
-            prompt.map(|prompt| (prompt.id, prompt.submitted_at)),
-            event.map(|event| (event.id, event.created_at)),
-        ];
-        let missing = targets.into_iter().flatten().any(|(target, at)| {
-            at / 1000 >= page_start
-                && !chat.messages.iter().rev().any(|message| message.id == target)
-                && !self.pending_transcript_prompts(id).any(|preview| preview.id == target)
-        });
-        if !missing {
-            return;
-        }
-        if window.is_some_and(|view| view.seq_hi > 0) {
-            self.extend_window_after_provider_refresh(id, cx);
-        } else {
-            self.stale_task_details.insert(id);
-            self.ensure_session_loaded(id, cx);
-        }
-    }
 
     pub(super) fn drain_boss_events(&mut self, cx: &mut Context<Self>) -> bool {
         self.apply_boss_events(false, cx)
+    }
+
+    pub(super) fn plan_approval_in_flight(&self, session_id: Uuid) -> bool {
+        self.boss_ui.plan_finalizing.contains(&session_id)
+            || self.boss_ui.queued_ops.iter().any(|(_, _, reply)| {
+                *reply == BossReply::Finalize(session_id)
+            })
     }
 
     fn apply_boss_events(&mut self, mut changed: bool, cx: &mut Context<Self>) -> bool {
@@ -1398,8 +1385,12 @@ impl Waku {
                 continue;
             }
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
+                // A retry can remove preview rows at the same saved revision.
+                let saved = |page: &waku_protocol::boss::BossState| {
+                    page.chat_appearances.len().saturating_sub(page.chat_timeline.live.len())
+                };
                 previous.identity.id == state.identity.id && (previous.revision > state.revision
-                    || (previous.revision == state.revision && previous.chat_appearances.len() > state.chat_appearances.len()))
+                    || (previous.revision == state.revision && saved(previous) > saved(&state)))
             }) {
                 continue;
             }
@@ -1411,7 +1402,7 @@ impl Waku {
             }) {
                 state.counsel = previous.counsel.clone();
             }
-            // Agent-initiated approval has no BossReply in this client.
+            // Approval from another client has no BossReply here.
             // Follow its live state transition, but don't redirect when
             // opening an already-finalized plan or syncing another host.
             if viewed_plan_just_finalized(
@@ -1425,18 +1416,13 @@ impl Waku {
             {
                 finalized_plan_host = Some(key);
             }
-            // Rotation re-keys the boss's chat whether or not the swap
-            // redirects this client — a voice pad parked on the retired
-            // session moves to its replacement either way.
-            let rotated_session = self
-                .boss_ui
-                .states
-                .get(&key)
-                .filter(|previous| previous.identity.id == state.identity.id)
-                .and_then(|previous| previous.session_id)
-                .zip(state.session_id)
-                .filter(|(old, new)| old != new);
             let queue_rank = boss_queue_ranks(&state);
+            let coordinators = outcome_coordinators(&state);
+            let request_projects: HashMap<_, _> = state
+                .chat_requests
+                .iter()
+                .filter_map(|r| Some((r.coordinator_session?, r.project_id?)))
+                .collect();
             let rows = Arc::new(
                 state
                     .outcomes
@@ -1459,7 +1445,11 @@ impl Waku {
                             .collect();
                         let (attention, attention_at) =
                             boss_outcome_attention(outcome, &members, &state.chains);
+                        let coordinator = coordinators.get(&outcome.id).copied();
                         BossOutcomeRow {
+                            coordinator,
+                            request_project: coordinator
+                                .and_then(|id| request_projects.get(&id).copied()),
                             attention,
                             attention_at,
                             outcome: outcome.clone(),
@@ -1473,10 +1463,25 @@ impl Waku {
             // planning session's read so a waiting strip mounts its plan tab
             // once the file holds real contents.
             let planning = state.planning.clone();
+            let mut approved_cards = Vec::new();
+            for plan in planning.iter().filter(|plan| plan.finalized_at.is_some()) {
+                self.boss_ui.plan_finalizing.remove(&plan.session_id);
+                if self.boss_ui.states.get(&key).is_some_and(|old| {
+                    old.planning.iter().any(|entry| entry.id == plan.id && entry.finalized_at.is_none())
+                }) {
+                    approved_cards.push(plan.id);
+                }
+            }
             self.boss_ui.pin_rows.retain(|(host, _), _| *host != key);
             self.boss_ui
                 .pin_scope_labels
                 .retain(|(host, _), _| *host != key);
+            self.boss_ui.pin_review_counts.insert(
+                key,
+                state.instruction_pins.iter().filter(|pin| {
+                    pin.state == waku_protocol::instruction_pins::InstructionPinState::Candidate
+                }).count(),
+            );
             for pin in &state.instruction_pins {
                 self.boss_ui.pin_rows.insert((key, pin.id), pin.clone());
                 if let Some(project_id) = pin.project_id {
@@ -1517,12 +1522,70 @@ impl Waku {
                 })
                 .map(|employee| employee.session_id)
                 .collect());
-            self.boss_ui.states.insert(key, state);
-            if let Some((from, to)) = rotated_session {
-                self.migrate_boss_annotations(key, from, to, cx);
-                self.migrate_voice_scratchpad(from, to);
-                self.migrate_boss_composer_draft(from, to, cx);
-                self.migrate_boss_queue_drain(from, to);
+            let viewing_chat = self.transcript_boss_chat_key() == Some(key);
+            self.receive_assignment_results(key, &state, cx);
+            if viewing_chat && self.boss_ui.chat_reading.session == state.session_id {
+                self.hold_boss_viewport();
+            }
+            if viewing_chat && self.boss_ui.chat_reading.session == state.session_id {
+                self.hold_boss_viewport();
+            }
+            let reader = &mut self.boss_ui.chat_reading;
+            if viewing_chat
+                && reader.session.is_some()
+                && reader.session == state.session_id
+                && let Some(previous) = self.boss_ui.states.get(&key)
+            {
+                reader.observe_reply(previous, &state);
+                reader.record_arrivals(previous, &state, Instant::now());
+            }
+            // Merged pages are sorted by time, but a reset can return storage
+            // order at the same revision. Cached offsets then point at other
+            // prompts or events even though the appearance count still matches.
+            if reader.indexed_state == Some((key, state.revision, state.chat_appearances.len()))
+                && let Some(previous) = self.boss_ui.states.get(&key)
+                && (previous.chat_prompts.iter().map(|p| p.id)
+                        .ne(state.chat_prompts.iter().map(|p| p.id))
+                    || previous.chat_events.iter().map(|e| e.id)
+                        .ne(state.chat_events.iter().map(|e| e.id))
+                    || previous.chat_requests.iter().map(|r| r.id)
+                        .ne(state.chat_requests.iter().map(|r| r.id)))
+            {
+                reader.indexed_state = None;
+                self.transcript_row_kinds_fingerprint.set(None);
+            }
+            // Only the Boss timeline can replace a routed preview. Session
+            // snapshots and routing acknowledgements can both arrive first.
+            if let Some(previews) = self.boss_ui.chat_previews.get_mut(&key) {
+                let reset = self.boss_ui.states.get(&key).is_some_and(|old| {
+                    old.identity.id != state.identity.id
+                        || old.chat_timeline.generation != state.chat_timeline.generation
+                });
+                previews.retain(|preview| {
+                    !reset && !state.chat_timeline.messages.contains_key(&preview.message.id)
+                });
+                if previews.is_empty() {
+                    self.boss_ui.chat_previews.remove(&key);
+                }
+            }
+            // A text update can change height without advancing the saved revision.
+            let mut streaming = state.chat_timeline.live.clone();
+            if self.state.boss_unread_modal {
+                self.boss_ui.unread_modal.index(key, &state, &self.state.boss_chat_seen_events);
+            }
+            if let Some(previous) = self.boss_ui.states.insert(key, state) {
+                streaming.extend(previous.chat_timeline.live);
+            }
+            if viewing_chat {
+                // Remeasurement synchronizes the projected rows immediately.
+                // Index new appearances first so the live answer has a target.
+                self.index_boss_chat_rows();
+                for id in streaming {
+                    self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
+                }
+            }
+            for id in approved_cards {
+                self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
             }
             for plan in planning {
                 self.ensure_plan_doc(key, plan.session_id, &plan.plan_file, true, cx);
@@ -1562,9 +1625,7 @@ impl Waku {
                     self.boss_ui.managed.insert(id);
                 }
                 for employee in state.employees.iter().chain(state.retired_employees.iter()) {
-                    if let Some(ticket) = &employee.ticket
-                        && (ticket.require_verification || !ticket.checks.is_empty())
-                    {
+                    if let Some(ticket) = &employee.ticket {
                         self.boss_ui
                             .employee_checks
                             .insert(employee.session_id, employee_check_text(ticket));
@@ -1704,15 +1765,7 @@ impl Waku {
                     .get(&key)
                     .is_some_and(|state| !self.boss_ui.projects.contains_key(&state.identity.id))
             {
-                let session = self.selected_session();
-                let operation = BossOperation::Open {
-                    provider: session.map_or(ProviderKind::Codex, |session| session.provider),
-                    model: session.and_then(|session| session.model.clone()),
-                    mode: session
-                        .map(|session| session.runtime_mode)
-                        .unwrap_or(self.state.last_runtime_mode),
-                };
-                self.boss_request(key, operation, BossReply::List, cx);
+                self.boss_request(key, boss_open_operation(), BossReply::List, cx);
             }
         }
         if let Some(key) = finalized_plan_host
@@ -1729,15 +1782,10 @@ impl Waku {
         if let Some(key) = finalized_plan_host {
             self.chat_with_boss(key, cx);
         }
-        self.reconcile_boss_chat_refresh(cx);
         self.pump_boss_avatars(cx);
-        if changed || self.boss_ui.deferred_chat_refresh.is_some_and(|id| {
-            !self.session_hydrations.contains(id)
-                && !self.transcript_views.get(&id).is_some_and(|view| view.loading_after)
-        }) {
-            self.refresh_boss_chat_transcript(cx);
-        }
+        if changed { self.index_boss_chat_rows(); }
         if changed {
+            self.remove_legacy_boss_panel_tabs(cx);
             self.sync_boss_tasks_panel(cx);
         }
         changed
@@ -1746,6 +1794,7 @@ impl Waku {
     pub(super) fn remove_remote_boss(&mut self, host: Uuid, cx: &mut Context<Self>) {
         let key = DaemonKey::Remote(host);
         if self.boss_ui.states.remove(&key).is_some() {
+            self.boss_ui.chat_previews.remove(&key);
             self.boss_ui.active.remove(&key);
             self.boss_ui.recent.remove(&key);
             self.boss_ui.outcome_rows.remove(&key);
@@ -1957,29 +2006,26 @@ impl Waku {
         match tab {
             BossTab::Memory => unreachable!(),
             BossTab::Instructions => {
-                use waku_protocol::instruction_pins::InstructionPinState;
-                let history = self.boss_ui.pin_history.contains(&key);
                 let mut pins: Vec<_> = state
                     .instruction_pins
                     .iter()
-                    .filter(|pin| {
-                        let live = matches!(
-                            pin.state,
-                            InstructionPinState::Active | InstructionPinState::Candidate
-                        );
-                        live != history
-                    })
+                    .filter(|pin| self.boss_ui.pin_view.includes(pin, self.boss_ui.pin_project))
                     .collect();
-                pins.sort_by_key(|pin| {
-                    (
-                        pin.state != InstructionPinState::Candidate,
-                        std::cmp::Reverse(pin.updated_at),
-                    )
-                });
+                if self.boss_ui.pin_view == instruction_pins::PinView::Review {
+                    // Keep wording duplicates adjacent for review and preserve each source.
+                    pins.sort_by_cached_key(|pin| {
+                        let wording = pin.instruction.split_whitespace()
+                            .collect::<Vec<_>>().join(" ").to_lowercase();
+                        (wording, std::cmp::Reverse(pin.updated_at))
+                    });
+                } else {
+                    pins.sort_by_key(|pin| std::cmp::Reverse(pin.updated_at));
+                }
                 pins.into_iter()
                     .map(|pin| BossItem::InstructionPin {
                         id: pin.id,
                         revision: pin.revision,
+                        expanded: self.boss_ui.pin_expanded.contains(&(key, pin.id)),
                     })
                     .collect()
             }
@@ -2177,6 +2223,17 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return;
         }
+        self.select_boss_page(key, tab, cx);
+        let focus = self
+            .boss_ui
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn select_boss_page(&mut self, key: DaemonKey, tab: BossTab, cx: &mut Context<Self>) {
         self.settings_page = None;
         self.projects_page = None;
         self.automations_page = false;
@@ -2187,6 +2244,16 @@ impl Waku {
             && tab != BossTab::Memory
         {
             self.commit_memory_note_editor(cx);
+        }
+        if tab == BossTab::Instructions && self.boss_ui.page != Some((key, tab)) {
+            self.boss_ui.pin_reveal = None;
+            self.boss_ui.pin_view = Default::default();
+            self.boss_ui.pin_project = self.state.selected_project.filter(|id| {
+                self.state.projects.iter().any(|project| {
+                    project.id == *id && self.daemons.project_owner(*id) == key
+                }) && self.boss_ui.states.get(&key).is_none_or(|boss| boss.identity.id != *id)
+            });
+            self.verify_instruction_pins(key, cx);
         }
         self.boss_ui.page = Some((key, tab));
         self.boss_ui.last_section.insert(key, tab);
@@ -2203,34 +2270,6 @@ impl Waku {
             // Land on History with a live query or filters and no result —
             // arm the lookup rather than showing an empty hit list.
             self.ensure_boss_history_search(key, cx);
-        }
-        let focus = self
-            .boss_ui
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        window.focus(&focus, cx);
-        cx.notify();
-    }
-
-    fn boss_rotation_notice(&mut self, key: DaemonKey, text: String, cx: &mut Context<Self>) {
-        let Some(session_id) = self
-            .boss_ui
-            .states
-            .get(&key)
-            .and_then(|state| state.session_id)
-        else {
-            return;
-        };
-        if let Some(session) = self.state.session_mut(session_id) {
-            session.push_message(MessageRole::System, text);
-            self.state.mark_session_dirty(session_id);
-            if self.state.selected_session == Some(session_id) {
-                self.reset_visible_state();
-                self.reset_transcript_rows(self.transcript_row_count());
-            }
-            self.save();
-            cx.notify();
         }
     }
 
@@ -2368,7 +2407,6 @@ impl Waku {
             if let Some(session) = cataloged_boss_open_session(
                 &self.state.sessions,
                 &identities,
-                &self.boss_ui.rotated_chat_drafts,
                 recorded,
             )
             .filter(|session| {
@@ -2448,7 +2486,6 @@ impl Waku {
                 BossReply::HistorySearch => {
                     self.fail_boss_history_search(key, unreachable);
                 }
-                BossReply::RotationRetry => self.boss_rotation_notice(key, unreachable, cx),
                 _ => self.show_toast(tr!("boss.unreachable")),
             }
             cx.notify();
@@ -2492,11 +2529,10 @@ impl Waku {
         // An Open's reply navigates only while the surface it was issued
         // from survives — a picker commit or a sidebar click in between
         // means the user moved on and the late reply must not drag them
-        // back. A `/clear` follows the same contract: the fresh chat opens
-        // only while the composer still shows the chat it replaced.
+        // back. Only Counsel clear needs to navigate to a new session.
         self.boss_ui.open_from = if let BossReply::CounselOpen(from) = reply {
             from
-        } else if matches!(operation, BossOperation::Open { .. } | BossOperation::Clear) {
+        } else if matches!(operation, BossOperation::Open { .. }) {
             self.state.selected_session
         } else {
             None
@@ -2545,6 +2581,7 @@ impl Waku {
                     )
                 {
                     this.boss_ui.plan_finalizing.remove(&session_id);
+                    this.refresh_boss_state_on(key, cx);
                 }
                 match result {
                     Ok(waku_client::ResponsePayload::Boss { result }) => {
@@ -2598,7 +2635,9 @@ impl Waku {
                                     Some((id, instruction, condition, project_id, retire_on)),
                                 ) = (&mut this.boss_ui.pin_editor, &pin_saved)
                                 {
-                                    if editor.id == *id {
+                                    if editor.resolving && pins.iter().any(|pin| Some(pin.id) == *id && pin.resolution.is_some()) {
+                                        this.boss_ui.pin_editor = None;
+                                    } else if editor.id == *id {
                                         let accepted = pins.iter().find(|pin| {
                                             id.is_none_or(|id| pin.id == id)
                                                 && pin.instruction == instruction.trim()
@@ -2657,51 +2696,16 @@ impl Waku {
                             BossResult::Session { session, project }
                                 if matches!(
                                     reply,
-                                    BossReply::Open | BossReply::Clear | BossReply::List
+                                    BossReply::Open | BossReply::List
                                 ) =>
                             {
                                 this.daemons.claim_project(project.id, key);
                                 this.boss_ui.projects.insert(project.id, *project);
-                                // An Open answered before the pointer commit
-                                // can carry the retired chat itself — only a
-                                // live session is a swap destination, so the
-                                // reply never regresses the pointer or records
-                                // a backwards new→old swap.
-                                let rotated_from = if session.planning.is_none()
-                                    && session.archived_at.is_none()
-                                    && this.resolve_boss_chat_session(session.id) == session.id
-                                {
-                                    this.boss_ui
-                                        .states
-                                        .get_mut(&key)
-                                        .and_then(|state| state.session_id.replace(session.id))
-                                        .filter(|old| *old != session.id)
-                                } else {
-                                    None
-                                };
                                 let id = session.id;
-                                if let Some(from) = rotated_from {
-                                    if reply == BossReply::Clear {
-                                        // The reply can reach the client before the
-                                        // updated Boss document. Drop the old timeline
-                                        // before activating the fresh transcript.
-                                        if let Some(state) = this.boss_ui.states.get_mut(&key) {
-                                            state.chat_timeline = Default::default();
-                                            state.chat_appearances.clear();
-                                            state.chat_read_position = None;
-                                        }
-                                        this.boss_ui.reply_drafts.remove(&key);
-                                        if this.boss_ui.chat_reading.session == Some(from) {
-                                            this.boss_ui.chat_reading = Default::default();
-                                        }
-                                    }
-                                    // An Open answer can beat the pushed
-                                    // state to the swap — carry the pad and
-                                    // the draft over here too so no ordering
-                                    // strands them.
-                                    this.migrate_voice_scratchpad(from, id);
-                                    this.migrate_boss_composer_draft(from, id, cx);
-                                    this.migrate_boss_queue_drain(from, id);
+                                if session.planning.is_none() && session.archived_at.is_none()
+                                    && let Some(state) = this.boss_ui.states.get_mut(&key)
+                                {
+                                    state.session_id = Some(id);
                                 }
                                 this.daemons.claim_session(id, key);
                                 if session.detail_loaded {
@@ -2715,7 +2719,7 @@ impl Waku {
                                 } else {
                                     // Open returns a list projection for an
                                     // existing chat. Preserve resident details
-                                    // and rotation links, just as catalog sync does.
+                                    // just as catalog sync does.
                                     let runtime_ids: HashSet<_> =
                                         this.runtimes.keys().copied().collect();
                                     super::runtime::merge_remote_session_catalog(
@@ -2727,12 +2731,11 @@ impl Waku {
                                         &HashSet::new(),
                                     );
                                 }
-                                let navigates = matches!(reply, BossReply::Open | BossReply::Clear)
+                                let navigates = matches!(reply, BossReply::Open)
                                     && boss_open_reply_navigates(
                                         this.boss_ui.open_from,
                                         this.state.selected_session,
                                     );
-                                this.reconcile_boss_chat_refresh(cx);
                                 if navigates {
                                     this.request_session_activation(
                                         id,
@@ -2744,7 +2747,11 @@ impl Waku {
                             BossResult::PlanFinalized { .. }
                                 if matches!(reply, BossReply::Finalize(_)) =>
                             {
-                                this.chat_with_boss(key, cx);
+                                if let BossReply::Finalize(session_id) = reply
+                                    && this.state.selected_session == Some(session_id)
+                                {
+                                    this.chat_with_boss(key, cx);
+                                }
                                 this.refresh_boss_state_on(key, cx);
                             }
                             BossResult::HistorySearch { result }
@@ -2812,10 +2819,7 @@ impl Waku {
                             this.show_toast(tr!("boss.saved"));
                             this.refresh_boss_state_on(key, cx);
                         }
-                        if matches!(
-                            reply,
-                            BossReply::Instructions | BossReply::InstructionsSaved
-                        ) {
+                        if reply == BossReply::InstructionsSaved {
                             this.refresh_boss_state_on(key, cx);
                         }
                         if matches!(reply, BossReply::PersonaDefault) {
@@ -2825,12 +2829,13 @@ impl Waku {
                             this.show_toast(tr!("boss.base_choice_saved"));
                         }
                         if matches!(reply, BossReply::Clear) {
+                            this.boss_ui.reply_drafts.remove(&key);
+                            if this.boss_ui.chat_reading.session == this.boss_ui.states.get(&key).and_then(|state| state.session_id) {
+                                this.boss_ui.chat_reading = Default::default();
+                            }
                             this.boss_ui.chat_working_since.remove(&key);
                             this.boss_ui.chat_retry.remove(&key);
                             this.show_success_toast(tr!("boss.cleared"));
-                            // The Session arm above already landed the swap;
-                            // this pull keeps the roster and pointers honest
-                            // while the daemon's pushes are still in flight.
                             this.refresh_boss_state_on(key, cx);
                         }
                         if matches!(reply, BossReply::Resume) {
@@ -2841,23 +2846,10 @@ impl Waku {
                             this.refresh_boss_state_on(key, cx);
                         }
                     }
-                    Ok(_) if reply == BossReply::RotationRetry => {
-                        this.boss_rotation_notice(
-                            key,
-                            tr!("boss.unexpected_response").to_string(),
-                            cx,
-                        );
-                    }
                     Ok(_) => this.show_toast(tr!("boss.unexpected_response")),
                     Err(error) => {
                         let error = error.to_string();
-                        if reply == BossReply::RotationRetry {
-                            this.boss_rotation_notice(
-                                key,
-                                tr!("boss.failed", error = error).to_string(),
-                                cx,
-                            );
-                        } else if reply == BossReply::MemoryFeed {
+                        if reply == BossReply::MemoryFeed {
                             let feed = this.boss_ui.memory_feed.entry(key).or_default();
                             feed.loading = false;
                             feed.error = Some(error);
@@ -2885,6 +2877,9 @@ impl Waku {
                                 this.show_toast(tr!("boss.failed", error = error.clone()));
                             }
                         } else {
+                            if reply == BossReply::InstructionsSaved {
+                                this.refresh_boss_state_on(key, cx);
+                            }
                             this.show_toast(tr!("boss.failed", error = error.clone()));
                         }
                     }
@@ -2898,22 +2893,8 @@ impl Waku {
                 {
                     // The click that parked this open was issued on a surface
                     // the user has since left — re-issuing would yank them
-                    // back to a chat they navigated away from. A selection
-                    // that moved to the recorded chat's live replacement is
-                    // the rotation repointing underneath, not a departure.
-                    let identities: HashSet<Uuid> = this
-                        .boss_ui
-                        .states
-                        .values()
-                        .map(|state| state.identity.id)
-                        .collect();
-                    if queued_boss_open_still_applies(
-                        &this.state.sessions,
-                        &identities,
-                        &this.boss_ui.rotated_chat_drafts,
-                        from,
-                        this.state.selected_session,
-                    ) {
+                    // back to a chat they navigated away from.
+                    if from == this.state.selected_session {
                         this.boss_request(queued_key, operation, BossReply::Open, cx);
                     }
                 }
@@ -3172,10 +3153,7 @@ impl Waku {
         self.boss_key_for_project(session.project_id)
     }
 
-    /// ⌘N's recency stamps: a user send to a boss chat marks that boss the
-    /// fresher destination; one that starts a New Task draft marks the page
-    /// instead. Callers gate on `!submission.hidden`, so system nudges and
-    /// continuations never count as either.
+    /// Keep the project picker ordered by access after a visible user send.
     pub(super) fn note_user_message_target(&mut self, session_id: Uuid) {
         if let Some(project_id) = self
             .state
@@ -3186,33 +3164,6 @@ impl Waku {
         {
             self.state.record_project_access(project_id);
         }
-
-        let boss_key = self
-            .boss_ui
-            .states
-            .iter()
-            .find_map(|(key, state)| (state.session_id == Some(session_id)).then_some(*key));
-        if let Some(key) = boss_key {
-            self.boss_last_message = Some((key, unix_time()));
-            return;
-        }
-        let draft_started = self.state.sessions.iter().any(|session| {
-            session.id == session_id
-                && !session.has_started()
-                && !session.is_side_chat()
-                && !self.session_is_boss_managed(session)
-        });
-        if draft_started {
-            self.new_task_last_started_at = Some(unix_time());
-        }
-    }
-
-    /// The daemon whose boss chat a user message last landed on, when it is
-    /// fresher than the last task the user started from the New Task page —
-    /// ⌘N's tie-break between the two destinations.
-    pub(super) fn boss_message_outranks_new_task(&self) -> Option<DaemonKey> {
-        let (key, at) = self.boss_last_message?;
-        (at > self.new_task_last_started_at.unwrap_or(0)).then_some(key)
     }
 
     /// The boss a project-list row stands for: boss workspaces live outside
@@ -3242,47 +3193,6 @@ impl Waku {
                 Some(project)
             })
             .collect()
-    }
-
-    /// An armed command or a parked submission can outlive the boss chat it
-    /// names: rotation archives the session and publishes its replacement
-    /// while the boss document's pointer is still in flight, and the daemon
-    /// refuses sends to the retired chat. Retarget retired boss chats to
-    /// the live replacement so the send reaches the active session; every
-    /// other id passes through.
-    pub(super) fn resolve_boss_chat_session(&self, session_id: Uuid) -> Uuid {
-        let identities: HashSet<Uuid> = self
-            .boss_ui
-            .states
-            .values()
-            .map(|state| state.identity.id)
-            .collect();
-        live_boss_chat_session(
-            &self.state.sessions,
-            &identities,
-            &self.boss_ui.rotated_chat_drafts,
-            session_id,
-        )
-    }
-
-    /// `resolve_boss_chat_session` narrowed to destinations the catalog can
-    /// land on — the live replacement's id when a retired chat's successor
-    /// is already present, `None` for a live chat, an unrelated session, or
-    /// a replacement whose row has not been pushed yet.
-    pub(super) fn live_boss_chat_target(&self, session_id: Uuid) -> Option<Uuid> {
-        let identities: HashSet<Uuid> = self
-            .boss_ui
-            .states
-            .values()
-            .map(|state| state.identity.id)
-            .collect();
-        let resolved = boss_chat_activation_target(
-            &self.state.sessions,
-            &identities,
-            &self.boss_ui.rotated_chat_drafts,
-            session_id,
-        );
-        (resolved != session_id).then_some(resolved)
     }
 
     /// The boss-side identity of a managed session: an employee's persona
@@ -3318,6 +3228,16 @@ impl Waku {
                 .iter()
                 .find(|employee| employee.session_id == session_id)
                 .map(|employee| (*key, employee.identity.clone(), employee.job_title.clone()))
+        })
+    }
+
+    pub(super) fn active_boss_request_session(&self) -> Option<Uuid> {
+        self.state.selected_session.filter(|id| {
+            self.state.boss_experiment_enabled
+                && self.boss_ui.request_sessions.contains(id)
+                && self.settings_page.is_none()
+                && self.main_screen(self.live_deliverable_page().is_some())
+                    == super::render::MainScreen::Session
         })
     }
 
@@ -3369,35 +3289,7 @@ impl Waku {
         )
     }
 
-    pub(super) fn panel_employee_session(&self, session_id: Uuid) -> Option<&AgentSession> {
-        self.state.sessions.iter().find(|session| {
-            session.id == session_id
-                && !session.is_side_chat()
-                && self.session_is_employee(session)
-                && !self.session_is_boss_owned(session)
-                && !self.session_is_retired_boss_chat(session)
-        })
-    }
-
-    pub(super) fn employee_panel_boss(&self, session_id: Uuid) -> Option<(DaemonKey, Uuid)> {
-        if !self.state.employee_chats_in_boss_panel || !self.state.boss_experiment_enabled {
-            return None;
-        }
-        self.panel_employee_session(session_id)?;
-        let key = self.daemons.session_owner(session_id);
-        let boss_id = self.resolve_boss_chat_session(self.boss_ui.states.get(&key)?.session_id?);
-        self.state
-            .sessions
-            .iter()
-            .any(|boss| boss.id == boss_id && self.boss_chat_key_for(boss) == Some(key))
-            .then_some((key, boss_id))
-    }
-
-    /// Whether the session is a Boss chat a rotation retired — an archived
-    /// boss-managed session in a boss's own workspace, whatever the
-    /// document's pointer still says. Distinct from an archived employee:
-    /// the predecessor is history inside the live chat, never a surface to
-    /// restore.
+    /// Exclude archived Boss tasks when restoring navigation.
     pub(super) fn session_is_retired_boss_chat(&self, session: &AgentSession) -> bool {
         is_retired_boss_chat(
             session,
@@ -3476,27 +3368,7 @@ impl Waku {
     }
 
     fn open_boss_chat(&mut self, key: DaemonKey, cx: &mut Context<Self>) {
-        let provider = self
-            .selected_session()
-            .map(|session| session.provider)
-            .unwrap_or(ProviderKind::Codex);
-        let model = self
-            .selected_session()
-            .and_then(|session| session.model.clone());
-        let mode = self
-            .selected_session()
-            .map(|session| session.runtime_mode)
-            .unwrap_or(self.state.last_runtime_mode);
-        self.boss_request(
-            key,
-            BossOperation::Open {
-                provider,
-                model,
-                mode,
-            },
-            BossReply::Open,
-            cx,
-        );
+        self.boss_request(key, boss_open_operation(), BossReply::Open, cx);
     }
 
     fn boss_editor_dirty(&self, cx: &App) -> bool {
@@ -3694,6 +3566,11 @@ impl Waku {
             key,
             session_id: employee.session_id,
             phase,
+            local_project: employee
+                .ticket
+                .as_ref()
+                .filter(|ticket| ticket.local_write_approved == Some(false))
+                .map(|ticket| ticket.project.clone()),
             headline,
             secondary,
         })
@@ -3707,6 +3584,7 @@ impl Waku {
     /// restores the waiting card with the error surfaced.
     pub(super) fn start_queued_employee_now(
         &mut self,
+        local_project: Option<String>,
         key: DaemonKey,
         session_id: Uuid,
         cx: &mut Context<Self>,
@@ -3727,7 +3605,14 @@ impl Waku {
                         waku_client::Command::Boss {
                             operation: BossOperation::Control {
                                 session_id,
-                                action: waku_client::boss::EmployeeControl::StartNow,
+                                action: match local_project {
+                                    Some(project) => {
+                                        waku_client::boss::EmployeeControl::ApproveLocalWrites {
+                                            project,
+                                        }
+                                    }
+                                    None => waku_client::boss::EmployeeControl::StartNow,
+                                },
                             },
                         },
                     )
@@ -3856,6 +3741,16 @@ impl Waku {
     }
 }
 
+// The daemon reopens its persisted Boss session. These values only seed
+// the first chat, which must never inherit the foreground task's access.
+fn boss_open_operation() -> BossOperation {
+    BossOperation::Open {
+        provider: ProviderKind::Codex,
+        model: None,
+        mode: Default::default(),
+    }
+}
+
 /// An `Open` reply lands on whatever surface the user had when the request
 /// went out. If they have since navigated — a project-switcher commit, a
 /// sidebar click — the open's intent is stale and the reply must not
@@ -3872,9 +3767,7 @@ fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 1-based admission order among the daemon's queued employees — errands
-/// included, so a goal's neutral wait detail accounts for the hidden work
-/// ahead of it without revealing a position number.
+/// Admission order includes all queued employees, even those hidden by filters.
 fn boss_queue_ranks(state: &BossState) -> HashMap<Uuid, usize> {
     let mut queued: Vec<&waku_protocol::boss::BossEmployee> = state
         .employees
@@ -3955,6 +3848,7 @@ pub(super) struct QueuedEmployeeCard {
     pub key: DaemonKey,
     pub session_id: Uuid,
     pub phase: QueuedCardPhase,
+    pub local_project: Option<String>,
     pub headline: String,
     pub secondary: Option<String>,
 }
@@ -3969,6 +3863,17 @@ fn queued_card_copy(
 ) -> (QueuedCardPhase, String, Option<String>) {
     use waku_protocol::boss::AdmissionBlocker;
     let ticket = employee.ticket.as_ref();
+    if let Some(ticket) = ticket.filter(|t| t.local_write_approved == Some(false)) {
+        return (
+            if start_pending {
+                QueuedCardPhase::Starting
+            } else {
+                QueuedCardPhase::Waiting
+            },
+            tr!("boss.local_write_request"),
+            Some(ticket.project.clone()),
+        );
+    }
     let blocker = ticket.and_then(|ticket| {
         ticket
             .blocked_by

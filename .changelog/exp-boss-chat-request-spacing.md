@@ -1,0 +1,1 @@
+- Boss Chat shows one request card beneath consecutive prompts for the same request, keeps outcome starts together, and centers the New divider between messages.

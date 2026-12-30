@@ -1,0 +1,1 @@
+- Move between nearby commits in the Git panel to switch previews immediately. Goddard fetches line counts for up to two commits on either side of the open preview.

@@ -1,0 +1,1 @@
+- Temporary task titles use your request and omit provider handoffs and other automatically added instructions.

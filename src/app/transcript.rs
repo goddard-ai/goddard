@@ -1,58 +1,29 @@
 use super::*;
 use waku_client::persistence::ToolCallVisibility;
-use waku_protocol::boss_chat::{Appearance, EventContent};
+use waku_protocol::boss_chat::{Appearance, EventContent, Prompt, Request, RequestNotice, Routing};
 
 #[derive(Default)]
 pub(super) struct BossChatRowPositions {
+    pub(super) appearances: HashMap<Uuid, usize>,
     groups: HashMap<Uuid, usize>,
     divider: Option<usize>,
+    pub(super) hidden_request_cards: HashSet<Uuid>,
+    pub(super) outcome_sources: HashMap<Uuid, Uuid>,
 }
 
-// Keep ordinary transcript rows in their original slots. Conversation slots
-// consume the stored order, including synthetic rows before the next loaded
-// appearance. Only committed timeline facts can supply a missing transcript row.
+// Boss Chat has one ordering authority, including partial pages and quotes.
 fn project_boss_chat_rows(
     appearances: &[Appearance],
     represented: &HashMap<Uuid, TranscriptRowKind>,
-    rows: Vec<TranscriptRowKind>,
-    row_id: impl Fn(TranscriptRowKind) -> Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    let mut slots = HashSet::new();
-    let mut ordered = appearances
-        .iter()
-        .filter_map(|appearance| {
-            if appearance.repeated_context {
-                return represented
-                    .contains_key(&appearance.group_id)
-                    .then_some((TranscriptRowKind::BossChatContext(appearance.id), false));
-            }
-            let &row = represented.get(&appearance.id)?;
-            let loaded = !matches!(
-                row,
-                TranscriptRowKind::BossChatDeliverable(_) | TranscriptRowKind::BossChatContext(_)
-            );
-            if loaded {
-                slots.insert(appearance.id);
-            }
-            Some((row, loaded))
-        })
-        .collect::<Vec<_>>()
-        .into_iter();
-    let mut projected = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row_id(row).is_some_and(|id| slots.remove(&id)) {
-            for (replacement, loaded) in ordered.by_ref() {
-                projected.push(replacement);
-                if loaded {
-                    break;
-                }
-            }
+    appearances.iter().filter_map(|appearance| {
+        if appearance.repeated_context {
+            represented.contains_key(&appearance.group_id)
+                .then_some(TranscriptRowKind::BossChatContext(appearance.id))
         } else {
-            projected.push(row);
+            represented.get(&appearance.id).copied()
         }
-    }
-    projected.extend(ordered.map(|(row, _)| row));
-    projected
+    }).collect()
 }
 
 #[cfg(test)]
@@ -92,9 +63,7 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     let row = TranscriptRowKind::Message;
     let quote_row = TranscriptRowKind::BossChatContext(id(4));
     let answer = TranscriptRowKind::BossChatContext(id(3));
-    let file = TranscriptRowKind::BossChatDeliverable(0);
-    let boundary = TranscriptRowKind::HistoryBoundary;
-    let working = TranscriptRowKind::WorkingIndicator;
+    let file = TranscriptRowKind::BossChatDeliverable(id(7));
     let full = HashMap::from([
         (id(1), row(1)),
         (id(2), row(2)),
@@ -102,52 +71,32 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
         (id(5), row(5)),
         (id(7), file),
     ]);
-    let row_id = |row| match row {
-        TranscriptRowKind::Message(index) => Some(id(index as u128)),
-        _ => None,
-    };
     assert_eq!(
-        project_boss_chat_rows(
-            &appearances,
-            &full,
-            vec![row(1), row(5), working, row(2)],
-            row_id
-        ),
-        [row(1), row(2), working, quote_row, row(5), answer, file],
+        project_boss_chat_rows(&appearances, &full),
+        [row(1), row(2), quote_row, row(5), answer, file],
     );
     let mut partial = full;
     partial.remove(&id(1));
     partial.remove(&id(2));
     assert_eq!(
-        project_boss_chat_rows(&appearances, &partial, vec![boundary, row(5)], row_id),
-        [boundary, quote_row, row(5), answer, file],
+        project_boss_chat_rows(&appearances, &partial),
+        [quote_row, row(5), answer, file],
     );
 }
 
 pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
+const BOSS_DIVIDER_GAP: f32 = (BOSS_CHAT_MESSAGE_GAP - BOSS_DIVIDER_HEIGHT) / 2.0;
+pub(super) const BOSS_EVENT_GROUP: &str = "boss-chat-event";
+pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
+const BOSS_CHAT_ITEM_GROUP_GAP: f32 = 24.0;
+const BOSS_CHAT_MESSAGE_GAP: f32 = 48.0;
+const BOSS_CHAT_COLLAPSED_GAP: f32 = 12.0;
+// GPUI otherwise treats unseen messages as zero-height during pixel seeks.
+// Use the transcript history estimate until layout supplies the real height.
+const BOSS_CHAT_ESTIMATED_HEIGHT: Pixels = px(96.0);
 
 pub(super) fn display_message_content(message: &Message) -> String {
-    const OPEN: &str = "<boss-session-rotation>";
-    const CLOSE: &str = "</boss-session-rotation>";
-
-    let content = message.visible_content();
-    if message.role != MessageRole::User || !content.contains(OPEN) {
-        return content.to_owned();
-    }
-
-    let mut visible = String::with_capacity(content.len());
-    let mut remaining = content;
-    while let Some((before, injected)) = remaining.split_once(OPEN) {
-        visible.push_str(before);
-        let Some((_, after)) = injected.split_once(CLOSE) else {
-            visible.push_str(OPEN);
-            visible.push_str(injected);
-            return visible;
-        };
-        remaining = after;
-    }
-    visible.push_str(remaining);
-    visible
+    message.visible_content().to_owned()
 }
 
 /// Preparation owns the label until dispatch, then only provider evidence
@@ -188,8 +137,168 @@ pub(super) fn working_indicator_label(
     )
 }
 
+pub(super) fn request_notice_kind(
+    prompt: &Prompt,
+    request: Option<&Request>,
+    saved: Option<RequestNotice>,
+) -> Option<RequestNotice> {
+    if !matches!(prompt.routing, Routing::Classified { .. } | Routing::Routed { .. }) {
+        return None;
+    }
+    saved.or_else(|| {
+        let request = request?;
+        Some(if prompt.id == request.id {
+            RequestNotice::Started
+        } else if request.resumed_prompts.contains(&prompt.id) {
+            RequestNotice::Resumed
+        } else {
+            RequestNotice::Updated
+        })
+    })
+}
+
+/// Classification alone does not admit a decision to the coordinator.
+pub(super) fn proposal_approval_receipt(
+    prompt: &Prompt,
+    request: Option<&Request>,
+) -> Option<waku_protocol::boss_chat::CoordinatorTurn> {
+    use waku_protocol::boss_chat::Intent;
+    let request = request?;
+    match prompt.routing {
+        Routing::Classified { request_id, intent: Intent::Decision }
+        | Routing::Routed { request_id } if request_id == request.id => {
+            request.coordinator_turn(prompt.id)
+        }
+        _ => None,
+    }
+}
+
+fn approved_proposal(prompt: &Prompt, request: Option<&Request>) -> Option<Uuid> {
+    use waku_protocol::boss_chat::CoordinatorTurn;
+
+    prompt.reply_to.filter(|_| {
+        proposal_approval_receipt(prompt, request) == Some(CoordinatorTurn::Settled(true))
+    })
+}
+
+pub(super) fn is_admitted_proposal_approval(prompt: &Prompt, request: Option<&Request>) -> bool {
+    prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL
+        && prompt.reply_to.is_some()
+        && proposal_approval_receipt(prompt, request).is_some()
+}
+
+#[test]
+fn proposal_approval_uses_the_persisted_coordinator_receipt() {
+    use waku_protocol::boss_chat::{APPROVE_PROPOSAL, CoordinatorTurn, Intent};
+
+    let id = Uuid::from_u128(1);
+    let request_id = Uuid::from_u128(2);
+    let mut request: Request = serde_json::from_value(serde_json::json!({
+        "id": request_id,
+        "version": 0,
+        "status": "active",
+        "bossSessions": [],
+        "coordinatorTurns": {},
+        "resumedPrompts": [],
+        "delegatedPrompts": [],
+        "planningSessions": [],
+        "currentEmployeesFrom": 0,
+        "employees": [],
+    })).unwrap();
+    let mut prompt = Prompt {
+        id,
+        text: APPROVE_PROPOSAL.into(),
+        submitted_at: 0,
+        project_id: None,
+        reply_to: Some(Uuid::from_u128(3)),
+        reply_appearance: Some(Uuid::from_u128(3)),
+        reply_excerpt: None,
+        routing: Routing::Classified { request_id, intent: Intent::Decision },
+    };
+    assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+    assert_eq!(approved_proposal(&prompt, Some(&request)), None);
+    assert!(!is_admitted_proposal_approval(&prompt, Some(&request)));
+    for receipt in [
+        CoordinatorTurn::Pending,
+        CoordinatorTurn::Settled(true),
+        CoordinatorTurn::Settled(false),
+        CoordinatorTurn::Unconfirmed,
+    ] {
+        request.set_coordinator_turn(id, receipt);
+        let reopened = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(proposal_approval_receipt(&prompt, Some(&reopened)), Some(receipt));
+        assert!(is_admitted_proposal_approval(&prompt, Some(&reopened)));
+        let mut follow_up = prompt.clone();
+        follow_up.text = "Please continue.".into();
+        assert!(!is_admitted_proposal_approval(&follow_up, Some(&reopened)));
+        assert_eq!(
+            approved_proposal(&prompt, Some(&reopened)),
+            (receipt == CoordinatorTurn::Settled(true)).then_some(Uuid::from_u128(3)),
+        );
+    }
+    for routing in [
+        Routing::Pending,
+        Routing::Retry { message: "Unavailable".into() },
+        Routing::Clarify { message: "Cancelled".into() },
+    ] {
+        prompt.routing = routing;
+        assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+        assert_eq!(approved_proposal(&prompt, Some(&request)), None);
+    }
+}
+
+fn superseded_boss_request_cards(
+    notices: impl DoubleEndedIterator<Item = (usize, Uuid, RequestNotice)>,
+) -> impl Iterator<Item = Uuid> {
+    let mut updated = HashSet::new();
+    let mut continued = HashSet::new();
+    notices.rev().filter_map(move |(request, prompt, notice)| {
+        let superseded = match notice {
+            RequestNotice::Started => updated.contains(&request),
+            RequestNotice::Updated => {
+                updated.insert(request);
+                !continued.insert(request)
+            }
+            RequestNotice::Resumed => !continued.insert(request),
+        };
+        superseded.then_some(prompt)
+    })
+}
+
+#[test]
+fn boss_request_continuations_collapse_superseded_cards() {
+    use RequestNotice::{Resumed, Started, Updated};
+
+    let id = Uuid::from_u128;
+    let notices = [
+        (0, id(1), Started),
+        (1, id(2), Started),
+        (0, id(3), Updated),
+        (0, id(4), Resumed),
+        (0, id(5), Updated),
+        (2, id(6), Updated),
+        (0, id(7), Resumed),
+        (0, id(8), Resumed),
+    ];
+    let collapsed = |count| {
+        superseded_boss_request_cards(notices[..count].iter().copied()).collect::<Vec<_>>()
+    };
+    assert!(collapsed(2).is_empty());
+    assert_eq!(collapsed(3), [id(1)]);
+    assert_eq!(collapsed(4), [id(3), id(1)]);
+    assert_eq!(collapsed(6), [id(4), id(3), id(1)]);
+    assert_eq!(collapsed(7), [id(5), id(4), id(3), id(1)]);
+    assert_eq!(collapsed(8), [id(7), id(5), id(4), id(3), id(1)]);
+    assert_eq!(
+        superseded_boss_request_cards(notices[2..].iter().copied()).collect::<Vec<_>>(),
+        [id(7), id(5), id(4), id(3)],
+    );
+}
+
 fn started_boss_chat_outcomes(
     state: &waku_protocol::boss::BossState,
+    request_turns: &HashMap<Uuid, usize>,
+    outcome_requests: &mut HashMap<Uuid, Uuid>,
 ) -> HashMap<Uuid, Vec<usize>> {
     use waku_protocol::boss::EmployeeLifecycle;
 
@@ -209,10 +318,26 @@ fn started_boss_chat_outcomes(
             started.entry(link.outcome_id).or_insert(request);
         }
     }
+    let mut latest_prompts = HashMap::new();
+    for (index, prompt) in state.chat_prompts.iter().enumerate() {
+        let Some(&request) = request_turns.get(&prompt.id) else {
+            continue;
+        };
+        let candidate = (prompt.submitted_at, index, prompt.id);
+        let latest = latest_prompts.entry(state.chat_requests[request].id).or_insert(candidate);
+        *latest = candidate.max(*latest);
+    }
+    outcome_requests.clear();
     let mut grouped = HashMap::<Uuid, Vec<usize>>::new();
     for (index, outcome) in state.outcomes.iter().enumerate() {
         if outcome.outcome.trim().is_empty() {
             continue;
+        }
+        if let Some(&request) = outcome.assignments.iter()
+            .find_map(|attempt| owners.get(&attempt.session))
+            .or_else(|| started.get(&outcome.id))
+        {
+            outcome_requests.insert(outcome.id, request);
         }
         // Settled assignments survive reassignment of the same employee.
         let owner = outcome.assignments.iter()
@@ -220,7 +345,8 @@ fn started_boss_chat_outcomes(
             .find_map(|attempt| owners.get(&attempt.session))
             .or_else(|| started.get(&outcome.id));
         if let Some(&request) = owner {
-            grouped.entry(request).or_default().push(index);
+            let anchor = latest_prompts.get(&request).map_or(request, |&(_, _, id)| id);
+            grouped.entry(anchor).or_default().push(index);
         }
     }
     grouped
@@ -319,14 +445,14 @@ impl Waku {
     }
 
     fn scan_transcript_rows_fingerprint(&self) -> u64 {
-        let revision = self
-            .transcript_boss_chat_key()
-            .and_then(|key| self.boss_ui.chat_history.get(&key))
-            .map_or(0, |history| history.revision);
         let boss_revision = self.transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
-            .map_or(0, |state| mix(state.revision, state.chat_appearances.len() as u64));
-        let revision = mix_turn_id(mix(revision, boss_revision), self.boss_ui.chat_reading.marker);
+            .map_or(0, |state| {
+                // Mix these separately because a live event can advance both.
+                let revision = mix(EMPTY_TRANSCRIPT_FINGERPRINT, state.revision);
+                mix(revision, state.chat_appearances.len() as u64)
+            });
+        let revision = mix_turn_id(boss_revision, self.boss_ui.chat_reading.marker);
         // Employee sessions can start or stop without a Boss roster revision.
         let tasks = self.boss_chat_task_count();
         self.boss_ui.transcript_task_count.set(tasks);
@@ -380,7 +506,7 @@ impl Waku {
             mix(
                 counsel,
                 self.transcript_session_id()
-                    .map_or(0, |id| self.pending_prompt_fingerprint(id)),
+                    .map_or(0, |id| self.pending_transcript_fingerprint(id)),
             ),
         )
     }
@@ -391,17 +517,6 @@ impl Waku {
             let session = self.transcript_session();
             let mut contexts = self.transcript_reference_contexts.borrow_mut();
             contexts.clear();
-            let (history, _) = self.boss_history_chain();
-            for id in history {
-                if let Some(entry) = self.boss_history_session(id) {
-                    contexts.extend(
-                        entry
-                            .reference_contexts
-                            .iter()
-                            .map(|(turn, context)| (*turn, context.clone())),
-                    );
-                }
-            }
             if let Some(session) = session {
                 let boss_chat = self.transcript_boss_chat_key().is_some();
                 let mut seen = HashSet::new();
@@ -478,42 +593,9 @@ impl Waku {
         let windowed = view.is_some_and(|view| view.has_more_before);
         let visibility = self.transcript_tool_call_visibility();
         if let Some(key) = self.transcript_boss_chat_key() {
-            let mut rows = self.boss_ui.chat_history.get(&key).map_or_else(
-                || {
-                    super::boss_history::BossChatHistory::default().transcript_rows_with_visibility(
-                        session,
-                        &self.expanded_turns,
-                        pending,
-                        windowed,
-                        visibility,
-                    )
-                },
-                |history| {
-                    history.transcript_rows_with_visibility(
-                        session,
-                        &self.expanded_turns,
-                        pending,
-                        windowed,
-                        visibility,
-                    )
-                },
-            );
-            if self
-                .transcript_views
-                .get(&session.id)
-                .is_some_and(|view| view.has_more_after)
-            {
-                rows.push(TranscriptRowKind::FutureBoundary);
-            }
-            if let Some(index) = live_activity_row_block(session, visibility)
-                .filter(|_| !self.transcript_prompt_is_sending(session.id))
-            {
-                rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
-            }
-            if !view.is_some_and(|view| view.has_more_after)
-                && let Some(state) = self.boss_ui.states.get(&key)
-            {
-                rows = self.project_boss_chat(rows, session, state);
+            let mut rows = Vec::new();
+            if let Some(state) = self.boss_ui.states.get(&key) {
+                rows = self.project_boss_chat(state);
                 if self.boss_ui.chat_reading.session == Some(session.id)
                     && let Some(marker) = self.boss_ui.chat_reading.marker
                     && let Some(index) = self.boss_unread_group_start(
@@ -524,8 +606,7 @@ impl Waku {
                 }
             }
             self.append_pending_prompt_rows(session.id, &mut rows);
-            if !view.is_some_and(|view| view.has_more_after)
-                && (self.boss_chat_working_since().is_some() || self.boss_chat_task_count() > 0)
+            if (self.boss_chat_working_since().is_some() || self.boss_chat_task_count() > 0)
                 && !rows.contains(&TranscriptRowKind::WorkingIndicator)
             {
                 rows.push(TranscriptRowKind::WorkingIndicator);
@@ -537,12 +618,8 @@ impl Waku {
             &self.expanded_turns,
             pending,
             visibility,
+            self.transcript_landing_id(session.id),
         );
-        if let Some(index) = live_activity_row_block(session, visibility)
-            .filter(|_| !self.transcript_prompt_is_sending(session.id))
-        {
-            rows.retain(|row| *row != TranscriptRowKind::TurnBlock(index));
-        }
         // Counsel's recommendations splice into the folded flow at their
         // originating positions — content and status stay live reads.
         if let Some((_, state)) = self.counsel_state_for_session(session.id) {
@@ -572,17 +649,168 @@ impl Waku {
         &self,
         session: &AgentSession,
         row: TranscriptRowKind,
-        state: &waku_protocol::boss::BossState,
     ) -> Option<Uuid> {
         match row {
             TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
-            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
-                .boss_history_session(id)
-                .and_then(|history| history.session.messages.get(index))
-                .map(|message| message.id),
-            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
-            TranscriptRowKind::BossChatContext(id) => Some(id),
+            TranscriptRowKind::BossChatDeliverable(id) | TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
+        }
+    }
+
+    fn boss_chat_prompt_id(
+        &self,
+        session: &AgentSession,
+        row: TranscriptRowKind,
+    ) -> Option<Uuid> {
+        match row {
+            TranscriptRowKind::PendingPrompt(id) => Some(id),
+            _ => self
+                .transcript_prompt_message(session, row)
+                .filter(|message| message.role == MessageRole::User)
+                .map(|message| message.id),
+        }
+    }
+
+    pub(super) fn boss_chat_top_padding(
+        &self,
+        key: waku_client::DaemonKey,
+        previous: Option<TranscriptRowKind>,
+        row: TranscriptRowKind,
+    ) -> f32 {
+        use TranscriptRowKind::*;
+
+        if matches!(row, BossUnreadDivider(_)) || matches!(previous, Some(BossUnreadDivider(_))) {
+            return BOSS_DIVIDER_GAP;
+        }
+        let Some(previous) = previous else {
+            return 22.0;
+        };
+        if matches!(previous, HistoryBoundary | FutureBoundary) {
+            // Boundary rows supply their own spacing.
+            return BOSS_CHAT_GROUP_GAP;
+        }
+
+        let (Some(session), Some(state)) =
+            (self.transcript_session(), self.boss_ui.states.get(&key))
+        else {
+            return BOSS_CHAT_MESSAGE_GAP;
+        };
+        let reader = &self.boss_ui.chat_reading;
+        let spacing = |row| {
+            let prompt = self.boss_chat_prompt_id(session, row);
+            let id = self.boss_transcript_event_id(session, row);
+            let appearance = id.and_then(|id| {
+                state.chat_appearances.get(*reader.appearances.get(&id)?)
+                    .filter(|appearance| appearance.id == id)
+            });
+            let collapsed = if let Some(quote) = appearance.filter(|row| row.repeated_context) {
+                !reader.expanded_quotes.contains(&quote.id)
+            } else {
+                id.and_then(|id| self.boss_context_event(id)).is_some_and(|event| {
+                    if reader.expanded_cards.contains(&event.id) {
+                        return false;
+                    }
+                    reader.settled_cards.contains(&event.id)
+                        || matches!(&event.content, EventContent::Outcome { text, .. }
+                            if event.task_id.is_some() && !text.contains(['\r', '\n'])
+                                && self.boss_timeline_message(event.id)
+                                    .is_none_or(|message| matches!(message.notice,
+                                        None | Some(TranscriptNotice::BossOutcomeCompleted { .. }))))
+                })
+            };
+            (prompt, appearance, collapsed)
+        };
+        let (prompt, appearance, collapsed) = spacing(row);
+        let (previous_prompt, previous_appearance, previous_collapsed) = spacing(previous);
+        let follows_quote = previous_appearance.filter(|quote| quote.repeated_context)
+            .is_some_and(|quote| {
+                appearance.is_some_and(|row| quote.group_id == row.group_id)
+                    || prompt.and_then(|id| state.chat_prompts.get(*reader.prompts.get(&id)?))
+                        .is_some_and(|prompt| prompt.reply_appearance == Some(quote.id))
+            });
+        if let (Some(previous), Some(current)) = (previous_prompt, prompt) {
+            // A visible request card ends the group, even when both cards are collapsed.
+            return match reader.request_turns.get(&previous) {
+                Some(request) if reader.request_turns.get(&current) != Some(request) => BOSS_CHAT_MESSAGE_GAP,
+                _ => BOSS_CHAT_ITEM_GROUP_GAP,
+            };
+        }
+        if follows_quote || matches!(row, ResponseFooter(..)) {
+            BOSS_CHAT_ITEM_GROUP_GAP
+        } else if collapsed && previous_collapsed {
+            BOSS_CHAT_COLLAPSED_GAP
+        } else {
+            BOSS_CHAT_MESSAGE_GAP
+        }
+    }
+
+    pub(super) fn toggle_boss_chat_disclosure(
+        &mut self,
+        kind: TranscriptRowKind,
+        id: Uuid,
+        quote: bool,
+    ) {
+        self.boss_ui.chat_reading.waiting = None;
+        self.pin_transcript_for_disclosure();
+        let kinds = self.transcript_row_kinds.borrow();
+        let row = kinds.iter().position(|candidate| *candidate == kind);
+        let previous = row.and_then(|row| row.checked_sub(1)).map(|row| kinds[row]);
+        let key = self.transcript_boss_chat_key();
+        let rows = self.active_transcript_rows();
+        let top = rows.logical_scroll_top();
+        let spacing_row = row.and_then(|row| {
+            if top.item_ix == row + 1 {
+                kinds.get(row + 1).copied().map(|next| (Some(kind), next))
+            } else if top.item_ix <= row {
+                Some((previous, kind))
+            } else {
+                None
+            }
+        });
+        let spacing = key.zip(spacing_row).map(|(key, (previous, kind))| {
+            (key, previous, kind, self.boss_chat_top_padding(key, previous, kind))
+        });
+        let reader = &mut self.boss_ui.chat_reading;
+        let expanded = if quote { &mut reader.expanded_quotes } else { &mut reader.expanded_cards };
+        if !expanded.remove(&id) {
+            expanded.insert(id);
+        }
+
+        if let Some(row) = row {
+            if let Some((key, previous, kind, old_top)) = spacing {
+                self.preserve_boss_chat_row_spacing(key, previous, kind, old_top);
+            }
+            self.remeasure_transcript_rows(row..(row + 2).min(kinds.len()));
+        }
+    }
+
+    pub(super) fn expand_settled_boss_event(&mut self, appearance_id: Uuid, row_index: usize) -> bool {
+        let reader = &mut self.boss_ui.chat_reading;
+        if !reader.settled_cards.contains(&appearance_id)
+            || !reader.events.contains_key(&appearance_id)
+            || !reader.expanded_cards.insert(appearance_id)
+        {
+            return false;
+        }
+
+        let row_count = self.transcript_row_kinds.borrow().len();
+        self.remeasure_transcript_rows(row_index..(row_index + 2).min(row_count));
+        true
+    }
+
+    fn preserve_boss_chat_row_spacing(
+        &self,
+        key: waku_client::DaemonKey,
+        previous: Option<TranscriptRowKind>,
+        kind: TranscriptRowKind,
+        old_padding: f32,
+    ) {
+        let delta = px(self.boss_chat_top_padding(key, previous, kind) - old_padding);
+        if delta != Pixels::ZERO {
+            let rows = self.active_transcript_rows();
+            let mut top = rows.logical_scroll_top();
+            top.offset_in_item += delta;
+            rows.scroll_to(top);
         }
     }
 
@@ -594,17 +822,35 @@ impl Waku {
     ) -> BossChatRowPositions {
         let mut positions = BossChatRowPositions::default();
         let appearances = &self.boss_ui.chat_reading.appearances;
+        // Only adjacent admitted turns share a card. A divider or event ends the run.
+        let reader = &self.boss_ui.chat_reading;
+        let mut previous_turn = None;
         for (index, &row) in rows.iter().enumerate() {
+            let event_id = self.boss_transcript_event_id(session, row);
+            let turn = event_id
+                .and_then(|id| Some((id, *reader.request_turns.get(&id)?)));
+            if let (Some((previous, request)), Some((id, current))) = (previous_turn, turn)
+                && request == current
+            {
+                positions.hidden_request_cards.insert(previous);
+                // Starts are indexed by submission time, which can differ from display order.
+                if let Some(source) = positions.outcome_sources.remove(&previous)
+                    .or_else(|| reader.started_outcomes.contains_key(&previous).then_some(previous))
+                {
+                    positions.outcome_sources.insert(id, source);
+                }
+            }
+            previous_turn = turn;
             if matches!(row, TranscriptRowKind::BossUnreadDivider(_)) {
                 positions.divider = Some(index);
             }
-            if let Some(appearance) = self
-                .boss_transcript_event_id(session, row, state)
+            if let Some(appearance) = event_id
                 .and_then(|id| {
                     let &index = appearances.get(&id)?;
                     state.chat_appearances.get(index).filter(|row| row.id == id)
                 })
             {
+                positions.appearances.insert(appearance.id, index);
                 positions.groups.entry(appearance.group_id).or_insert(index);
             }
         }
@@ -630,11 +876,25 @@ impl Waku {
         let Some(state) = self.boss_ui.states.get(&key) else {
             return;
         };
-        let reader = &mut self.boss_ui.chat_reading;
         let indexed_state = Some((key, state.revision, state.chat_appearances.len()));
-        if reader.indexed_state == indexed_state {
+        if self.boss_ui.chat_reading.indexed_state == indexed_state {
             return;
         }
+
+        // An offscreen disclosure can change the leading gap of the first
+        // visible row. The list preserves the row offset, including that gap.
+        let top = self.active_transcript_rows().logical_scroll_top().item_ix;
+        let spacing = {
+            let kinds = self.transcript_row_kinds.borrow();
+            top.checked_sub(1)
+                .and_then(|index| kinds.get(index))
+                .zip(kinds.get(top))
+                .map(|(&previous, &kind)| {
+                    (previous, kind, self.boss_chat_top_padding(key, Some(previous), kind))
+                })
+        };
+
+        let reader = &mut self.boss_ui.chat_reading;
         reader.indexed_state = indexed_state;
         reader.appearances = state.chat_appearances
             .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
@@ -642,6 +902,9 @@ impl Waku {
         reader.coordinators = state.chat_requests.iter().enumerate()
             .filter(|(_, request)| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
             .filter_map(|(index, request)| Some((request.coordinator_session?, index)))
+            .collect();
+        reader.request_sessions = state.chat_requests.iter()
+            .filter_map(|request| Some((request.id, request.coordinator_session?)))
             .collect();
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
@@ -665,16 +928,102 @@ impl Waku {
             (matches!(event.content, EventContent::Outcome { .. })
                 && matches!(artifact.content, EventContent::Deliverable { .. })).then_some(parent)
         }).collect();
-        reader.replied = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
+        reader.replies = state.chat_prompts.iter().enumerate()
+            .filter_map(|(index, prompt)| Some((prompt.reply_to?, index))).collect();
+        reader.proposal_approval_prompts = state.chat_prompts.iter().enumerate()
+            .filter(|(_, prompt)| prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL)
+            .filter_map(|(index, prompt)| Some((prompt.reply_to?, index)))
+            .collect();
+        let open_requests: HashSet<_> = state.chat_requests.iter()
+            .filter(|request| request.status != RequestStatus::Cancelled)
+            .map(|request| request.id)
+            .collect();
+        reader.approvable_proposals = state.chat_events.iter()
+            .filter(|event| open_requests.contains(&event.request_id)
+                && event.content.is_proposal())
+            .map(|event| event.id)
+            .collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
+        let proposal_ids: HashSet<_> = state.chat_events.iter()
+            .filter(|event| event.content.is_proposal())
+            .map(|event| event.id)
+            .collect();
+        let replied_proposals: HashSet<_> = state.chat_prompts.iter()
+            .filter(|prompt| prompt.text != waku_protocol::boss_chat::APPROVE_PROPOSAL)
+            .filter_map(|prompt| prompt.reply_to.filter(|id| proposal_ids.contains(id)))
+            .collect();
+        let superseded_proposals: HashSet<_> = state.chat_events.iter().filter_map(|event| {
+            let prompt = state.chat_prompts.get(*reader.prompts.get(&event.parent_id?)?)?;
+            let target = event.revised_proposal_target(prompt)?;
+            let original = state.chat_events.get(*reader.events.get(&target)?)?;
+            (original.content.is_proposal() && original.request_id == event.request_id)
+                .then_some(target)
+        }).collect();
         // Only admitted coordinator turns get a request link. Status checks,
         // cancellations and replies delivered directly to an employee do not.
         reader.request_turns = state.chat_requests.iter().enumerate()
             .filter(|(_, request)| request.coordinator_session.is_some())
             .flat_map(|(index, request)| request.coordinator_turns.keys().map(move |&id| (id, index)))
             .collect();
-        reader.started_outcomes = started_boss_chat_outcomes(state);
+        // Preserve manual expansion across snapshots only while the card stays settled.
+        let employees: HashMap<_, _> = state.retired_employees.iter().chain(state.employees.iter())
+            .map(|employee| (employee.session_id, employee)).collect();
+        let previous = std::mem::take(&mut reader.settled_cards);
+        let approved_proposals: HashSet<_> = reader.proposal_approval_prompts.values().filter_map(|&index| {
+            let prompt = &state.chat_prompts[index];
+            let request = reader.request_turns.get(&prompt.id)
+                .and_then(|&index| state.chat_requests.get(index));
+            approved_proposal(prompt, request)
+        }).collect();
+        for id in approved_proposals.difference(&reader.approved_proposals)
+            .chain(superseded_proposals.difference(&reader.superseded_proposals))
+        {
+            reader.expanded_cards.remove(id);
+        }
+        reader.settled_cards.extend(&approved_proposals);
+        reader.settled_cards.extend(replied_proposals);
+        reader.settled_cards.extend(&superseded_proposals);
+        reader.approved_proposals = approved_proposals;
+        reader.superseded_proposals = superseded_proposals;
+        for event in &state.chat_events {
+            if let waku_protocol::boss_chat::EventContent::Blocker { text, .. } = &event.content
+                && let Some(employee) = event.task_id.and_then(|id| employees.get(&id))
+                && employee.blocker_event_id.map_or_else(
+                    || employee.blocker.as_ref() != Some(text),
+                    |current| current != event.id,
+                )
+            {
+                reader.settled_cards.insert(event.id);
+            }
+        }
+        for (&prompt, &index) in &reader.request_turns {
+            if state.chat_requests[index].status == RequestStatus::Completed {
+                reader.settled_cards.insert(prompt);
+            }
+        }
+        // Prompt submission order stays chronological even when a reply is
+        // displayed next to an earlier event.
+        reader.settled_cards.extend(superseded_boss_request_cards(
+            state.chat_prompts.iter().filter_map(|prompt| {
+                let &index = reader.request_turns.get(&prompt.id)?;
+                let notice = request_notice_kind(
+                    prompt,
+                    state.chat_requests.get(index),
+                    state.chat_timeline.notices.get(&prompt.id).copied(),
+                )?;
+                Some((index, prompt.id, notice))
+            }),
+        ));
+        reader.settled_cards.extend(
+            state.planning.iter()
+                .filter(|plan| plan.finalized_at.is_some())
+                .map(|plan| plan.id),
+        );
+        reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
+        reader.started_outcomes = started_boss_chat_outcomes(
+            state, &reader.request_turns, &mut reader.outcome_requests,
+        );
         reader.incoming = Self::boss_incoming_events(state);
         // Keep unread originals in service order. Scrolling removes the
         // crossed events locally until the next state revision reindexes.
@@ -685,16 +1034,48 @@ impl Waku {
             .filter(|(_, row)| {
                 !row.repeated_context
                     && !self.state.boss_chat_seen_events.contains(&row.event_id)
-                    && !reader.replied.contains(&row.event_id)
+                    && !reader.replies.contains_key(&row.event_id)
                     && reader.incoming.contains(&row.event_id)
             })
             .map(|(index, row)| (index, row.event_id))
             .collect();
+
+        // Status can change the height without changing the row sequence.
+        let settled = &self.boss_ui.chat_reading.settled_cards;
+        if &previous != settled {
+            if let Some((before @ TranscriptRowKind::BossChatContext(id), kind, padding)) = spacing
+                && previous.contains(&id) != settled.contains(&id)
+            {
+                self.preserve_boss_chat_row_spacing(key, Some(before), kind, padding);
+            }
+            let rows = self.transcript_row_kinds.borrow();
+            let list = self.active_transcript_rows();
+            let mut after_card = None;
+            for (index, kind) in rows.iter().enumerate() {
+                if let TranscriptRowKind::BossChatContext(id) = kind
+                    && previous.contains(id) != settled.contains(id)
+                {
+                    // A visible card can shrink above the passage even though
+                    // the list already holds the first visible row steady.
+                    if index >= top && after_card.is_none()
+                        && let Some(TranscriptRowKind::BossChatContext(next)
+                            | TranscriptRowKind::BossChatDeliverable(next)) = rows.get(index + 1)
+                        && let Some(bounds) = list.bounds_for_item(index + 1)
+                        && bounds.top() < list.viewport_bounds().bottom()
+                    {
+                        after_card = Some((*next, bounds.top() - list.viewport_bounds().top()));
+                    }
+                    self.remeasure_transcript_rows(index..(index + 2).min(rows.len()));
+                }
+            }
+            self.boss_ui.chat_reading.after_card = after_card;
+        }
     }
 
-    fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
+    pub(super) fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
         let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
         state.chat_events.iter().filter_map(|event| {
+            if state.chat_timeline.live.contains(&event.id) { return None; }
             match event.content {
                 EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
                 _ => Some(event.id),
@@ -719,11 +1100,17 @@ impl Waku {
             let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
                 matches!(landing, TranscriptLanding::MatchReveal(_))
             });
+            let parked_landing = matches!(
+                self.saved_transcript_landing(session_id),
+                Some(TranscriptLanding::EntryPosition { entry_id, .. })
+                    if self.transcript_scroll_entry_row(entry_id).is_some()
+            );
             let reader = &mut self.boss_ui.chat_reading;
             reader.session = Some(session_id);
+            reader.arrivals.clear();
             reader.marker = first;
             reader.desired = first;
-            reader.opening_landing = first.filter(|_| !search_landing);
+            reader.opening_landing = first.filter(|_| !search_landing && !parked_landing);
             reader.wheel = self.transcript_last_wheel_scroll.get();
             reader.scrollbar_input_revision = self.transcript_scrollbar.input_revision();
         }
@@ -745,8 +1132,136 @@ impl Waku {
             return None;
         }
 
-        self.load_older_boss_chat_for_landing(key, session_id, cx);
+        if !self.load_older_boss_page(key, cx) {
+            self.boss_ui.chat_reading.opening_landing = None;
+        }
         self.boss_ui.chat_reading.opening_landing.map(|_| session_id)
+    }
+
+    // GPUI's implicit end anchor follows even a same-row height change.
+    // Materialize the current offset while the old measurements still exist.
+    pub(super) fn hold_boss_viewport(&self) {
+        let rows = self.active_transcript_rows();
+        if self.transcript_scrollbar.is_grabbed() || rows.item_count() == 0
+            || self.boss_chat_row_positions.borrow().appearances.is_empty()
+        {
+            return;
+        }
+        pin_disclosure_rows(rows, self.boss_ui.chat_reading.space
+            + px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE));
+        if rows.logical_scroll_top().item_ix < rows.item_count() {
+            self.transcript_is_scrolled.set(true);
+            self.transcript_tail_recheck.set(false);
+        }
+    }
+
+    pub(super) fn place_boss_reply(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.transcript_boss_chat_key() else { return };
+        let Some(state) = self.boss_ui.states.get(&key) else { return };
+        let list = self.active_transcript_rows().clone();
+        let viewport = list.viewport_bounds();
+        let bottom = viewport.bottom() - px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
+        let height = bottom - viewport.top();
+        if height <= Pixels::ZERO { return; }
+        let reader = &mut self.boss_ui.chat_reading;
+        if reader.waiting.as_ref().is_some_and(|wait| !active
+            || self.transcript_selection.selection.borrow().is_dragging()
+            || !self.transcript_selection.selection.borrow().is_empty()
+            || self.transcript_scrollbar.is_grabbed()
+            || wait.scrollbar != self.transcript_scrollbar.input_revision()
+            || wait.wheel != self.transcript_last_wheel_scroll.get())
+        {
+            reader.waiting = None;
+        }
+        let tail = list.item_count().checked_sub(1).and_then(|i| list.bounds_for_item(i));
+        if reader.space > Pixels::ZERO && let Some(tail) = tail {
+            let remaining = (bottom - tail.bottom()).max(Pixels::ZERO);
+            if remaining < reader.space {
+                reader.space = remaining;
+                cx.notify();
+            }
+        }
+        if let Some((id, y)) = reader.after_card.take()
+            && reader.waiting.is_none()
+            && reader.wheel == self.transcript_last_wheel_scroll.get()
+            && reader.scrollbar_input_revision == self.transcript_scrollbar.input_revision()
+            && !self.transcript_scrollbar.is_grabbed()
+            && let Some(&index) = self.boss_chat_row_positions.borrow().appearances.get(&id)
+            && let Some(bounds) = list.bounds_for_item(index)
+        {
+            let delta = bounds.top() - viewport.top() - y;
+            if delta.abs() > px(0.5) {
+                let mut top = list.logical_scroll_top();
+                if top.item_ix == 0 && top.offset_in_item + delta < Pixels::ZERO {
+                    top.offset_in_item += delta;
+                    list.scroll_to(top);
+                } else {
+                    list.scroll_by(delta);
+                }
+                cx.notify();
+            }
+        }
+        let Some(wait) = &mut reader.waiting else { return };
+        let response = wait.response;
+        if response.is_none() && (wait.card_shown || !reader.request_turns.contains_key(&wait.prompt)) {
+            return;
+        }
+        let target = response.unwrap_or(wait.prompt);
+        let positions = self.boss_chat_row_positions.borrow();
+        let Some(&index) = positions.appearances.get(&target) else { return };
+        let Some(bounds) = list.bounds_for_item(index) else { return };
+        // Leave room for the gap and event heading above the first text line.
+        let heading = px(48.).min(height * 0.5);
+        let midpoint = viewport.top() + height * 0.5;
+        let overflow = bounds.bottom() - bottom;
+        let oversized = bounds.size.height > height;
+        let distance = if oversized {
+            bounds.top() - viewport.top()
+        } else if response.is_none() && overflow > Pixels::ZERO {
+            (bounds.bottom() - midpoint + heading).min(bounds.top() - viewport.top()).max(overflow)
+        } else if state.chat_timeline.live.contains(&target) {
+            (bounds.top() + heading - midpoint).max(Pixels::ZERO)
+        } else {
+            overflow
+        };
+        if response.is_some() || oversized {
+            reader.waiting = None;
+        } else {
+            wait.card_shown = true;
+        }
+        if distance > px(0.5) {
+            // Keep an explicit offset even in a short, bottom-aligned chat.
+            let mut top = list.logical_scroll_top();
+            if top.offset_in_item + distance < Pixels::ZERO {
+                top.offset_in_item += distance;
+                list.scroll_to(top);
+            } else {
+                list.scroll_by(distance);
+            }
+            reader.space = (bottom + distance - tail.map_or(bounds.bottom(), |b| b.bottom()))
+                .max(Pixels::ZERO);
+            self.transcript_is_scrolled.set(true);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_to_next_boss_message(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.transcript_boss_chat_key() else { return };
+        let Some(state) = self.boss_ui.states.get(&key) else { return };
+        let Some(id) = self.boss_ui.chat_reading.next_below.get() else { return };
+        let positions = self.boss_chat_row_positions.borrow();
+        let Some(index) = self.boss_unread_group_start(&positions, state, id) else { return };
+        let Some(&target) = positions.appearances.get(&id) else { return };
+        let list = self.active_transcript_rows().clone();
+        let start = if list.bounds_for_item(index).zip(list.bounds_for_item(target))
+            .is_some_and(|(a, b)| b.top() - a.top() < list.viewport_bounds().size.height * 0.5)
+        { index } else { target };
+        self.boss_ui.chat_reading.waiting = None;
+        self.boss_ui.chat_reading.space = Pixels::ZERO;
+        self.transcript_is_scrolled.set(true);
+        self.transcript_tail_recheck.set(false);
+        list.scroll_to(ListOffset { item_ix: start, offset_in_item: Pixels::ZERO });
+        cx.notify();
     }
 
     pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
@@ -756,6 +1271,7 @@ impl Waku {
             return;
         };
         self.index_boss_chat_rows();
+        self.sync_transcript_rows();
         let Some(session) = self.transcript_session() else { return; };
         let Some(state) = self.boss_ui.states.get(&key) else { return; };
         let session_id = session.id;
@@ -782,19 +1298,20 @@ impl Waku {
         } else {
             logical.item_ix
         };
+        let reading_bottom = viewport.bottom() - px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
         let visible = {
             let rows = self.transcript_row_kinds.borrow();
             let range = if logical.item_ix >= list.item_count() {
                 wheel_range.clone().unwrap_or(0..0)
             } else {
                 let end = (top..list.item_count()).take_while(|&index| {
-                    list.bounds_for_item(index).is_some_and(|bounds| bounds.top() < viewport.bottom())
+                    list.bounds_for_item(index).is_some_and(|bounds| bounds.top() < reading_bottom - px(0.5))
                 }).last().map_or(top, |index| index + 1);
                 top..end
             };
             let mut appearances = range.filter_map(|index| {
-                let id = self.boss_transcript_event_id(session, *rows.get(index)?, state)?;
-                reader.appearances.contains_key(&id).then_some(id)
+                let id = self.boss_transcript_event_id(session, *rows.get(index)?)?;
+                (reader.appearances.contains_key(&id) && !state.chat_timeline.live.contains(&id)).then_some(id)
             });
             appearances.next().map(|first| {
                 let last = appearances.next_back().unwrap_or(first);
@@ -807,12 +1324,33 @@ impl Waku {
                 }
             })
         };
+        let next_below = if logical.item_ix >= list.item_count() { None } else {
+            let positions = self.boss_chat_row_positions.borrow();
+            let first = visible.as_ref().and_then(|v| reader.appearances.get(&v.first))
+                .copied().unwrap_or(0);
+            let rows = self.transcript_row_kinds.borrow();
+            reader.unread.range((first, Uuid::nil())..).find_map(|&(_, id)| {
+                let &index = positions.appearances.get(&id)?;
+                if index <= top { return None; }
+                // A gap or clipped heading at the bottom doesn't expose the reply.
+                let below = list.bounds_for_item(index).is_none_or(|bounds| {
+                    let gap = self.boss_chat_top_padding(key, Some(rows[index - 1]), rows[index]);
+                    bounds.top() + px(gap + 20.) > reading_bottom
+                });
+                below.then_some(id)
+            })
+        };
+        if reader.next_below.replace(next_below) != next_below {
+            cx.notify();
+        }
         let reading_changed = opening || moved || reader.revision != Some(revision);
         let old_marker = reader.marker;
-        let at_tail = !self.transcript_is_scrolled.get()
+        let at_tail = (!self.transcript_is_scrolled.get()
+            || (self.transcript_rests_at_tail_now() == Some(true) && next_below.is_none()
+                && (moved || reader.desired.is_none())))
             && !self.transcript_views.get(&session_id).is_some_and(|view| view.has_more_after)
             && reader.opening_landing.is_none();
-        if !reading_changed && !(at_tail && (old_marker.is_some() || !reader.unread.is_empty())) {
+        if !reading_changed && !(at_tail && !reader.unread.is_empty()) {
             self.boss_ui.chat_reading.top = top;
             self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
             self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
@@ -823,22 +1361,16 @@ impl Waku {
             reader.unread.iter().map(|&(_, id)| id).collect()
         } else if moved && top > reader.top {
             (reader.top.min(rows.len())..top.min(rows.len()))
-                .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
+                .filter_map(|index| self.boss_transcript_event_id(session, rows[index]))
                 .filter(|id| reader.incoming.contains(id))
                 .collect()
         } else {
             HashSet::new()
         };
         let desired = reader.unread.iter().find(|(_, id)| !crossed.contains(id)).map(|&(_, id)| id);
-        // The saved read position advances as we scroll. Keep the divider at
-        // the original break until we catch up or reopen the conversation.
-        let marker = if at_tail {
-            None
-        } else {
-            old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired)
-        };
-        let previous_rows = (old_marker != marker).then(|| rows.clone());
-        let anchor = rows.get(logical.item_ix).copied();
+        // Catching up advances the saved read position. Keep the divider at
+        // the original break until the conversation is reopened.
+        let marker = old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired);
         drop(rows);
         let visible = visible.map(|mut viewport| {
             viewport.read_position = Some(waku_protocol::boss_chat::ChatReadPosition {
@@ -854,8 +1386,12 @@ impl Waku {
         self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
         self.boss_ui.chat_reading.desired = desired;
         let mut changed = false;
+        if !crossed.is_empty() {
+            self.prune_boss_unread_modal(key, &crossed);
+        }
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
+            self.state.boss_chat_received_results.remove(&event);
             let reader = &mut self.boss_ui.chat_reading;
             if let Some(&index) = reader.appearances.get(&event) {
                 reader.unread.remove(&(index, event));
@@ -864,85 +1400,27 @@ impl Waku {
         if changed {
             let _ = self.store.defer_app_state(&self.state);
         }
-        if let Some(previous_rows) = previous_rows {
+        if old_marker != marker {
             self.boss_ui.chat_reading.marker = marker;
-            self.splice_transcript_rows_after_visibility_change(&previous_rows);
-            if at_tail {
-                self.pin_transcript_to_tail();
-            } else if let Some(anchor) = anchor
-                && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
-            {
-                self.active_transcript_rows().scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: logical.offset_in_item,
-                });
-            }
+            self.sync_transcript_rows();
             cx.notify();
         }
     }
 
-    fn load_older_boss_chat_for_landing(
-        &mut self,
-        key: waku_client::DaemonKey,
-        session: Uuid,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(view) = self.transcript_views.get(&session)
-            && view.has_more_before
-        {
-            if view.before_error.is_some() || view.previous.is_none()
-                || !self.daemon_for_session(session)
-                    .is_some_and(|daemon| daemon.client().transcript_windows_available())
-            {
-                self.boss_ui.chat_reading.opening_landing = None;
-            } else if !view.loading_before {
-                self.load_transcript_history_before(session, cx);
-            }
-            return;
-        }
-        let (_, boundary) = self.boss_history_chain();
-        if let Some(id) = boundary {
-            let history = self.boss_ui.chat_history.get(&key);
-            if self.daemons.supervisor(key).is_none()
-                || history.is_some_and(|history| history.errors.contains_key(&id))
-            {
-                self.boss_ui.chat_reading.opening_landing = None;
-            } else if history.is_none_or(|history| history.can_load(id)) {
-                self.load_boss_history(key, id, cx);
-            }
-        } else {
-            self.boss_ui.chat_reading.opening_landing = None;
-        }
-    }
-
-    fn project_boss_chat(
-        &self,
-        rows: Vec<TranscriptRowKind>,
-        session: &AgentSession,
-        state: &waku_protocol::boss::BossState,
-    ) -> Vec<TranscriptRowKind> {
-        let coordinators: HashSet<_> = state
-            .chat_requests
-            .iter()
-            .filter_map(|request| request.coordinator_session)
-            .collect();
+    fn project_boss_chat(&self, state: &waku_protocol::boss::BossState) -> Vec<TranscriptRowKind> {
         let available: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
         let mut represented: HashMap<_, _> = state
             .chat_events
             .iter()
-            .enumerate()
-            .filter_map(|(index, event)| {
+            .filter_map(|event| {
                 let row = match event.content {
                     EventContent::Deliverable { deliverable_id }
                         if available.contains(&deliverable_id) =>
                     {
-                        TranscriptRowKind::BossChatDeliverable(index)
+                        TranscriptRowKind::BossChatDeliverable(event.id)
                     }
                     EventContent::Deliverable { .. } => return None,
-                    _ if state.chat_timeline.events.contains(&event.id) || event
-                        .task_id
-                        .is_some_and(|task| coordinators.contains(&task)) =>
-                    {
+                    _ if state.chat_timeline.events.contains(&event.id) => {
                         TranscriptRowKind::BossChatContext(event.id)
                     }
                     _ => return None,
@@ -950,20 +1428,11 @@ impl Waku {
                 Some((event.id, row))
             })
             .collect();
-        // Legacy prompts still require a transcript page. New prompts own
-        // their display payload even when the coordinator is the only copy
-        // loaded by the task store. A loaded mirror occupies the same slot.
-        represented.extend(state.chat_timeline.messages.keys()
-            .map(|&id| (id, TranscriptRowKind::BossChatContext(id))));
-        represented.extend(
-            rows.iter()
-                .copied()
-                .filter_map(|row| Some((self.boss_transcript_event_id(session, row, state)?, row))),
-        );
-
-        let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented, rows, |row| {
-            self.boss_transcript_event_id(session, row, state)
-        });
+        represented.extend(state.chat_timeline.messages.iter().filter_map(|(&id, message)| {
+            (!matches!(message.notice, Some(TranscriptNotice::BossOutcomeCompleted { .. })))
+                .then_some((id, TranscriptRowKind::BossChatContext(id)))
+        }));
+        let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented);
         if let Some(clear) = &state.chat_timeline.cleared
             && !represented.contains_key(&clear.id)
         {
@@ -1007,20 +1476,32 @@ impl Waku {
                 rows.push(TranscriptRowKind::WorkingIndicator);
                 rows.len() - 1
             });
+        // Boss rows come from the timeline, never the session mirror.
+        let mirror = self.transcript_session().filter(|session| self.boss_chat_key_for(session).is_none());
         rows.splice(
             status..status,
             self.pending_transcript_prompts(session_id)
                 .filter(|preview| self.boss_timeline_message(preview.id).is_none())
-                .filter(|preview| !self.transcript_session().is_some_and(|session| {
+                .filter(|preview| !mirror.is_some_and(|session| {
                     session.messages.iter().any(|message| message.id == preview.id)
                 }))
                 .map(|message| TranscriptRowKind::PendingPrompt(message.id)),
         );
     }
 
+    fn boss_prompt_previews(&self, session_id: Uuid) -> &[super::boss::BossChatPreview] {
+        if self.boss_ui.chat_previews.is_empty() || self.transcript_session_id() != Some(session_id) {
+            return &[];
+        }
+        self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.chat_previews.get(&key))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn transcript_prompt_is_sending(&self, session_id: Uuid) -> bool {
         self.runtime_submission_checks.contains_key(&session_id)
             || self.employee_prompt_previews.contains_key(&session_id)
+            || !self.boss_prompt_previews(session_id).is_empty()
     }
 
     pub(super) fn pending_transcript_prompts(
@@ -1037,11 +1518,27 @@ impl Waku {
                     .into_iter()
                     .flatten(),
             )
+            .chain(self.boss_prompt_previews(session_id).iter().map(|preview| &preview.message))
     }
 
-    pub(super) fn pending_prompt_fingerprint(&self, session_id: Uuid) -> u64 {
+    pub(super) fn transcript_landing_id(&self, session_id: Uuid) -> Option<Uuid> {
+        self.landing_operations
+            .values()
+            .map(|entry| &entry.operation)
+            .chain(self.git_panel_operation.iter())
+            .find(|op| {
+                op.pending == git_panel::GitPanelPending::Landing
+                    && op.transcript_session == Some(session_id)
+            })
+            .map(|op| op.id)
+    }
+
+    pub(super) fn pending_transcript_fingerprint(&self, session_id: Uuid) -> u64 {
         self.pending_transcript_prompts(session_id).fold(
-            u64::from(self.transcript_prompt_is_sending(session_id)),
+            mix_turn_id(
+                u64::from(self.transcript_prompt_is_sending(session_id)),
+                self.transcript_landing_id(session_id),
+            ),
             |fingerprint, message| mix(fingerprint, message.id.as_u128() as u64),
         )
     }
@@ -1087,9 +1584,6 @@ impl Waku {
         &self,
         message_index: usize,
     ) -> (Option<SharedString>, Option<u64>) {
-        if let Some(footer) = self.historical_footer(message_index) {
-            return footer;
-        }
         self.refresh_transcript_row_kinds_for_frame();
         let fingerprint = self.transcript_row_kinds_fingerprint.get();
         if self.assistant_footer_fingerprint.get() != fingerprint {
@@ -1128,23 +1622,7 @@ impl Waku {
             let mut turns =
                 self.transcript_session()
                     .map(|session| {
-                        if let Some(history) = self
-                            .transcript_boss_chat_key()
-                            .and_then(|key| self.boss_ui.chat_history.get(&key))
-                        {
-                            let mut turns = history.navigation_turns(session, &kinds);
-                            if let Some(view) = self.transcript_views.get(&session.id) {
-                                turns.retain(|turn| {
-                                    turn.row_index.and_then(|row| kinds.get(row)).is_some_and(
-                                        |kind| matches!(kind, TranscriptRowKind::BossHistory(..)),
-                                    )
-                                });
-                                turns.extend(super::transcript_window::window_navigation_turns(
-                                    session, &kinds, view,
-                                ));
-                            }
-                            turns
-                        } else if let Some(view) = self.transcript_views.get(&session.id) {
+                        if let Some(view) = self.transcript_views.get(&session.id) {
                             super::transcript_window::window_navigation_turns(session, &kinds, view)
                         } else {
                             transcript_navigation_turns(session, &kinds)
@@ -1221,50 +1699,11 @@ impl Waku {
     /// its newly visible content is inserted.
     pub(super) fn pin_transcript_for_disclosure(&self) {
         self.sync_transcript_rows();
-        let transcript_rows = self.active_transcript_rows();
-        let count = transcript_rows.item_count();
-        let scroll_top = transcript_rows.logical_scroll_top();
-
-        if scroll_top.item_ix >= count && count > 0 {
-            let viewport_height = transcript_rows.viewport_bounds().size.height;
-            let actual_max = transcript_rows.max_offset_for_scrollbar().y;
-            if actual_max > px(0.5) {
-                // GPUI represents the exact bottom as an implicit tail anchor.
-                // Resolve the corresponding item just above the bottom, then
-                // restore the final half pixel with scroll_to so the same
-                // position remains explicit while rows below it grow.
-                transcript_rows
-                    .set_offset_from_scrollbar(point(Pixels::ZERO, -(actual_max - px(0.5))));
-                let mut explicit_bottom = transcript_rows.logical_scroll_top();
-                explicit_bottom.offset_in_item += px(0.5);
-                transcript_rows.scroll_to(explicit_bottom);
-            } else if viewport_height > Pixels::ZERO {
-                // A short bottom-aligned transcript has leading empty space.
-                // A negative item offset preserves that space so expanding a
-                // row still grows downward from its current screen position.
-                // `scroll_px_offset_for_scrollbar` is zero for a short list in
-                // Zed's GPUI, so derive the actual content height from its
-                // rendered row bounds instead of treating the list as empty.
-                //
-                // Only when those bounds actually exist. Rows that have not
-                // been measured yet report `None`, and treating that as a
-                // zero-height document asks for a leading space of the whole
-                // viewport — which pushes every row off screen and leaves the
-                // transcript blank until the reader scrolls it back.
-                let measured_content_height = transcript_rows
-                    .bounds_for_item(0)
-                    .zip(transcript_rows.bounds_for_item(count - 1))
-                    .map(|(first, last)| (last.bottom() - first.top()).max(Pixels::ZERO));
-                if let Some(leading_space) =
-                    disclosure_leading_space(viewport_height, measured_content_height)
-                {
-                    transcript_rows.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: -leading_space,
-                    });
-                }
-            }
-        }
+        pin_disclosure_rows(
+            self.active_transcript_rows(),
+            self.transcript_anchor_end_space.get()
+                + px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE),
+        );
 
         self.transcript_anchor_following.set(false);
         self.transcript_is_scrolled.set(true);
@@ -1276,8 +1715,14 @@ impl Waku {
     /// Bulk-reset the transcript. Used for session/document replacement.
     pub(super) fn reset_transcript_rows(&self, count: usize) {
         self.transcript_is_scrolled.set(false);
-        self.transcript_rows.reset(count);
-        self.anchored_transcript_rows.reset(count);
+        let boss_chat = self.transcript_boss_chat_key().is_some();
+        for rows in [&self.transcript_rows, &self.anchored_transcript_rows] {
+            if boss_chat {
+                rows.reset_with_uniform_height(count, BOSS_CHAT_ESTIMATED_HEIGHT);
+            } else {
+                rows.reset(count);
+            }
+        }
     }
 
     /// Apply a local disclosure change without replacing unchanged transcript
@@ -1327,33 +1772,26 @@ impl Waku {
             transcript_row_splice(previous_kinds, &next_kinds)
         };
         if let Some((range, new_count)) = splice {
-            self.active_transcript_rows().splice(range, new_count);
+            let rows = self.active_transcript_rows();
+            let start = range.start;
+            rows.splice(range, new_count);
+            if self.transcript_boss_chat_key().is_some() {
+                update_chat_splice_measurements(rows, start, new_count);
+            }
         }
     }
 
     pub(super) fn selected_transcript_anchor_row(&self) -> Option<usize> {
         let anchor = self.transcript_anchor.get()?;
         let selected = self.transcript_session()?;
-        let historical = selected.id != anchor.session_id;
-        let session = if historical {
-            if !self.boss_history_chain().0.contains(&anchor.session_id) {
-                return None;
-            }
-            &self.boss_history_session(anchor.session_id)?.session
-        } else {
-            selected
-        };
+        if selected.id != anchor.session_id {
+            return None;
+        }
+        let session = selected;
         let message_index = session.messages.iter().position(|message| {
             message.role == MessageRole::User && message.turn_id == Some(anchor.turn_id)
         })?;
-        let row = if historical {
-            TranscriptRowKind::BossHistory(
-                anchor.session_id,
-                BossHistoryRow::Message(message_index),
-            )
-        } else {
-            TranscriptRowKind::Message(message_index)
-        };
+        let row = TranscriptRowKind::Message(message_index);
         self.transcript_row_kinds
             .borrow()
             .iter()
@@ -1458,8 +1896,11 @@ impl Waku {
             .iter()
             .any(|session| session.id == session_id && session.is_busy());
         let landing = transcript_position_landing(position, busy);
-        if self.transcript_views.contains_key(&session_id)
-            && matches!(landing, TranscriptLanding::Position(_))
+        if matches!(landing, TranscriptLanding::Position(_))
+            && (self.transcript_views.contains_key(&session_id)
+                || self.state.sessions.iter().any(|session| {
+                    session.id == session_id && self.boss_chat_key_for(session).is_some()
+                }))
         {
             // Legacy positions use row numbers from the complete transcript.
             // A bounded page has its own row numbers and starts at the tail.
@@ -1490,7 +1931,7 @@ impl Waku {
             }
         }
         let saved = self.saved_transcript_landing(session_id);
-        let landing = if attention {
+        let landing = if attention && (self.transcript_boss_chat_key().is_none() || saved.is_none()) {
             // Open on the last turn so the new work — or the pending
             // question — is what's on screen.
             self.last_transcript_prompt()
@@ -1561,22 +2002,7 @@ impl Waku {
             }
             TranscriptLanding::EntryPosition { entry_id, offset } => {
                 self.refresh_transcript_row_kinds();
-                let row = self.transcript_session().and_then(|session| {
-                    let kinds = self.transcript_row_kinds.borrow();
-                    kinds.iter().position(|&kind| {
-                        transcript_row_entry(session, kind) == Some(entry_id)
-                            || matches!(if kind == TranscriptRowKind::WorkingIndicator {
-                                live_activity_row_block(session, self.transcript_tool_call_visibility())
-                                    .map(TranscriptRowKind::TurnBlock)
-                                    .unwrap_or(kind)
-                            } else {
-                                kind
-                            }, TranscriptRowKind::TurnBlock(index)
-                                if session.transcript_blocks.get(index).is_some_and(|block|
-                                    block.activities.iter().any(|activity| activity.id == entry_id)))
-                    })
-                });
-                if let Some(item_ix) = row {
+                if let Some(item_ix) = self.transcript_scroll_entry_row(entry_id) {
                     self.scroll_to_transcript_landing(
                         TranscriptLanding::Position(ListOffset {
                             item_ix,
@@ -1629,6 +2055,16 @@ impl Waku {
                     .find(|message| message.role == MessageRole::User && !message.hidden)
                     .map(|message| message.id)
             })
+    }
+
+    fn transcript_scroll_entry_row(&self, entry_id: Uuid) -> Option<usize> {
+        let session = self.transcript_session()?;
+        self.transcript_row_kinds.borrow().iter().position(|&kind| {
+            transcript_row_entry(session, kind) == Some(entry_id)
+                || matches!(kind, TranscriptRowKind::TurnBlock(index)
+                    if session.transcript_blocks.get(index).is_some_and(|block|
+                        block.activities.iter().any(|activity| activity.id == entry_id)))
+        })
     }
 
     pub(super) fn transcript_scroll_entry(&self, row: usize) -> Option<Uuid> {
@@ -1711,9 +2147,17 @@ impl Waku {
         let Some((range, new_count)) = splice else {
             return;
         };
+        let boss_chat = self.transcript_boss_chat_key().is_some();
+        let start = range.start;
         self.transcript_rows.splice(range.clone(), new_count);
+        if boss_chat {
+            update_chat_splice_measurements(&self.transcript_rows, start, new_count);
+        }
         if self.transcript_anchor.get().is_some() {
             self.anchored_transcript_rows.splice(range, new_count);
+            if boss_chat {
+                update_chat_splice_measurements(&self.anchored_transcript_rows, start, new_count);
+            }
         }
     }
 
@@ -1745,25 +2189,50 @@ impl Waku {
         // The fold is cached; the list-state reconciliation below is not. It
         // has to run every time because `active_transcript_rows` can switch
         // lists under an unchanged transcript.
-        if self.transcript_boss_chat_key().is_some() {
+        if let Some(key) = self.transcript_boss_chat_key() {
             let fingerprint = self.scan_transcript_rows_fingerprint();
             if self.transcript_row_kinds_fingerprint.get() != Some(fingerprint) {
+                let initial = self.boss_chat_row_positions.borrow().appearances.is_empty()
+                    && !self.transcript_is_scrolled.get();
+                self.hold_boss_viewport();
                 let previous = self.transcript_row_kinds.borrow().clone();
                 let list = self.active_transcript_rows();
                 let old = list.logical_scroll_top();
                 let anchor = previous.get(old.item_ix).copied();
+                let measured = list.bounds_for_item(old.item_ix).is_some()
+                    || list.max_offset_for_scrollbar().y > Pixels::ZERO;
                 let count = self.refresh_transcript_row_kinds();
                 if list.item_count() == previous.len() {
                     let next = self.transcript_row_kinds.borrow();
                     if let Some((range, inserted)) = transcript_row_splice(&previous, &next) {
                         self.splice_transcript_rows(Some((range, inserted)));
+                        if initial {
+                            self.pin_transcript_to_tail();
+                        }
                         if self.transcript_is_scrolled.get()
                             && let Some(anchor) = anchor
                             && let Some(index) = next.iter().position(|row| *row == anchor)
                         {
-                            self.active_transcript_rows().scroll_to(ListOffset {
+                            // A page or divider can change the gap above the
+                            // anchor. Keep its content in place even while
+                            // its previous measurement is invalidated.
+                            let mut offset = old.offset_in_item;
+                            let before = old.item_ix.checked_sub(1).map(|i| previous[i]);
+                            let after = index.checked_sub(1).map(|i| next[i]);
+                            if measured && before != after
+                                && matches!(
+                                    anchor,
+                                    TranscriptRowKind::BossChatContext(_)
+                                        | TranscriptRowKind::BossChatDeliverable(_)
+                                )
+                            {
+                                let before = self.boss_chat_top_padding(key, before, anchor);
+                                let after = self.boss_chat_top_padding(key, after, anchor);
+                                offset += px(after - before);
+                            }
+                            list.scroll_to(ListOffset {
                                 item_ix: index,
-                                offset_in_item: old.offset_in_item,
+                                offset_in_item: offset,
                             });
                         }
                     }
@@ -1778,7 +2247,11 @@ impl Waku {
         let transcript_rows = self.active_transcript_rows();
         let current = transcript_rows.item_count();
         if count > current {
-            transcript_rows.splice(current..current, count - current);
+            if self.transcript_boss_chat_key().is_some() {
+                self.splice_transcript_rows(Some((current..current, count - current)));
+            } else {
+                transcript_rows.splice(current..current, count - current);
+            }
         } else if count < current {
             self.reset_transcript_rows(count);
         }
@@ -1792,15 +2265,7 @@ impl Waku {
     }
 
     pub(super) fn remeasure_transcript_block(&self, block_index: usize) {
-        let live = self.transcript_session().and_then(|session| {
-            live_activity_row_block(session, self.transcript_tool_call_visibility())
-                .filter(|_| !self.transcript_prompt_is_sending(session.id))
-        });
-        self.remeasure_transcript_row(if live == Some(block_index) {
-            TranscriptRowKind::WorkingIndicator
-        } else {
-            TranscriptRowKind::TurnBlock(block_index)
-        });
+        self.remeasure_transcript_row(TranscriptRowKind::TurnBlock(block_index));
     }
 
     pub(super) fn remeasure_transcript_message(&self, message_index: usize) {
@@ -1813,7 +2278,7 @@ impl Waku {
             .and_then(|session| response_footer_message_index(session, turn_id))
             .map(|index| TranscriptRowKind::ResponseFooter(turn_id, index))
             .or_else(|| self.transcript_row_kinds.borrow().iter().find(|kind| {
-                let content = match **kind { TranscriptRowKind::BossHistory(_, row) => row.content(), row => row };
+                let content = **kind;
                 matches!(content, TranscriptRowKind::ResponseFooter(id, _) | TranscriptRowKind::ChangedFiles(id) if id == turn_id)
             }).copied());
         let Some(target) = target else {
@@ -1828,27 +2293,10 @@ impl Waku {
             .transcript_row_kinds
             .borrow()
             .iter()
-            .position(|kind| transcript_row_matches_target(*kind, target));
+            .position(|kind| *kind == target);
         if let Some(row) = row {
             self.remeasure_transcript_rows(row..row + 1);
         }
-    }
-}
-
-#[cfg(test)]
-mod display_message_content_tests {
-    use super::*;
-
-    #[test]
-    fn display_message_content_hides_boss_rotation_context_only_for_users() {
-        let prompt =
-            "Before\n<boss-session-rotation>private context</boss-session-rotation>\nAfter";
-        let user = Message::new(MessageRole::User, prompt);
-        assert_eq!(display_message_content(&user), "Before\n\nAfter");
-        assert_eq!(user.content, prompt, "stored content remains unchanged");
-
-        let assistant = Message::new(MessageRole::Assistant, prompt);
-        assert_eq!(display_message_content(&assistant), prompt);
     }
 }
 
@@ -1886,9 +2334,8 @@ pub(super) fn single_project_prompt_context(
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum TranscriptRowKind {
-    BossHistory(Uuid, BossHistoryRow),
-    BossHistoryBoundary(Uuid),
-    BossChatDeliverable(usize),
+    /// The event ID stays stable when a history page changes event indices.
+    BossChatDeliverable(Uuid),
     BossChatContext(Uuid),
     BossUnreadDivider(Uuid),
     /// The top edge of a bounded transcript window: older entries exist on
@@ -2026,70 +2473,6 @@ pub(super) fn transcript_row_after_refresh(
         }
         row => row,
     })
-}
-
-/// Session-local content keys keep disclosure anchors stable as historical
-/// rows are inserted and folded. The outer key adds the owning session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) enum BossHistoryRow {
-    Message(usize),
-    TurnBlock(usize),
-    TurnFold(Uuid, usize),
-    ResponseFooter(Uuid, usize),
-    ChangedFiles(Uuid),
-    WorkingIndicator,
-    BossTrigger(Uuid),
-}
-
-impl BossHistoryRow {
-    pub(super) fn from_content(row: TranscriptRowKind) -> Option<Self> {
-        Some(match row {
-            TranscriptRowKind::Message(a) => Self::Message(a),
-            TranscriptRowKind::TurnBlock(a) => Self::TurnBlock(a),
-            TranscriptRowKind::TurnFold(a, failed) => Self::TurnFold(a, failed),
-            TranscriptRowKind::ResponseFooter(a, b) => Self::ResponseFooter(a, b),
-            TranscriptRowKind::ChangedFiles(a) => Self::ChangedFiles(a),
-            TranscriptRowKind::WorkingIndicator => Self::WorkingIndicator,
-            TranscriptRowKind::BossTrigger(a) => Self::BossTrigger(a),
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
-            | TranscriptRowKind::BossChatDeliverable(_)
-            | TranscriptRowKind::BossChatContext(_)
-            | TranscriptRowKind::BossUnreadDivider(_)
-            | TranscriptRowKind::HistoryBoundary
-            | TranscriptRowKind::FutureBoundary
-            | TranscriptRowKind::PendingPrompt(_)
-            | TranscriptRowKind::QueuedEmployee
-            | TranscriptRowKind::CounselRecommendation(_) => {
-                return None;
-            }
-        })
-    }
-
-    pub(super) fn content(self) -> TranscriptRowKind {
-        match self {
-            Self::Message(a) => TranscriptRowKind::Message(a),
-            Self::TurnBlock(a) => TranscriptRowKind::TurnBlock(a),
-            Self::TurnFold(a, failed) => TranscriptRowKind::TurnFold(a, failed),
-            Self::ResponseFooter(a, b) => TranscriptRowKind::ResponseFooter(a, b),
-            Self::ChangedFiles(a) => TranscriptRowKind::ChangedFiles(a),
-            Self::WorkingIndicator => TranscriptRowKind::WorkingIndicator,
-            Self::BossTrigger(a) => TranscriptRowKind::BossTrigger(a),
-        }
-    }
-}
-
-/// Indexes are session-local; only UUID-owned rows can match an unqualified
-/// target across session boundaries.
-fn transcript_row_matches_target(kind: TranscriptRowKind, target: TranscriptRowKind) -> bool {
-    kind == target
-        || matches!(
-            target,
-            TranscriptRowKind::TurnFold(..)
-                | TranscriptRowKind::ResponseFooter(..)
-                | TranscriptRowKind::ChangedFiles(_)
-                | TranscriptRowKind::BossTrigger(_)
-        ) && matches!(kind, TranscriptRowKind::BossHistory(_, row) if row.content() == target)
 }
 
 /// How long a settled turn's working indicator stays mounted while it fades
@@ -2530,46 +2913,6 @@ fn response_footer_copy(session: &AgentSession, rows: &[TranscriptRowKind]) -> S
         .join("\n\n")
 }
 
-/// Precompute an immutable transcript's footers together. Looking up the
-/// final part and answer rows separately for every message rescans the
-/// whole transcript once per reply.
-pub(super) fn archived_response_footers(
-    session: &AgentSession,
-) -> HashMap<usize, (SharedString, u64)> {
-    let rows_by_turn = response_rows_by_turn(session, raw_transcript_row_kinds(session));
-    let mut turns = HashMap::new();
-    for turn in &session.turns {
-        turns.entry(turn.id).or_insert(turn);
-    }
-    let mut footers = HashMap::new();
-    for (id, rows) in rows_by_turn {
-        let turn = turns.get(&id);
-        if turn.is_some_and(|turn| turn.status == TurnStatus::Running) {
-            continue;
-        }
-        let Some(index) = rows.iter().rev().find_map(|row| match *row {
-            TranscriptRowKind::Message(index) => Some(index),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let message = &session.messages[index];
-        if !message.streaming {
-            let time = turn
-                .and_then(|turn| turn.completed_at)
-                .unwrap_or(message.created_at);
-            footers.insert(index, (response_footer_copy(session, &rows).into(), time));
-        }
-    }
-    for (index, message) in session.messages.iter().enumerate() {
-        if message.role == MessageRole::Assistant && message.turn_id.is_none() && !message.streaming
-        {
-            footers.insert(index, (message.content.clone().into(), message.created_at));
-        }
-    }
-    footers
-}
-
 pub(super) fn assistant_response_footer_time(
     session: &AgentSession,
     message_index: usize,
@@ -2620,18 +2963,158 @@ pub(super) fn transcript_row_splice<T: PartialEq>(
     (prefix != old_end || new_count != 0).then_some((prefix..old_end, new_count))
 }
 
-/// Leading space above a short, bottom-aligned transcript, or `None` when the
-/// content height is unknown.
-///
-/// `None` matters more than the arithmetic: rows that have not been measured
-/// yet report no bounds, and treating that as a zero-height document asks for a
-/// leading space of the entire viewport — which pushes every row off screen and
-/// leaves the transcript blank until the reader scrolls it back.
-pub(super) fn disclosure_leading_space(
-    viewport_height: Pixels,
-    content_height: Option<Pixels>,
-) -> Option<Pixels> {
-    content_height.map(|height| (viewport_height - height).max(Pixels::ZERO))
+pub(super) fn update_chat_splice_measurements(rows: &ListState, start: usize, inserted: usize) {
+    let next = start + inserted;
+    rows.set_size_hints(start..next, std::iter::repeat(Some(BOSS_CHAT_ESTIMATED_HEIGHT)));
+    let count = rows.item_count();
+    if next < count {
+        // The first retained row now gets its gap from a different predecessor.
+        rows.remeasure_items(next..next + 1);
+    }
+    if start > 0 {
+        // Adjacent prompts share a request card. Splitting or joining them
+        // changes the preceding row's height, even away from the tail.
+        rows.remeasure_items(start - 1..start);
+    }
+}
+
+fn pin_disclosure_rows(rows: &ListState, bottom_padding: Pixels) {
+    let count = rows.item_count();
+    let visible_height = rows.viewport_bounds().size.height - bottom_padding;
+    if count == 0 || rows.logical_scroll_top().item_ix < count || visible_height <= Pixels::ZERO {
+        return;
+    }
+
+    // GPUI reports the implicit tail as one past the last row. Walk back
+    // through the measured rows that fill the viewport, excluding its inset.
+    // The scrollbar maximum can be zero even when this viewport overflows.
+    let mut remaining = visible_height;
+    let mut end = count;
+    while end > 0 {
+        let start = end.saturating_sub(32);
+        for (index, height) in (start..end).zip(rows.measured_heights(start..end)).rev() {
+            let Some(height) = height else {
+                return;
+            };
+            remaining -= height;
+            if remaining <= Pixels::ZERO {
+                rows.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: -remaining,
+                });
+                return;
+            }
+        }
+        end = start;
+    }
+
+    // Bottom-aligned short content has leading space above the first row.
+    rows.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: -remaining,
+    });
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn disclosure_keeps_the_activity_header_at_the_same_height(cx: &mut gpui::TestAppContext) {
+    type Coordinates = std::rc::Rc<std::cell::Cell<[Option<Pixels>; 2]>>;
+
+    struct Transcript {
+        rows: ListState,
+        activity_height: Pixels,
+        padding: Pixels,
+        coordinates: Coordinates,
+    }
+
+    impl Render for Transcript {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let last = self.rows.item_count() - 1;
+            let activity_height = self.activity_height;
+            let coordinates = self.coordinates.clone();
+            gpui::list(self.rows.clone(), move |index, _, _| {
+                let height = if index == last {
+                    activity_height
+                } else {
+                    px(30.)
+                };
+                let coordinates = coordinates.clone();
+                gpui::div()
+                    .w_full()
+                    .h(height)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                if index >= last - 1 {
+                                    let mut positions = coordinates.get();
+                                    positions[index - (last - 1)] = Some(bounds.top());
+                                    coordinates.set(positions);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    )
+                    .into_any_element()
+            })
+            .size_full()
+            .pb(self.padding)
+        }
+    }
+
+    let cx = cx.add_empty_window();
+    let padding = px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE + 5.);
+    for (scenario, count, overdraw, manually_scrolled) in [
+        ("short", 2, px(2048.), false),
+        ("overflowing", 20, px(2048.), false),
+        (
+            "overflowing with only the visible tail measured",
+            20,
+            Pixels::ZERO,
+            false,
+        ),
+        ("manually scrolled", 20, px(2048.), true),
+    ] {
+        // With no overdraw, the bottom-aligned viewport can overflow even
+        // though the measured tail alone is shorter than the full viewport.
+        let rows = ListState::new(count, ListAlignment::Bottom, overdraw);
+        let coordinates = Coordinates::default();
+        let mut draw = |activity_height| {
+            coordinates.set([None; 2]);
+            cx.draw(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(300.), px(200.)),
+                |_, cx| {
+                    cx.new(|_| Transcript {
+                        rows: rows.clone(),
+                        activity_height,
+                        padding,
+                        coordinates: coordinates.clone(),
+                    })
+                    .into_any_element()
+                },
+            );
+            coordinates
+                .get()
+                .map(|position| position.expect("prompt and header laid out"))
+        };
+        let mut before = draw(px(30.));
+        if manually_scrolled {
+            rows.scroll_to(ListOffset {
+                item_ix: count - 6,
+                offset_in_item: Pixels::ZERO,
+            });
+            before = draw(px(30.));
+        }
+        assert_eq!(before[1] - before[0], px(30.), "{scenario} prompt gap");
+        pin_disclosure_rows(&rows, padding);
+        rows.remeasure_items(count - 1..count);
+        assert_eq!(draw(px(400.)), before, "{scenario} expansion");
+
+        pin_disclosure_rows(&rows, padding);
+        rows.remeasure_items(count - 1..count);
+        assert_eq!(draw(px(30.)), before, "{scenario} collapse");
+    }
 }
 
 pub(super) fn transcript_anchor_end_space(
@@ -2801,6 +3284,14 @@ pub(super) fn transcript_rows_fingerprint(
         hash = mix(hash, message.role as u64);
         hash = mix(hash, message.hidden as u64);
         hash = mix(hash, message.notice.is_some() as u64);
+        if message.role == MessageRole::System && message.turn_id.is_none() {
+            hash = mix_uuid(hash, message.id);
+            hash = mix(hash, message.created_at);
+            hash = mix(
+                hash,
+                matches!(message.notice, Some(TranscriptNotice::Landed { .. })) as u64,
+            );
+        }
         // A report trigger arriving moves rows: the marker appears where the
         // hidden prompt sat.
         hash = mix(hash, message.report_trigger.is_some() as u64);
@@ -2830,6 +3321,7 @@ pub(super) fn transcript_rows_fingerprint(
     hash = mix(hash, session.turns.len() as u64);
     for turn in &session.turns {
         hash = mix_uuid(hash, turn.id);
+        hash = mix(hash, turn.started_at);
         hash = mix(hash, turn.status as u64);
         hash = mix(
             hash,
@@ -2915,34 +3407,6 @@ pub(super) fn activity_visible(
     }
 }
 
-/// The compact lane keeps the WorkingIndicator row identity as ordinary
-/// activity starts and completes. Mixed blocks retain their own row for the
-/// standalone cards embedded in them.
-pub(super) fn live_activity_row_block(
-    session: &AgentSession,
-    visibility: ToolCallVisibility,
-) -> Option<usize> {
-    if !session.status.is_busy()
-        || matches!(visibility, ToolCallVisibility::HideAll | ToolCallVisibility::Zen)
-    {
-        return None;
-    }
-    let active = session.active_turn_id()?;
-    let index = session.transcript_blocks.len().checked_sub(1)?;
-    let block = &session.transcript_blocks[index];
-    (block.turn_id == Some(active)
-        && block.after_message == session.messages.len()
-        && block
-            .activities
-            .iter()
-            .any(|item| activity_visible(item, visibility, true))
-        && !block
-            .activities
-            .iter()
-            .any(is_standalone_transcript_activity))
-    .then_some(index)
-}
-
 pub(super) fn transcript_activity_visibility_fingerprint(
     session: &AgentSession,
     visibility: ToolCallVisibility,
@@ -2996,6 +3460,7 @@ pub(super) fn folded_transcript_row_kinds(
         expanded_turns,
         pending_turn,
         ToolCallVisibility::ShowAll,
+        None,
     )
 }
 
@@ -3004,8 +3469,16 @@ pub(super) fn folded_transcript_rows_with_visibility(
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
     visibility: ToolCallVisibility,
+    landing: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    fold_transcript_rows(session, expanded_turns, pending_turn, visibility, false)
+    fold_transcript_rows(
+        session,
+        expanded_turns,
+        pending_turn,
+        visibility,
+        false,
+        landing,
+    )
 }
 
 /// A settled turn presents its answer — the trailing run of assistant text —
@@ -3026,6 +3499,7 @@ pub(super) fn fold_transcript_rows(
     pending_turn: Option<Uuid>,
     visibility: ToolCallVisibility,
     boss_chat: bool,
+    landing: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
     let allowed = |item: &&ActivityItem| transcript_activity_allowed(item, boss_chat);
     let raw_rows = raw_transcript_row_kinds(session);
@@ -3112,7 +3586,49 @@ pub(super) fn fold_transcript_rows(
         .map(|queued| queued.id)
         .collect();
     let mut pending_steer_rows = Vec::new();
+    // Landing can race both the final response and a page containing the
+    // whole turn. Keep the receipt behind turns already underway, but never
+    // push it past a later prompt. Timestamps have second precision, so on
+    // ties preserve transcript order unless the turn has already appeared.
+    let mut previous_turn = None;
+    let mut receipts = std::collections::VecDeque::new();
+    let mut turn_starts = None;
     for row in raw_rows {
+        if let TranscriptRowKind::Message(index) = row {
+            let message = &session.messages[index];
+            if !message.hidden
+                && message.role == MessageRole::System
+                && message.turn_id.is_none()
+                && (Some(message.id) == landing
+                    || matches!(message.notice, Some(TranscriptNotice::Landed { .. })))
+            {
+                receipts.push_back((message.created_at, row));
+                continue;
+            }
+        }
+        let turn = row_turn_id(session, row);
+        if !receipts.is_empty() && (turn.is_none() || turn != previous_turn) {
+            let start = turn.and_then(|id| {
+                turn_starts
+                    .get_or_insert_with(|| {
+                        session
+                            .turns
+                            .iter()
+                            .map(|t| (t.id, t.started_at))
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .get(&id)
+                    .copied()
+            });
+            while let Some(&(created, receipt)) = receipts.front() {
+                if start.is_some_and(|time| time < created) {
+                    break;
+                }
+                rows.push(receipt);
+                receipts.pop_front();
+            }
+        }
+        previous_turn = turn;
         // A hidden prompt stays in `session.messages` so every client's
         // projection names the same ids — it just renders no row. An
         // employee report's hidden prompt is the exception: its trigger
@@ -3167,8 +3683,7 @@ pub(super) fn fold_transcript_rows(
         if let Some((turn_id, failures)) = fold_anchors.get(&row).copied() {
             rows.push(TranscriptRowKind::TurnFold(turn_id, failures));
         }
-        let expanded =
-            row_turn_id(session, row).is_some_and(|turn_id| expanded_turns.contains(&turn_id));
+        let expanded = turn.is_some_and(|turn_id| expanded_turns.contains(&turn_id));
         if expanded || !hidden_rows.contains(&row) {
             let visible = match row {
                 TranscriptRowKind::TurnBlock(index) => {
@@ -3194,6 +3709,7 @@ pub(super) fn fold_transcript_rows(
             }
         }
     }
+    rows.extend(receipts.into_iter().map(|(_, row)| row));
     // A busy session with a live turn closes with the working indicator. The
     // busy check matters on its own: a driver error can fail the session while
     // its turn is still marked running, and "Working" over a failure misleads.
@@ -3409,8 +3925,6 @@ fn response_footer_message_index_from_rows(
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossTrigger(_)
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3434,8 +3948,6 @@ fn response_footer_message_index_from_rows(
             | TranscriptRowKind::ChangedFiles(_)
             | TranscriptRowKind::WorkingIndicator
             | TranscriptRowKind::BossTrigger(_)
-            | TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
@@ -3468,8 +3980,6 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossTrigger(_)
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3518,7 +4028,10 @@ fn transcript_row_entry(session: &AgentSession, row: TranscriptRowKind) -> Optio
             .activities
             .first()
             .map(|activity| activity.id),
-        TranscriptRowKind::BossTrigger(message_id) | TranscriptRowKind::BossChatContext(message_id) => Some(message_id),
+        TranscriptRowKind::BossTrigger(id)
+        | TranscriptRowKind::BossChatContext(id)
+        | TranscriptRowKind::BossChatDeliverable(id)
+        | TranscriptRowKind::PendingPrompt(id) => Some(id),
         _ => {
             let turn_id = row_turn_id(session, row)?;
             session
@@ -3545,8 +4058,6 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
                 .turn_id
         }
         TranscriptRowKind::WorkingIndicator
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3571,8 +4082,6 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
                 .turn_id
         }
         TranscriptRowKind::WorkingIndicator
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -4077,41 +4586,6 @@ pub(super) fn boss_trigger_burst_label(group: &[crate::model::ReportTrigger]) ->
         label = format!("{label} · {suffix}");
     }
     label
-}
-
-#[cfg(test)]
-mod history_row_target_tests {
-    use super::*;
-
-    #[test]
-    fn live_row_remeasurement_never_aliases_historical_message_or_block_indexes() {
-        let session = Uuid::new_v4();
-        let historical_message =
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::Message(0));
-        let historical_block =
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnBlock(0));
-        assert!(!transcript_row_matches_target(
-            historical_message,
-            TranscriptRowKind::Message(0)
-        ));
-        assert!(!transcript_row_matches_target(
-            historical_block,
-            TranscriptRowKind::TurnBlock(0)
-        ));
-        assert!(transcript_row_matches_target(
-            historical_message,
-            historical_message
-        ));
-        let turn = Uuid::new_v4();
-        assert!(transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
-            TranscriptRowKind::TurnFold(turn, 0),
-        ));
-        assert!(!transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
-            TranscriptRowKind::TurnFold(Uuid::new_v4(), 0),
-        ));
-    }
 }
 
 #[cfg(test)]

@@ -893,6 +893,10 @@ function deleteMockSessions(database: Database): number {
     .query<{ count: number }, [string]>("SELECT count(*) AS count FROM sessions WHERE id LIKE ?")
     .get(like)!.count;
   database.run("DELETE FROM messages WHERE session_id LIKE ?", [like]);
+  // The app may have converted a seeded transcript on its next save.
+  if (database.query("SELECT 1 FROM sqlite_master WHERE name = 'session_detail_chunks'").get()) {
+    database.run("DELETE FROM session_detail_chunks WHERE session_id LIKE ?", [like]);
+  }
   database.run("DELETE FROM session_details WHERE session_id LIKE ?", [like]);
   database.run("DELETE FROM sessions WHERE id LIKE ?", [like]);
   return before;

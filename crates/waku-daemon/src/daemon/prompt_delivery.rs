@@ -70,7 +70,7 @@ pub(super) fn boss_notification_waiting(
     boss: &crate::boss::BossService,
     task_state: &Mutex<PersistedState>,
 ) -> bool {
-    boss.is_boss(target)
+    boss.is_chat_coordinator(target)
         && (agent.user_stopped(target)
             || agent.has_open_turn(target)
             || agent.is_working(target)
@@ -210,7 +210,6 @@ pub(super) fn deliver_agent_prompt(
     task_store: &StateStore,
     boss: &crate::boss::BossService,
     automations: &AutomationService,
-    lineage: &[Uuid],
 ) -> anyhow::Result<bool> {
     let automatic_counsel =
         super::counsel::is_automatic_counsel_prompt(&entry) && boss.is_counsel(session_id);
@@ -232,21 +231,44 @@ pub(super) fn deliver_agent_prompt(
             .or_else(|| boss.chat_coordinator_status(session_id))
     };
     let _chat_dispatch = chat_status().map(|_| boss.chat_delivery_guard());
-    if let Some(status) = chat_status()
-        && !matches!(status, waku_protocol::boss_chat::RequestStatus::Active | waku_protocol::boss_chat::RequestStatus::Blocked)
+    if chat_status().is_some_and(|status| {
+        !matches!(status, waku_protocol::boss_chat::RequestStatus::Active | waku_protocol::boss_chat::RequestStatus::Blocked)
+    }) || match entry.queued_id {
+        Some(id) if _chat_dispatch.is_some() => boss.discard_superseded_internal_report(session_id, id)?,
+        _ => false,
+    }
     {
         if let Some(id) = entry.queued_id {
             unmirror_agent_queued_prompt(task_state, task_store, session_id, id)?;
         }
         return Ok(true);
     }
-    boss.require_active(session_id)?;
-    // An incident-fenced Boss chat holds its queued work: delivering now
-    // would record a turn the fence-denied provider can never confirm.
-    if boss_incident_fenced(boss, session_id) {
-        agent.requeue_front(session_id, entry);
-        return Ok(false);
+    // A completion event can drain this queue on the old driver. Leave a
+    // changed selection parked for the scheduler to replace that driver.
+    if let Some(id) = entry.queued_id
+        && boss.is_chat_coordinator(session_id)
+    {
+        let waiting = task_state
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|session| {
+                session
+                    .queued_messages
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| m.configuration.as_ref())
+                    .is_some_and(|selected| {
+                        *selected != waku_protocol::PromptConfiguration::for_session(session)
+                    })
+            });
+        if waiting {
+            agent.requeue_front(session_id, entry);
+            return Ok(false);
+        }
     }
+    boss.require_active(session_id)?;
     let automation_prompt = entry
         .queued_id
         .is_some_and(|id| automations.is_run_message(id));
@@ -335,10 +357,9 @@ pub(super) fn deliver_agent_prompt(
         entry.hidden,
         entry.report_trigger.clone(),
         reference_context.clone(),
-        boss.is_boss(session_id),
+        boss.is_chat_coordinator(session_id),
         automation_prompt || automatic_counsel || _chat_dispatch.is_some(),
         _chat_dispatch.is_some() && entry.queued_id.is_some(),
-        lineage,
     )? {
         PromptPersistence::Submitted { attachments } => attachments,
         PromptPersistence::Waiting => {
@@ -367,29 +388,13 @@ pub(super) fn deliver_agent_prompt(
         reference_context,
     })?)?;
     send_agent_queue_changed(task_state, sink, session_id);
-    let boss_chat = boss.is_boss(session_id);
-    let handoff_accepted = boss_chat && boss_handoff_accepted(boss, session_id);
     let handoff = {
         let mut state = task_state.lock();
         state
             .sessions
             .iter_mut()
             .find(|session| session.id == session_id)
-            .and_then(|session| {
-                // The Boss's bound context package survives submission: it is
-                // consumed only when provider transport acceptance records it
-                // (`TurnStarted` in the event forwarder). A rejected or
-                // unconfirmed send retries with the same delivery identity.
-                if boss_chat {
-                    if handoff_accepted {
-                        None
-                    } else {
-                        session.pending_provider_context.clone()
-                    }
-                } else {
-                    session.take_provider_context()
-                }
-            })
+            .and_then(AgentSession::take_provider_context)
     };
     let prompt = agent_prompt_envelope(task_state, session_id, entry.sender, &entry.prompt)
         .unwrap_or(entry.prompt);
@@ -404,6 +409,7 @@ pub(super) fn deliver_agent_prompt(
         &automations.document(),
         boss,
         session_id,
+        entry.queued_id,
         prompt,
     );
     if attachments.is_empty() {
@@ -442,44 +448,6 @@ pub(super) fn provider_context_block(context: &str) -> String {
 
 /// A durable acceptance receipt wins over a stale task-store copy of the
 /// handoff after a crash between receipt commit and context cleanup.
-pub(super) fn boss_handoff_accepted(boss: &crate::boss::BossService, session_id: Uuid) -> bool {
-    use waku_boss::rotation_continuity::{ContinuityDeliveryStatus, ContinuityLedger};
-    ContinuityLedger::load(&boss.root().join("continuity.json")).is_ok_and(|ledger| {
-        ledger.deliveries.iter().any(|delivery| {
-            delivery.session_id == session_id
-                && delivery.status == ContinuityDeliveryStatus::Accepted
-                && delivery.attempt.as_ref().is_some_and(|attempt| {
-                    ledger
-                        .provider_receipts
-                        .iter()
-                        .any(|receipt| &receipt.attempt == attempt)
-                })
-        })
-    })
-}
-
-/// Ownership transitions still hold intake, but provider compaction alone does
-/// not revoke the active coordinator's authority.
-pub(super) fn boss_incident_fenced(boss: &crate::boss::BossService, session_id: Uuid) -> bool {
-    use waku_boss::{boss_rotation::RotationJournal, rotation_continuity::ContinuityLedger};
-    if !boss.is_boss_principal(session_id) {
-        return false;
-    }
-    // Intent is durable before the continuity freeze. A crash in between must
-    // not let an ordinary launch or queue drain bypass replacement recovery.
-    let pending_rotation = RotationJournal::load(&boss.root().join("rotation.json"))
-        .map(|journal| {
-            journal.intent.as_ref().is_some_and(|intent| {
-                intent.old_session_id == session_id || intent.new_session_id == session_id
-            })
-        })
-        .unwrap_or(true);
-    pending_rotation
-        || ContinuityLedger::load(&boss.root().join("continuity.json"))
-            .map(|ledger| ledger.coordinator_frozen(session_id))
-            .unwrap_or(true)
-}
-
 /// The boss-context half of an outbound boss prompt: the persona wrap
 /// always applies, then every prompt to the boss carries the compact work
 /// header — orientation is never gated. A full digest the router asked for
@@ -490,6 +458,7 @@ pub(super) fn wrap_boss_outbound_prompt(
     automations: &waku_protocol::automations::AutomationsState,
     boss: &crate::boss::BossService,
     session_id: Uuid,
+    input: Option<Uuid>,
     prompt: String,
 ) -> String {
     if session_id == waku_protocol::duo::session_id(boss.identity_and_session().0.id) {
@@ -506,15 +475,27 @@ pub(super) fn wrap_boss_outbound_prompt(
         return format!("{context}\n\n{prompt}");
     }
     if !boss.is_boss(session_id) && !boss.is_chat_coordinator(session_id) {
-        return prompt;
+        if !boss.is_employee(session_id) {
+            return prompt;
+        }
+        let project_id = task_state.lock().sessions.iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.project_id);
+        let constraints = boss.employee_instruction_constraints(project_id);
+        return if constraints.is_empty() {
+            prompt
+        } else {
+            format!("{}\n\n{prompt}", provider_context_block(&constraints))
+        };
     }
-    let pins = boss.instruction_pin_context(&task_state.lock().projects);
+    let project_id = boss.chat_coordinator_project(session_id, input);
+    let pins = boss.instruction_pin_context(&task_state.lock().projects, project_id);
     let prompt = if pins.is_empty() {
         prompt
     } else {
         format!("{}\n\n{prompt}", provider_context_block(&pins))
     };
-    let delegation = "Handle preferences, explanations of prior decisions, and routine status checks directly. Delegate substantive work by default. For project questions, bug investigations, and technical proposals, summon a read-only Assistant with goddard-agent boss assist. Specify --project for project work so the employee picks up local instructions and the human can follow the work in the sidebar. The Assistant's final answer is posted in this chat as a reply to the originating user prompt. For work that changes the project or acts outside the chat, summon an Actor with goddard-agent boss act and an outcome (--outcome-id or --new-outcome-json), or create an outcome chain. Assistants have no outcome or work item. Use the summon card as the response when all you did was delegate. When responding to an Actor blocker, send the Actor the decision using boss prompt if you can resolve it yourself. The decision card is the response. Leave your final text empty in both cases; ask the human directly when their decision is needed.";
+    let delegation = "Own delegated work through completion. Inspect goddard-agent boss roster --all before explaining prior delegations. Correct failures autonomously within existing authority, never repeat an unchanged failing approach, and involve the human only when needed. Resolve references using the reply target and active work. Use goddard-agent boss inspect EMPLOYEE_ID for employee status and evidence. Use the UUID or Name#number from boss roster, never a bare name. The boss employee model (including --effort), access and workspace (including baseBranch) controls interrupt and resume active work. Do not repeat a blocker already posted in chat. Handle preferences, explanations of prior decisions, and routine status checks directly. Delegate substantive work by default. For project questions, bug investigations, and technical proposals, summon an Assistant with goddard-agent boss assist. Specify --project for project work so the employee picks up local instructions and the human can follow the work in the sidebar. When the human asks a substantive question, delegate it to an Assistant for a direct answer. When you need evidence solely to prepare a request update, use boss assist --delivery internal (or assist with delivery: internal in a script). Ask for the specific facts, supporting evidence, and uncertainties you need. Wait for the private research report before writing the update, which you own. Never use internal delivery to suppress a requested answer, recommendation, investigation, or deliverable. If both are needed, dispatch the substantive answer normally. For work that changes the project or acts outside the chat, summon an Actor with goddard-agent boss act and an outcome (--outcome-id or --new-outcome-json), or create an outcome chain. Boss Chat publishes direct Actor results automatically. Use boss act --delivery reportOnly when reporting is the only remaining action. Omit --after-success in that case. For private intermediate work, use --delivery internal. For completion of the entire outcome, use --finishes-outcome without --delivery. Do not repeat a published result. Assistants have no outcome or work item. Routine prompts and steers stay in the employee transcript. When you resolve an Actor blocker with a consequential choice the human should see, send the full instruction with goddard-agent boss prompt EMPLOYEE_ID --text INSTRUCTION --decision-summary SUMMARY. Keep the public summary concise and focused on the choice. In Rhai, use decisionSummary on the prompt or steer action. After delegation or routine coordination alone, leave final text empty. Report failures and substantive answers, and ask the human directly when their input is required.";
     let prompt = format!("{}\n\n{prompt}", provider_context_block(delegation));
     let pending = boss.router_take_pending(session_id);
     let work = crate::boss_context::work_context(&task_state.lock(), &boss.document(), automations);
@@ -570,7 +551,6 @@ pub(super) fn persist_agent_prompt(
     boss_notification: bool,
     exclusive_turn: bool,
     requires_queue_claim: bool,
-    lineage: &[Uuid],
 ) -> anyhow::Result<PromptPersistence> {
     let mut state = task_state.lock();
     let Some(index) = state
@@ -612,31 +592,16 @@ pub(super) fn persist_agent_prompt(
         return Ok(PromptPersistence::Duplicate);
     }
     let attachments = queued.map_or_else(Vec::new, |queued| queued.attachments);
-    // A redriven delivery folds onto the copy that already landed — the
-    // trigger's event id is the dedupe identity whether the first delivery
-    // persisted by message id or a steered echo's own. For a Boss
-    // notification the claim spans the whole rotation lineage: a report
-    // parked on or delivered to a retired generation still counts, so a
-    // refresh cannot write it a second time on the successor.
-    let duplicate = lineage.iter().any(|lineage_id| {
-        state
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == *lineage_id)
-            .is_some_and(|held| {
-                task_store.hydrate(held).is_ok()
-                    && (((boss_notification || exclusive_turn)
-                        && (held.messages.iter().any(|m| m.id == message_id)
-                            || held.queued_messages.iter().any(|m| m.id == message_id)))
-                        || report_trigger.as_ref().is_some_and(|trigger| {
-                            held.messages.iter().any(|m| {
-                                m.report_trigger
-                                    .as_ref()
-                                    .is_some_and(|held| held.event_id == trigger.event_id)
-                            })
-                        }))
+    // The staged message and its delivery receipt share one task.
+    let held = &state.sessions[index];
+    let duplicate = ((boss_notification || exclusive_turn)
+        && (held.messages.iter().any(|m| m.id == message_id)
+            || held.queued_messages.iter().any(|m| m.id == message_id)))
+        || report_trigger.as_ref().is_some_and(|trigger| {
+            held.messages.iter().any(|message| {
+                message.report_trigger.as_ref().is_some_and(|held| held.event_id == trigger.event_id)
             })
-    });
+        });
     if duplicate {
         if dequeued {
             state.mark_session_dirty(session_id);
@@ -681,7 +646,7 @@ fn refresh_outcome_reminder(
     task_store: &StateStore,
     boss: &crate::boss::BossService,
 ) -> anyhow::Result<bool> {
-    if !boss.is_boss(session_id) {
+    if !boss.is_chat_coordinator(session_id) {
         return Ok(true);
     }
     let Some(queued_id) = entry.queued_id else {
@@ -721,6 +686,9 @@ fn refresh_outcome_reminder(
         entry.prompt = prompt;
         entry.transport = None;
         return Ok(true);
+    }
+    if !references.is_empty() {
+        boss.settle_chat_coordinator_turn(session_id, queued_id, queued_id, crate::model::unix_time(), true, None)?;
     }
     unmirror_agent_queued_prompt(task_state, task_store, session_id, queued_id)?;
     send_agent_queue_changed(task_state, sink, session_id);

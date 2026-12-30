@@ -86,7 +86,6 @@ function bossState(overrides: Partial<BossState> = {}): BossState {
     chatEvents: [],
     chatAppearances: [],
     chatTimeline: { generation: 0, messages: {}, notices: {}, events: [], cleared: null },
-    requireVerifiedEmployees: true,
     counsel: {
       sessionId: null,
       recommendations: [],
@@ -123,7 +122,7 @@ function employee(overrides: Partial<BossEmployee> = {}): BossEmployee {
     identity: { id: "emp-1", name: "Owen", avatarSeed: "seed", avatarStyle: "diceBear" as const },
     jobTitle: "U0",
     personaId: "persona-1",
-    workGoal: "errand",
+    workGoal: "actor",
     assignmentKind: "implementation",
     permissions: {
       bucketIds: [],
@@ -247,6 +246,35 @@ describe("loadBossState", () => {
     const next = await loadBossState(client);
     expect(next?.chatTimeline.notices.prompt).toBe("started");
     expect(next?.chatTimeline.events).toEqual(["answer"]);
+  });
+
+  test("replaces live text without adding provisional appearances to the page cursor", async () => {
+    const settings = { type: "settings" as const, settings: { boss_experiment_enabled: true } as DaemonSettings };
+    const page = (text: string, reset: boolean, saved = false) => {
+      const event = {
+        id: "answer", createdAt: 1, requestId: "request", parentId: "prompt",
+        projectId: null, taskId: "coordinator", outcomeId: null, content: { kind: "answer" as const, text },
+      };
+      return bossPayload({
+        type: "chatPage", reset, positions: saved ? [0] : [],
+        cursor: { epoch: "test", generation: 0, revision: saved ? 2 : 1, first: null, hasMore: false },
+        live: saved ? [] : [event],
+        state: bossState({
+          chatEvents: saved ? [event] : [],
+          chatAppearances: saved ? [{
+            id: event.id, eventId: event.id, groupId: event.id, repeatedContext: false, priorityAfter: null,
+          }] : [],
+        }),
+      });
+    };
+    const { client } = stubClient([
+      settings, page("Check", true), settings, page("Checking", false), settings, page("Checked", false, true),
+    ]);
+    for (const text of ["Check", "Checking", "Checked"]) {
+      const state = await loadBossState(client);
+      expect(state?.chatAppearances.map(row => row.id)).toEqual(["answer"]);
+      expect(state?.chatEvents.map(event => event.content)).toEqual([{ kind: "answer", text }]);
+    }
   });
 
   test("merges inline inserts and earlier pages, then resets on Clear", async () => {

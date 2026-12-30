@@ -72,7 +72,7 @@ use crate::persistence::{
     PersistedSidebarGroup, PersistedState, PersistedTerminal, PersistedTranscriptScrollPosition,
     PersistedWindowState, RecentModelUse, SidebarDraftPreviewColor, SidebarGrouping,
     SidebarOrdering, SidebarProjectOrdering, StateStore, TaskReadDelay, TerminalLinkModifier,
-    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
+    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel, updates_new_task_defaults,
 };
 use crate::query::{Query, QueryCache};
 use crate::review_diff::{Snapshot as ReviewDiffSnapshot, Source as ReviewDiffSource};
@@ -223,8 +223,18 @@ pub(crate) fn task_notification_tag(session_id: Uuid) -> String {
     format!("{TASK_NOTIFICATION_TAG_PREFIX}{session_id}")
 }
 
-pub(crate) fn task_id_from_notification_tag(tag: &str) -> Option<Uuid> {
-    tag.strip_prefix(TASK_NOTIFICATION_TAG_PREFIX)?.parse().ok()
+// Independent assignments share a chat. Keep the click target stable while
+// giving each result its own native notification identifier.
+fn assignment_result_notification_tag(chat: Uuid, report: Uuid) -> String {
+    format!("{}:result:{report}", task_notification_tag(chat))
+}
+
+pub(crate) fn task_notification_target(tag: &str) -> Option<(Uuid, Option<Uuid>)> {
+    let target = tag.strip_prefix(TASK_NOTIFICATION_TAG_PREFIX)?;
+    if let Some((chat, report)) = target.split_once(":result:") {
+        return Some((chat.parse().ok()?, Some(report.parse().ok()?)));
+    }
+    Some((target.parse().ok()?, None))
 }
 
 /// `Window::prompt` promises the clicked answer's index, but the macOS
@@ -1236,12 +1246,7 @@ struct PreparedDriver {
     events: Receiver<driver::DriverEventBatch>,
     /// The daemon's accepted baseline for a first-start metadata edit.
     registered_session: Option<Box<AgentSession>>,
-    /// Stored session detail fetched while attaching to a skeleton's runtime:
-    /// driver events are transcript writes, so the detail has to land before
-    /// they do or what they build is never persistable.
-    hydrated_session: Option<AgentSession>,
-    /// The bounded alternative to `hydrated_session` — a latest-turn window
-    /// materialized into the skeleton instead of the full detail.
+    /// Install the latest page before consuming replayed provider events.
     transcript_window: Option<waku_protocol::transcript::TranscriptWindow>,
 }
 
@@ -2600,7 +2605,11 @@ pub(super) struct VoiceBriefingPlayback {
 }
 
 pub struct Waku {
+    #[cfg(target_os = "macos")]
+    navigation_monitor: Option<crate::platform::NavigationMonitor>,
     duo: duo::DuoUi,
+    qa_counts: HashMap<Uuid, Option<usize>>,
+    qa_progress: HashMap<Uuid, (usize, usize)>,
     qa_setup: Option<qa::QaSetup>,
     qa_window: Option<qa::QaWindow>,
     qa_windows: HashMap<Uuid, gpui::WindowHandle<Waku>>,
@@ -2733,7 +2742,8 @@ pub struct Waku {
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
     /// Each visible transcript owns one countdown for its current visit.
-    task_read_visits: [Option<(Uuid, TaskReadDelay, gpui::Task<()>)>; 2],
+    task_read_visits: [Option<sessions::TaskReadVisit>; 2],
+    task_completion_read_writes: HashSet<Uuid>,
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is
@@ -3370,7 +3380,8 @@ pub struct Waku {
     friend_nickname_input: Entity<TextInput>,
     friend_status_input: Entity<TextInput>,
     editing_status: Option<Uuid>,
-    status_settings: Option<(String, waku_client::friends::StatusPolicy)>,
+    status_settings: Option<String>,
+    pending_status_policies: HashMap<String, waku_client::friends::StatusPolicy>,
     /// Node id of the friend whose nickname is being edited, if any.
     editing_friend_nickname: Option<String>,
     /// Node id of the friend whose project-sharing panel is expanded in
@@ -3462,6 +3473,9 @@ pub struct Waku {
     runtime_submission_checks: HashMap<Uuid, runtime::RuntimeSubmissionCheck>,
     employee_prompt_previews: HashMap<Uuid, Vec<Message>>,
     runtime_attach_misses: HashMap<Uuid, u8>,
+    /// Original turn awaiting a fresh tail and owner check. Cold catalog
+    /// rows have no turn id until the first page arrives.
+    pending_runtime_resumes: HashMap<Uuid, runtime::RuntimeResume>,
     /// Automatic turn resumptions after a daemon restart, per session.
     /// Cleared when a turn completes successfully; capped so a daemon that
     /// keeps dying on the resumed prompt cannot loop continuations forever.
@@ -3555,13 +3569,6 @@ pub struct Waku {
     transcript_control_focuses: RefCell<HashMap<String, FocusHandle>>,
     memory_cards: RefCell<HashMap<String, memory_card::MemoryCardState>>,
     session_navigation: SessionNavigation,
-    /// ⌘N's two competing recencies: the daemon whose boss chat last took a
-    /// user message and when, against the last time a send started a task
-    /// from the New Task page. The fresher one is where the chord lands.
-    /// Runtime-only — a relaunch falls back to the New Task page until the
-    /// next boss message.
-    boss_last_message: Option<(waku_client::DaemonKey, u64)>,
-    new_task_last_started_at: Option<u64>,
     /// Sidebar task currently showing its inline rename field.
     session_rename: Option<Uuid>,
     /// Sidebar terminal currently showing its inline rename field — the
@@ -3737,7 +3744,7 @@ pub struct Waku {
     push_base_failure: Option<push_base::PushBaseFailure>,
     /// A `SyncBase` started by "Sync & retry push" remembers the push it is
     /// recovering, so a clean pull re-fires it.
-    push_base_retry: Option<(PathBuf, String)>,
+    push_base_retry: Option<(PathBuf, String, Option<Uuid>)>,
     push_base_modal_focus: FocusHandle,
     /// Focus targets for the modal buttons so each is tabbable; distinct
     /// handles per modal keep a stacked pair from fighting over one.
@@ -3852,7 +3859,6 @@ pub struct Waku {
     /// A freshly opened side-chat tab's composer takes focus on its first
     /// rendered frame, like the terminal and browser pending-focus flags.
     right_panel_pending_side_chat_focus: Option<Uuid>,
-    right_panel_pending_chat_match: Option<PendingTranscriptMatch>,
     right_panel_tabs_scroll_handle: ScrollHandle,
     right_panel_files_scroll_handle: ScrollHandle,
     right_panel_files_scrollbar: Rc<ScrollbarState>,
@@ -4574,6 +4580,7 @@ pub struct Waku {
     /// the message picks them back up when it leaves the queue.
     queued_annotations: HashMap<Uuid, Vec<TranscriptAnnotation>>,
     pending_desktop_queue_writes: HashMap<Uuid, VecDeque<QueuedMessage>>,
+    pending_desktop_queue_edits: HashSet<Uuid>,
     pending_desktop_queue_removals: HashSet<Uuid>,
     paused_desktop_queue_sends: HashSet<Uuid>,
     desktop_queue_preparations: HashMap<Uuid, ComposerSubmission>,
@@ -4680,8 +4687,8 @@ mod close_dialog;
 mod command_palette;
 mod commit_dialog;
 mod components;
-mod composer;
 mod chat_intro;
+mod composer;
 mod counsel;
 mod daemon_degraded;
 mod deep_link;
@@ -4793,8 +4800,8 @@ pub use file_finder::init as init_file_finder;
 pub use full_access_dialog::init as init_full_access_dialog_keys;
 pub use git_panel::init as init_git_panel_keys;
 pub use goal_dialog::init as init_goal_dialog_keys;
-pub use image_preview::init as init_image_preview_keys;
 pub use chat_intro::init as init_chat_intro_keys;
+pub use image_preview::init as init_image_preview_keys;
 pub use incognito_dialog::init as init_incognito_dialog_keys;
 pub use issue_dialog::init as init_issue_dialog_keys;
 pub use provider_switch_dialog::init as init_provider_switch_dialog_keys;
@@ -6337,10 +6344,6 @@ impl Waku {
         );
         #[cfg(not(test))]
         crate::platform::set_sidebar_material_width(window, sidebar_width);
-        crate::platform::set_trackpad_navigation_swipe_enabled(
-            window,
-            state.three_finger_swipe_navigation,
-        );
         let project_paths = state
             .projects
             .iter()
@@ -6741,6 +6744,7 @@ impl Waku {
                         this.maybe_voice_brief(session_id, cx);
                     }
                 } else {
+                    this.send_boss_chat_viewport(None, cx);
                     this.sidebar_shortcuts_window_deactivated(cx);
                     // The chord's release events may never arrive across a
                     // deactivation — the hold ends here instead.
@@ -6771,10 +6775,13 @@ impl Waku {
             // closing a browser tab drops the focused address input — and
             // with nothing focused, action availability walks only the root
             // dispatch node, so every app menu item greys out. When focus
-            // dies with its element, send it home to the composer, the way
-            // Zed's workspace refocuses itself.
+            // dies with its element, restore it to the active main surface.
             cx.on_focus_lost(window, |this: &mut Self, window, cx| {
-                let focus = this.composer_focus(cx);
+                let focus = if this.git_commit_overview_visible() {
+                    this.git_commit_overview_focus(cx)
+                } else {
+                    this.composer_focus(cx)
+                };
                 window.focus(&focus, cx);
             })
             .detach();
@@ -7635,6 +7642,14 @@ impl Waku {
             let initial_session = state.selected_session;
 
             Self {
+                #[cfg(target_os = "macos")]
+                navigation_monitor: Self::configure_navigation_swipes(
+                    state.three_finger_swipe_navigation,
+                    window,
+                    cx,
+                ),
+                qa_counts: HashMap::new(),
+                qa_progress: HashMap::new(),
                 qa_setup: None,
                 qa_window,
                 qa_windows: HashMap::new(),
@@ -7680,6 +7695,7 @@ impl Waku {
                 attention_when_selected: None,
                 weekly: weekly::Weekly::load(&store),
                 task_read_visits: [None, None],
+                task_completion_read_writes: HashSet::new(),
                 turn_settled_while_visible: None,
                 analytics,
                 state,
@@ -7724,6 +7740,7 @@ impl Waku {
                 friend_status_input,
                 editing_status: None,
                 status_settings: None,
+                pending_status_policies: HashMap::new(),
                 expanded_share_friend: None,
                 sync_link_branches: HashMap::new(),
                 sync_branch_fetch_pending: HashSet::new(),
@@ -7997,6 +8014,7 @@ impl Waku {
                 runtime_submission_checks: HashMap::new(),
                 employee_prompt_previews: HashMap::new(),
                 runtime_attach_misses: HashMap::new(),
+            pending_runtime_resumes: HashMap::new(),
                 runtime_auto_resumes: HashMap::new(),
                 daemon_recovery_episode: None,
                 background_work: HashMap::new(),
@@ -8029,8 +8047,6 @@ impl Waku {
                 transcript_control_focuses: RefCell::new(HashMap::new()),
                 memory_cards: RefCell::new(HashMap::new()),
                 session_navigation,
-                boss_last_message: None,
-                new_task_last_started_at: None,
                 session_rename: None,
                 terminal_rename: None,
                 sidebar_multi_selection: HashSet::new(),
@@ -8174,7 +8190,6 @@ impl Waku {
                 side_chat_views: HashMap::new(),
                 side_chat_composers: HashMap::new(),
                 right_panel_pending_side_chat_focus: None,
-                right_panel_pending_chat_match: None,
                 right_panel_active_surface: None,
                 right_panel_tabs_scroll_handle: ScrollHandle::new(),
                 right_panel_files_scroll_handle: ScrollHandle::new(),
@@ -8493,6 +8508,7 @@ impl Waku {
                 sent_annotations: HashMap::new(),
                 queued_annotations: HashMap::new(),
                 pending_desktop_queue_writes: HashMap::new(),
+                pending_desktop_queue_edits: HashSet::new(),
                 pending_desktop_queue_removals: HashSet::new(),
                 paused_desktop_queue_sends: HashSet::new(),
                 desktop_queue_preparations: HashMap::new(),
@@ -8545,8 +8561,9 @@ impl Waku {
             // positions, open panels.
             this.restore_ui_state(window, cx);
             if this.qa_window.is_some() {
-                this.initialize_qa_window(window, cx);
+                this.initialize_qa_window(cx);
             } else {
+                this.watch_qa_counts(cx);
                 this.init_duo(cx);
             }
             // A dormant task keeps its collapsed home on relaunch — the

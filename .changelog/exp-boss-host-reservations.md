@@ -1,0 +1,1 @@
+- Boss can inspect host resource reservations and clear granted build and device reservations by ID.

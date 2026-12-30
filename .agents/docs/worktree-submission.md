@@ -22,8 +22,22 @@ The QA branch defaults to the daemon-global setting (normally `dev`), and the
 boss can retarget a single project with
 `goddard-agent boss script --text 'op(#{type: "setProjectQaBranch", project: "<name>", branch: "<branch>"})'`
 — the override covers both `merge submit` landings and the review train; omit
-`branch` or set it to `()` to clear it. The named branch must be checked out
-somewhere in the project's repository for submissions to land on it.
+`branch` or set it to `()` to clear it. An explicit project override or a
+global target other than `dev` must already exist locally.
+
+With the default `dev` target and no project override, the first submission
+creates a missing local `dev`. If `origin` has a `dev` branch, Goddard fetches
+and tracks it. For a single-branch clone, this adds `dev` to the branches
+fetched from `origin`. If `origin` is absent or has no `dev`, Goddard starts from
+local `main` without setting an upstream. Submission stops if Goddard cannot
+check a configured `origin` or neither base exists. Branch creation is local
+and happens after verification or when the work is already integrated.
+
+If the QA branch has no checkout, Goddard creates a temporary managed worktree after source
+verification passes. Goddard removes it when safe. If the landing succeeds
+but cleanup cannot finish, the CLI returns the landed SHA and a
+`cleanupWarning` with the checkout path and reason. A checkout left after a
+daemon crash remains available for inspection.
 
 The daemon queues submissions in arrival order per repository, sharing the
 queue with `/land` from every client and worktree. Separate repositories can
@@ -40,13 +54,28 @@ After a disconnect, clients reconcile status without resubmitting. A restart
 or expired result reports that the prior outcome is unknown; inspect Git state
 before retrying. The CLI still waits for its final submitted SHA.
 
-The daemon checks that the employee's
-recorded worktree is clean, rebases it onto the configured QA branch (normally
-`dev`), skips patch-equivalent commits, and squashes the submitted changes
-into one reviewable commit per employee unit. It runs `git diff --check` and
-any repository-local `agent-merge.verify` commands, then fast-forwards the
-already checked-out QA worktree. The unit commit carries the original messages
-and every `Test-Plan:` trailer. A successful command prints the landed SHA.
+When a submission reaches the front of the queue, the daemon checks the
+employee and QA checkouts and fetches the QA branch's configured remote
+upstream. A failed fetch stops submission. Branches without a remote upstream
+keep using the local QA tip. If QA is behind, the fetched tip becomes the
+base. If QA is ahead, the local tip remains the base. If they diverge, the
+daemon merges the fetched tip into the local history in an isolated detached
+checkout. This preserves both histories, including commits with QA approvals.
+
+If the integration merge conflicts, resolve it in the sync checkout named in
+the error. Stage only the resolved files there, run `git commit --no-edit`,
+verify the result, then retry `goddard-agent merge submit` from the employee
+worktree. The daemon accepts the resolution only for the same two parent
+commits. Leave the shared QA checkout alone. Escalate decisions that need
+human input.
+
+The daemon rebases the employee's work onto that base, skips patch-equivalent
+commits, and squashes the employee changes into one reviewable commit. It
+runs `git diff --check` and any repository-local `agent-merge.verify` commands
+before fast-forwarding the QA checkout to the combined result. The unit
+commit carries the original messages and every `Test-Plan:` trailer. A
+successful command prints the landed SHA. The upstream may advance again
+before a push. Submission does not push to the upstream.
 
 Do not edit the worktree while submission is running. If the rebase conflicts,
 the command leaves the rebase in progress and leaves the QA branch unchanged;

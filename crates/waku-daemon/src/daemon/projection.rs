@@ -151,6 +151,8 @@ pub(super) fn project_employee_selection(
     employee: Option<&waku_protocol::boss::BossEmployee>,
 ) {
     use waku_protocol::boss::EmployeeLifecycle;
+    session.internal_research = employee.and_then(|employee| employee.ticket.as_ref())
+        .is_some_and(|ticket| ticket.internal_research);
     if let Some(employee) = employee
         && matches!(
             employee.lifecycle(),
@@ -370,9 +372,8 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
         existing.agent_preset = incoming.agent_preset;
         existing.updated_at = incoming.updated_at;
         existing.last_reply_at = incoming.last_reply_at.or(existing.last_reply_at);
-        // Managed archive transitions are daemon-owned — rotation retires a
-        // Boss chat, a resume unarchives an employee — so a stale client copy
-        // may never clear the stamp, only adopt it.
+        // Managed archive transitions are daemon-owned. Stale client copies
+        // may adopt an archive stamp but cannot clear it.
         existing.archived_at = existing.archived_at.or(incoming.archived_at);
         existing.pinned_at = incoming.pinned_at;
         existing.dormant_at = incoming.dormant_at;

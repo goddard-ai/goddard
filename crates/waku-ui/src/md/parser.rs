@@ -156,6 +156,42 @@ impl BlockTree {
 
 // ── Full parse ─────────────────────────────────────────────────────────────
 
+/// Extract visible text for a compact reply quote.
+pub fn reply_quote_text(markdown: &str) -> String {
+    let mut text = String::new();
+    for event in Parser::new_ext(markdown, options()) {
+        match event {
+            Event::Text(value)
+            | Event::Code(value)
+            | Event::InlineMath(value)
+            | Event::DisplayMath(value) => text.push_str(&value),
+            Event::SoftBreak
+            | Event::HardBreak
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::CodeBlock
+                | TagEnd::TableCell
+                | TagEnd::TableRow,
+            ) => text.push(' '),
+            _ => {}
+        }
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+#[test]
+fn reply_quote_text_keeps_labels_and_literal_code() {
+    assert_eq!(
+        reply_quote_text("> **Build** [the docs](https://example.com) with `a*b`.
+>
+> - ~~Old~~"),
+        "Build the docs with a*b. Old"
+    );
+}
+
 fn options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH

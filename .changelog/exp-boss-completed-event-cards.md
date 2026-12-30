@@ -1,0 +1,1 @@
+- Resolved blockers and completed requests in Boss Chat use a faded card with a visible event tag and a chevron at the right edge.

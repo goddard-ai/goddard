@@ -1,0 +1,1 @@
+- New chat and Temporary chat stay available when you press Cmd+N repeatedly to cycle through projects in the new task picker.

@@ -1,0 +1,1 @@
+- Scrolling through long task transcripts loads earlier and later messages sooner and keeps your place when they arrive.

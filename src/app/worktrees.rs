@@ -430,6 +430,7 @@ impl Waku {
                             // worktree is its cwd now.
                             if waku.state.selected_session == Some(session_id) {
                                 waku.ensure_right_panel_terminals(cx);
+                                waku.sync_git_panel_workspace(cx);
                             }
                             if created.lfs_skipped {
                                 waku.show_toast(tr!("session.worktree_lfs_skipped"));
@@ -2168,72 +2169,79 @@ impl ExistingWorktreePicker {
                     div()
                         .h(px(((self.actions.len() - 1) as f32 * 48.0).min(240.0)))
                         .px(px(4.0))
-                        .child(list(self.list.clone(), move |index, _, _| {
-                            let Some(WorktreePickerAction::Existing { path, name, .. }) =
-                                rows.get(index + 1)
-                            else {
-                                return div().into_any_element();
-                            };
-                            let action = rows[index + 1].clone();
-                            let weak = row_weak.clone();
-                            let popover = row_popover.clone();
-                            div()
-                                .id(SharedString::from(format!("existing-worktree-{index}")))
-                                .h(px(48.0))
-                                .px(px(8.0))
-                                .rounded(px(8.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .cursor_default()
-                                .when(highlight == Some(index + 1), |row| {
-                                    row.bg(theme.overlay_strong)
-                                })
-                                .hover(|row| row.bg(theme.overlay))
-                                .child(icon("icons/fork.svg", 12.0, theme.text))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .ui_text(TextRole::RowTitle)
-                                                .text_color(theme.text)
-                                                .child(name.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .truncate()
-                                                .ui_text(TextRole::Detail)
-                                                .text_color(theme.text_tertiary)
-                                                .child(path.display().to_string()),
-                                        ),
-                                )
-                                .when(selected_path.as_ref() == Some(path), |row| {
-                                    row.child(icon("icons/check.svg", 11.0, theme.text_secondary))
-                                })
-                                .on_click(move |_, window, cx| {
-                                    let close = weak
-                                        .update(cx, |this, cx| {
-                                            this.worktree_picker_highlight = Some(0);
-                                            this.confirm_worktree_picker_action(
-                                                &[action.clone()],
-                                                window,
-                                                cx,
+                        .child(
+                            list(self.list.clone(), move |index, _, _| {
+                                let Some(WorktreePickerAction::Existing { path, name, .. }) =
+                                    rows.get(index + 1)
+                                else {
+                                    return div().into_any_element();
+                                };
+                                let action = rows[index + 1].clone();
+                                let weak = row_weak.clone();
+                                let popover = row_popover.clone();
+                                div()
+                                    .id(SharedString::from(format!("existing-worktree-{index}")))
+                                    .h(px(48.0))
+                                    .px(px(8.0))
+                                    .rounded(px(8.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .cursor_default()
+                                    .when(highlight == Some(index + 1), |row| {
+                                        row.bg(theme.overlay_strong)
+                                    })
+                                    .hover(|row| row.bg(theme.overlay))
+                                    .child(icon("icons/fork.svg", 12.0, theme.text))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(2.0))
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .ui_text(TextRole::RowTitle)
+                                                    .text_color(theme.text)
+                                                    .child(name.clone()),
                                             )
-                                        })
-                                        .unwrap_or(false);
-                                    if close {
-                                        popover.close(window, cx);
-                                        window.refresh();
-                                    }
-                                })
-                                .into_any_element()
-                        })),
+                                            .child(
+                                                div()
+                                                    .truncate()
+                                                    .ui_text(TextRole::Detail)
+                                                    .text_color(theme.text_tertiary)
+                                                    .child(path.display().to_string()),
+                                            ),
+                                    )
+                                    .when(selected_path.as_ref() == Some(path), |row| {
+                                        row.child(icon(
+                                            "icons/check.svg",
+                                            11.0,
+                                            theme.text_secondary,
+                                        ))
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        let close = weak
+                                            .update(cx, |this, cx| {
+                                                this.worktree_picker_highlight = Some(0);
+                                                this.confirm_worktree_picker_action(
+                                                    &[action.clone()],
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .unwrap_or(false);
+                                        if close {
+                                            popover.close(window, cx);
+                                            window.refresh();
+                                        }
+                                    })
+                                    .into_any_element()
+                            })
+                            .size_full(),
+                        ),
                 )
             })
             .child(div().h(px(4.0)))
@@ -2302,6 +2310,47 @@ mod tests {
         assert_eq!(actions.len(), 2);
         assert!(actions.contains(&WorkspaceTerminalCleanup::Close(unpinned)));
         assert!(actions.contains(&WorkspaceTerminalCleanup::Close(standalone)));
+    }
+
+    #[gpui::test]
+    fn existing_worktree_results_have_a_visible_row(cx: &mut gpui::TestAppContext) {
+        struct PickerView(ExistingWorktreePicker, ContextMenuHandle);
+
+        impl gpui::Render for PickerView {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().child(self.0.render(&self.1, cx))
+            }
+        }
+
+        let list = ListState::new(1, ListAlignment::Top, px(100.0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            PickerView(
+                ExistingWorktreePicker {
+                    weak: WeakEntity::new_invalid(),
+                    search: cx.new(|cx| TextInput::new(window, cx)),
+                    actions: Rc::new(vec![
+                        WorktreePickerAction::Local,
+                        WorktreePickerAction::Existing {
+                            name: "feature".into(),
+                            path: "/repo/feature".into(),
+                            branch: None,
+                        },
+                    ]),
+                    list: list.clone(),
+                    highlight: None,
+                    workspace: SessionWorkspace::Local,
+                    back_focus: cx.focus_handle(),
+                    message: None,
+                },
+                ContextMenuHandle::new(cx),
+            )
+        });
+        cx.run_until_parked();
+        let viewport = list.viewport_bounds();
+        assert!(viewport.size.height > px(0.0), "{viewport:?}");
+        let row = list.bounds_for_item(0).expect("loaded worktree row");
+        assert!(viewport.size.height >= row.size.height);
+        assert!(row.size.height > px(0.0) && row.size.width > px(0.0));
     }
 
     #[test]

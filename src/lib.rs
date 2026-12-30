@@ -113,6 +113,7 @@ actions!(
         OpenResumePicker,
         ToggleFpsCounter,
         ToggleTerminalMaximize,
+        ToggleRightPanelMaximize,
         NavigateBack,
         NavigateForward,
         GoToNextUnreadCompletion,
@@ -582,13 +583,13 @@ pub fn run() {
             cx.on_system_notification_response({
                 let window = window;
                 move |response, cx| {
-                    let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
+                    let Some((session_id, report)) = crate::app::task_notification_target(&response.tag)
                     else {
                         return;
                     };
                     window
                         .update(cx, |waku, window, cx| {
-                            waku.open_task_from_notification(session_id, cx);
+                            waku.open_task_from_notification(session_id, report, cx);
                             window.activate_window();
                             cx.activate(true);
                         })
@@ -1092,9 +1093,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some("Workspace"),
         ),
         KeyBinding::new("secondary-shift-a", ArchiveSession, Some("Workspace")),
-        // Push the local session's current branch or a landed worktree's
-        // base branch to its upstream. A stronger submit
-        // chord: `secondary-enter` already means "send" in the composer.
         KeyBinding::new(
             "secondary-shift-enter",
             ToggleTerminalMaximize,
@@ -1102,8 +1100,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new(
             "secondary-shift-enter",
-            PushBaseBranch,
-            Some("Workspace && !StandaloneTerminal && !(RightPanel > Terminal)"),
+            ToggleRightPanelMaximize,
+            Some("RightPanel && !Terminal"),
         ),
         KeyBinding::new("secondary-alt-p", ToggleSessionPin, Some("Workspace")),
         KeyBinding::new("secondary-c", CopySelection, Some("Workspace")),
@@ -1188,6 +1186,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // number are known, falls back to the external URL.
         KeyBinding::new("secondary-alt-i", OpenCreatedIssueInGitHub, None),
         KeyBinding::new("escape", crate::ui::menu::DismissMenu, Some("SshPrompt")),
+        KeyBinding::new("escape", crate::ui::menu::DismissMenu, Some("BossUnreadModal")),
         // With focus outside the composer, ⌘↩ still activates the visible
         // suggestion in the workspace. TextInput's deeper binding keeps its
         // normal submit behavior when an editable field owns focus.

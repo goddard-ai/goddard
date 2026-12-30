@@ -26,18 +26,54 @@ impl WakuBackend {
                  is required to proceed; otherwise report results at turn end"
             );
         }
+        if let EmployeeControl::ApproveLocalWrites { project } = &action {
+            anyhow::ensure!(caller.is_none(), "Only a human can approve local edits");
+            let lifecycle = self.runtime_lifecycles.session(session_id);
+            let _owner = lifecycle.lock();
+            let employee = self.boss.employee(session_id).context("Unknown employee")?;
+            anyhow::ensure!(
+                employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued
+                    && employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor
+                    && employee.ticket.as_ref().is_some_and(|ticket| {
+                        ticket.local_write_approved == Some(false)
+                            && ticket.workspace == Some(AgentWorkspace::Local)
+                            && ticket.project == *project
+                    })
+                    && employee_admission::outside_git(Path::new(project)),
+                "This employee is no longer waiting for local edits in that folder"
+            );
+            self.boss.update_employee_ticket(session_id, |ticket| {
+                ticket.local_write_approved = Some(true);
+                ticket.blocked_by.clear();
+            })?;
+            drop(_owner);
+            self.wake_summon_queue();
+            return Ok(BossResult::Saved);
+        }
         // `startNow` owns its locking: the flag commits under the
         // operation lock while the dispatch attempt runs after it
         // — a provider launch must never stall other operations.
         if matches!(&action, EmployeeControl::StartNow) {
             return self.control_employee_start_now(caller, session_id);
         }
-        self.boss.with_operation_lock(|| {
+        let direction = matches!(
+            &action,
+            EmployeeControl::Prompt { .. }
+                | EmployeeControl::Steer { .. }
+                | EmployeeControl::Stop
+                | EmployeeControl::SetModel { .. }
+                | EmployeeControl::SetWorkspace { .. }
+                | EmployeeControl::SetAccess { .. }
+        );
+        self.boss.with_employee_direction(caller.filter(|_| direction), session_id, || {
             self.boss.require_control(caller, session_id)?;
             if matches!(&action, EmployeeControl::Prompt { .. } | EmployeeControl::Steer { .. })
                 && let Some(reason) = self.boss.document().employee_prompt_control(session_id).reason
             {
                 bail!("{reason}");
+            }
+            if let EmployeeControl::SetAccess { mode } = action {
+                return self.control_employee_access(caller, session_id, mode, events);
             }
             if let EmployeeControl::SetPurpose { purpose } = &action {
                 self.boss.set_employee_purpose(session_id, *purpose)?;
@@ -87,7 +123,7 @@ impl WakuBackend {
                     // in-flight grant; everything else retries against
                     // a settled state.
                     return match action {
-                        EmployeeControl::Prompt { prompt, delivery } => {
+                        EmployeeControl::Prompt { prompt, delivery, .. } => {
                             if prompt.trim().is_empty() {
                                 bail!("employee prompts cannot be empty");
                             }
@@ -154,7 +190,7 @@ impl WakuBackend {
                     previous.permissions.integration_ids != current.permissions.integration_ids
                         || previous.permissions.computer_use != current.permissions.computer_use);
                 if capabilities_changed { self.integrations.revoke_task(session_id); }
-                let grants_changed = self.employee_requires_verification(session_id)
+                let grants_changed = self.verify_employee_launches()
                     && previous.as_ref().is_some_and(|previous| previous.permissions != current.permissions);
                 if let Some(previous) = previous
                     && previous.assignment_kind
@@ -208,8 +244,11 @@ impl WakuBackend {
             // fold into, so it becomes the next queued prompt. Stop
             // remains live-only.
             let decision = match &action {
-                EmployeeControl::Prompt { prompt, .. } | EmployeeControl::Steer { prompt, .. } => {
-                    self.actor_blocker_decision(caller, session_id, prompt)?
+                EmployeeControl::Prompt { decision_summary: Some(summary), .. }
+                | EmployeeControl::Steer { decision_summary: Some(summary), .. } => {
+                    let summary = summary.trim();
+                    anyhow::ensure!(!summary.is_empty(), "decision summary cannot be empty");
+                    self.actor_blocker_decision(caller, session_id, summary)?
                 }
                 _ => None,
             };
@@ -261,7 +300,7 @@ impl WakuBackend {
             }
             self.boss.require_active(session_id)?;
             match action {
-                EmployeeControl::Prompt { prompt, delivery } => {
+                EmployeeControl::Prompt { prompt, delivery, .. } => {
                     if prompt.trim().is_empty() {
                         bail!("employee prompts cannot be empty");
                     }
@@ -293,7 +332,7 @@ impl WakuBackend {
                         }
                     }
                 }
-                EmployeeControl::Steer { prompt, job_title } => {
+                EmployeeControl::Steer { prompt, job_title, .. } => {
                     if prompt.trim().is_empty() {
                         bail!("employee prompts cannot be empty");
                     }
@@ -326,13 +365,15 @@ impl WakuBackend {
                         waku_protocol::boss::EmployeeSettle::Stopped,
                     )?;
                 }
-                EmployeeControl::SetModel { .. }
+                EmployeeControl::SetAccess { .. }
+                | EmployeeControl::SetModel { .. }
                 | EmployeeControl::SetPermissions { .. }
                 | EmployeeControl::SetPersona { .. }
                 | EmployeeControl::SetWorkspace { .. }
                 | EmployeeControl::SetResources { .. }
                 | EmployeeControl::SetPlan { .. }
                 | EmployeeControl::SetPurpose { .. }
+                | EmployeeControl::ApproveLocalWrites { .. }
                 | EmployeeControl::StartNow => {
                     unreachable!("handled above")
                 }
@@ -342,11 +383,146 @@ impl WakuBackend {
         })
     }
 
+    pub(super) fn employee_snapshot(
+        &self,
+        id: Uuid,
+    ) -> anyhow::Result<Option<waku_protocol::boss::EmployeeRuntimeSnapshot>> {
+        let Some(mut session) = self
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        self.task_store.hydrate(&mut session)?;
+        let activities = session
+            .transcript_blocks
+            .iter()
+            .rev()
+            .flat_map(|block| block.activities.iter().rev())
+            .filter(|activity| activity.reasoning.is_none());
+        let recent_activity = activities
+            .clone()
+            .filter_map(|a| a.condensed_text(320))
+            .take(5)
+            .collect();
+        let mut recent_files = Vec::new();
+        for change in activities.flat_map(|a| &a.file_changes) {
+            if !recent_files.contains(&change.path) {
+                recent_files.push(change.path.clone());
+                if recent_files.len() == 20 {
+                    break;
+                }
+            }
+        }
+        let last_update = session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !m.hidden && m.role == crate::model::MessageRole::Assistant)
+            .map(|m| crate::model::truncate_chars(m.visible_content(), 600));
+        let access_mode = self.boss.employee_including_retired(id)
+            .filter(|employee| employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant)
+            .map_or(session.runtime_mode, |employee| {
+                if employee.has_full_access() {
+                    crate::model::RuntimeMode::FullAccess
+                } else {
+                    crate::model::RuntimeMode::Ask
+                }
+            });
+        Ok(Some(waku_protocol::boss::EmployeeRuntimeSnapshot {
+            status: session.status,
+            updated_at: session.updated_at,
+            access_mode,
+            workspace: session.workspace,
+            context_usage: session.context_usage,
+            queued_prompts: session.queued_messages.len(),
+            open_turn: self.agent.has_open_turn(id),
+            recent_activity,
+            recent_files,
+            last_update,
+        }))
+    }
+
+    fn control_employee_access(
+        &self,
+        caller: Option<Uuid>,
+        id: Uuid,
+        mode: crate::model::RuntimeMode,
+        events: &EventSink,
+    ) -> anyhow::Result<BossResult> {
+        use waku_protocol::boss::EmployeeLifecycle;
+        anyhow::ensure!(
+            caller.is_none_or(|c| self.boss.is_boss(c) || self.boss.is_chat_coordinator(c)),
+            "only the Boss or a human can change employee access"
+        );
+        anyhow::ensure!(
+            self.chain_binding(id).is_none(),
+            "chain employee access is fixed"
+        );
+        let lifecycle = self.runtime_lifecycles.session(id);
+        let _owner = lifecycle.lock();
+        let employee = self.boss.employee(id).context("employee unavailable")?;
+        anyhow::ensure!(
+            employee.work_goal != waku_protocol::boss::EmployeeGoal::Assistant,
+            "Assistant access is fixed at launch"
+        );
+        anyhow::ensure!(
+            !self.verify_employee_launches() || mode == employee.verified_runtime_mode(),
+            "verified employee access is fixed at launch"
+        );
+        anyhow::ensure!(
+            matches!(
+                employee.lifecycle(),
+                EmployeeLifecycle::Queued | EmployeeLifecycle::Working
+            ) && !employee.workspace_transition
+                && !employee.cancelled,
+            "employee is not ready for an access change"
+        );
+        let mut state = self.task_state.lock();
+        let session = state.session_mut(id).context("employee session missing")?;
+        self.task_store.hydrate(session)?;
+        let previous = session.runtime_mode;
+        if previous == mode {
+            return Ok(BossResult::Saved);
+        }
+        let interrupted = self.agent.has_open_turn(id);
+        session.runtime_mode = mode;
+        session.updated_at = crate::model::unix_time();
+        state.mark_session_dirty(id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(id) {
+                session.runtime_mode = previous;
+            }
+            return Err(error.into());
+        }
+        drop(state);
+        // Retire the old driver even when idle. A provider can cache access
+        // policy at launch and must never continue under the previous grant.
+        let removed = self.remove_runtime(id, None, false);
+        drop_detached(removed);
+        if interrupted {
+            record_daemon_interrupt(&self.task_state, &self.task_store, id, None)?;
+            self.queue_agent_prompt_hidden(
+                id,
+                "Your access mode changed. Verify partial work and continue the same assignment."
+                    .into(),
+                caller,
+                events,
+            )
+            .context("access changed but the employee could not resume")?;
+        }
+        Ok(BossResult::Saved)
+    }
+
     fn actor_blocker_decision(
         &self,
         caller: Option<Uuid>,
         employee: Uuid,
-        instruction: &str,
+        summary: &str,
     ) -> anyhow::Result<Option<(Uuid, crate::model::Message)>> {
         use crate::model::{Message, MessageRole, ReportTriggerKind, TranscriptNotice};
         let Some(boss) = caller.filter(|id| self.boss.is_boss_principal(*id)) else {
@@ -384,7 +560,7 @@ impl WakuBackend {
                     )
             });
         Ok(trigger.map(|trigger| {
-            let mut message = Message::new_for_turn(MessageRole::System, instruction, turn);
+            let mut message = Message::new_for_turn(MessageRole::System, summary, turn);
             message.id = Uuid::from_u128(trigger.event_id.as_u128() ^ 2);
             message.notice = Some(TranscriptNotice::BossDecision { employee, blocker });
             (boss, message)
@@ -403,7 +579,7 @@ impl WakuBackend {
                 .boss
                 .record_chat_decision(*employee, message.id, &message.content)?
             && let Some(chat) = self.boss.identity_and_session().1
-            && chat != self.boss_active_alias(boss)
+            && chat != boss
         {
             // A coordinator's decision belongs in the visible chat, but must
             // never count as an action by an unrelated turn running there.
@@ -431,7 +607,7 @@ impl WakuBackend {
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         self.boss.require_active(session_id)?;
         anyhow::ensure!(
-            workspace != AgentWorkspace::Local || !self.employee_requires_verification(session_id),
+            workspace != AgentWorkspace::Local || !self.verify_employee_launches(),
             "Employees require a managed Git worktree"
         );
         if self.boss.employee(session_id).is_none() {
@@ -463,7 +639,7 @@ impl WakuBackend {
                 .to_path_buf();
             (project_path, old_path)
         };
-        if matches!(workspace, AgentWorkspace::Adopt) {
+        if matches!(workspace, AgentWorkspace::Adopt | AgentWorkspace::Existing) {
             bail!(
                 "adopting a worktree is summon-only — setWorkspace accepts \"local\" or \"worktree\""
             );
@@ -485,7 +661,9 @@ impl WakuBackend {
                 false,
                 &[],
             )?),
-            AgentWorkspace::Adopt => unreachable!("adopt is rejected above"),
+            AgentWorkspace::Adopt | AgentWorkspace::Existing => {
+                unreachable!("existing checkout selection is rejected above")
+            }
         };
         // Persist the settle guard before cancellation can emit its close
         // event. The employee keeps its admission and live sidebar row;
@@ -561,6 +739,7 @@ impl WakuBackend {
             return Err(error);
         }
         self.boss.update_employee_ticket(session_id, |ticket| {
+            ticket.local_write_approved = None;
             ticket.workspace = Some(workspace);
             ticket.base_branch = base_branch;
             ticket.adopt_worktree = None;

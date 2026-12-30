@@ -70,7 +70,7 @@ navigation?: Array<TranscriptNavigationEntry> | null,
 queuedMessages: Array<QueuedMessage>,
 /**
  * Authoritative saved session detail without history, on Latest/Around replies.
- * Older daemons omit this and clients can use full session hydration.
+ * The daemon upgrades pre-header indexes before serving these pages.
  */
 sessionHeader?: AgentSession | null,
 /**

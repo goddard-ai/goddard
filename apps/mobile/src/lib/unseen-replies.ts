@@ -113,6 +113,7 @@ export function sessionHasUnseenReply(
 ): boolean {
   const seen = watermarks[session.id];
   return (
+    !session.internal_research &&
     seen !== undefined &&
     session.last_reply_at != null &&
     session.last_reply_at > seen

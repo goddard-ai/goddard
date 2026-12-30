@@ -1,0 +1,1 @@
+- Employees inherit Full Access from a supervisor with Boss authority running in Full Access mode. Job cards show the access Codex verified at startup or resume.

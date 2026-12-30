@@ -1,0 +1,1 @@
+- Employees now fetch the QA branch’s upstream during `merge submit` and merge diverged histories without rewriting approved commits. Agents can resolve integration conflicts in a separate checkout while the shared QA branch stays unchanged.

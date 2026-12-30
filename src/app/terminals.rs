@@ -1738,7 +1738,6 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
-                .or_else(|| self.boss_history_session(id).map(|entry| &entry.session))
         });
         // The strip the tab joins: the session itself, or a side chat's
         // parent — a side-chat surface only renders inside it. Any other
@@ -4621,8 +4620,8 @@ impl Waku {
             .w_full()
             .min_w_0()
             .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
-            .pl(px(8.0))
-            .pr(px(8.0))
+            .pl(px(sidebar::SIDEBAR_ROW_PADDING))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
             .py(px(NavigationRow::STANDARD.inset))
             .flex()
             .flex_col()
@@ -4806,6 +4805,7 @@ impl Waku {
                             },
                             move |_, cx| {
                                 let _ = pin_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     let _ = waku.toggle_terminal_pin(terminal_id, cx);
                                 });
                             },
@@ -4819,6 +4819,7 @@ impl Waku {
                         MenuItem::Separator,
                         MenuItem::new(tr!("common.close"), move |_, cx| {
                             let _ = close_waku.update(cx, |waku, cx| {
+                                waku.hold_sidebar_peek();
                                 waku.close_terminal(terminal_id, cx);
                             });
                         })

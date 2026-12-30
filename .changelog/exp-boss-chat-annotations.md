@@ -1,0 +1,1 @@
+- Select and annotate passages in Boss Chat agent responses, then send your comments from the composer.

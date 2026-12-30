@@ -28,19 +28,16 @@ pub enum CommitSearchScope {
 #[serde(rename_all = "camelCase")]
 pub struct QaConfig {
     #[serde(default)]
-    pub primary_checkout: bool,
+    pub ready_branch: String,
     #[serde(default)]
-    pub dependencies_ready: bool,
+    pub open_targets: String,
+    #[serde(default)]
+    pub local_only: bool,
     #[serde(default)]
     pub server_url: String,
     pub dev_command: String,
     pub install_command: String,
     pub branch: String,
-    /// None inherits the main window's last-used provider and model at start.
-    #[serde(default)]
-    pub provider: Option<crate::model::ProviderKind>,
-    #[serde(default)]
-    pub model: Option<String>,
 }
 
 /// Immutable identity of the checkout the human is testing.
@@ -49,6 +46,7 @@ pub struct QaConfig {
 pub struct QaCheckout {
     #[serde(default)]
     pub session_id: Option<Uuid>,
+    /// Recovery only for an interrupted session that borrowed the primary checkout.
     #[serde(default)]
     pub original_head: Option<String>,
     #[serde(default)]
@@ -721,8 +719,6 @@ pub enum WorkspaceOperation {
         preferred_branch: String,
     },
     QaStart {
-        #[serde(default)]
-        primary_checkout: bool,
         #[ts(type = "string")]
         cwd: PathBuf,
         branch: String,
@@ -1240,6 +1236,9 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         skip: usize,
         limit: usize,
+        /// Skip line counts for lists that resolve previews on demand.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     /// `git log` for the selected new-task base branch, paged. `None` resolves
     /// the same default base branch used when creating a worktree.
@@ -1250,6 +1249,9 @@ pub enum WorkspaceOperation {
         base: Option<String>,
         skip: usize,
         limit: usize,
+        /// Skip line counts for lists that resolve previews on demand.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     /// Search commit metadata from the selected refs on the workspace host.
     SearchCommits {

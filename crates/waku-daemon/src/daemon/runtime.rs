@@ -81,6 +81,9 @@ impl WakuBackend {
                 options.provider_cursor = None;
                 options.read_own_transcript = true;
             }
+            if owner.get().is_none() && !self.boss.is_managed(session_id) {
+                self.retire_disconnected_turn(session_id)?;
+            }
             if provider == ProviderKind::Antigravity {
                 let mut state = self.task_state.lock();
                 if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -125,6 +128,45 @@ impl WakuBackend {
         result
     }
 
+    // Called under the lifecycle lock with no runtime owner. A lost provider
+    // can leave a started turn running in storage. Otherwise the next prompt
+    // looks like an echo and never gets its own transcript row.
+    fn retire_disconnected_turn(&self, session_id: Uuid) -> anyhow::Result<()> {
+        use waku_protocol::transcript::TranscriptWindowTarget;
+        // Check the index outside the state lock. Ordinary cold starts must
+        // not hydrate the entire task just to check the last turn.
+        let Some(window) = self.task_store.read_transcript_window_with_options(
+            session_id,
+            &TranscriptWindowTarget::Latest,
+            1,
+            4096,
+            None,
+            true,
+        )?
+        else {
+            return Ok(());
+        };
+        let Some(turn) = window.turns.iter().max_by_key(|turn| turn.turn_count) else {
+            return Ok(());
+        };
+        // An unstarted turn may be the new prompt saved before Start.
+        if turn.status != TurnStatus::Running || !turn.provider_turn_started {
+            return Ok(());
+        }
+        let mut state = self.task_state.lock();
+        if let Some(session) = state.sessions.iter_mut().find(|s| s.id == session_id)
+            && (session.status == SessionStatus::Idle || session.is_busy())
+        {
+            self.task_store.hydrate(session)?;
+            if session.active_turn_id() == Some(turn.id) {
+                apply_daemon_interrupt(session, None);
+                state.mark_session_dirty(session_id);
+                self.task_store.save(&mut state)?;
+            }
+        }
+        Ok(())
+    }
+
     fn spawn_runtime_inner(
         &self,
         session_id: Uuid,
@@ -157,10 +199,6 @@ impl WakuBackend {
                 "Counsel is disabled by the experiment setting"
             );
         }
-        anyhow::ensure!(
-            !self.boss_fenced_chat(session_id),
-            "task {session_id} is a fenced Boss generation; the active chat owns coordination"
-        );
         if self.boss.is_boss_principal(session_id) {
             self.ensure_coordinator_available(session_id)?;
         }
@@ -174,7 +212,7 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
-        if employee_snapshot.is_some() && self.employee_requires_verification(session_id) {
+        if let Some(employee) = &employee_snapshot && self.verify_employee_launches() {
             anyhow::ensure!(
                 provider == ProviderKind::Codex
                     && !environment.is_cloud()
@@ -182,8 +220,8 @@ impl WakuBackend {
                 "Cannot verify Auto. Select a compatible local Codex provider"
             );
             anyhow::ensure!(
-                options.mode == crate::model::RuntimeMode::Auto,
-                "Employee access must be Auto. Resume through Boss"
+                options.mode == employee.verified_runtime_mode(),
+                "Employee access differs from the assignment. Resume through Boss"
             );
             options.allow_model_fallback = false;
         }
@@ -512,9 +550,7 @@ impl WakuBackend {
         let handle = plan_gate.as_ref().map_or(handle.clone(), |gate| {
             DriverHandle::from_control(gate.clone())
         });
-        let handle = self
-            .boss_driver_boundary(session_id, runtime_id, handle)
-            .with_timeline(timeline);
+        let handle = self.coordinator_driver(session_id, handle).with_timeline(timeline);
         // Fresh admission or matching confirmed inventory can seed wrappers
         // that deliberately prohibit retuning (such as a frozen plan).
         let handle = if stable
@@ -601,7 +637,7 @@ impl WakuBackend {
             None
         };
         if let Some(employee) = employee
-            && self.employee_requires_verification(session_id)
+            && self.verify_employee_launches()
         {
             anyhow::ensure!(
                 owner.is_none() && root.is_none(),
@@ -706,7 +742,6 @@ impl WakuBackend {
         let boss = self.boss.clone();
         let auto_prompts = self.auto_prompts.clone();
         let repo_maps = self.repo_maps.clone();
-        let data_dir = self.data_dir.clone();
         let retirement_events = events.clone();
         // Hold registration through thread creation. The forwarder's first
         // sessions lock cannot succeed until its entry is visible, even when
@@ -735,7 +770,6 @@ impl WakuBackend {
                 boss,
                 auto_prompts,
                 repo_maps,
-                data_dir,
             );
         };
         #[cfg(test)]
@@ -848,6 +882,70 @@ impl WakuBackend {
                 .load(std::sync::atomic::Ordering::Acquire),
             "daemon is shutting down"
         );
+        // Only the first parked coordinator input owns the next launch. A
+        // later follow-up must not retune the current turn or jump the queue.
+        if queued_id.is_some()
+            && self.boss.is_chat_coordinator(session_id)
+            && !self.agent.has_open_turn(session_id)
+            && !self.agent.is_working(session_id)
+        {
+            let next = {
+                let mut state = self.task_state.lock();
+                let session = state
+                    .session_mut(session_id)
+                    .context("missing coordinator")?;
+                self.task_store.hydrate(session)?;
+                session
+                    .queued_messages
+                    .iter()
+                    .find(|m| m.is_agent_owned())
+                    .and_then(|m| m.configuration.as_ref().map(|_| m.id))
+            };
+            // Only a human submission validated at intake can authorize a
+            // permission change. Never take the grant from a queue mirror.
+            if let Some(id) = next
+                && let Some(configuration) = self.boss.accepted_chat_submission(id)
+                    .and_then(|saved| saved.configuration)
+            {
+                let incompatible = self.sessions.lock().get(&session_id).is_some_and(|entry| {
+                    entry.mode != configuration.options.mode
+                        || entry.provider != configuration.provider
+                });
+                let changed = {
+                    let mut state = self.task_state.lock();
+                    let session = state
+                        .session_mut(session_id)
+                        .context("missing coordinator")?;
+                    let Some(first) = session.queued_messages.iter().find(|m| m.is_agent_owned()) else {
+                        anyhow::bail!("Queued request was cancelled");
+                    };
+                    anyhow::ensure!(
+                        first.id == id && first.configuration.as_ref() == Some(&configuration),
+                        "Queued request changed before launch"
+                    );
+                    let changed =
+                        waku_protocol::PromptConfiguration::for_session(session) != configuration;
+                    if changed {
+                        anyhow::ensure!(
+                            session.provider == configuration.provider,
+                            "Switch the request provider before continuing this conversation"
+                        );
+                        waku_protocol::task_metadata::TaskMetadataEdit::Configuration {
+                            configuration,
+                            auto_route: false,
+                            route_decision: None,
+                        }
+                        .apply(session);
+                        state.mark_session_dirty(session_id);
+                        self.task_store.save(&mut state)?;
+                    }
+                    changed
+                };
+                if changed || incompatible {
+                    self.remove_runtime(session_id, None, false);
+                }
+            }
+        }
         if let Some(entry) = self.sessions.lock().get_mut(&session_id) {
             entry.last_active = std::time::Instant::now();
             return Ok((entry.runtime_id, entry.driver.clone()));
@@ -863,7 +961,8 @@ impl WakuBackend {
                 if can_dispatch
                     && let Some(id) = queued_id
                     && self.boss.is_chat_coordinator(session_id)
-                    && self.boss.chat_prompt_status(id).is_some()
+                    && (self.boss.is_chat_submission(id)
+                        || self.boss.chat_handoff_target(id) == Some(session_id))
                     && super::prompt_delivery::unmirror_agent_queued_prompt(
                         &self.task_state,
                         &self.task_store,
@@ -961,3 +1060,236 @@ impl WakuBackend {
 #[cfg(all(test, unix))]
 #[path = "tests/chat_investigation.rs"]
 mod chat_investigation_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cold_task_open_retires_only_a_started_idle_turn() {
+        let root = std::env::temp_dir().join(format!("resume-{}", Uuid::new_v4()));
+        let (backend, id) = super::super::tests::surface_test_backend(&root);
+        let turn_id = {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(id).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            let turn_id = session.begin_turn("previous");
+            session.status = SessionStatus::Idle;
+            backend.task_store.save(&mut state).unwrap();
+            turn_id
+        };
+        backend.retire_disconnected_turn(id).unwrap();
+        {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(id).unwrap();
+            assert_eq!(session.active_turn_id(), Some(turn_id));
+            session.mark_active_turn_provider_started();
+            backend.task_store.save(&mut state).unwrap();
+        }
+        backend.retire_disconnected_turn(id).unwrap();
+        let mut restored = backend.task_store.load_session_detail(id).unwrap().unwrap();
+        let previous = restored.turns.last().unwrap();
+        assert_eq!(previous.id, turn_id);
+        assert_eq!(previous.status, TurnStatus::Interrupted);
+        let next = Uuid::new_v4();
+        assert!(restored.adopt_submitted_prompt("next", next, Uuid::new_v4(), None, false, None));
+        assert_eq!(restored.active_turn_id(), Some(next));
+    }
+}
+
+/// A cancelled or archived request can still have outstanding driver handles.
+/// Check authority at dispatch and never grant direct computer use.
+struct CoordinatorDriver {
+    inner: DriverHandle,
+    session_id: Uuid,
+    boss: Arc<crate::boss::BossService>,
+    task_state: Arc<Mutex<PersistedState>>,
+}
+
+impl CoordinatorDriver {
+    fn active(&self) -> bool {
+        self.boss.is_boss_principal(self.session_id)
+            && self.task_state.lock().sessions.iter().any(|s| s.id == self.session_id && s.archived_at.is_none())
+    }
+}
+
+impl crate::driver::DriverControl for CoordinatorDriver {
+    fn prompt(&self, prompt: String) {
+        if !self.active() {
+            return;
+        }
+        self.inner.prompt(prompt);
+    }
+
+    fn prompt_with_attachments(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+    ) {
+        if !self.active() {
+            return;
+        }
+        self.inner.prompt_with_attachments(prompt, attachments);
+    }
+
+    fn prompt_with_gate(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.active(), "inactive coordinator");
+        self.inner.prompt_with_gate(prompt, attachments, gate)
+    }
+
+    fn steer_with_gate(
+        &self,
+        prompt: String,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.active(), "inactive coordinator");
+        self.inner.steer_with_gate(prompt, gate)
+    }
+
+    fn supports_steer(&self) -> bool {
+        self.inner.supports_steer()
+    }
+
+    fn agent_surface_delivery(&self) -> crate::driver::AgentSurfaceDelivery {
+        self.inner.agent_surface_delivery()
+    }
+
+    fn supports_attachment_steer(&self, attachments: &[crate::model::MessageAttachment]) -> bool {
+        self.inner.supports_attachment_steer(attachments)
+    }
+
+    fn steer_with_attachments(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+    ) {
+        if self.active() {
+            self.inner.steer_with_attachments(prompt, attachments);
+        }
+    }
+
+    fn steer(&self, prompt: String) {
+        if self.active() {
+            self.inner.steer(prompt);
+        }
+    }
+
+    fn cancel(&self) {
+        // Cancellation is a deterministic human control — always allowed.
+        self.inner.cancel();
+    }
+
+    fn begin_shutdown(&self) {
+        self.inner.begin_shutdown();
+    }
+
+    fn cancel_computer_use(&self) {
+        self.inner.cancel_computer_use();
+    }
+
+    fn computer_use_available(&self) -> bool {
+        false
+    }
+
+    fn refresh_background_work(&self) {
+        // Unqualified provider discovery may trigger autonomous activity.
+    }
+
+    fn stop_background_work(&self, key: crate::model::BackgroundWorkKey, control_id: String) {
+        self.inner.stop_background_work(key, control_id);
+    }
+
+    fn respond(&self, request_id: String, option_id: String) {
+        if self.active() {
+            self.inner.respond(request_id, option_id);
+        }
+    }
+
+    fn respond_user_input(&self, request_id: String, answers: Vec<crate::model::UserInputAnswer>) {
+        if self.active() {
+            self.inner.respond_user_input(request_id, answers);
+        }
+    }
+
+    fn supports_user_input_actions(&self) -> bool {
+        self.inner.supports_user_input_actions()
+    }
+
+    fn clarify_user_input(&self, request_id: String, content: String) {
+        if self.active() {
+            self.inner.clarify_user_input(request_id, content);
+        }
+    }
+
+    fn cancel_user_input(&self, request_id: String) {
+        self.inner.cancel_user_input(request_id);
+    }
+
+    fn goal(&self, operation: crate::model::GoalOperation) {
+        if self.active() {
+            self.inner.goal(operation);
+        }
+    }
+
+    fn compact(&self) {
+        if self.active() {
+            self.inner.compact();
+        }
+    }
+
+    fn delete_provider_session(&self) {
+        self.inner.delete_provider_session();
+    }
+
+    fn run_computer_tool(&self, request: crate::computer_use::ComputerToolRequest) {
+        // The coordinator never holds a computer-use grant — direct host
+        // actions are employee work. Answer the request with a denial so
+        // the kernel does not hang on it.
+        self.inner.reject_computer_tool(
+            request,
+            "the boss delegates computer use to granted employees".into(),
+        );
+    }
+
+    fn reject_computer_tool(
+        &self,
+        request: crate::computer_use::ComputerToolRequest,
+        reason: String,
+    ) {
+        self.inner.reject_computer_tool(request, reason);
+    }
+
+    fn apply_options(&self, options: crate::driver::SessionOptions) -> bool {
+        let _ = options;
+        false
+    }
+
+    fn rollback(&self, turns: usize) -> anyhow::Result<Option<crate::model::ProviderResumeCursor>> {
+        anyhow::ensure!(self.active(), "Boss session is fenced");
+        self.inner.rollback(turns)
+    }
+
+    fn fork(&self, turns_to_remove: usize) -> anyhow::Result<crate::model::ProviderResumeCursor> {
+        anyhow::ensure!(self.active(), "Boss session is fenced");
+        self.inner.fork(turns_to_remove)
+    }
+}
+
+impl WakuBackend {
+    pub(super) fn coordinator_driver(&self, session_id: Uuid, inner: DriverHandle) -> DriverHandle {
+        if !self.boss.is_boss_principal(session_id) {
+            return inner;
+        }
+        DriverHandle::from_control(Arc::new(CoordinatorDriver {
+            inner,
+            session_id,
+            boss: self.boss.clone(),
+            task_state: self.task_state.clone(),
+        }))
+    }
+}

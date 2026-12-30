@@ -26,6 +26,13 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A local read or unread action waiting for the owning daemon.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PendingTaskCompletionRead {
+    pub turn_id: Uuid,
+    pub read: bool,
+}
+
 use crate::daemons::{DaemonKey, DaemonMap};
 use crate::{
     Command, DaemonExposureSettings, DaemonSettings, DaemonSupervisor, ResponsePayload,
@@ -594,14 +601,11 @@ fn default_computer_use_enabled() -> bool {
     false
 }
 
+
 /// Experiments default on in development builds (`bun run dev`); release
 /// builds keep them opt-in. An explicit `false` in the file wins either way.
 fn default_experiment_enabled() -> bool {
     cfg!(debug_assertions)
-}
-
-fn default_boss_rotation_threshold() -> f64 {
-    0.75
 }
 
 fn default_employee_chat_search_days() -> u32 {
@@ -1557,12 +1561,11 @@ pub struct AppSettings {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
-    /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default)]
-    pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
+    #[serde(default)]
+    pub boss_unread_modal: bool,
     /// Swap the composer's Enter chords: Enter steers into the running turn
     /// and ⌘⏎ submits the draft instead of the other way around.
     pub composer_enter_steers: bool,
@@ -1860,8 +1863,8 @@ impl Default for AppSettings {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
+            boss_unread_modal: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
@@ -2090,6 +2093,8 @@ struct AppState {
     selected_session: Option<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     unseen_completions: HashMap<Uuid, u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pending_task_completion_reads: HashMap<Uuid, PendingTaskCompletionRead>,
     /// Tasks in last-activated order, newest first — the shared "recently
     /// used" source for the task and project switchers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2221,6 +2226,8 @@ struct AppState {
     transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     boss_chat_seen_events: HashSet<Uuid>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    boss_chat_received_results: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2317,9 +2324,12 @@ pub struct PersistedState {
     pub selected_session: Option<Uuid>,
     /// Tasks whose turn settled while another task was on screen, stamped
     /// with the finish time; the sidebar draws an unread dot until the task
-    /// is activated. App-local like the selection, not task state.
+    /// is read. This local display cache also covers dots without a shared
+    /// completion, such as incoming transfers.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub unseen_completions: HashMap<Uuid, u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pending_task_completion_reads: HashMap<Uuid, PendingTaskCompletionRead>,
     /// Tasks in last-activated order, newest first — the "recently used"
     /// ordering the task and project switchers restore from. App-local
     /// like the selection, not task state.
@@ -2529,12 +2539,11 @@ pub struct PersistedState {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
-    /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default)]
-    pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
+    #[serde(default)]
+    pub boss_unread_modal: bool,
     /// Whether the composer's Enter chords are swapped: Enter steers into
     /// the running turn and ⌘⏎ submits the draft.
     #[serde(default)]
@@ -2818,6 +2827,10 @@ pub struct PersistedState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     pub boss_chat_seen_events: HashSet<Uuid>,
+    /// Assignment reports already handled by this desktop, even if the user
+    /// hasn't read them or banners were disabled. A read event needs no receipt.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub boss_chat_received_results: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2904,11 +2917,6 @@ pub struct PersistedState {
     /// included.
     #[serde(default)]
     pub counsel_experiment_enabled: bool,
-    /// Daemon-owned Boss rotation policy mirrored for the settings UI.
-    #[serde(default)]
-    pub boss_rotation_disabled: bool,
-    #[serde(default = "default_boss_rotation_threshold")]
-    pub boss_rotation_context_threshold: f64,
     /// Days of employee-chat history the command palette's employee-chat
     /// search reaches back. Daemon-owned; mirrored here so the palette and
     /// the settings surface read the same window. `0` hides the command.
@@ -3001,6 +3009,11 @@ pub struct ReleasedTranscript {
     pub session_id: Uuid,
     pub message_ids: Vec<Uuid>,
     pub activity_ids: Vec<Uuid>,
+}
+
+/// Boss Chat and delegated work keep their settings on the session itself.
+pub fn updates_new_task_defaults(session: &AgentSession) -> bool {
+    !session.agent_created && !session.boss_managed
 }
 
 impl PersistedState {
@@ -3100,6 +3113,7 @@ impl PersistedState {
             selected_project: None,
             selected_session: None,
             unseen_completions: HashMap::new(),
+            pending_task_completion_reads: HashMap::new(),
             recent_sessions: Vec::new(),
             recent_projects: Vec::new(),
             recent_project_scripts: Vec::new(),
@@ -3164,8 +3178,8 @@ impl PersistedState {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
+            boss_unread_modal: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
@@ -3264,6 +3278,7 @@ impl PersistedState {
             navigation_forward: Vec::new(),
             transcript_scroll_positions: HashMap::new(),
             boss_chat_seen_events: HashSet::new(),
+            boss_chat_received_results: HashSet::new(),
             cleared_boss_outcomes: HashMap::new(),
             sidebar_scroll: None,
             projects_page: None,
@@ -3291,8 +3306,6 @@ impl PersistedState {
             subagents_enabled: default_experiment_enabled(),
             boss_experiment_enabled: default_experiment_enabled(),
             counsel_experiment_enabled: false,
-            boss_rotation_disabled: false,
-            boss_rotation_context_threshold: default_boss_rotation_threshold(),
             employee_chat_search_days: default_employee_chat_search_days(),
             composer_drafts_experiment_enabled: default_experiment_enabled(),
             title_models: Default::default(),
@@ -3684,8 +3697,6 @@ impl PersistedState {
             subagents_enabled: self.subagents_enabled,
             boss_experiment_enabled: self.boss_experiment_enabled,
             counsel_experiment_enabled: self.counsel_experiment_enabled,
-            boss_rotation_disabled: self.boss_rotation_disabled,
-            boss_rotation_context_threshold: self.boss_rotation_context_threshold,
             employee_chat_search_days: self.employee_chat_search_days,
             composer_drafts_experiment_enabled: self.composer_drafts_experiment_enabled,
             title_models: self.title_models.clone(),
@@ -3726,8 +3737,6 @@ impl PersistedState {
         self.subagents_enabled = settings.subagents_enabled;
         self.boss_experiment_enabled = settings.boss_experiment_enabled;
         self.counsel_experiment_enabled = settings.counsel_experiment_enabled;
-        self.boss_rotation_disabled = settings.boss_rotation_disabled;
-        self.boss_rotation_context_threshold = settings.boss_rotation_context_threshold;
         self.employee_chat_search_days = settings.employee_chat_search_days;
         self.composer_drafts_experiment_enabled = settings.composer_drafts_experiment_enabled;
         self.title_models = settings.title_models;
@@ -3789,8 +3798,8 @@ impl PersistedState {
             sidebar_shortcut_tags: self.sidebar_shortcut_tags,
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
-            employee_chats_in_boss_panel: self.employee_chats_in_boss_panel,
             boss_project_context_shortcut: self.boss_project_context_shortcut,
+            boss_unread_modal: self.boss_unread_modal,
             composer_enter_steers: self.composer_enter_steers,
             composer_paste_submit_enabled: self.composer_paste_submit_enabled,
             composer_paste_submit_word: self.composer_paste_submit_word.clone(),
@@ -3885,6 +3894,7 @@ impl PersistedState {
             selected_project: self.selected_project,
             selected_session: self.persistable_selected_session(),
             unseen_completions: self.unseen_completions.clone(),
+            pending_task_completion_reads: self.pending_task_completion_reads.clone(),
             recent_sessions: self.recent_sessions.clone(),
             recent_projects: self.recent_projects.clone(),
             recent_project_scripts: self.recent_project_scripts.clone(),
@@ -3932,6 +3942,7 @@ impl PersistedState {
             navigation_forward: self.navigation_forward.clone(),
             transcript_scroll_positions: self.transcript_scroll_positions.clone(),
             boss_chat_seen_events: self.boss_chat_seen_events.clone(),
+            boss_chat_received_results: self.boss_chat_received_results.clone(),
             cleared_boss_outcomes: self.cleared_boss_outcomes.clone(),
             sidebar_scroll: self.sidebar_scroll,
             projects_page: self.projects_page,
@@ -4006,8 +4017,8 @@ impl PersistedState {
         self.sidebar_shortcut_tags = settings.sidebar_shortcut_tags;
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
-        self.employee_chats_in_boss_panel = settings.employee_chats_in_boss_panel;
         self.boss_project_context_shortcut = settings.boss_project_context_shortcut;
+        self.boss_unread_modal = settings.boss_unread_modal;
         self.composer_enter_steers = settings.composer_enter_steers;
         self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
         self.composer_paste_submit_word = settings.composer_paste_submit_word;
@@ -4114,6 +4125,7 @@ impl PersistedState {
         self.selected_project = app_state.selected_project;
         self.selected_session = app_state.selected_session;
         self.unseen_completions = app_state.unseen_completions;
+        self.pending_task_completion_reads = app_state.pending_task_completion_reads;
         self.recent_sessions = app_state.recent_sessions;
         self.recent_projects = app_state.recent_projects;
         self.recent_project_scripts = app_state.recent_project_scripts;
@@ -4176,6 +4188,7 @@ impl PersistedState {
         self.navigation_forward = app_state.navigation_forward;
         self.transcript_scroll_positions = app_state.transcript_scroll_positions;
         self.boss_chat_seen_events = app_state.boss_chat_seen_events;
+        self.boss_chat_received_results = app_state.boss_chat_received_results;
         self.cleared_boss_outcomes = app_state.cleared_boss_outcomes;
         self.sidebar_scroll = app_state.sidebar_scroll;
         self.projects_page = app_state.projects_page;
@@ -4351,21 +4364,21 @@ impl PersistedState {
         let Some(session) = self
             .selected_session
             .and_then(|selected| self.sessions.iter().find(|session| session.id == selected))
-            .cloned()
+            .filter(|session| updates_new_task_defaults(session))
         else {
             return;
         };
         if self.last_model.is_none() {
-            self.last_model = session.model;
+            self.last_model = session.model.clone();
         }
         if self.last_reasoning_effort.is_none() {
-            self.last_reasoning_effort = session.reasoning_effort;
+            self.last_reasoning_effort = session.reasoning_effort.clone();
         }
         if self.last_service_tier.is_none() {
-            self.last_service_tier = session.service_tier;
+            self.last_service_tier = session.service_tier.clone();
         }
         if self.last_context_window.is_none() {
-            self.last_context_window = session.context_window;
+            self.last_context_window = session.context_window.clone();
         }
     }
 }
@@ -5188,6 +5201,19 @@ impl StateStore {
         self.save_app_files(AppFileSnapshot { settings: None, state: Some(state.app_state()) }, false)
     }
 
+    /// Queue in snapshot order. Wait for the receipt off the UI thread before
+    /// performing an external action that must not be repeated after restart.
+    pub fn queue_app_state_checkpoint(
+        &self,
+        state: &PersistedState,
+    ) -> io::Result<crossbeam_channel::Receiver<io::Result<()>>> {
+        self.submit_app_files(
+            AppFileSnapshot { settings: None, state: Some(state.app_state()) },
+            true,
+        )?
+        .ok_or_else(|| io::Error::other("desktop state checkpoint missing acknowledgement"))
+    }
+
     /// Partition the merged catalog back to its owning daemons: each receives
     /// only its own projects, live session ids, and dirty rows, so one
     /// daemon's data never lands in another's database. A daemon that rejects
@@ -5421,23 +5447,28 @@ impl StateStore {
     }
 
     fn save_app_files(&self, snapshot: AppFileSnapshot, wait: bool) -> io::Result<()> {
-        let completion = {
-            let mut writer = self.app_writer.lock();
-            let writer = match &*writer {
-                Some(writer) => writer,
-                None => writer.insert(AppFileWriter::new(
-                    self.app_settings_path.clone(),
-                    self.app_state_path.clone(),
-                )?),
-            };
-            writer.submit(snapshot, wait)?
-        };
-        match completion {
+        match self.submit_app_files(snapshot, wait)? {
             Some(completion) => completion
                 .recv()
                 .map_err(|_| io::Error::other("desktop state writer stopped"))?,
             None => Ok(()),
         }
+    }
+
+    fn submit_app_files(
+        &self,
+        snapshot: AppFileSnapshot,
+        wait: bool,
+    ) -> io::Result<Option<crossbeam_channel::Receiver<io::Result<()>>>> {
+        let mut writer = self.app_writer.lock();
+        let writer = match &*writer {
+            Some(writer) => writer,
+            None => writer.insert(AppFileWriter::new(
+                self.app_settings_path.clone(),
+                self.app_state_path.clone(),
+            )?),
+        };
+        writer.submit(snapshot, wait)
     }
 }
 
@@ -6175,21 +6206,6 @@ mod tests {
     }
 
     #[test]
-    fn employee_chat_panel_defaults_off_and_persists_opt_in() {
-        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
-        let mut state = PersistedState::empty();
-        assert!(!state.employee_chats_in_boss_panel);
-        state.apply_app_settings(older_settings);
-        assert!(!state.employee_chats_in_boss_panel);
-
-        state.employee_chats_in_boss_panel = true;
-        let saved = serde_json::to_vec(&state.app_settings()).unwrap();
-        let mut restored = PersistedState::empty();
-        restored.apply_app_settings(serde_json::from_slice(&saved).unwrap());
-        assert!(restored.employee_chats_in_boss_panel);
-    }
-
-    #[test]
     fn sidebar_employee_groups_default_on_and_persist_as_an_app_preference() {
         let defaults: AppSettings = serde_json::from_str("{}").unwrap();
         assert!(defaults.sidebar_employee_groups);
@@ -6648,22 +6664,26 @@ mod tests {
             git::{CommitEntry, CreatedWorktree},
             workspace::{QaCheckout, QaConfig},
         };
-        let legacy: QaConfig =
-            serde_json::from_str(r#"{"devCommand":"bun dev","installCommand":"","branch":"dev"}"#)
-                .unwrap();
-        assert_eq!(legacy.provider, None);
-        assert_eq!(legacy.model, None);
+        let legacy: QaConfig = serde_json::from_value(serde_json::json!({
+            "devCommand": "bun dev", "installCommand": "", "branch": "dev",
+            "primaryCheckout": true, "dependenciesReady": true,
+            "provider": "claude", "model": "legacy-model"
+        })).unwrap();
+        assert!(legacy.ready_branch.is_empty());
+        assert_eq!(legacy.dev_command, "bun dev");
+        let saved = serde_json::to_value(legacy).unwrap();
+        for key in ["primaryCheckout", "dependenciesReady", "provider", "model"] {
+            assert!(saved.get(key).is_none());
+        }
         let project_id = Uuid::new_v4();
         let session_id = Uuid::new_v4();
         let config = QaConfig {
             dev_command: "pnpm dev".into(),
             install_command: "pnpm install --frozen-lockfile".into(),
             branch: "dev".into(),
-            provider: Some(ProviderKind::Claude),
-            model: Some("qa-test-model".into()),
-            primary_checkout: true,
-            dependencies_ready: true,
+            ready_branch: "next".into(),
             server_url: "http://localhost:3000".into(),
+            ..Default::default()
         };
         let record = QaSessionRecord {
             project_id,
@@ -7009,6 +7029,22 @@ mod tests {
     }
 
     #[test]
+    fn restoring_boss_does_not_seed_missing_task_defaults() {
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let mut boss = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        boss.boss_managed = true;
+        boss.model = Some("boss-model".into());
+        boss.reasoning_effort = Some("high".into());
+        state.selected_session = Some(boss.id);
+        state.push_session(boss);
+
+        state.backfill_remembered_selection();
+        let draft = state.new_session(state.projects[0].id, ProviderKind::Codex);
+        assert_eq!(draft.model, None);
+        assert_eq!(draft.reasoning_effort, None);
+    }
+
+    #[test]
     fn new_tasks_inherit_the_remembered_access_mode() {
         let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
         state.last_runtime_mode = RuntimeMode::Ask;
@@ -7195,6 +7231,15 @@ mod tests {
         let session_id = state.sessions[0].id;
         state.unseen_completions.insert(session_id, 42);
         state.unseen_completions.insert(Uuid::new_v4(), 7);
+        let pending_read = PendingTaskCompletionRead {
+            turn_id: Uuid::new_v4(),
+            read: true,
+        };
+        state
+            .pending_task_completion_reads
+            .insert(session_id, pending_read);
+        let report_id = Uuid::new_v4();
+        state.boss_chat_received_results.insert(report_id);
 
         let app_state = serde_json::to_value(state.app_state()).unwrap();
         let mut restored = PersistedState::empty();
@@ -7206,6 +7251,12 @@ mod tests {
         // the app was away is pruned on load.
         assert_eq!(restored.unseen_completions.len(), 1);
         assert_eq!(restored.unseen_completions[&session_id], 42);
+        assert_eq!(
+            restored.pending_task_completion_reads[&session_id],
+            pending_read
+        );
+        assert!(restored.boss_chat_received_results.contains(&report_id));
+        assert!(!restored.boss_chat_seen_events.contains(&report_id));
     }
 
     #[test]
