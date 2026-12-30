@@ -420,10 +420,14 @@ fn render_handoff_row(
                         .find(|r| r.employees.contains(&session))
                 })
                 .and_then(|r| r.coordinator_session)
-                .filter(|id| this.state.sessions.iter().any(|s| s.id == *id));
+                .filter(|id| {
+                    this.state
+                        .sessions
+                        .iter()
+                        .any(|s| s.id == *id && !s.is_side_chat())
+                });
             if let Some(id) = coordinator {
-                this.open_right_panel_surface(RightPanelSurface::SideChat(id), cx);
-                cx.notify();
+                this.select_session(id, cx);
             } else {
                 this.request_session_activation(session, SessionActivationTransition::Visit, cx);
             }

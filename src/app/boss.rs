@@ -939,7 +939,7 @@ pub(super) struct BossOutcomeRow {
     /// The durable record — outcome text, stored state, recorded waits,
     /// handoffs, and the chronological assignment history.
     pub outcome: waku_protocol::boss::BossOutcome,
-    /// Original request's side chat, resolved once per host snapshot.
+    /// Original request's coordinator session, resolved once per host snapshot.
     pub coordinator: Option<Uuid>,
     pub request_project: Option<Uuid>,
     /// Members linked by `Assignment::outcome_id` — live roster records

@@ -14403,7 +14403,7 @@ mod live_employee_approvals {
     fn boss_tasks_open_original_coordinator_for_stale_blocked_outcome(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::{RightPanelSurface, SessionActivationTransition};
+        use super::super::{NavigationLocation, RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{
             Assignment, AssignmentSettle, AssignmentVerdict, BossOutcome, EmployeeLifecycle,
         };
@@ -14417,6 +14417,12 @@ mod live_employee_approvals {
         employee.boss_managed = true;
         let mut coordinator = AgentSession::new(project.id, ProviderKind::Codex);
         coordinator.boss_managed = true;
+        let original_prompt = "Check release packaging";
+        coordinator.begin_turn(original_prompt);
+        coordinator.finish_active_turn(TurnStatus::Completed);
+        coordinator.archived_at = Some(unix_time());
+        let mut later_coordinator = AgentSession::new(project.id, ProviderKind::Codex);
+        later_coordinator.boss_managed = true;
         let coordinator_id = coordinator.id;
         let employee_id = employee.id;
         let boss_id = boss.id;
@@ -14462,13 +14468,30 @@ mod live_employee_approvals {
                 "status": "blocked",
                 "bossSessions": [coordinator_id],
                 "coordinatorSession": coordinator_id,
+                "employees": []
+            }))
+            .unwrap(),
+        );
+        state.chat_requests.push(
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(),
+                "projectId": project.id,
+                "version": 1,
+                "status": "blocked",
+                "bossSessions": [later_coordinator.id],
+                "coordinatorSession": later_coordinator.id,
                 "employees": [employee_id]
             }))
             .unwrap(),
         );
         state.retired_employees = Arc::new(vec![retired]);
         state.outcomes.push(outcome);
-        let daemon = FakeDaemon::start(dir, project, vec![boss, employee, coordinator], state);
+        let daemon = FakeDaemon::start(
+            dir,
+            project,
+            vec![boss, employee, coordinator, later_coordinator],
+            state,
+        );
         let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
         let (view, vcx) = test_app(cx, supervisor);
         wait_for(vcx, &view, |waku| {
@@ -14496,13 +14519,31 @@ mod live_employee_approvals {
             window.focus(focus, cx);
         });
         vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.transcript_session().is_some_and(|session| {
+                session.id == coordinator_id && waku.session_detail_is_ready(session)
+            })
+        });
         read_app(vcx, &view, |waku| {
-            assert_eq!(waku.state.selected_session, Some(boss_id));
+            assert_eq!(waku.active_boss_request_session(), Some(coordinator_id));
+            assert!(!waku.right_panel_content_visible());
+            let session = waku.transcript_session().unwrap();
+            assert!(session.archived_at.is_some());
+            assert!(
+                session
+                    .messages
+                    .iter()
+                    .any(|message| message.content == original_prompt)
+            );
             assert_eq!(
-                waku.active_right_panel_surface(),
-                Some(&RightPanelSurface::SideChat(coordinator_id))
+                waku.session_navigation.back_target(),
+                Some(NavigationLocation::Task(boss_id))
             );
         });
+        assert!(daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+            command,
+            Command::HydrateSession { session_id } if *session_id == coordinator_id
+        )));
     }
 
     #[gpui::test]
@@ -18270,17 +18311,22 @@ mod live_employee_approvals {
         // There is no assignment or explicit coordinator on this legacy
         // outcome. Tasks should reach the same request via its event.
         update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(true);
+            waku.select_session(ids.boss, cx);
             waku.open_right_panel_surface(crate::app::RightPanelSurface::Goals, cx);
             waku.right_panel_slide = None;
         });
-        vcx.run_until_parked();
-        click(vcx, selector(format!("boss-goal-{outcome}")));
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.boss_chat_key(), Some(DaemonKey::Local));
+            let focus = &waku.boss_ui.goals_focus_handles[&(DaemonKey::Local, outcome)];
+            window.focus(focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| waku.active_boss_request_session() == Some(ids.first));
         read_app(vcx, &view, |waku| {
-            assert_eq!(waku.state.selected_session, Some(ids.boss));
-            assert_eq!(
-                waku.active_right_panel_surface(),
-                Some(&crate::app::RightPanelSurface::SideChat(ids.first))
-            );
+            assert_eq!(waku.transcript_session_id(), Some(ids.first));
+            assert!(!waku.right_panel_content_visible());
         });
     }
 

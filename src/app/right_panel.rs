@@ -2398,8 +2398,7 @@ fn boss_goal_panel_row_element(
             .sidebar_selection(&theme, false, false)
             .on_activation_app(move |_, cx| {
                 let _ = activate.update(cx, |this, cx| {
-                    this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
-                    cx.notify();
+                    this.select_session(session, cx);
                 });
             })
     })
@@ -13111,7 +13110,10 @@ impl Waku {
                 continue;
             }
             let coordinator = row.coordinator.filter(|id| {
-                self.boss_ui.request_sessions.contains(id) && sessions.contains_key(id)
+                self.boss_ui.request_sessions.contains(id)
+                    && sessions
+                        .get(id)
+                        .is_some_and(|session| !session.is_side_chat())
             });
             let prepared = self.prepare_boss_outcome_row(row, &sessions, now, coordinator);
             match prepared.bucket {
