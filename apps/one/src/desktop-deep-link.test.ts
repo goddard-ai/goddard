@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   appendDeepLinkPrompt,
+  bindWaitingPrompts,
   createDesktopLinkListener,
   desktopDeepLink,
   enqueueDesktopLink,
@@ -219,14 +220,14 @@ test('a newer task supersedes delayed navigation without changing a queued draft
 
 test('a linked prompt waits only for its original draft and releases the queue on load failure', () => {
   const original = { store: {}, projectId: 'repo' }
-  expect(linkedDraftReadiness(null, original, 'idle')).toBe('wait')
-  expect(linkedDraftReadiness(original, original, 'loading')).toBe('wait')
-  expect(linkedDraftReadiness(original, original, 'error')).toBe('unavailable')
-  expect(linkedDraftReadiness(original, original, 'offline')).toBe('unavailable')
-  expect(linkedDraftReadiness(original, { ...original, projectId: 'other' }, 'ready')).toBe('changed')
-  expect(linkedDraftReadiness(original, { ...original, store: {} }, 'ready')).toBe('changed')
-  expect(linkedDraftReadiness(original, original, 'ready')).toBe('ready')
-  expect(linkedDraftReadiness(original, original, 'disabled')).toBe('ready')
+  expect(linkedDraftReadiness(original, 'idle')).toBe('wait')
+  expect(linkedDraftReadiness(original, 'loading', original)).toBe('wait')
+  expect(linkedDraftReadiness(original, 'error', original)).toBe('unavailable')
+  expect(linkedDraftReadiness(original, 'offline', original)).toBe('unavailable')
+  expect(linkedDraftReadiness({ ...original, projectId: 'other' }, 'ready', original)).toBe('changed')
+  expect(linkedDraftReadiness({ ...original, store: {} }, 'ready', original)).toBe('changed')
+  expect(linkedDraftReadiness(original, 'ready', original)).toBe('ready')
+  expect(linkedDraftReadiness(original, 'disabled', original)).toBe('ready')
 })
 
 test('queued prompts follow only the host and project opened by the preceding task link', () => {
@@ -238,10 +239,10 @@ test('queued prompts follow only the host and project opened by the preceding ta
   const pending = [task, prompt, second, other, prompt]
   const next = finishDesktopLink(pending, task, remote)
   for (const link of next.slice(0, 2)) {
-    expect(linkedDraftReadiness(null, remote, 'ready', link.expectedDraft)).toBe('ready')
-    expect(linkedDraftReadiness(null, { ...remote, store: {} }, 'ready', link.expectedDraft))
+    expect(linkedDraftReadiness(remote, 'ready', link.expectedDraft)).toBe('ready')
+    expect(linkedDraftReadiness({ ...remote, store: {} }, 'ready', link.expectedDraft))
       .toBe('changed')
-    expect(linkedDraftReadiness(null, { ...remote, projectId: 'other' }, 'loading', link.expectedDraft))
+    expect(linkedDraftReadiness({ ...remote, projectId: 'other' }, 'loading', link.expectedDraft))
       .toBe('changed')
   }
   expect(next[2]).toBe(other)
@@ -255,7 +256,46 @@ test('an unsuccessful task lookup never stages its queued prompt in the previous
   const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
   const previous = { store: {}, projectId: 'previous' }
   const [blocked] = finishDesktopLink([task, prompt], task)
-  expect(linkedDraftReadiness(null, previous, 'ready', blocked.expectedDraft)).toBe('unavailable')
+  expect(linkedDraftReadiness(previous, 'ready', blocked.expectedDraft)).toBe('unavailable')
   const [fresh] = enqueueDesktopLink([], prompt)
-  expect(linkedDraftReadiness(null, previous, 'ready', fresh.expectedDraft)).toBe('ready')
+  expect(linkedDraftReadiness(previous, 'ready', fresh.expectedDraft)).toBe('ready')
+})
+
+test('each queued prompt keeps the selection at delivery even after the first one fails', () => {
+  const original = { store: {}, projectId: 'repo' }
+  const switched = { store: {}, projectId: 'repo' }
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  const first = enqueueDesktopLink([], prompt, original)
+  const both = enqueueDesktopLink(first, prompt, original)
+  const remaining = finishDesktopLink(both, both[0]!)
+  const [stale, fresh] = enqueueDesktopLink(remaining, prompt, switched)
+  expect(linkedDraftReadiness(switched, 'ready', stale.expectedDraft)).toBe('changed')
+  expect(linkedDraftReadiness(switched, 'ready', fresh.expectedDraft)).toBe('ready')
+  expect(linkedDraftReadiness(original, 'ready', fresh.expectedDraft)).toBe('changed')
+})
+
+test('a pending task link takes precedence over the project visible at delivery', () => {
+  const previous = { store: {}, projectId: 'old' }
+  const opened = { store: {}, projectId: 'new' }
+  const task = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  const pending = enqueueDesktopLink([task], prompt, previous)
+  expect(finishDesktopLink(pending, task, opened)[0].expectedDraft).toBe(opened)
+  expect(finishDesktopLink(pending, task)[0].expectedDraft).toBeNull()
+})
+
+test('cold launch binds waiting prompts up to the next task without changing known destinations', () => {
+  const original = { store: {}, projectId: 'repo' }
+  const other = { store: {}, projectId: 'elsewhere' }
+  const task = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  const known = enqueueDesktopLink([], prompt, other)[0]
+  const pending = [prompt, prompt, known, task, prompt]
+  const next = bindWaitingPrompts(pending, original)
+  expect(next[0].expectedDraft).toBe(original)
+  expect(next[1].expectedDraft).toBe(original)
+  expect(next[2]).toBe(known)
+  expect(next[3]).toBe(task)
+  expect(next[4]).toBe(prompt)
+  expect(pending[0]).toBe(prompt)
 })

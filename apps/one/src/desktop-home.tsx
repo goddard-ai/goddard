@@ -110,6 +110,7 @@ import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent, useWindow } from 'one/desktop'
 import {
   appendDeepLinkPrompt,
+  bindWaitingPrompts,
   desktopDeepLink,
   enqueueDesktopLink,
   finishDesktopLink,
@@ -4334,10 +4335,14 @@ function DesktopWorkspace() {
   const linkDrafts = remoteDestination ? remoteDraftStore(remoteDestination.identity) : drafts$
   const draftLoadStatus = useSnapshot(linkDrafts).status
   const linkProjectId = remoteDestination?.projectId ?? localDraftProjectId
-  const waitingDraft = useRef<{ store: typeof linkDrafts; projectId?: string } | null>(null)
+  const linkSelection = useRef<DesktopLink['expectedDraft']>(undefined)
+  linkSelection.current = taskState && linkProjectId
+    ? { store: linkDrafts, projectId: linkProjectId }
+    : undefined
   const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
-    if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link))
+    const destination = linkSelection.current
+    if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link, destination ?? undefined))
   }, [])
   useEffect(() => desktopLinks.listen(One.Linking, handleDesktopURL), [handleDesktopURL])
   const desktopOpenURL = useMemo(() => desktopLinks.desktopCallback(handleDesktopURL), [handleDesktopURL])
@@ -4346,7 +4351,6 @@ function DesktopWorkspace() {
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   const desktopLookup = useRef<AbortController | null>(null)
   useEffect(() => () => {
-    waitingDraft.current = null
     desktopLookup.current?.abort()
     desktopLookup.current = null
     if (processingDesktopLink.current?.kind === 'task') processingDesktopLink.current = null
@@ -4357,10 +4361,13 @@ function DesktopWorkspace() {
     if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt) {
       const destination = { store: linkDrafts, projectId: linkProjectId }
       const readiness = linkedDraftReadiness(
-        waitingDraft.current, destination, draftLoadStatus, pendingDesktopLink.expectedDraft,
+        destination, draftLoadStatus, pendingDesktopLink.expectedDraft,
       )
       if (readiness === 'wait') {
-        waitingDraft.current = destination
+        if (pendingDesktopLink.expectedDraft === undefined)
+          setPendingDesktopLinks((pending) =>
+            pending[0] === pendingDesktopLink ? bindWaitingPrompts(pending, destination) : pending,
+          )
         return
       }
       if (readiness !== 'ready') {

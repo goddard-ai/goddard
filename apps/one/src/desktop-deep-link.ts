@@ -37,7 +37,15 @@ export type DesktopLink = NonNullable<ReturnType<typeof desktopDeepLink>> & {
 
 // Navigation can be superseded. A draft uses the preceding selection, so never
 // coalesce across a new-task command or discard a prompt.
-export function enqueueDesktopLink(pending: DesktopLink[], link: DesktopLink) {
+export function enqueueDesktopLink(
+  pending: DesktopLink[],
+  link: DesktopLink,
+  destination?: DraftDestination,
+) {
+  // Capture selection before earlier links or draft loading can delay delivery.
+  // A preceding task lookup replaces this provisional destination on completion.
+  if (link.kind === 'new-task' && link.prompt && destination)
+    return [...pending, { ...link, expectedDraft: destination }]
   return link.kind === 'task' && link.taskId && pending.at(-1)?.kind === 'task'
     ? [...pending.slice(0, -1), link]
     : [...pending, link]
@@ -62,17 +70,26 @@ export function finishDesktopLink(
   return next
 }
 
+// Cold-launch links can arrive before the catalog supplies a selection.
+export function bindWaitingPrompts(pending: DesktopLink[], destination: DraftDestination) {
+  const next = pending.slice()
+  for (let i = 0; i < next.length; i++) {
+    const link = next[i]
+    if (link.kind === 'task') break
+    if (link.prompt && link.expectedDraft === undefined)
+      next[i] = { ...link, expectedDraft: destination }
+  }
+  return next
+}
+
 export function linkedDraftReadiness(
-  waiting: DraftDestination | null,
   destination: DraftDestination,
   status: ReturnType<typeof createComposerDraftStore>['status'],
   expected?: DraftDestination | null,
 ) {
   if (expected === null) return 'unavailable'
-  for (const owner of [expected, waiting]) {
-    if (owner && (owner.store !== destination.store || owner.projectId !== destination.projectId))
-      return 'changed'
-  }
+  if (expected && (expected.store !== destination.store || expected.projectId !== destination.projectId))
+    return 'changed'
   if (status === 'error' || status === 'offline') return 'unavailable'
   return status === 'ready' || status === 'disabled' ? 'ready' : 'wait'
 }

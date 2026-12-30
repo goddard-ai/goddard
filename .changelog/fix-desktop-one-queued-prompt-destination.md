@@ -1,0 +1,1 @@
+- In One, switching projects while linked prompts wait for drafts to load no longer places later prompts in the wrong project.
