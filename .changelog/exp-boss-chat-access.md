@@ -1,0 +1,1 @@
+- Boss Chat keeps the access mode you selected when a background save carries an older setting, so new coordinators use the selected permissions.
