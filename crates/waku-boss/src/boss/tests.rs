@@ -1663,7 +1663,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
                 .find(|entry| entry.session_id == employee_id)
                 .unwrap()
                 .clone();
-            crate::boss_chat::attach_employee(state, Some(prompt_id), &employee);
+            crate::boss_chat::attach_employee(state, Some(prompt_id), &employee, None);
             Ok(())
         })
         .unwrap();

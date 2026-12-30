@@ -3541,6 +3541,8 @@ pub enum BossOperation {
         presentation: Option<crate::protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,
     },
+    /// Associate the active coordinator request with a registered project root.
+    SetChatRequestProject { project_path: String },
     StopChatRequest {
         request_id: Uuid,
         expected_version: u64,

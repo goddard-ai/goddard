@@ -245,7 +245,7 @@ mod tests {
             .unwrap();
         service
             .update(|state| {
-                crate::boss_chat::attach_employee(state, Some(prompt_id), &employee);
+                crate::boss_chat::attach_employee(state, Some(prompt_id), &employee, None);
                 Ok(())
             })
             .unwrap();

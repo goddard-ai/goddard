@@ -202,6 +202,22 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "setChatRequestProject"
+            },
+            "projectPath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "projectPath"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "stopChatRequest"
             },
             "requestId": {

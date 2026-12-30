@@ -2485,6 +2485,7 @@ impl BossService {
             | BossOperation::StopChatRequest { .. }
             | BossOperation::RouteChatPrompt { .. }
             | BossOperation::SubmitChatPrompt { .. }
+            | BossOperation::SetChatRequestProject { .. }
             | BossOperation::ResourceStatus
             | BossOperation::ClearResourceLock { .. }
             | BossOperation::Counsel { .. }

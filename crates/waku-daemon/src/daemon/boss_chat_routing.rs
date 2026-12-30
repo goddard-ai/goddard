@@ -2585,6 +2585,69 @@ mod tests {
     }
 
     #[test]
+    fn coordinator_associates_request_with_registered_project_path() {
+        use super::super::{DaemonSettingsStore, EventSink, tests::surface_test_backend};
+        use waku_protocol::boss::{BossOperation, BossResult};
+
+        let root = std::env::temp_dir().join(format!("boss-chat-project-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+        let mut settings = store.get();
+        settings.boss_experiment_enabled = true;
+        store.replace(settings).unwrap();
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let request = Uuid::new_v4();
+        backend.boss.register_chat_prompt(Prompt {
+            id: request,
+            text: "Review the guide".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            reply_excerpt: None,
+            routing: Routing::Pending,
+        }).unwrap();
+        backend.boss.route_chat_prompt(request, Routing::Classified {
+            request_id: request,
+            intent: Intent::Request,
+        }).unwrap();
+        let coordinator = backend.chat_request_coordinator(request, source, None).unwrap();
+        backend.boss.prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request).unwrap();
+        let project = backend.task_state.lock().projects.iter()
+            .find(|project| project.path == root.join("repo")).unwrap().clone();
+        let operation = BossOperation::SetChatRequestProject {
+            project_path: project.path.to_str().unwrap().into(),
+        };
+        let BossResult::ChatPage { state, cursor, .. } = backend.boss.handle(
+            None, BossOperation::GetChatPage { cursor: None },
+        ).unwrap() else {
+            panic!("expected a Boss Chat page");
+        };
+        assert_eq!(state.chat_requests[0].project_id, None);
+        assert!(backend.handle_boss_operation(Some(source), operation.clone(), &EventSink::detached()).is_err());
+        let script = format!(
+            r#"op(#{{type: "setChatRequestProject", projectPath: {:?}}})"#,
+            project.path.to_str().unwrap()
+        );
+        assert!(matches!(
+            backend.handle_boss_operation(
+                Some(coordinator), BossOperation::Eval { script }, &EventSink::detached(),
+            ).unwrap(),
+            BossResult::Eval { .. }
+        ));
+        let BossResult::ChatPage { state, reset, .. } = backend.boss.handle(
+            None, BossOperation::GetChatChanges { cursor },
+        ).unwrap() else {
+            panic!("expected a Boss Chat delta");
+        };
+        assert!(!reset);
+        assert_eq!(state.chat_requests[0].project_id, Some(project.id));
+        drop(backend);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn boss_chat_dispatches_independent_requests_without_waiting_and_reuses_receipts() {
         use super::super::{
             DaemonSettingsStore, EventSink,

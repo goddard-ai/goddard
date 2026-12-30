@@ -1,0 +1,1 @@
+- Boss Chat shows the project beside a request as soon as the coordinator associates it with a project or assigns an employee there.

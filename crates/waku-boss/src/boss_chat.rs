@@ -315,6 +315,17 @@ impl BossService {
         })
     }
 
+    pub fn set_chat_request_project(&self, coordinator: Uuid, project: Uuid) -> anyhow::Result<()> {
+        self.update(|state| {
+            let request = state.chat_requests.iter_mut().find(|request| {
+                request.coordinator_session == Some(coordinator)
+                    && matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+            }).context("an active Boss Chat request is required")?;
+            request.project_id.get_or_insert(project);
+            Ok(())
+        })
+    }
+
     /// Record the routing result. An unadmitted follow-up whose target was
     /// cancelled gets an independent question with the same prompt identity.
     pub fn route_chat_prompt(&self, id: Uuid, routing: Routing) -> anyhow::Result<Routing> {
@@ -1579,6 +1590,7 @@ pub(crate) fn attach_employee(
     state: &mut BossState,
     prompt_id: Option<Uuid>,
     employee: &BossEmployee,
+    project: Option<Uuid>,
 ) {
     let from_prompt = prompt_id.and_then(|id| {
         state
@@ -1596,6 +1608,9 @@ pub(crate) fn attach_employee(
     if let Some(request) =
         request.filter(|request| !request.employees.contains(&employee.session_id))
     {
+        if request.project_id.is_none() {
+            request.project_id = project;
+        }
         request.employees.push(employee.session_id);
         if let Some(prompt_id) = prompt_id
             && !employee.ticket.as_ref().is_some_and(|ticket| ticket.internal_research)
@@ -1965,7 +1980,7 @@ mod tests {
             let session = employee.session_id;
             service.add_employee(employee.clone()).unwrap();
             service.update(|state| {
-                attach_employee(state, Some(request), &employee);
+                attach_employee(state, Some(request), &employee, None);
                 Ok(())
             }).unwrap();
             service.settle_chat_coordinator_turn(coordinator, Uuid::new_v4(), request, 1, true, None).unwrap();
@@ -2166,7 +2181,7 @@ mod tests {
             .unwrap();
         service
             .update(|state| {
-                attach_employee(state, Some(request), &employee);
+                attach_employee(state, Some(request), &employee, None);
                 state.employees.push(employee.clone());
                 Ok(())
             })
