@@ -6888,10 +6888,8 @@ boss.goals_section_pending:
   en: Pending
 boss.goals_section_blocked:
   en: Blocked
-boss.goals_show_older:
-  en: Show more (%{count} older)
-boss.goals_show_less:
-  en: Show less
+boss.goals_section_old:
+  en: Old
 boss.goals_needs_attention:
   en: "%{count} needs attention"
 boss.goals_updated_ago:

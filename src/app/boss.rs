@@ -589,8 +589,8 @@ pub(super) struct BossUi {
     /// Normalized task or employee query, mirrored from the search input on edits.
     pub(super) goals_query: String,
     pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
-    /// Only finished history can be folded. Open tasks stay visible regardless of age.
-    pub(super) goals_history_expanded: HashSet<DaemonKey>,
+    pub(super) goals_old_expanded: HashSet<DaemonKey>,
+    pub(super) goals_old_focus: Option<FocusHandle>,
     /// An outcome retains keyboard focus as it moves between sections.
     pub(super) goals_focus_handles: HashMap<(DaemonKey, Uuid), FocusHandle>,
     pub projects: HashMap<Uuid, Project>,
@@ -825,7 +825,8 @@ impl Default for BossUi {
             goals_project: HashMap::new(),
             goals_query: String::new(),
             task_handoffs: HashMap::new(),
-            goals_history_expanded: HashSet::new(),
+            goals_old_expanded: HashSet::new(),
+            goals_old_focus: None,
             goals_focus_handles: HashMap::new(),
             projects: HashMap::new(),
             hosts: Vec::new(),

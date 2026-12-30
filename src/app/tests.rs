@@ -14515,6 +14515,34 @@ mod live_employee_approvals {
         vcx.update(|window, cx| window.simulate_next_frame(cx));
         update_app(vcx, &view, |waku, window, cx| {
             let key = waku.boss_chat_key().unwrap();
+            assert!(
+                !waku
+                    .boss_ui
+                    .goals_focus_handles
+                    .contains_key(&(key, outcome_id))
+            );
+            window.focus(waku.boss_ui.goals_old_focus.as_ref().unwrap(), cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(read_app(vcx, &view, |waku| {
+            let key = waku.boss_chat_key().unwrap();
+            waku.boss_ui
+                .goals_focus_handles
+                .contains_key(&(key, outcome_id))
+        }));
+        vcx.simulate_keystrokes("space");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(!read_app(vcx, &view, |waku| {
+            let key = waku.boss_chat_key().unwrap();
+            waku.boss_ui
+                .goals_focus_handles
+                .contains_key(&(key, outcome_id))
+        }));
+        vcx.simulate_keystrokes("enter");
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        update_app(vcx, &view, |waku, window, cx| {
+            let key = waku.boss_chat_key().unwrap();
             let focus = &waku.boss_ui.goals_focus_handles[&(key, outcome_id)];
             window.focus(focus, cx);
         });

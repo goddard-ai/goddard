@@ -1854,7 +1854,7 @@ fn tab_scroll_fade(
     .w(px(TAB_SCROLL_FADE_WIDTH))
 }
 
-const GOALS_PANEL_RECENT_LIMIT: usize = 5;
+const BOSS_TASK_OLD_AGE_SECONDS: u64 = 72 * 60 * 60;
 
 fn boss_goal_row_height(font_size: f32) -> f32 {
     // GPUI measures each virtual item in whole pixels. Round the sidebar
@@ -2327,7 +2327,7 @@ struct BossOutcomePanelRow {
 enum BossOutcomeItem {
     Header { label: String, count: usize },
     Row(BossOutcomePanelRow),
-    HistoryToggle { older_count: usize, expanded: bool },
+    OldToggle { expanded: bool, focus: FocusHandle },
 }
 
 fn reset_boss_goals_list(list_state: &ListState, items: &[BossOutcomeItem], row_height: f32) {
@@ -2337,7 +2337,8 @@ fn reset_boss_goals_list(list_state: &ListState, items: &[BossOutcomeItem], row_
         0..items.len(),
         items.iter().map(|item| match item {
             BossOutcomeItem::Row(row) => row.focus.clone(),
-            _ => None,
+            BossOutcomeItem::OldToggle { focus, .. } => Some(focus.clone()),
+            BossOutcomeItem::Header { .. } => None,
         }),
     );
     list_state.set_size_hints(
@@ -2450,6 +2451,16 @@ fn boss_goal_panel_row_element(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boss_tasks_age_uses_a_strict_72_hour_cutoff() {
+        let now = 1_000_000;
+        let cutoff = now - 72 * 60 * 60;
+        assert!(boss_task_is_old(cutoff - 1, now));
+        assert!(!boss_task_is_old(cutoff, now));
+        assert!(!boss_task_is_old(cutoff + 1, now));
+        assert!(!boss_task_is_old(now + 1, now));
+    }
 
     #[test]
     fn markdown_deliverables_default_to_reading_without_changing_file_preferences() {
@@ -2661,12 +2672,6 @@ mod tests {
                     .collect()
             };
             let mut all_items = build(finished, cx);
-            if finished.len() > GOALS_PANEL_RECENT_LIMIT {
-                all_items.push(BossOutcomeItem::HistoryToggle {
-                    older_count: 0,
-                    expanded: true,
-                });
-            }
             all_items.extend(build(ongoing, cx));
             let all_items = Arc::new(all_items);
             let items_signature = {
@@ -2709,11 +2714,6 @@ mod tests {
                                         })
                                         .into_any_element()
                                 }
-                                BossOutcomeItem::HistoryToggle { .. } => div()
-                                    .h(px(28.0))
-                                    .debug_selector(|| "goals-history-toggle".into())
-                                    .child("Show more")
-                                    .into_any_element(),
                                 _ => div().into_any_element(),
                             },
                         )
@@ -12833,6 +12833,10 @@ fn boss_task_stamp(row: &boss::BossOutcomeRow) -> u64 {
         .unwrap_or(row.outcome.last_activity_at)
 }
 
+fn boss_task_is_old(created_at: u64, now: u64) -> bool {
+    now.saturating_sub(created_at) > BOSS_TASK_OLD_AGE_SECONDS
+}
+
 fn clearable_boss_task(row: &boss::BossOutcomeRow) -> bool {
     row.outcome.state.terminal()
         && !row.attention
@@ -13130,28 +13134,39 @@ impl Waku {
         let mut items = Vec::new();
         let mut live = HashSet::new();
         let open_count = blocked.len() + running.len() + pending.len();
-        let expanded = self.boss_ui.goals_history_expanded.contains(&key);
-        for (label, section, limit) in [
-            (tr!("boss.chat_blocker"), blocked, usize::MAX),
-            (tr!("boss.goals_status_working"), running, usize::MAX),
-            (tr!("boss.goals_status_waiting"), pending, usize::MAX),
-            (
-                tr!("boss.goals_section_finished"),
-                finished,
-                GOALS_PANEL_RECENT_LIMIT,
-            ),
-        ] {
-            let count = section.len();
-            if count == 0 {
-                continue;
+        let expanded = self.boss_ui.goals_old_expanded.contains(&key);
+        let sections = [
+            (tr!("boss.chat_blocker"), blocked),
+            (tr!("boss.goals_status_working"), running),
+            (tr!("boss.goals_status_waiting"), pending),
+            (tr!("boss.goals_section_finished"), finished),
+        ];
+        let mut recent_sections = Vec::new();
+        let mut old_sections = Vec::new();
+        for (label, section) in sections {
+            let (old, recent): (Vec<_>, Vec<_>) = section
+                .into_iter()
+                .partition(|row| boss_task_is_old(row.created_sort, now));
+            if !old.is_empty() {
+                old_sections.push((label.clone(), old));
             }
-            items.push(BossOutcomeItem::Header { label, count });
-            let shown = if expanded || searching {
-                count
-            } else {
-                count.min(limit)
-            };
-            for mut row in section.into_iter().take(shown) {
+            recent_sections.push((label, recent));
+        }
+        let old_focus = (!old_sections.is_empty()).then(|| {
+            self.boss_ui
+                .goals_old_focus
+                .get_or_insert_with(|| cx.focus_handle().tab_stop(true))
+                .clone()
+        });
+        let mut append_section = |items: &mut Vec<_>, label, section: Vec<BossOutcomePanelRow>| {
+            if section.is_empty() {
+                return;
+            }
+            items.push(BossOutcomeItem::Header {
+                label,
+                count: section.len(),
+            });
+            for mut row in section {
                 if row.coordinator.is_some() {
                     live.insert(row.outcome);
                     let focus = self
@@ -13163,11 +13178,16 @@ impl Waku {
                 }
                 items.push(BossOutcomeItem::Row(row));
             }
-            if !searching && count > limit {
-                items.push(BossOutcomeItem::HistoryToggle {
-                    older_count: count - limit,
-                    expanded,
-                });
+        };
+        for (label, section) in recent_sections {
+            append_section(&mut items, label, section);
+        }
+        if let Some(focus) = old_focus {
+            items.push(BossOutcomeItem::OldToggle { expanded, focus });
+            if expanded {
+                for (label, section) in old_sections {
+                    append_section(&mut items, label, section);
+                }
             }
         }
         self.boss_ui
@@ -13185,13 +13205,7 @@ impl Waku {
                     row.outcome.hash(hasher);
                     row.coordinator.hash(hasher);
                 }
-                BossOutcomeItem::HistoryToggle {
-                    older_count,
-                    expanded,
-                } => {
-                    older_count.hash(hasher);
-                    expanded.hash(hasher);
-                }
+                BossOutcomeItem::OldToggle { expanded, .. } => expanded.hash(hasher),
             }
         };
         let signature = {
@@ -13289,38 +13303,32 @@ impl Waku {
                                 BossOutcomeItem::Row(row) => {
                                     boss_goal_panel_row_element(row, &weak, cx).into_any_element()
                                 }
-                                BossOutcomeItem::HistoryToggle {
-                                    older_count,
-                                    expanded,
-                                } => {
+                                BossOutcomeItem::OldToggle { expanded, focus } => {
                                     let toggle_waku = weak.clone();
                                     let theme = Theme::current(cx);
-                                    div()
-                                        .id("boss-goals-history-toggle")
-                                        .tab_index(0)
-                                        .flex_none()
-                                        .h(px(32.0))
-                                        .pt(px(4.0))
-                                        .pl(px(8.0))
-                                        .flex()
-                                        .items_center()
-                                        .cursor_default()
-                                        .text_size(sp(12.5))
-                                        .text_color(theme.text_tertiary)
+                                    sidebar::session_group_header(&theme, 32.0)
+                                        .id("boss-tasks-old-toggle")
+                                        .track_focus(focus)
+                                        .cursor_pointer()
+                                        .gap(px(6.0))
                                         .focus_visible(move |style| {
                                             style.bg(theme.focus_highlight())
                                         })
                                         .hover(move |style| style.text_color(theme.text))
-                                        .child(if *expanded {
-                                            tr!("boss.goals_show_less")
-                                        } else {
-                                            tr!("boss.goals_show_older", count = *older_count)
-                                        })
+                                        .child(icon(
+                                            if *expanded {
+                                                "icons/chevron-down.svg"
+                                            } else {
+                                                "icons/chevron-right.svg"
+                                            },
+                                            10.0,
+                                            theme.text_secondary,
+                                        ))
+                                        .child(tr!("boss.goals_section_old"))
                                         .on_activation_app(move |_, cx| {
                                             let _ = toggle_waku.update(cx, |this, cx| {
-                                                if !this.boss_ui.goals_history_expanded.remove(&key)
-                                                {
-                                                    this.boss_ui.goals_history_expanded.insert(key);
+                                                if !this.boss_ui.goals_old_expanded.remove(&key) {
+                                                    this.boss_ui.goals_old_expanded.insert(key);
                                                 }
                                                 cx.notify();
                                             });

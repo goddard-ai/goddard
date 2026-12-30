@@ -1,0 +1,1 @@
+- Expand **Old** in the Boss Tasks panel to see tasks created more than 72 hours ago.

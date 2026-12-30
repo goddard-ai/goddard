@@ -3178,8 +3178,7 @@ boss.goals_waiting_boss: 等待 Boss 审核
 boss.goals_section_finished: 已结束
 boss.goals_section_pending: 待处理
 boss.goals_section_blocked: 已阻塞
-boss.goals_show_older: "显示更多（还有 %{count} 条）"
-boss.goals_show_less: 收起
+boss.goals_section_old: 旧任务
 boss.goals_needs_attention: "%{count} 项需要关注"
 boss.goals_updated_ago: "%{ago}前"
 boss.goals_empty_title: 暂无任务
