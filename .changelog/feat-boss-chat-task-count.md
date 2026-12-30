@@ -1,1 +1,1 @@
-- See how many employee tasks are in progress in Boss Chat, even while the Boss is idle. Sending a prompt shows its own status while it is being routed.
+- See how many employee tasks are in progress in Boss Chat, even while the Boss is idle. Click the count to open the Tasks tab. Sending a prompt shows its own status while it is being routed.

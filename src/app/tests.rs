@@ -16101,6 +16101,43 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_task_count_opens_tasks_tab(cx: &mut gpui::TestAppContext) {
+        use super::super::RightPanelSurface;
+
+        let (_env, _daemon, view, vcx, _, ids) = two_employee_app(cx);
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.transcript_task_count.get() == 2
+        });
+
+        for (panel_open, count) in [(true, 2), (false, 1)] {
+            update_app(vcx, &view, |waku, _, cx| {
+                if count == 1 {
+                    waku.state.session_mut(ids.second).unwrap().status = SessionStatus::Idle;
+                    waku.refresh_transcript_row_kinds();
+                }
+                assert_eq!(waku.boss_ui.transcript_task_count.get(), count);
+                waku.open_right_panel_surface(RightPanelSurface::Resources, cx);
+                waku.set_right_panel_visible(panel_open, cx);
+                assert_eq!(waku.right_panel_visible, panel_open);
+                assert_eq!(
+                    waku.active_right_panel_surface(),
+                    Some(&RightPanelSurface::Resources)
+                );
+            });
+
+            click(vcx, "boss-task-count");
+
+            read_app(vcx, &view, |waku| {
+                assert!(waku.right_panel_visible);
+                assert_eq!(
+                    waku.active_right_panel_surface(),
+                    Some(&RightPanelSurface::Goals)
+                );
+            });
+        }
+    }
+
+    #[gpui::test]
     fn boss_chat_idle_transcript_receives_persisted_blocker_without_a_runtime(
         cx: &mut gpui::TestAppContext,
     ) {

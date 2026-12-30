@@ -3050,7 +3050,7 @@ impl Waku {
             TranscriptRowKind::ChangedFiles(turn_id) => self
                 .render_changed_files_row(turn_id, &theme, window, cx)
                 .unwrap_or_else(|| div().into_any_element()),
-            TranscriptRowKind::WorkingIndicator => self.render_working_indicator_row(&theme),
+            TranscriptRowKind::WorkingIndicator => self.render_working_indicator_row(&theme, cx),
             TranscriptRowKind::QueuedEmployee => self.render_queued_employee_row(&theme, cx),
             TranscriptRowKind::BossTrigger(anchor) => {
                 self.render_boss_trigger_row(anchor, &theme, cx)
@@ -4492,7 +4492,7 @@ impl Waku {
     /// produced a single chunk — and stays below whatever streams in until
     /// the turn settles into its "Worked for N" fold, then lingers for a
     /// [`WORKING_INDICATOR_FADE_OUT`] fade rather than a jump cut.
-    fn render_working_indicator_row(&self, theme: &Theme) -> AnyElement {
+    fn render_working_indicator_row(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let session = self.transcript_session();
         let fade = self
             .working_indicator_fade
@@ -4507,7 +4507,8 @@ impl Waku {
         // submission still preparing reads as its live stage — workspace,
         // checkpoint, routing, or provider start — not connecting.
         let tasks = self.boss_ui.transcript_task_count.get();
-        let label = if session.is_some_and(|session| self.transcript_prompt_is_sending(session.id)) {
+        let sending = session.is_some_and(|session| self.transcript_prompt_is_sending(session.id));
+        let label = if sending {
             tr!("transcript.sending_prompt")
         } else if tasks == 1 {
             tr!("transcript.task_in_progress")
@@ -4566,6 +4567,24 @@ impl Waku {
                     .text_color(theme.text_tertiary)
                     .child(SharedString::from(label)),
             );
+        let row = if tasks > 0 && !sending {
+            let focus = self.transcript_control_focus("boss-task-count", cx);
+            div().flex().child(
+                row.id("boss-task-count")
+                    .debug_selector(|| "boss-task-count".into())
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .cursor_pointer()
+                    .rounded(px(4.0))
+                    .hover(|style| style.bg(theme.overlay))
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .on_activation(cx, |this, _, cx| {
+                        this.open_right_panel_surface(RightPanelSurface::Goals, cx);
+                    }),
+            )
+        } else {
+            row
+        };
         let Some(fade) = fade else {
             return row.into_any_element();
         };
