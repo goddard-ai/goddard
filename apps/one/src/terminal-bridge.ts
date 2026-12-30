@@ -172,8 +172,13 @@ export class TerminalBridge {
     let revision = this.inputRevision
     let sampled: Promise<void> | undefined
     let pasteMode: unknown
-    void this.checkout
-      .prepare(
+    const prepare = async () => {
+      // Replay can change the directory and reset the previous checkout.
+      // Resolve the destination only after those shell markers are applied.
+      const attachment = this.session.pendingAttachment
+      if (attachment) await attachment
+      if (this.session.inputEpoch !== epoch || this.disposed || this.exited) return
+      return this.checkout.prepare(
         target,
         async () => {
           // Ctrl-C can cause a new prompt to change paste mode. Reuse the
@@ -194,7 +199,10 @@ export class TerminalBridge {
           await this.session.write(encodeUtf8(data), epoch)
         },
       )
-      .then((apply) => this.enqueue(() => apply().catch(report)), report)
+    }
+    void prepare().then((apply) => {
+      if (apply) this.enqueue(() => apply().catch(report))
+    }, report)
   }
 
   private async checkedMode(epoch: symbol | null, inputRevision: number, mode: () => Promise<unknown>) {
@@ -233,7 +241,11 @@ export class TerminalBridge {
       current,
       // Put the screen read between the output already received at Enter
       // and later PTY writes. Never hold this queue during provider lookup.
-      context: (read: () => Promise<unknown>) => {
+      context: async (read: () => Promise<unknown>) => {
+        // A reconnect reset also uses the output queue. Wait outside it.
+        const attachment = this.session.pendingAttachment
+        if (attachment) await attachment
+        if (!current()) throw new Error('The terminal input changed.')
         const snapshot = this.output.then(async () => {
           if (!current()) throw new Error('The terminal input changed.')
           const text = await read()
@@ -245,6 +257,9 @@ export class TerminalBridge {
       },
       mode: async (read: () => Promise<unknown>) => {
         sampled = undefined
+        const attachment = this.session.pendingAttachment
+        if (attachment) await attachment
+        if (!current()) throw new Error('The terminal input changed.')
         const output = this.output
         const value = await this.checkedMode(epoch, revision, read)
         if (!current()) return null

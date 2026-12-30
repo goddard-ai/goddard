@@ -24,6 +24,7 @@ export class TerminalSession {
   // SSH reconnect can replace the entire client and renderer for the same
   // daemon PTY. A session-local counter would reuse the old input token.
   private connectionEpoch = Symbol()
+  private attachedEpoch?: symbol
   private size = { cols: 80, rows: 24 }
   private readonly replay = new TerminalReplay()
   private replayBuffer: ReplayFrame[] | undefined
@@ -153,6 +154,7 @@ export class TerminalSession {
               ? 'The daemon did not confirm terminal reconnection.'
               : 'The daemon did not confirm terminal startup.',
           )
+        if (openingEpoch === this.connectionEpoch) this.attachedEpoch = openingEpoch
         if (!this.resume && this.command && !this.disposed) this.events.commandStarted?.()
       })
       .catch((cause) => {
@@ -172,6 +174,14 @@ export class TerminalSession {
         throw cause
       })
     return this.opening
+  }
+
+  // The socket can accept input before the daemon has delivered the retained
+  // PTY tail. Screen-dependent actions must let that replay reach the renderer.
+  get pendingAttachment() {
+    if (this.attachedEpoch === this.connectionEpoch) return
+    // The bridge queues open on the same turn it receives renderer readiness.
+    return this.opening ?? Promise.resolve().then(() => this.opening)
   }
 
   // Capture at keypress time, before the bridge queues the write. A new
@@ -281,6 +291,7 @@ export class TerminalSession {
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
       this.flushReplay(skip)
+      this.attachedEpoch = epoch
       if (this.claimError && !this.disposed && !this.exited) {
         this.events.recovered?.(this.claimError)
         this.claimError = undefined

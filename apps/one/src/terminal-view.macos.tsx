@@ -357,7 +357,13 @@ export function TerminalView({
             history?.changed()
           },
           title: (title) => callbacks.current.onTitle(title),
-          shellEvent: (event) => callbacks.current.onShellEvent(event),
+          shellEvent: (event) => {
+            if (event.type === 'disconnected') {
+              setBar(null)
+              setMenu(null)
+            }
+            callbacks.current.onShellEvent(event)
+          },
           commandTail: refreshTail,
           commandFinished: (code) => callbacks.current.onCommandFinished?.(code),
           commandRun: (action) => {
@@ -475,6 +481,7 @@ export function TerminalView({
                     return
                   }
                   if (body.type === 'commandOpen' || body.type === 'terminalMenu') {
+                    if (!epoch || epoch !== bridge?.inputEpoch) return
                     const target = bridge?.commandTarget(epoch)
                     const input = target ? {
                       ...target,
@@ -485,7 +492,7 @@ export function TerminalView({
                     } : null
                     const generate = () => {
                       const owner = commandOwner.current
-                      if (!input || !owner.active) return
+                      if (!input?.current() || !owner.active) return
                       const task = owner.commandTask()
                       setFind(null)
                       void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})

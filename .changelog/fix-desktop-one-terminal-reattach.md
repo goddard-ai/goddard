@@ -1,0 +1,1 @@
+- In One, terminal command generation, menu paste and checkout switching wait for the restored shell screen after reconnecting.

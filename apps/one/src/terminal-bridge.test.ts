@@ -912,3 +912,166 @@ test('terminal context includes queued writes at Enter, excludes later writes an
   })).rejects.toThrow('input changed')
   await bridge.close()
 })
+
+async function reconnectScreen() {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  let output!: (event: unknown) => void
+  const claims: Array<(value: unknown) => void> = []
+  const writes: string[] = []
+  const errors: string[] = []
+  let screen = ''
+  const lookups: string[] = []
+  let releaseReset!: () => void
+  const reset = new Promise<void>((resolve) => {
+    releaseReset = resolve
+  })
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      listener('connected')
+      return () => {}
+    },
+    async request({
+      type,
+      operation,
+    }: {
+      type: string
+      operation?: { type: string; cwd: string }
+    }) {
+      if (type === 'resizeTerminal') return new Promise((resolve) => claims.push(resolve))
+      if (operation) lookups.push(operation.cwd)
+      if (operation?.type === 'inspectBranchMetadata')
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { repository: '/work' } },
+        }
+      if (operation?.type === 'listWorktrees')
+        return {
+          type: 'workspace',
+          result: { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+        }
+      return { type: 'ack' }
+    },
+    notify: async ({ data }: { data?: string }) => {
+      if (data) writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async (data) => {
+      screen += atob(data)
+    },
+    reset: async () => {
+      await reset
+      screen = ''
+    },
+    title() {},
+    exit() {},
+    error: (message) => errors.push(message),
+  })
+  const emit = (text: string) =>
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+  const reconnect = () => {
+    connection('disconnected')
+    connection('connected')
+  }
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  emit('old')
+  await Bun.sleep(0)
+  reconnect()
+  return {
+    bridge,
+    writes,
+    errors,
+    reconnect,
+    emit,
+    releaseReset,
+    lookups,
+    claim: (type = 'ack') => claims.shift()!({ type }),
+    screen: () => screen,
+  }
+}
+
+test('context and paste mode wait for the reconnect claim, renderer reset and replayed output', async () => {
+  const f = await reconnectScreen()
+  const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  const reads: string[] = []
+  const read = async () => {
+    reads.push(f.screen())
+    return f.screen()
+  }
+  const context = target.context(read)
+  const mode = target.mode(read)
+  f.emit('replayed')
+  await Bun.sleep(0)
+  expect(reads).toEqual([])
+  f.claim()
+  await Bun.sleep(0)
+  expect(reads).toEqual([])
+  f.emit(':live')
+  f.releaseReset()
+  expect(await context).toBe('replayed:live')
+  expect(await mode).toBe('replayed:live')
+  expect(f.writes).toEqual([])
+  await f.bridge.close()
+})
+
+test('checkout cannot interrupt a full-screen program restored during reconnect', async () => {
+  const f = await reconnectScreen()
+  const reads: string[] = []
+  f.bridge.navigate('primary', async () => {
+    reads.push(f.screen())
+    return f.screen() === 'alternate' ? 'alternate' : 'plain'
+  })
+  await Bun.sleep(0)
+  expect(reads).toEqual([])
+  f.emit('alternate')
+  f.claim()
+  f.releaseReset()
+  await Bun.sleep(0)
+  expect(reads).toEqual(['alternate'])
+  expect(f.errors[0]).toContain('full-screen')
+  expect(f.writes).toEqual([])
+  await f.bridge.close()
+})
+
+test('checkout lookup waits for the shell directory reported in the replay', async () => {
+  const f = await reconnectScreen()
+  f.bridge.navigate('primary', async () => 'plain')
+  await Bun.sleep(0)
+  expect(f.lookups).toEqual([])
+  f.emit('\x1b]0;goddard-shell:cwd:/moved\x07')
+  f.claim()
+  f.releaseReset()
+  await Bun.sleep(0)
+  expect(f.lookups).toEqual(['/moved', '/moved'])
+  expect(f.writes).toEqual(['\x03', "cd -- '/main'", '\r'])
+  expect(f.errors).toEqual([])
+  await f.bridge.close()
+})
+
+test('interrupted and failed claims never read stale command context or authorize a paste', async () => {
+  const f = await reconnectScreen()
+  const reads: string[] = []
+  const read = async () => {
+    reads.push(f.screen())
+    return 'plain'
+  }
+  const old = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  const context = old.context(read)
+  f.reconnect()
+  f.claim()
+  await expect(context).rejects.toThrow('input changed')
+  const next = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  const mode = next.mode(read)
+  f.claim('unexpected')
+  await expect(mode).rejects.toThrow('reconnect')
+  expect(() => next.insert('stale')).toThrow('output changed')
+  expect(reads).toEqual([])
+  expect(f.writes).toEqual([])
+  await f.bridge.close()
+})
