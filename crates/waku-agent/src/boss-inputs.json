@@ -218,6 +218,32 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "qaReport"
+            },
+            "projectId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "reviewerId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "action": {
+              "$ref": "#/definitions/QaReportAction"
+            }
+          },
+          "required": [
+            "type",
+            "projectId",
+            "reviewerId",
+            "action"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "stopChatRequest"
             },
             "requestId": {
@@ -3153,13 +3179,17 @@
         "last": {
           "type": "string"
         },
+        "atTail": {
+          "type": "boolean"
+        },
         "readPosition": {
           "$ref": "#/definitions/BossChatReadPosition"
         }
       },
       "required": [
         "first",
-        "last"
+        "last",
+        "atTail"
       ],
       "additionalProperties": false
     },
@@ -5207,6 +5237,214 @@
         }
       ]
     },
+    "QaReportAction": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "list"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "saveDraft"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "observation": {
+              "$ref": "#/definitions/QaReportObservation"
+            },
+            "description": {
+              "type": "string"
+            },
+            "includeScenario": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision",
+            "observation",
+            "description",
+            "includeScenario"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "discardDraft"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "send"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "reconcile"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "linkRepair"
+            },
+            "id": {
+              "type": "string"
+            },
+            "repair": {
+              "$ref": "#/definitions/QaReportRepair"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "repair"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "QaReportObservation": {
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "candidateId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "attemptId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "checkId": {
+          "type": "string"
+        },
+        "checkVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "checkTitle": {
+          "type": "string"
+        },
+        "observedSha": {
+          "type": "string"
+        },
+        "scenario": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "followsReport": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sessionId",
+        "candidateId",
+        "attemptId",
+        "checkId",
+        "checkVersion",
+        "checkTitle",
+        "observedSha"
+      ],
+      "additionalProperties": false
+    },
+    "QaReportRepair": {
+      "type": "object",
+      "properties": {
+        "checkId": {
+          "type": "string"
+        },
+        "landedSha": {
+          "type": "string"
+        },
+        "retestCheckVersion": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        }
+      },
+      "required": [
+        "checkId",
+        "landedSha",
+        "retestCheckVersion"
+      ],
+      "additionalProperties": false
+    },
     "ResourcePolicy": {
       "type": "object",
       "properties": {
@@ -5417,6 +5655,25 @@
           "required": [
             "type",
             "routing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "qaReports"
+            },
+            "reports": {
+              "type": "array",
+              "items": {
+                "protocolType": "QaReport"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "reports"
           ],
           "additionalProperties": false
         },

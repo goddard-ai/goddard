@@ -4460,6 +4460,11 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::Boss {
                 operation: waku_protocol::boss::BossOperation::Duo { .. }
                     | waku_protocol::boss::BossOperation::SubmitChatPrompt { .. }
+                    | waku_protocol::boss::BossOperation::QaReport {
+                        action: waku_protocol::qa_reports::QaReportAction::Send { .. }
+                            | waku_protocol::qa_reports::QaReportAction::LinkRepair { .. },
+                        ..
+                    }
                     | waku_protocol::boss::BossOperation::Summon { .. }
                     | waku_protocol::boss::BossOperation::TaskHandoffs
                     | waku_protocol::boss::BossOperation::Counsel { .. }

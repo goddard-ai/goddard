@@ -39,7 +39,10 @@ goddard-agent merge submit
 
 Use `qa update ID --text "…"` to revise a check, `qa retest ID` to request
 another pass without changing the wording, and `qa remove ID` to retire an
-obsolete requirement. Use `qa discard` to abandon the worktree's staged edits.
+obsolete requirement. To link a repair to a Guided QA report, stage
+`goddard-agent qa retest ID --report REPORT_ID` before submitting. Copy both IDs
+from the Boss Chat report. The repair gives the reviewer a retest to run. Use
+`qa discard` to abandon the worktree's staged edits.
 
 Each submission records its checklist changes in a note under
 `refs/notes/goddard/checks/<pending-branch>`. A submission without edits records

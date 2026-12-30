@@ -3543,6 +3543,11 @@ pub enum BossOperation {
     },
     /// Associate the active coordinator request with a registered project root.
     SetChatRequestProject { project_path: String },
+    QaReport {
+        project_id: Uuid,
+        reviewer_id: Uuid,
+        action: crate::qa_reports::QaReportAction,
+    },
     StopChatRequest {
         request_id: Uuid,
         expected_version: u64,
@@ -4330,6 +4335,7 @@ pub enum BossResult {
         live: Vec<crate::boss_chat::Event>,
     },
     ChatRouting { routing: crate::boss_chat::Routing },
+    QaReports { reports: Vec<crate::qa_reports::QaReport> },
     DuoDelegated {
         request_id: Uuid,
         boss_session_id: Uuid,
