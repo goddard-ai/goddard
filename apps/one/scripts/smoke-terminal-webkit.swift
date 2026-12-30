@@ -12,6 +12,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     var commandModes: [Bool] = []
     var findRequests = 0
     var input: [String] = []
+    var pastes: [String] = []
     var checkingInput = false
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
@@ -32,6 +33,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         }
         if body["type"] as? String == "findOpen" { findRequests += 1 }
         if body["type"] as? String == "inputCheck" { checkingInput = body["active"] as? Bool == true }
+        if checkingInput, body["type"] as? String == "paste", let data = body["data"] as? String {
+            pastes.append(data)
+        }
         if checkingInput, body["type"] as? String == "input", let data = body["data"] as? String {
             input.append(data)
         }
@@ -423,8 +427,12 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     let expectedInput = [
         "\u{1b}b", "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
         "\u{1b}[Z", "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
-        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "plain\ntext", "\u{1b}[200~α\nβ[201~\u{1b}[201~",
+        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H",
     ]
+    guard smoke.pastes == ["plain\ntext", "α\nβ\u{1b}[201~"] else {
+        FileHandle.standardError.write(Data("Expected two raw clipboard events separate from terminal keys.\n".utf8))
+        exit(1)
+    }
     guard smoke.input == expectedInput, smoke.findRequests == 1 else {
         let mismatch = Array(zip(smoke.input, expectedInput)).firstIndex { $0.0 != $0.1 }
         FileHandle.standardError.write(Data("Terminal input mismatch at \(mismatch ?? smoke.input.count) of \(expectedInput.count) events. Find requests \(smoke.findRequests).\n".utf8))

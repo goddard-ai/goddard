@@ -1,3 +1,4 @@
+import { terminalPaste } from './terminal-paste'
 import { isWorkspaceShortcut, type TerminalShortcut } from './terminal-shortcuts'
 import { encodeUtf8 } from './utf8'
 import { invalidateCheckout } from './workspace-invalidation'
@@ -30,6 +31,8 @@ export class TerminalBridge {
     cwd: string,
     private readonly events: {
       write: (base64: string) => Promise<void>
+      pasteMode?: () => Promise<unknown>
+      pasted?: () => void
       // Return the current queue tail, stable until WebKit posts another message.
       pendingMessages?: () => Promise<void>
       title: (title: string) => void
@@ -275,6 +278,24 @@ export class TerminalBridge {
     }
   }
 
+  // Keyboard paste occupies one position in the input queue. Unlike menu
+  // paste, keys typed immediately afterwards should follow it, not cancel it.
+  private async paste(text: string, epoch: symbol) {
+    const current = () => !this.disposed && !this.exited && this.inputEpoch === epoch
+    if (!current()) return
+    const attachment = this.session.pendingAttachment
+    if (attachment) await attachment
+    if (!current()) return
+    const output = this.output
+    await output
+    if (!current()) return
+    const bracketed = await this.events.pasteMode?.()
+    if (!current() || typeof bracketed !== 'boolean') return
+    if (output !== this.output) throw new Error('Terminal output changed. Try pasting again.')
+    await this.session.write(encodeUtf8(terminalPaste(text, bracketed)), epoch)
+    if (current()) this.events.pasted?.()
+  }
+
   get inputEpoch() {
     return this.session.inputEpoch
   }
@@ -333,6 +354,11 @@ export class TerminalBridge {
         this.events.starting?.()
         return this.session.open(message.cols as number, message.rows as number)
       })
+    } else if (this.ready && message.type === 'paste' && typeof message.data === 'string') {
+      const text = message.data
+      if (!text || epoch === null || epoch !== this.inputEpoch) return
+      this.inputRevision++
+      this.enqueue(() => this.paste(text, epoch))
     } else if (
       this.ready &&
       (message.type === 'input' || message.type === 'mouse') &&

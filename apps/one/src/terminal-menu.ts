@@ -1,3 +1,4 @@
+import { terminalPaste } from './terminal-paste'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import type { GitRowAction } from './git-row-menu'
 import type { TerminalBridge } from './terminal-bridge'
@@ -51,7 +52,7 @@ export function terminalMenu(body: object, locale: DesktopLocale, host: Host) {
           if (!text) return
           const bracketed = await input.mode(host.preparePaste)
           if (!host.active() || !input.current() || typeof bracketed !== 'boolean') return
-          input.insert(bracketed ? '\x1b[200~' + text.replaceAll('\x1b', '') + '\x1b[201~' : text)
+          input.insert(terminalPaste(text, bracketed))
         } catch (cause) {
           if (host.active()) host.error(cause instanceof Error ? cause.message : 'Paste failed.')
         }

@@ -913,7 +913,8 @@ test('terminal context includes queued writes at Enter, excludes later writes an
   await bridge.close()
 })
 
-async function reconnectScreen() {
+async function reconnectScreen(pasteMode?: (screen: string) => Promise<boolean>) {
+  const pasted: string[] = []
   let connection!: (state: 'connected' | 'disconnected') => void
   let output!: (event: unknown) => void
   const claims: Array<(value: unknown) => void> = []
@@ -957,10 +958,12 @@ async function reconnectScreen() {
       return { type: 'ack' }
     },
     notify: async ({ data }: { data?: string }) => {
-      if (data) writes.push(atob(data))
+      if (data) writes.push(Buffer.from(data, 'base64').toString('utf8'))
     },
   } as unknown as WakuClient
   const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    pasteMode: pasteMode && (() => pasteMode(screen)),
+    pasted: () => pasted.push(screen),
     write: async (data) => {
       screen += atob(data)
     },
@@ -986,6 +989,7 @@ async function reconnectScreen() {
   return {
     bridge,
     writes,
+    pasted,
     errors,
     reconnect,
     emit,
@@ -1072,6 +1076,69 @@ test('interrupted and failed claims never read stale command context or authoriz
   await expect(mode).rejects.toThrow('reconnect')
   expect(() => next.insert('stale')).toThrow('output changed')
   expect(reads).toEqual([])
+  expect(f.writes).toEqual([])
+  await f.bridge.close()
+})
+
+test('keyboard paste waits for the restored mode and stays ahead of later keys', async () => {
+  const reads: string[] = []
+  const f = await reconnectScreen(async screen => {
+    reads.push(screen)
+    return screen === 'bracketed'
+  })
+  const previous = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  f.bridge.receive({ type: 'paste', data: 'α\nβ\x1b[201~' })
+  f.bridge.receive({ type: 'input', data: 'later' })
+  expect(previous.current()).toBe(false)
+  f.emit('bracketed')
+  f.claim()
+  await Bun.sleep(0)
+  expect(reads).toEqual([])
+  expect(f.writes).toEqual([])
+  f.releaseReset()
+  await Bun.sleep(0)
+  expect(reads).toEqual(['bracketed'])
+  expect(f.writes).toEqual(['\x1b[200~α\nβ[201~\x1b[201~', 'later'])
+  expect(f.pasted).toEqual(['bracketed'])
+  f.emit('plain')
+  f.bridge.receive({ type: 'paste', data: 'plain\ntext' })
+  await Bun.sleep(0)
+  expect(f.writes.at(-1)).toBe('plain\ntext')
+  expect(f.errors).toEqual([])
+  await f.bridge.close()
+})
+
+test('a second reconnect cannot inherit keyboard paste while the renderer is sampling mode', async () => {
+  let finish!: (mode: boolean) => void
+  const f = await reconnectScreen(() => new Promise(resolve => { finish = resolve }))
+  const epoch = f.bridge.inputEpoch
+  f.claim()
+  f.releaseReset()
+  f.bridge.receive({ type: 'paste', data: 'old connection' }, epoch)
+  await Bun.sleep(0)
+  f.reconnect()
+  finish(true)
+  f.claim()
+  f.bridge.receive({ type: 'paste', data: 'late callback' }, epoch)
+  f.bridge.receive({ type: 'input', data: 'fresh' })
+  await Bun.sleep(0)
+  expect(f.pasted).toEqual([])
+  expect(f.writes).toEqual(['fresh'])
+  expect(f.errors).toEqual([])
+  await f.bridge.close()
+})
+
+test('keyboard paste cannot write using a mode overtaken by new output', async () => {
+  const f = await reconnectScreen(async () => {
+    f.emit('mode change')
+    return true
+  })
+  f.claim()
+  f.releaseReset()
+  f.bridge.receive({ type: 'paste', data: 'stale' })
+  await Bun.sleep(0)
+  expect(f.errors[0]).toContain('output changed')
+  expect(f.pasted).toEqual([])
   expect(f.writes).toEqual([])
   await f.bridge.close()
 })

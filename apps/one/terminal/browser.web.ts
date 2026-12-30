@@ -128,7 +128,15 @@ function clearOutputSelection() {
 }
 
 // WTerm's onData also carries automatic replies to terminal queries.
-document.addEventListener('paste', clearOutputSelection, true)
+// Keep clipboard text separate from keystrokes and automatic replies. The
+// bridge chooses the paste wrapper after any pending PTY replay reaches us.
+document.addEventListener('paste', (event) => {
+  const text = event.clipboardData?.getData('text/plain')
+  if (!text) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  send({ type: 'paste', data: text })
+}, true)
 document.addEventListener('compositionend', clearOutputSelection, true)
 document.addEventListener('beforeinput', clearOutputSelection, true)
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))

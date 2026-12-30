@@ -1,0 +1,1 @@
+- In One, keyboard paste waits for the restored terminal’s paste mode after reconnecting and retains its position ahead of subsequent keystrokes.

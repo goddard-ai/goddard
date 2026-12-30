@@ -350,6 +350,10 @@ export function TerminalView({
         cwd,
         {
           pendingMessages: () => messages,
+          pasteMode: () => webview.evaluateJavaScript('window.terminalPreparePaste()'),
+          pasted: () => {
+            void webview.evaluateJavaScript('window.terminalInserted(true)').catch(() => {})
+          },
           write: async (base64) => {
             await webview.evaluateJavaScript(
               `window.terminalWrite(${JSON.stringify(base64)}, ${!!callbacks.current.onServer})`,
