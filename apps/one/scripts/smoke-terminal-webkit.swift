@@ -9,6 +9,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
     var mouse: [String] = []
     var commandRequests = 0
+    var commandModes: [Bool] = []
     var findRequests = 0
     var input: [String] = []
     var checkingInput = false
@@ -33,6 +34,14 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         if body["type"] as? String == "inputCheck" { checkingInput = body["active"] as? Bool == true }
         if checkingInput, body["type"] as? String == "input", let data = body["data"] as? String {
             input.append(data)
+        }
+        if body["type"] as? String == "commandMode" {
+            guard body["watch"] as? Int == 7, let bracketed = body["bracketed"] as? Bool else {
+                failure = "Unexpected command mode observation."
+                finished = true
+                return
+            }
+            commandModes.append(bracketed)
         }
         if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
@@ -223,6 +232,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     pointer('mouseup', 1);
                     window.terminalWrite(btoa('\\x1b[?1002l\\x1b[?1006l'));
                     pointer('mousemove', 0);
+                    window.terminalWatchCommandMode(7);
                     window.terminalWrite(btoa('One terminal smoke'));
                     if (!window.terminalScrollback().includes('One terminal smoke'))
                         return 'Terminal output was not present in scrollback.';
@@ -269,6 +279,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     window.terminalReset();
                     if (window.terminalMode() !== 'plain')
                         return 'Reset did not restore plain terminal mode.';
+                    window.terminalWatchCommandMode(null);
                     window.terminalRestore('Recovered terminal output Recovered');
                     const scrollback = window.terminalScrollback();
                     if (!scrollback.includes('Recovered terminal output') || scrollback.includes('One terminal smoke'))
@@ -417,6 +428,10 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     guard smoke.input == expectedInput, smoke.findRequests == 1 else {
         let mismatch = Array(zip(smoke.input, expectedInput)).firstIndex { $0.0 != $0.1 }
         FileHandle.standardError.write(Data("Terminal input mismatch at \(mismatch ?? smoke.input.count) of \(expectedInput.count) events. Find requests \(smoke.findRequests).\n".utf8))
+        exit(1)
+    }
+    guard smoke.commandModes == [false, true, false] else {
+        FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
     guard smoke.commandRequests == 1, smoke.shortcuts == ["copy-directory", "split", "maximize"] else {

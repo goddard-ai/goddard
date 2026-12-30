@@ -1,0 +1,1 @@
+- In One, the terminal command bar updates its multiline warning when the shell changes paste mode and keeps generated commands available for review while output streams.

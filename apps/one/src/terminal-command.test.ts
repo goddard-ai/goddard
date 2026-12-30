@@ -214,3 +214,30 @@ test('changes during discovery, context capture or generation leave the request 
     expect(input).toEqual([])
   }
 })
+
+test('a live multiline hint cannot authorize insertion and clears a resolved paste warning', async () => {
+  const { state, input, bar } = fixture()
+  state.command = 'one\ntwo'
+  bar.updateHint(true)
+  await bar.confirm(true)
+  expect(bar.state.bracketed).toBeTrue()
+  expect(bar.state.phase).toBe('review')
+  expect(input).toEqual([])
+  await bar.confirm(true)
+  expect(bar.state.error).toContain('multiple')
+  expect(bar.state.bracketed).toBeFalse()
+  expect(input).toEqual([])
+  bar.updateHint(true)
+  expect(bar.state.error).toBe('')
+  state.mode = 'alternate'
+  await bar.confirm(true)
+  expect(input).toEqual([])
+  const error = bar.state.error
+  bar.updateHint(false)
+  expect(bar.state.error).toBe(error)
+  state.mode = 'bracketed'
+  await bar.confirm(false)
+  expect(input).toEqual(['\x1b[200~one\ntwo\x1b[201~'])
+  bar.updateHint(false)
+  expect(bar.state.bracketed).toBeTrue()
+})

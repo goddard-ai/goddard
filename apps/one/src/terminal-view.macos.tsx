@@ -144,6 +144,18 @@ export function TerminalView({
   const [findFocus, setFindFocus] = useState(0)
   const locale = useContext(DesktopLanguage)
   const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
+  const modeWatch = useRef(0)
+  const modeBar = useRef<typeof bar>(null)
+  useEffect(() => {
+    if (!bar || !view) return
+    const watch = ++modeWatch.current
+    modeBar.current = bar
+    void view.evaluateJavaScript(`window.terminalWatchCommandMode(${watch})`).catch(() => {})
+    return () => {
+      modeBar.current = null
+      void view.evaluateJavaScript('window.terminalWatchCommandMode(null)').catch(() => {})
+    }
+  }, [bar, view])
   const [barFocus, setBarFocus] = useState(0)
   const commandOwner = useRef({ commandTask, shell, active, locale })
   commandOwner.current = { commandTask, shell, active, locale }
@@ -449,6 +461,13 @@ export function TerminalView({
                     const action = body.action
                     if (action === 'increase' || action === 'decrease' || action === 'reset')
                       applyFontAction(action)
+                    return
+                  }
+                  if (body.type === 'commandMode') {
+                    if (epoch && epoch === bridge?.inputEpoch &&
+                        'watch' in body && body.watch === modeWatch.current &&
+                        'bracketed' in body && typeof body.bracketed === 'boolean')
+                      modeBar.current?.updateHint(body.bracketed)
                     return
                   }
                   if (body.type === 'historyChanged') {

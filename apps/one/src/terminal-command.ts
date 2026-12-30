@@ -103,9 +103,8 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
         !reply.result.command.trim()
       )
         throw new Error('Could not generate a terminal command.')
-      const mode = await host.mode()
-      checkGeneration()
-      state.bracketed = mode === 'bracketed'
+      // Output can keep streaming while the command is being generated.
+      // Only insertion needs a stable, freshly sampled terminal mode.
       state.text = reply.result.command.replace(/\r\n?/g, '\n')
       state.provider = generationProviders[invocation.provider]
       state.phase = 'review'
@@ -134,10 +133,11 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
       if (state.text.trim() !== text) return
       if (mode !== 'plain' && mode !== 'bracketed')
         throw new Error('Return to the shell prompt before inserting a command.')
-      state.bracketed = mode === 'bracketed'
-      if (!state.bracketed && text.includes('\n'))
+      const bracketed = mode === 'bracketed'
+      state.bracketed = bracketed
+      if (!bracketed && text.includes('\n'))
         throw new Error(desktopText(locale, 'terminal_command.multiline_blocked'))
-      const pasted = state.bracketed ? '\x1b[200~' + text + '\x1b[201~' : text
+      const pasted = bracketed ? '\x1b[200~' + text + '\x1b[201~' : text
       host.insert(pasted + (run ? '\r' : ''))
       dismiss()
     } catch (error) {
@@ -149,6 +149,12 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
   return {
     state,
     confirm,
+    updateHint(bracketed: boolean) {
+      if (!current()) return
+      state.bracketed = bracketed
+      if (bracketed && state.error === desktopText(locale, 'terminal_command.multiline_blocked'))
+        state.error = ''
+    },
     dismiss,
     dispose: () => {
       closed = true

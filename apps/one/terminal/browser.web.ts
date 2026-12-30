@@ -10,6 +10,7 @@ import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
 import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
+import { commandMode, commandModeMonitor } from './command-mode'
 import { commandContext } from './command-context'
 import { commandTail, historyBytes, terminalScrollback } from './scrollback'
 import { scrollbackWindow } from './scrollback-window'
@@ -30,6 +31,7 @@ declare global {
     terminalPreparePaste?: () => boolean
     terminalInserted?: (paste: boolean) => void
     terminalMode?: () => string
+    terminalWatchCommandMode?: (watch: number | null) => void
     terminalCommandContext?: () => string
     terminalRestore?: (text: string) => void
     terminalSnapshot?: () => string | null
@@ -344,8 +346,9 @@ void (async () => {
       clearOutputSelection()
       if (paste) container.scrollTop = container.scrollHeight
     }
-    window.terminalMode = () =>
-      core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
+    const commandModes = commandModeMonitor(core, send)
+    window.terminalMode = () => commandMode(core)
+    window.terminalWatchCommandMode = commandModes.observe
     const detector = new ServerDetector()
     let watermark = 0
     let scanTimer: number | undefined
@@ -359,6 +362,7 @@ void (async () => {
     }
     window.terminalRestore = (text) => {
       terminal.write(text)
+      commandModes.refresh()
       scanServers(true)
     }
     window.terminalSnapshot = () =>
@@ -372,6 +376,7 @@ void (async () => {
       const sequence = clearScrollbackSequence(core)
       if (sequence) {
         terminal.write(sequence)
+        commandModes.refresh()
         send({ type: 'historyChanged' })
       }
     }
@@ -390,6 +395,7 @@ void (async () => {
       // A bare RIS can leave styled rows in Ghostty's recycled pages. Erase
       // both buffers first so replay after reconnect cannot trip UnmarkedStyleRow.
       terminal.write('\x1b[?1049l\x1b[2J\x1b[3J\x1bc')
+      commandModes.refresh()
       // WTerm diffs history by row count. Rebuild the grid synchronously so
       // replay in this same frame cannot reuse rows from the old connection.
       rebuilding = true
@@ -405,6 +411,7 @@ void (async () => {
       const bytes = new Uint8Array(binary.length)
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       terminal.write(bytes)
+      commandModes.refresh()
       localTerminal = local
       if (local && scanTimer === undefined) {
         scanTimer = window.setTimeout(() => {
