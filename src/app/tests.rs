@@ -16618,13 +16618,15 @@ mod live_employee_approvals {
         });
 
         update_app(vcx, &view, |waku, _, cx| {
+            crate::bind_keys(cx);
             crate::input::init(cx);
+            crate::app::init_drafts_keys(cx);
             crate::input::install_composer_enter_swap(true, cx);
             waku.state.selected_project = Some(ids.project.id);
             assert!(waku.composer_mounted());
             cx.notify();
         });
-        for dismiss in [true, false] {
+        for dismiss in ["enter", "escape", ""] {
             update_app(vcx, &view, |waku, window, cx| {
                 let focus = waku.transcript_control_focus(format!("boss-reply-{event_id}"), cx);
                 window.focus(&focus, cx);
@@ -16635,17 +16637,34 @@ mod live_employee_approvals {
                     target.event_id == event_id && target.appearance_id == event_id
                 })
             });
-            if dismiss {
+            if !dismiss.is_empty() {
                 vcx.run_until_parked();
                 update_app(vcx, &view, |waku, window, cx| {
-                    let focus = waku.transcript_control_focus("dismiss-boss-reply", cx);
+                    let focus = if dismiss == "escape" {
+                        waku.composer_focus(cx)
+                    } else {
+                        waku.transcript_control_focus("dismiss-boss-reply", cx)
+                    };
                     window.focus(&focus, cx);
                 });
-                vcx.simulate_keystrokes("enter");
+                vcx.simulate_keystrokes(dismiss);
                 wait_for(vcx, &view, |waku| !waku.boss_ui.reply_drafts.contains_key(&DaemonKey::Local));
             }
         }
+        assert!(read_app(vcx, &view, |waku| waku.state.saved_drafts.is_empty()));
         vcx.simulate_input("Status?");
+        vcx.simulate_keystrokes("escape");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "");
+            assert_eq!(waku.state.saved_drafts[0].draft.text, "Status?");
+            waku.view_composer_drafts(false, window, cx);
+            assert!(waku.draft_picker.is_some());
+        });
+        vcx.simulate_keystrokes("enter");
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "Status?");
+            assert!(waku.state.saved_drafts.is_empty());
+        });
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |_| {
             daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
