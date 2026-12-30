@@ -1,1 +1,1 @@
-- Click the reference above a Boss Chat reply to jump back to the message you replied to.
+- Activate a reply reference in Boss Chat to jump back to the original message and briefly highlight it.

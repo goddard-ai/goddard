@@ -16922,6 +16922,7 @@ mod live_employee_approvals {
     fn boss_chat_collapses_only_the_resolved_copy_of_a_repeated_question(
         cx: &mut gpui::TestAppContext,
     ) {
+        use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Event, EventContent};
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         let request_id = Uuid::new_v4();
@@ -16959,17 +16960,61 @@ mod live_employee_approvals {
 
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |waku| !waku.boss_ui.chat_reading.expanded_cards.contains(&previous));
+        let target = waku_protocol::boss_chat::ReplyTarget {
+            event_id: previous,
+            appearance_id: previous,
+        };
         update_app(vcx, &view, |waku, _, cx| {
-            let target = waku_protocol::boss_chat::ReplyTarget {
-                event_id: previous,
-                appearance_id: previous,
-            };
-            for _ in 0..2 {
-                waku.jump_to_boss_reply_source(waku_client::DaemonKey::Local, target, cx);
-                let reader = &waku.boss_ui.chat_reading;
-                assert!(reader.expanded_cards.contains(&previous));
-                assert!(!reader.expanded_cards.contains(&current));
+            cx.set_reduce_motion(true);
+            waku.jump_to_boss_reply(DaemonKey::Local, target, true, cx);
+        });
+        let holding = |waku: &Waku| waku.boss_ui.reply_highlight.as_ref()
+            .is_some_and(|highlight| highlight.appearance == previous && highlight.hold.is_some());
+        let land_reply = |vcx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.simulate_next_frame(cx);
+                });
+                if read_app(vcx, &view, holding) {
+                    return;
+                }
             }
+            read_app(vcx, &view, |waku| {
+                let list = waku.active_transcript_rows();
+                let index = waku.boss_chat_row_positions.borrow().appearances[&previous];
+                panic!("reply did not land: row {index}, top {:?}, row bounds {:?}, viewport {:?}",
+                    list.logical_scroll_top(), list.bounds_for_item(index), list.viewport_bounds());
+            });
+        };
+        land_reply(vcx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(read_app(vcx, &view, holding));
+
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.jump_to_boss_reply(DaemonKey::Local, target, true, cx);
+            assert!(waku.boss_ui.reply_highlight.as_ref().unwrap().hold.is_none());
+        });
+        land_reply(vcx);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(read_app(vcx, &view, holding));
+        cx.executor().advance_clock(Duration::from_millis(500));
+        wait_for(vcx, &view, |waku| waku.boss_ui.reply_highlight.is_none());
+        update_app(vcx, &view, |waku, _, cx| {
+            cx.set_reduce_motion(false);
+            waku.jump_to_boss_reply(DaemonKey::Local, target, true, cx);
+        });
+        land_reply(vcx);
+        cx.executor().advance_clock(Duration::from_millis(1500));
+        assert!(read_app(vcx, &view, |waku| waku.boss_ui.reply_highlight.as_ref()
+            .is_some_and(|highlight| highlight.fade_started.is_some())));
+        cx.executor().advance_clock(Duration::from_millis(300));
+        wait_for(vcx, &view, |waku| waku.boss_ui.reply_highlight.is_none());
+
+        read_app(vcx, &view, |waku| {
+            let reader = &waku.boss_ui.chat_reading;
+            assert!(reader.expanded_cards.contains(&previous));
+            assert!(!reader.expanded_cards.contains(&current));
         });
     }
 
