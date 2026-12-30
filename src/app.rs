@@ -7610,18 +7610,7 @@ impl Waku {
                 })
             };
 
-            let markdown_link_menu_items: md::render::LinkMenuItems = {
-                let waku = cx.entity().downgrade();
-                Rc::new(move |url, cx| {
-                    let mut items = waku
-                        .update(cx, |this, cx| this.transcript_link_menu_items(url, cx))
-                        .unwrap_or_default();
-                    if !items.is_empty() {
-                        items.push(MenuItem::Separator);
-                    }
-                    items
-                })
-            };
+            let markdown_link_menu_items = Waku::link_menu_handler(cx.entity().downgrade(), None);
 
             let markdown_code_run_handler: md::render::CodeRunHandler = {
                 let waku = cx.entity().downgrade();

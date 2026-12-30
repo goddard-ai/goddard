@@ -373,6 +373,21 @@ fn workspace_relative_file_path(workspace: &Path, target: &Path) -> Option<Strin
     relative(&workspace, &target)
 }
 
+fn transcript_file_path(target: &str, workspace: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = markdown_file_link_path(target) {
+        return Some(path);
+    }
+    let raw = target.trim();
+    if raw.is_empty()
+        || raw.starts_with('#')
+        || raw.starts_with("//")
+        || url::Url::parse(strip_file_location(raw)).is_ok()
+    {
+        return None;
+    }
+    Some(workspace?.join(markdown_file_link_path_inner(raw)?))
+}
+
 fn transcript_link_route(target: &str, workspace: Option<&Path>) -> TranscriptLinkRoute {
     // A task reference never reaches the file or browser paths — a malformed
     // id is reported as a bad task link rather than opened externally.
@@ -384,24 +399,8 @@ fn transcript_link_route(target: &str, workspace: Option<&Path>) -> TranscriptLi
             .and_then(|value| Uuid::parse_str(value).ok());
         return TranscriptLinkRoute::Task(Uuid::parse_str(id.trim_end_matches('/')).ok(), message);
     }
-    let path = if let Some(path) = markdown_file_link_path(target) {
-        path
-    } else {
-        let raw = target.trim();
-        if raw.is_empty()
-            || raw.starts_with('#')
-            || raw.starts_with("//")
-            || url::Url::parse(strip_file_location(raw)).is_ok()
-        {
-            return TranscriptLinkRoute::External;
-        }
-        let Some(workspace) = workspace else {
-            return TranscriptLinkRoute::External;
-        };
-        let Some(path) = markdown_file_link_path_inner(raw) else {
-            return TranscriptLinkRoute::External;
-        };
-        workspace.join(path)
+    let Some(path) = transcript_file_path(target, workspace) else {
+        return TranscriptLinkRoute::External;
     };
     let heading = markdown_file_link_heading(target);
     let path = normalized_path(&path);
@@ -452,8 +451,23 @@ fn transcript_deliverable<'a>(
 /// and its label key: file targets copy their decoded path — the `:line` /
 /// `#heading` suffixes and `file:` scheme are link addressing, not part of
 /// the path — while everything else copies the link target itself.
-fn transcript_link_copy(url: &str) -> (String, &'static str) {
-    match markdown_file_link_path(url) {
+fn transcript_link_copy(
+    url: &str,
+    workspace: Option<&Path>,
+    preview: Option<&str>,
+) -> (String, &'static str) {
+    let path = preview
+        .and_then(|source| markdown_preview_file_link(source, url, workspace))
+        .and_then(|(path, _, _)| {
+            let path = PathBuf::from(path);
+            if path.is_absolute() {
+                Some(path)
+            } else {
+                Some(workspace?.join(path))
+            }
+        })
+        .or_else(|| transcript_file_path(url, workspace).map(|path| normalized_path(&path)));
+    match path.filter(|path| path.is_absolute()) {
         Some(path) => (path.to_string_lossy().into_owned(), "common.copy_file_path"),
         None => (url.to_owned(), "common.copy_url"),
     }
@@ -3261,18 +3275,41 @@ mod tests {
         let encoded_file_url = url::Url::from_file_path(&file).expect("absolute file path");
 
         assert_eq!(
-            transcript_link_copy(&format!("{}:12:4", file.display())),
+            transcript_link_copy(&format!("{}:12:4", file.display()), Some(workspace), None),
             (file.to_string_lossy().into_owned(), "common.copy_file_path")
         );
         assert_eq!(
-            transcript_link_copy(&format!("{encoded_file_url}#L12")),
+            transcript_link_copy(&format!("{encoded_file_url}#L12"), Some(workspace), None),
             (file.to_string_lossy().into_owned(), "common.copy_file_path")
         );
-        let url = "https://example.com/file.rs:12";
         assert_eq!(
-            transcript_link_copy(url),
-            (url.to_owned(), "common.copy_url")
+            transcript_link_copy("./src/../My%20File.rs:12", Some(workspace), None),
+            (file.to_string_lossy().into_owned(), "common.copy_file_path")
         );
+        assert_eq!(
+            transcript_link_copy(
+                "../guide.md#intro",
+                Some(workspace),
+                Some("docs/api/index.md")
+            ),
+            (
+                workspace
+                    .join("docs/guide.md")
+                    .to_string_lossy()
+                    .into_owned(),
+                "common.copy_file_path"
+            )
+        );
+        for (url, root) in [
+            ("https://example.com/file.rs:12", Some(workspace)),
+            ("#intro", Some(workspace)),
+            ("docs/guide.md", None),
+        ] {
+            assert_eq!(
+                transcript_link_copy(url, root, None),
+                (url.to_owned(), "common.copy_url")
+            );
+        }
     }
 
     #[test]
@@ -4833,6 +4870,23 @@ impl Waku {
         target.starts_with(delivery_directory)
     }
 
+    pub(super) fn link_menu_handler(
+        waku: WeakEntity<Self>,
+        preview: Option<String>,
+    ) -> md::render::LinkMenuItems {
+        Rc::new(move |url, cx| {
+            let mut items = waku
+                .update(cx, |this, cx| {
+                    this.transcript_link_menu_items(url, preview.as_deref(), cx)
+                })
+                .unwrap_or_default();
+            if !items.is_empty() {
+                items.push(MenuItem::Separator);
+            }
+            items
+        })
+    }
+
     /// The link-specific actions a right-clicked URL contributes before the
     /// surface's usual context-menu items. Web destinations also offer the
     /// built-in browser and, where the default browser has a known incognito
@@ -4840,9 +4894,10 @@ impl Waku {
     /// every destination gets. The copy item names what it puts on the
     /// clipboard: "Copy URL" for link targets, "Copy file path" when the
     /// target resolves to a file.
-    pub(super) fn transcript_link_menu_items(
+    fn transcript_link_menu_items(
         &self,
         url: &str,
+        preview: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Vec<MenuItem> {
         // A paste's display-only position is not an external URL to open or copy.
@@ -4881,9 +4936,16 @@ impl Waku {
                 ));
             }
         }
-        let unscoped =
-            crate::model::ReferenceContext::decode_reference(url).map(|(_, target)| target);
-        let (copy_target, copy_key) = transcript_link_copy(unscoped.as_deref().unwrap_or(url));
+        let (copy_target, copy_key) = match crate::model::ReferenceContext::decode_reference(url) {
+            Some((context, target)) => {
+                transcript_link_copy(&target, Some(context.workspace()), None)
+            }
+            None => transcript_link_copy(
+                url,
+                self.resolve_right_panel_files_root(cx).as_deref(),
+                preview,
+            ),
+        };
         items.push(MenuItem::new(tr!(copy_key), move |_, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copy_target.clone()));
         }));
@@ -6013,15 +6075,16 @@ impl Waku {
         true
     }
 
-    fn markdown_preview_link_handler(
+    fn markdown_preview_link_handlers(
         &self,
         source_path: Option<String>,
         workspace: Option<PathBuf>,
         cx: &mut Context<Self>,
-    ) -> md::render::LinkHandler {
+    ) -> (md::render::LinkHandler, md::render::LinkMenuItems) {
         let waku = cx.entity().downgrade();
+        let menu = Self::link_menu_handler(waku.clone(), source_path.clone());
         let link_handler = self.markdown_link_handler.clone();
-        Rc::new(move |url, window, cx| {
+        let handler: md::render::LinkHandler = Rc::new(move |url, window, cx| {
             let opened = source_path.as_deref().is_some_and(|source_path| {
                 waku.update(cx, |this, cx| {
                     this.open_markdown_preview_file_link(source_path, url, workspace.as_deref(), cx)
@@ -6032,7 +6095,8 @@ impl Waku {
                 link_handler(url, window, cx);
             }
             cx.stop_propagation();
-        })
+        });
+        (handler, menu)
     }
 
     fn select_right_panel_file(
@@ -11421,7 +11485,7 @@ impl Waku {
         let reader_title = tr!("speed_reader.preview_title", path = "plan");
         let reader_waku = cx.entity().downgrade();
         let speed_reader_enabled = self.state.speed_reader_enabled;
-        let link_handler = self.markdown_preview_link_handler(
+        let (link_handler, link_menu) = self.markdown_preview_link_handlers(
             self.plan_docs
                 .get(&session_id)
                 .map(|document| document.path.clone()),
@@ -11464,7 +11528,7 @@ impl Waku {
                     },
                 )]
             }))
-            .with_link_items(self.markdown_link_menu_items.clone())
+            .with_link_items(link_menu)
             .with_link_handler(link_handler.clone());
             match md::render::markdown_block(view, &ctx, index) {
                 Some(block) => (block, view.block_count()),
@@ -11842,7 +11906,7 @@ impl Waku {
         let reader_title = tr!("speed_reader.preview_title", path = relative_path);
         let reader_waku = cx.entity().downgrade();
         let speed_reader_enabled = self.state.speed_reader_enabled;
-        let link_handler = self.markdown_preview_link_handler(
+        let (link_handler, link_menu) = self.markdown_preview_link_handlers(
             Some(relative_path.to_owned()),
             self.right_panel_files_root.clone(),
             cx,
@@ -11877,7 +11941,7 @@ impl Waku {
                 },
             )]
         }))
-        .with_link_items(self.markdown_link_menu_items.clone())
+        .with_link_items(link_menu)
         .with_link_handler(link_handler);
         if let Some(highlights) = self.file_preview_search_highlights(relative_path) {
             ctx = ctx.with_search_highlights(highlights);
