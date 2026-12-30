@@ -1,8 +1,9 @@
 //! Shared desktop roles. Geometry is authored at the default UI font size.
 use crate::theme::{Theme, hairline, sp};
 use gpui::{
-    Animation, AnimationExt, Bounds, BoxShadow, Div, FontWeight, Hsla, PathBuilder, Pixels,
-    Stateful, black, canvas, div, point, prelude::*, px, transparent_black,
+    App, Bounds, BoxShadow, Div, Edges, Element, ElementId, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, Instant, LayoutId, PathBuilder, Pixels, Position, Stateful, Style, Window,
+    black, canvas, div, point, prelude::*, px, transparent_black,
 };
 use std::time::Duration;
 use waku_client::persistence::{DEFAULT_UI_FONT_SIZE, sanitized_ui_font_size};
@@ -75,7 +76,6 @@ impl NavigationRow {
 
 #[derive(Clone, Copy)]
 pub enum Card {
-    Selected,
     File,
     Composer,
 }
@@ -203,42 +203,154 @@ pub trait SidebarRowStyle {
 impl SidebarRowStyle for Stateful<Div> {
     #[track_caller]
     fn sidebar_selection(self, theme: &Theme, selected: bool, multi_selected: bool) -> Self {
-        if selected && !multi_selected {
+        let selected = selected && !multi_selected;
+        let row = self.relative();
+        let row = if selected {
             // Keep the selected fill on hover. A focus ring outside the fill
             // preserves both the selection and the row's layout.
-            let card = div()
-                .raised_card(theme, Card::Selected)
-                .absolute()
-                .inset_0()
-                .with_animation(
-                    "sidebar-selection",
-                    Animation::new(Duration::from_millis(300)),
-                    |card, progress| card.opacity(progress),
-                );
-            self.relative()
-                .rounded(px(12.))
-                .child(card)
-                .focus_visible(|style| {
-                    style.shadow(vec![BoxShadow {
-                        color: theme.accent_text.into(),
-                        offset: point(px(0.), px(0.)),
-                        blur_radius: px(0.),
-                        spread_radius: px(1.5),
-                        inset: false,
-                    }])
-                })
+            row.rounded(px(12.)).focus_visible(|style| {
+                style.shadow(vec![BoxShadow {
+                    color: theme.accent_text.into(),
+                    offset: point(px(0.), px(0.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(1.5),
+                    inset: false,
+                }])
+            })
         } else {
             let hover = if multi_selected {
                 theme.accent.opacity(0.2)
             } else {
                 theme.sidebar_item_background.opacity(0.6)
             };
-            self.relative()
-                .when(multi_selected, |row| row.bg(theme.accent.opacity(0.14)))
+            row.when(multi_selected, |row| row.bg(theme.accent.opacity(0.14)))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .hover(|style| style.bg(transparent_black()))
                 .active(|style| style.bg(transparent_black()))
                 .child(sidebar_pointer_highlight(hover))
+        };
+        row.child(SidebarSelectionHighlight {
+            selected,
+            edge: theme.card_edge,
+            fill: theme.navigation_selection,
+        })
+    }
+}
+
+const SIDEBAR_SELECTION_FADE: Duration = Duration::from_millis(300);
+
+struct SidebarSelectionHighlight {
+    selected: bool,
+    edge: Hsla,
+    fill: Hsla,
+}
+
+struct SelectionFade {
+    selected: bool,
+    from: f32,
+    started_at: Instant,
+}
+
+impl Element for SidebarSelectionHighlight {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some("sidebar-selection-highlight".into())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            inset: Edges::all(px(0.).into()),
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        // List measurement and clipped rows must not keep a fade alive.
+        // GPUI drops state when the element stops accessing it during a frame.
+        if !bounds.intersects(&window.content_mask().bounds) {
+            return;
+        }
+
+        let now = cx.background_executor().now();
+        let target = u8::from(self.selected) as f32;
+        let opacity = window.with_element_state(id.unwrap(), |previous, window| {
+            let mut fade = previous.unwrap_or(SelectionFade {
+                selected: self.selected,
+                from: target,
+                started_at: now,
+            });
+            if cx.reduce_motion() {
+                fade.selected = self.selected;
+                fade.from = target;
+            }
+
+            let old_target = u8::from(fade.selected) as f32;
+            let opacity =
+                if fade.from == old_target || now - fade.started_at >= SIDEBAR_SELECTION_FADE {
+                    old_target
+                } else {
+                    let elapsed = (now - fade.started_at).as_secs_f32();
+                    let progress = elapsed / SIDEBAR_SELECTION_FADE.as_secs_f32();
+                    fade.from + (old_target - fade.from) * progress
+                };
+            if fade.selected != self.selected {
+                fade = SelectionFade {
+                    selected: self.selected,
+                    from: opacity,
+                    started_at: now,
+                };
+            }
+            if opacity != target {
+                window.request_animation_frame();
+            }
+            (opacity, fade)
+        });
+
+        if opacity > 0. {
+            let mut shadow = card_shadow();
+            shadow.color = shadow.color.opacity(opacity);
+            window.paint_drop_shadows(bounds, px(12.).into(), &[shadow]);
+            if bounds.size.width > px(2.) && bounds.size.height > px(2.) {
+                for (inset, color) in [(px(0.), self.edge), (hairline(), self.fill)] {
+                    if let Ok(path) = selection_outline(bounds, inset).build() {
+                        window.paint_path(path, color.opacity(opacity));
+                    }
+                }
+            }
         }
     }
 }
@@ -284,35 +396,14 @@ pub trait DesktopStyle: Styled + Sized {
         Self: ParentElement,
     {
         let (radius, fill) = match card {
-            Card::Selected => (12., theme.navigation_selection),
             Card::File => (8., theme.surface),
             Card::Composer => (17., theme.composer),
         };
-        let surface = self.rounded(px(radius)).shadow(vec![card_shadow()]);
-        let edge = theme.card_edge;
-        if matches!(card, Card::Selected) {
-            // An absolute underlay keeps the inside edge out of flex sizing,
-            // including when the user enables thick borders.
-            surface.relative().child(
-                canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, _| {
-                        if bounds.size.width <= px(2.) || bounds.size.height <= px(2.) {
-                            return;
-                        }
-                        for (inset, color) in [(px(0.), edge), (hairline(), fill)] {
-                            if let Ok(path) = selection_outline(bounds, inset).build() {
-                                window.paint_path(path, color);
-                            }
-                        }
-                    },
-                )
-                .absolute()
-                .inset_0(),
-            )
-        } else {
-            surface.bg(fill).border(hairline()).border_color(edge)
-        }
+        self.rounded(px(radius))
+            .shadow(vec![card_shadow()])
+            .bg(fill)
+            .border(hairline())
+            .border_color(theme.card_edge)
     }
 }
 
@@ -321,6 +412,102 @@ impl<T: Styled> DesktopStyle for T {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{Context, Render, TestAppContext};
+
+    struct SidebarRows {
+        selected: u8,
+        clip_first: bool,
+    }
+
+    impl Render for SidebarRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let theme = Theme::dark();
+            div()
+                .flex()
+                .flex_col()
+                .size(px(150.))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .id("first-row")
+                        .absolute()
+                        .top(px(if self.clip_first { -50. } else { 0. }))
+                        .w_full()
+                        .h(px(40.))
+                        .sidebar_selection(&theme, self.selected == 1, false),
+                )
+                .child(
+                    div()
+                        .id("second-row")
+                        .mt(px(40.))
+                        .w_full()
+                        .h(px(40.))
+                        .sidebar_selection(&theme, self.selected == 2, false),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn sidebar_selection_only_animates_changes_to_visible_rows(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| SidebarRows {
+            selected: 1,
+            clip_first: false,
+        });
+        let next_frame = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap()
+        };
+
+        assert_eq!(next_frame(cx), 0);
+        window
+            .update(cx, |rows, _, cx| {
+                rows.selected = 2;
+                cx.notify();
+            })
+            .unwrap();
+        // Both the incoming and outgoing highlights schedule animation.
+        assert_eq!(next_frame(cx), 2);
+        cx.executor().advance_clock(SIDEBAR_SELECTION_FADE / 2);
+        assert_eq!(next_frame(cx), 2);
+        cx.executor().advance_clock(SIDEBAR_SELECTION_FADE / 2);
+        assert_eq!(next_frame(cx), 2);
+        assert_eq!(next_frame(cx), 0);
+
+        window
+            .update(cx, |rows, _, cx| {
+                rows.clip_first = true;
+                cx.notify();
+            })
+            .unwrap();
+        window
+            .update(cx, |rows, _, cx| {
+                rows.selected = 1;
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(next_frame(cx), 1);
+        cx.executor().advance_clock(SIDEBAR_SELECTION_FADE);
+        assert_eq!(next_frame(cx), 1);
+        assert_eq!(next_frame(cx), 0);
+        window
+            .update(cx, |rows, _, cx| {
+                rows.clip_first = false;
+                cx.notify();
+            })
+            .unwrap();
+        // The returning selected row starts at full opacity.
+        assert_eq!(next_frame(cx), 0);
+
+        cx.update(|cx| cx.set_reduce_motion(true));
+        window
+            .update(cx, |rows, _, cx| {
+                rows.selected = 2;
+                cx.notify();
+            })
+            .unwrap();
+        assert_eq!(next_frame(cx), 0);
+    }
 
     #[test]
     fn navigation_selection_supports_action_identity_and_standard_rows() {

@@ -1,1 +1,1 @@
-- Sidebar rows use the same smooth corners when hovered or selected. A lighter background, fine border and shadow mark the selected row. Chats, Settings, menus and search results also share more consistent text and spacing.
+- Sidebar highlights share smooth corners. The selected row’s fill, border and shadow fade as selection changes and appear immediately when the row returns. Chats, Settings, menus and search results share more consistent text and spacing.
