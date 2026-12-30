@@ -128,6 +128,11 @@ function chatRows(roster: BossState | null, flags: DaemonSettings) {
 // Keep Open's result out of the ordinary project picker and scoped to its client.
 const workspaces = new WeakMap<WakuClient, Map<ChatRole, { sessionId: string; project: Project }>>()
 
+export function cachedBossProject(client: WakuClient, identity: string) {
+  const project = workspaces.get(client)?.get('boss')?.project
+  return client.connected && project?.id === identity ? project : undefined
+}
+
 export function cachedManagedProject(client: WakuClient, projectId: string) {
   for (const { project } of workspaces.get(client)?.values() ?? []) {
     if (project.id === projectId) return project
@@ -382,6 +387,7 @@ export function managedChats(client: WakuClient | null) {
         state.direct = null
         state.recipients = {}
         state.members = {}
+        workspaces.delete(owner)
         state.panels = null
         state.goals = null
       } else if (!enabled(next, 'counsel')) {
@@ -394,6 +400,7 @@ export function managedChats(client: WakuClient | null) {
     const tasks = owner.subscribeTaskState(schedule)
     const connection = owner.subscribeConnectionState((status) => {
       version++
+      if (status !== 'connected') workspaces.delete(owner)
       accepted = undefined
       retired.clear()
       advice.apply(null)

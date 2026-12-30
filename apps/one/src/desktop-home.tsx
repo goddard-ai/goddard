@@ -74,12 +74,13 @@ import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BossResourcesPanel } from './boss-resources-panel'
+import { bossFiles, openBossFile, restoreBossFiles } from './boss-files'
 import { bossPanelOwner } from './boss-panel-state'
 import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  panelFile, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -466,7 +467,7 @@ function DesktopWorkspace() {
     if ('taskId' in request) setTaskPanel('right')
     else setTaskPanel(requestedTaskPanel)
   }
-  const [fileFinderOpen, setFileFinderOpen] = useState<false | 'workspace' | 'terminal'>(false)
+  const [fileFinderOpen, setFileFinderOpen] = useState<false | 'workspace' | 'terminal' | { boss: string }>(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
@@ -3303,18 +3304,27 @@ function DesktopWorkspace() {
     return terminalRoot && terminalRootRef.current === terminalRoot.scope && terminalFinderClient?.connected &&
       (terminalHost ? terminalHosts.client(terminalHost) : connectedClientRef.current) === terminalFinderClient
   }
+  const localBoss = !remoteSelected && bossPanels && selectedTask?.project_id === bossPanels.identity
+    ? bossPanels : null
+  const bossWorkspace = localBoss && connectedClient
+    ? bossFiles(connectedClient, localBoss.identity, localBoss.scope) : undefined
+  const bossDocument = bossWorkspace && panelFile(activeTab, bossWorkspace.owner)
+  const bossFinder = typeof fileFinderOpen === 'object'
+  const bossFinderCurrent = bossFinder && fileFinderOpen.boss === localBoss?.scope && !!bossWorkspace &&
+    !finderProject && !githubPageOpen && !projectFile
+  const workspaceFinderCurrent = fileFinderOpen === 'workspace' && (!localBoss || !!finderProject)
   const finderBase =
-    !finderProject && selectedTask?.workspace?.kind === 'newWorktree'
+    !finderProject && !localBoss && selectedTask?.workspace?.kind === 'newWorktree'
       ? (selectedTask.workspace.baseBranch ?? null)
       : undefined
   const finderCwd =
     finderProject?.path ??
-    gitCwd ??
+    (localBoss ? bossWorkspace?.cwd : gitCwd) ??
     (finderBase !== undefined
       ? (taskProjectPath ?? null)
       : null)
   const allowFilePreview = taskPanel === 'files' || taskPanel === 'git'
-  const standaloneFileCwd = allowFilePreview && fileToOpen?.taskId === selectedTask?.id &&
+  const standaloneFileCwd = !bossDocument && allowFilePreview && fileToOpen?.taskId === selectedTask?.id &&
     fileToOpen?.daemon === daemonIdentity
     ? fileToOpen.standalone
       ? fileToOpen.cwd
@@ -3323,6 +3333,7 @@ function DesktopWorkspace() {
     : null
   const finderScope = JSON.stringify([
     finderCwd,
+    localBoss?.scope,
     finderBase === undefined ? ['working'] : ['base', finderBase],
     finderProject ? [finderProject.scope, finderProject.id] : null,
   ])
@@ -3396,12 +3407,14 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (fileFinderOpen === 'terminal') {
       if (!currentTerminalFinder()) setFileFinderOpen(false)
+    } else if ((bossFinder && !bossFinderCurrent) || (fileFinderOpen === 'workspace' && !workspaceFinderCurrent)) {
+      setFileFinderOpen(false)
     } else if (fileFinderOpen && (selectedTerminalId || !(selectedTask || finderProject) ||
         !finderCwd || !finderClient || (finderProject ? !finderProjectConnected() : phase !== 'connected'))) {
       setFileFinderOpen(false)
     }
   }, [fileFinderOpen, selectedTask, selectedTerminalId, terminalRoot?.scope, terminalFinderClient, connectedClient,
-    finderProject, finderCwd, finderClient, phase, remoteFinderProjects])
+    finderProject, finderCwd, finderClient, phase, remoteFinderProjects, bossFinderCurrent, workspaceFinderCurrent])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -4204,6 +4217,25 @@ function DesktopWorkspace() {
       finderProjectRequest.current++
       setFinderProjectError(null)
       setFinderProjectPickerOpen('files')
+      return
+    }
+    if (!finderProject && localBoss && selectedTask && connectedClient) {
+      const request = ++finderProjectRequest.current
+      if (fileFinderOpen) return setFileFinderOpen(false)
+      if (bossWorkspace) return setFileFinderOpen({ boss: localBoss.scope })
+      const visit = navigationVersion.current
+      const generation = terminalHomeGeneration.current
+      const current = () => request === finderProjectRequest.current && visit === navigationVersion.current &&
+        terminalHomeMounted.current && generation === terminalHomeGeneration.current &&
+        connectedClientRef.current === connectedClient && connectedClient.connected &&
+        selectedTaskRef.current?.id === selectedTask.id && chats.state.panels?.scope === localBoss.scope
+      void restoreBossFiles(connectedClient, selectedTask, localBoss.identity, current).then(ready => {
+        if (!current()) return
+        if (ready) setFileFinderOpen({ boss: localBoss.scope })
+        else setWorkspaceError('The Boss files folder is unavailable.')
+      }).catch(() => {
+        if (current()) setWorkspaceError('The Boss files folder is unavailable.')
+      })
       return
     }
     if (!finderCwd) {
@@ -8327,12 +8359,12 @@ function DesktopWorkspace() {
       }}>
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
-        editorScope: panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
+        editorScope: bossWorkspace?.editor ?? (panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
           taskId: panelTask.id,
           privateTask: !!panelTask.incognito,
           daemon: remoteSelected && panelIdentity ? remoteFinderEditorOwner(panelIdentity) : daemonIdentity,
           cwd: panelCwd,
-        } : undefined,
+        } : undefined),
         openDocument(owner, target, finder) {
           setPanelTabs(state => openPanelDocument(state, panelScope, owner, target, finder))
           setMode(undefined)
@@ -9737,7 +9769,20 @@ function DesktopWorkspace() {
         }}
         confirm={() => { if (terminalToClose) closeTerminal(terminalToClose) }}
       />
-      {!githubPageOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
+      {!githubPageOpen && !projectFile && bossWorkspace && bossDocument && connectedClient && (
+        <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
+          <SurfaceStrip />
+          <GitFilePreview
+            key={activeTab?.id}
+            client={connectedClient}
+            {...bossWorkspace.editor}
+            target={bossDocument}
+            onOpen={target => setPanelTabs(state => openBossFile(state, panelScope, bossWorkspace.owner, target))}
+            onClose={closeWorkspacePanel}
+          />
+        </DesktopSidePanel>
+      )}
+      {!githubPageOpen && !projectFile && !bossDocument && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel, activeTab?.id])}
           onBackgroundWarning={reportGitWarning}
@@ -10086,7 +10131,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {fileFinderOpen === 'workspace' && !selectedTerminalId && (selectedTask || finderProject) && finderCwd && finderClient &&
+      {(workspaceFinderCurrent || bossFinderCurrent) && !selectedTerminalId && (selectedTask || finderProject) && finderCwd && finderClient &&
         (finderProject ? finderProjectConnected() : phase === 'connected') && (
         <FileFinder
           key={JSON.stringify([daemonIdentity, finderProject?.id ?? selectedTask?.id, finderScope])}
@@ -10115,6 +10160,12 @@ function DesktopWorkspace() {
               return
             }
             if (!selectedTask) return
+            if (bossFinderCurrent && bossWorkspace) {
+              setPanelTabs(state => openBossFile(state, panelScope, bossWorkspace.owner, target))
+              setMode(undefined)
+              setFileFinderOpen(false)
+              return
+            }
             setFileToOpen({
               id: crypto.randomUUID(),
               taskId: selectedTask.id,

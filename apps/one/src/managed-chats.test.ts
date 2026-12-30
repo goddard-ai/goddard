@@ -10,10 +10,11 @@ import {
   canReview,
   counselReviewPrompt,
 } from './managed-chats'
+import { bossFiles, restoreBossFiles } from './boss-files'
 import { newTask } from './new-task'
 import { sendLocalComposerPrompt } from './send-prompt'
 
-function fixture() {
+function fixture(path = '/boss') {
   const task = { ...newTask('home'), boss_managed: true }
   const calls: Command[] = []
   const flags = {
@@ -74,7 +75,7 @@ function fixture() {
           }
           return {
             type: 'boss',
-            result: { type: 'session', session: task, project: { id: 'home', path: '/boss' } },
+            result: { type: 'session', session: task, project: { id: 'home', path } },
           }
         }
         default:
@@ -425,4 +426,41 @@ test('task links follow only verified Boss successors and handle a catalog ahead
   f.disconnect()
   expect(chats.bossTarget('boss')).toBe('boss')
   stop?.()
+})
+
+test('Boss files reattach only the current private project and release it on disconnect', async () => {
+  const f = fixture('/private/workspace')
+  f.boss.identity.id = 'home'
+  f.boss.sessionId = f.task.id
+  f.rotate()
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  const scope = chats.state.panels!.scope
+  expect(bossFiles(f.client, 'home', scope)).toBeUndefined()
+  expect(await restoreBossFiles(f.client, f.task, 'other', () => true)).toBe(false)
+  expect(await restoreBossFiles(f.client, f.task, 'home', () => true)).toBe(true)
+  const files = bossFiles(f.client, 'home', scope)!
+  expect(files.cwd).toBe('/private/files')
+  expect(files.editor).toMatchObject({ taskId: scope, privateTask: true })
+  expect(bossFiles(f.client, 'other', scope)).toBeUndefined()
+  expect(bossFiles(fixture().client, 'home', scope)).toBeUndefined()
+  f.disconnect()
+  expect(bossFiles(f.client, 'home', scope)).toBeUndefined()
+  stop?.()
+})
+
+test('a Counsel workspace and a late Boss lookup cannot supply a file search root', async () => {
+  const f = fixture('/private/workspace')
+  await openManagedChat(f.client, 'counsel', f.task, () => true)
+  expect(bossFiles(f.client, 'home', 'scope')).toBeUndefined()
+  expect(await restoreBossFiles(f.client, f.task, 'home', () => true)).toBe(false)
+  f.boss.sessionId = f.task.id
+  f.rotate()
+  let active = true
+  f.onView(async () => {
+    active = false
+  })
+  expect(await restoreBossFiles(f.client, f.task, 'home', () => active)).toBe(false)
+  expect(bossFiles(f.client, 'home', 'scope')).toBeUndefined()
 })

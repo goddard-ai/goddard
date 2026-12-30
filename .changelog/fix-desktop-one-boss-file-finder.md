@@ -1,0 +1,1 @@
+- In One, Command-P in a local Boss chat searches the Boss files folder and opens results alongside the pinned tabs.
