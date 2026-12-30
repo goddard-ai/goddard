@@ -9,6 +9,7 @@ import type { BossChatRouting } from "./BossChatRouting";
 import type { BossDeliverable } from "./BossDeliverable";
 import type { BossEmployee } from "./BossEmployee";
 import type { BossFile } from "./BossFile";
+import type { BossResetPreview } from "./BossResetPreview";
 import type { BossResourcePolicy } from "./BossResourcePolicy";
 import type { BossState } from "./BossState";
 import type { BossTaskHandoff } from "./BossTaskHandoff";
@@ -27,7 +28,7 @@ import type { ResourceStatus } from "./ResourceStatus";
 import type { SummonAdmission } from "./SummonAdmission";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type BossResult = { "type": "chatPage", state: BossState, cursor: BossChatCursor, reset: boolean, positions: Array<number>,
+export type BossResult = { "type": "resetDataPreview", preview: BossResetPreview, } | { "type": "chatPage", state: BossState, cursor: BossChatCursor, reset: boolean, positions: Array<number>,
 /**
  * Current coordinator messages, replaced wholesale on every page.
  * These never contribute to the durable cursor or insertion indices.

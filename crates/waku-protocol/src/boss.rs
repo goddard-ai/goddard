@@ -3496,6 +3496,25 @@ pub enum AssistantDelivery {
     ReportOnly,
 }
 
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BossResetPreview {
+    pub revision: u64,
+    pub default_personas: usize,
+    pub custom_personas: usize,
+    pub pins: Vec<BossResetPinScope>,
+    pub memories: usize,
+    pub memory_version: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BossResetPinScope {
+    pub project_id: Option<Uuid>,
+    pub active: usize,
+    pub pending: usize,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
@@ -3504,6 +3523,13 @@ pub enum AssistantDelivery {
     deny_unknown_fields
 )]
 pub enum BossOperation {
+    PreviewResetData,
+    ResetData {
+        personas: bool,
+        instructions: bool,
+        memories: bool,
+        reviewed: BossResetPreview,
+    },
     /// Fetch the latest page, or extend a cached suffix backward one page.
     GetChatPage { cursor: Option<crate::boss_chat::ChatCursor> },
     GetChatChanges { cursor: crate::boss_chat::ChatCursor },
@@ -4285,6 +4311,9 @@ pub struct BossTaskHandoff {
     rename_all_fields = "camelCase"
 )]
 pub enum BossResult {
+    ResetDataPreview {
+        preview: BossResetPreview,
+    },
     /// Metadata is current. On a delta, chat records are upserts and each
     /// appearance has an insertion index in the resulting reader window.
     ChatPage {

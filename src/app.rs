@@ -4312,6 +4312,7 @@ pub struct Waku {
     /// Recent draft operations that can be reversed with ⌘Z.
     draft_undos: Vec<saved_drafts::DraftUndo>,
     boss_ui: boss::BossUi,
+    boss_reset: Option<settings::BossResetForm>,
     boss_tx: Sender<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     boss_events: Receiver<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     /// `bossSpeechRequested` broadcasts, tagged with their daemon —
@@ -8405,6 +8406,7 @@ impl Waku {
                 draft_picker: None,
                 draft_undos: Vec::new(),
                 boss_ui: boss::BossUi::default(),
+                boss_reset: None,
                 boss_tx,
                 boss_events,
                 speech_tx,

@@ -1011,6 +1011,7 @@ impl WakuBackend {
                 let personas_before: std::collections::HashMap<Uuid, String> = match operation {
                     BossOperation::UpsertPersona { .. }
                     | BossOperation::DeletePersona { .. }
+                    | BossOperation::ResetData { personas: true, .. }
                     | BossOperation::PersonaDefault { .. } => self
                         .boss
                         .document()
@@ -1024,7 +1025,7 @@ impl WakuBackend {
                 // held on the unresolved marker — re-run the dispatch pass.
                 let base_choice = matches!(
                     operation,
-                    BossOperation::PersonaDefault {
+                    BossOperation::ResetData { personas: true, .. } | BossOperation::PersonaDefault {
                         action: waku_protocol::boss::PersonaDefaultAction::ChooseEmployeeBase { .. },
                     }
                 );

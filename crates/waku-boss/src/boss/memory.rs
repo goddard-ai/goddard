@@ -357,8 +357,8 @@ impl BossService {
     ) -> anyhow::Result<BossResult> {
         use waku_protocol::boss::MemoryOperation;
 
-        let state = self.document();
         let mut proposals = self.memory_proposals.lock();
+        let state = self.document();
         proposals.retain(|_, proposal| proposal.created.elapsed() < MEMORY_PROPOSAL_TTL);
         let confirmation_bucket = match &operation {
             MemoryOperation::Confirm { proposal_id } => Some(
@@ -906,6 +906,133 @@ mod tests {
         service
             .memory(caller, project, MemoryOperation::Confirm { proposal_id })
             .unwrap()
+    }
+
+    #[test]
+    fn reset_data_requires_human_review_and_preserves_shared_storage() {
+        use waku_memory_engine::buckets::{Bucket, BucketAccess, BucketStore, NoteKind};
+        use waku_protocol::instruction_pins::{InstructionPin, InstructionPinState};
+
+        let root = std::env::temp_dir().join(format!("boss-reset-{}", Uuid::new_v4()));
+        let service = BossService::open(root.clone()).unwrap();
+        let store = BucketStore::open(root.join("files/memory-engine")).unwrap();
+        let buckets = ["private", "shared", "project"].map(|name| Bucket {
+            id: name.into(),
+            name: name.into(),
+            purpose: String::new(),
+            project_id: (name == "project").then(|| name.into()),
+        });
+        let access = BucketAccess {
+            buckets: buckets.to_vec(),
+            boss: true,
+            ..Default::default()
+        };
+        for bucket in &buckets {
+            store.create_bucket(bucket).unwrap();
+            store
+                .insert(
+                    &access,
+                    "boss",
+                    &bucket.id,
+                    NoteKind::Fact,
+                    "Fixture note",
+                    "fixture",
+                )
+                .unwrap();
+        }
+        let project = Uuid::new_v4();
+        let custom = Uuid::new_v4();
+        service
+            .update(|state| {
+                let mut persona = seeded_persona(custom, PersonaDefaultRole::Employee);
+                persona.name = "Custom fixture".into();
+                persona.permissions.bucket_ids.push("shared".into());
+                state.personas.push(persona);
+                for (project_id, pin_state) in [
+                    (None, InstructionPinState::Active),
+                    (Some(project), InstructionPinState::Candidate),
+                ] {
+                    state.instruction_pins.push(InstructionPin {
+                        id: Uuid::new_v4(),
+                        project_id,
+                        state: pin_state,
+                        revision: 1,
+                        instruction: "Fixture rule".into(),
+                        retire_when: "Fixture ends".into(),
+                        retire_on: None,
+                        source: None,
+                        created_at: 0,
+                        updated_at: 0,
+                        resolution: None,
+                    });
+                }
+                Ok(())
+            })
+            .unwrap();
+        let preview = || {
+            let BossResult::ResetDataPreview { preview } = service.reset_data(None, None).unwrap()
+            else {
+                panic!("expected reset preview");
+            };
+            preview
+        };
+        let reviewed = preview();
+        assert_eq!(reviewed.memories, 1);
+        assert_eq!(reviewed.custom_personas, 1);
+        assert_eq!(reviewed.pins.len(), 2);
+        assert!(
+            service
+                .reset_data(Some(Uuid::new_v4()), Some(([true; 3], reviewed.clone())))
+                .is_err()
+        );
+        assert!(
+            service
+                .reset_data(None, Some(([false; 3], reviewed.clone())))
+                .is_err()
+        );
+
+        store
+            .insert(
+                &access,
+                "boss",
+                "private",
+                NoteKind::Fact,
+                "New note",
+                "new",
+            )
+            .unwrap();
+        assert!(
+            service
+                .reset_data(None, Some(([true; 3], reviewed)))
+                .is_err()
+        );
+        service
+            .reset_data(None, Some(([false, true, false], preview())))
+            .unwrap();
+        assert_eq!(preview().custom_personas, 1);
+        assert_eq!(preview().memories, 2);
+        assert!(
+            service.document().instruction_pins.iter().all(|pin| {
+                pin.state == InstructionPinState::Retired && pin.resolution.is_some()
+            })
+        );
+
+        service
+            .reset_data(None, Some(([true, false, true], preview())))
+            .unwrap();
+        assert!(
+            !service
+                .document()
+                .personas
+                .iter()
+                .any(|persona| persona.id == custom)
+        );
+        assert_eq!(service.document().instruction_pins.len(), 2);
+        assert_eq!(store.notes(&access, "boss", "project").unwrap().len(), 1);
+        assert_eq!(store.notes(&access, "boss", "shared").unwrap().len(), 1);
+        assert!(store.notes(&access, "boss", "private").unwrap().is_empty());
+        drop(service);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1768,4 +1895,127 @@ mod tests {
         assert!(project_memory.join("MEMORY.md").is_file());
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+impl BossService {
+    pub(super) fn reset_data(
+        &self,
+        caller: Option<Uuid>,
+        reset: Option<([bool; 3], waku_protocol::boss::BossResetPreview)>,
+    ) -> anyhow::Result<BossResult> {
+        use waku_memory_engine::buckets::{BucketAccess, BucketStore};
+        use waku_protocol::{
+            boss::{BossResetPinScope, BossResetPreview},
+            instruction_pins::{InstructionPinResolution, InstructionPinState},
+        };
+
+        anyhow::ensure!(caller.is_none(), "only a human can reset Boss data");
+        self.with_operation_lock(|| {
+            // Memory writes and confirmation share this guard with reset.
+            let mut proposals = self.memory_proposals.lock();
+            let state = self.document();
+            let store = BucketStore::open(self.root.join("files/memory-engine"))?;
+            let private = store.list_buckets()?.into_iter().filter(|bucket| {
+                bucket.project_id.is_none()
+                    && !state.personas.iter().any(|persona| persona.permissions.bucket_ids.contains(&bucket.id))
+                    && !state.employees.iter().chain(state.retired_employees.iter())
+                        .any(|employee| employee.permissions.bucket_ids.contains(&bucket.id))
+            }).collect::<Vec<_>>();
+            let access = BucketAccess { buckets: private.clone(), boss: true, ..Default::default() };
+            let mut version = Sha256::new();
+            version.update(state.identity.id.as_bytes());
+            let mut memories = 0;
+            for bucket in &private {
+                version.update(bucket.id.as_bytes());
+                for note in store.notes(&access, "boss", &bucket.id)? {
+                    version.update(note.id.as_bytes());
+                    memories += 1;
+                }
+            }
+            let mut scopes = BTreeMap::new();
+            for pin in &state.instruction_pins {
+                let scope = scopes.entry(pin.project_id).or_insert(BossResetPinScope {
+                    project_id: pin.project_id, active: 0, pending: 0,
+                });
+                match pin.state {
+                    InstructionPinState::Active => scope.active += 1,
+                    InstructionPinState::Candidate => scope.pending += 1,
+                    _ => {}
+                }
+            }
+            let preview = BossResetPreview {
+                revision: state.revision,
+                default_personas: PersonaDefaultRole::ALL.len(),
+                custom_personas: state.personas.iter().filter(|p| state.persona_default_role(p.id).is_none()).count(),
+                pins: scopes.into_values().filter(|scope| scope.active + scope.pending > 0).collect(),
+                memories,
+                memory_version: format!("{:x}", version.finalize()),
+            };
+            let Some(([personas, instructions, memories], reviewed)) = reset else {
+                return Ok(BossResult::ResetDataPreview { preview });
+            };
+            anyhow::ensure!(personas || instructions || memories, "select at least one category");
+            anyhow::ensure!(reviewed == preview, "Boss data changed. Open reset again to review the current counts.");
+            self.update(|state| {
+                anyhow::ensure!(
+                    state.revision == reviewed.revision,
+                    "Boss data changed during reset"
+                );
+                if personas {
+                    reset_personas(state);
+                }
+                if instructions {
+                    let now = waku_protocol::model::unix_time();
+                    for pin in &mut state.instruction_pins {
+                        let evidence = match pin.state {
+                            InstructionPinState::Active => {
+                                "Released by the human through Reset Boss data"
+                            }
+                            InstructionPinState::Candidate => {
+                                "Suggestion dismissed by the human through Reset Boss data"
+                            }
+                            _ => continue,
+                        };
+                        pin.state = InstructionPinState::Retired;
+                        pin.revision += 1;
+                        pin.updated_at = now;
+                        pin.resolution = Some(InstructionPinResolution {
+                            at: now,
+                            evidence: evidence.into(),
+                            superseded_by: None,
+                        });
+                    }
+                }
+                if memories {
+                    for bucket in &private {
+                        store.erase_notes(bucket).context(
+                            "Could not finish erasing Boss memories. Review the current counts before retrying.",
+                        )?;
+                        proposals.retain(|_, proposal| proposal.bucket != bucket.id);
+                    }
+                }
+                Ok(())
+            })?;
+            Ok(BossResult::Saved)
+        })
+    }
+}
+
+fn reset_personas(state: &mut BossState) {
+    let mut personas = Vec::new();
+    for &role in PersonaDefaultRole::ALL {
+        let id = state.default_persona_id(role).unwrap_or_else(Uuid::new_v4);
+        let mut seed = seeded_persona(id, role);
+        match role {
+            PersonaDefaultRole::Boss => seed.permissions.summon_employees = true,
+            PersonaDefaultRole::Employee => state.employee_persona_id = Some(id),
+            _ => {
+                state.specialist_persona_ids.insert(role, id);
+            }
+        }
+        personas.push(seed);
+        *state.persona_defaults.get_mut(role) = current_persona_default_state(role);
+    }
+    state.personas = personas;
+    state.persona_default_notice = None;
 }

@@ -2471,6 +2471,13 @@ impl BossService {
         operation: BossOperation,
     ) -> anyhow::Result<BossResult> {
         match operation {
+            BossOperation::PreviewResetData => self.reset_data(caller, None),
+            BossOperation::ResetData {
+                personas,
+                instructions,
+                memories,
+                reviewed,
+            } => self.reset_data(caller, Some(([personas, instructions, memories], reviewed))),
             BossOperation::ChatViewport { viewport } => {
                 self.set_chat_viewport(caller, viewport, None)
             }

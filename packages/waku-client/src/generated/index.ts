@@ -72,6 +72,8 @@ export type { BossOutcome } from "./BossOutcome";
 export type { BossPersona } from "./BossPersona";
 export type { BossPersonaUpsert } from "./BossPersonaUpsert";
 export type { BossPlan } from "./BossPlan";
+export type { BossResetPinScope } from "./BossResetPinScope";
+export type { BossResetPreview } from "./BossResetPreview";
 export type { BossResourcePolicy } from "./BossResourcePolicy";
 export type { BossResult } from "./BossResult";
 export type { BossState } from "./BossState";

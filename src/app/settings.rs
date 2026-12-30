@@ -16,7 +16,8 @@ use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 use gpui::{ElementId, HighlightStyle, KeyBinding, StyledText, Svg, actions};
 use waku_client::persistence::ToolCallVisibility;
 use waku_protocol::auto_prompts::{AutoPromptQuestion, AutoPromptRule};
-use waku_protocol::boss::AvatarStyle;
+use waku_protocol::boss::{AvatarStyle, BossResetPreview};
+use waku_protocol::boss::{BossOperation, BossResult};
 use waku_protocol::inference::{InferenceContext, InferenceProvider};
 use waku_protocol::integrations::{IntegrationAuthKind, IntegrationAuthState};
 use waku_protocol::routing::{ALL_TASK_CLASSES, RouteClassTarget, TaskClass};
@@ -1114,6 +1115,28 @@ pub(super) fn filter_archived_sessions(
         })
         .map(|session| session.id)
         .collect()
+}
+
+pub(super) struct BossResetForm {
+    key: waku_client::DaemonKey,
+    selected: [bool; 3],
+    preview: Option<BossResetPreview>,
+    reviewing: bool,
+    pending: bool,
+    error: Option<String>,
+}
+
+fn boss_reset_checkbox(mark: Option<&'static str>, theme: Theme) -> Div {
+    div()
+        .size(px(16.0))
+        .flex_none()
+        .rounded(px(3.0))
+        .border(hairline())
+        .border_color(theme.border_strong)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(mark.map(|path| icon(path, 12.0, theme.text_secondary)))
 }
 
 impl Waku {
@@ -8286,6 +8309,36 @@ impl Waku {
             theme,
             search,
         ));
+        cards.extend(setting_card(
+            "icons/trash.svg",
+            "Boss data",
+            "Reset personas, pinned instructions or memories across projects.",
+            settings_button(
+                "boss-reset-open",
+                "Reset Boss data…".into(),
+                self.boss_reset.as_ref().is_none_or(|form| !form.pending),
+                false,
+                false,
+                theme,
+                cx,
+                move |this, _, cx| {
+                    this.boss_reset = Some(BossResetForm {
+                        key,
+                        selected: [false; 3],
+                        preview: None,
+                        reviewing: false,
+                        pending: false,
+                        error: None,
+                    });
+                    this.request_boss_reset(BossOperation::PreviewResetData, cx);
+                },
+            ),
+            theme,
+            search,
+        ));
+        if let Some(form) = self.boss_reset.as_ref().filter(|form| form.key == key) {
+            cards.push(self.render_boss_reset(form, theme, cx));
+        }
         div()
             .mt(px(15.0))
             .flex()
@@ -8293,6 +8346,294 @@ impl Waku {
             .gap(px(10.0))
             .children(cards)
             .into_any_element()
+    }
+
+    fn request_boss_reset(&mut self, operation: BossOperation, cx: &mut Context<Self>) {
+        let Some(form) = self.boss_reset.as_mut().filter(|form| !form.pending) else {
+            return;
+        };
+        let key = form.key;
+        let resets_memories = matches!(&operation, BossOperation::ResetData { memories: true, .. });
+        let Some(client) = self
+            .daemons
+            .supervisor(key)
+            .map(|supervisor| supervisor.client())
+        else {
+            form.error = Some(tr!("boss.unreachable").to_string());
+            cx.notify();
+            return;
+        };
+        form.pending = true;
+        form.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(
+                        Uuid::nil(),
+                        Uuid::nil(),
+                        waku_client::Command::Boss { operation },
+                    )
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(form) = this
+                    .boss_reset
+                    .as_mut()
+                    .filter(|form| form.key == key && form.pending)
+                else {
+                    return;
+                };
+                form.pending = false;
+                match result {
+                    Ok(waku_client::ResponsePayload::Boss {
+                        result: BossResult::ResetDataPreview { preview },
+                    }) => {
+                        form.preview = Some(preview);
+                    }
+                    Ok(waku_client::ResponsePayload::Boss {
+                        result: BossResult::Saved,
+                    }) => {
+                        this.boss_reset = None;
+                        this.show_toast("Boss data reset");
+                        if resets_memories {
+                            this.boss_request(
+                                key,
+                                BossOperation::Memory {
+                                    operation: waku_protocol::boss::MemoryOperation::Feed,
+                                },
+                                super::boss::BossReply::MemoryFeed,
+                                cx,
+                            );
+                        }
+                    }
+                    result => {
+                        form.error = Some(match result {
+                            Err(error) => error.to_string(),
+                            _ => "Unexpected response from the Boss daemon.".into(),
+                        });
+                        form.preview = None;
+                        form.reviewing = false;
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn render_boss_reset(
+        &self,
+        form: &BossResetForm,
+        theme: Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = form.selected.iter().filter(|&&selected| selected).count();
+        let category_count = if count == 1 {
+            "1 category".into()
+        } else {
+            format!("{count} categories")
+        };
+        let mut panel = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(16.0))
+            .rounded(px(12.0))
+            .border(hairline())
+            .border_color(theme.border_strong)
+            .child(if form.reviewing {
+                format!("Reset {category_count}?")
+            } else {
+                "Reset Boss data".into()
+            })
+            .child("Applies across all projects on this Boss.");
+        if let Some(error) = &form.error {
+            panel = panel.child(div().text_color(theme.danger).child(error.clone()));
+        }
+        if form.pending {
+            return panel
+                .child(if form.reviewing {
+                    "Resetting…"
+                } else {
+                    "Loading counts…"
+                })
+                .into_any_element();
+        }
+
+        let mut actions = div().flex().gap(px(8.0)).child(settings_button(
+            "boss-reset-back",
+            if form.reviewing { "Back" } else { "Cancel" }.into(),
+            true,
+            false,
+            false,
+            theme,
+            cx,
+            |this, _, cx| {
+                if let Some(form) = this.boss_reset.as_mut().filter(|form| form.reviewing) {
+                    form.reviewing = false;
+                } else {
+                    this.boss_reset = None;
+                }
+                cx.notify();
+            },
+        ));
+        if let Some(preview) = &form.preview {
+            let active: usize = preview.pins.iter().map(|scope| scope.active).sum();
+            let pending: usize = preview.pins.iter().map(|scope| scope.pending).sum();
+            let categories = [
+                (
+                    "Personas",
+                    format!(
+                        "Restore {} built-in defaults and delete {} custom personas. Tasks using a deleted persona will need a new persona before they can resume.",
+                        preview.default_personas, preview.custom_personas
+                    ),
+                ),
+                (
+                    "Pinned instructions",
+                    format!(
+                        "Release {active} active rules and dismiss {pending} pending suggestions. Release history stays available."
+                    ),
+                ),
+                (
+                    "Memories",
+                    format!(
+                        "Delete {} saved Boss memory notes. Project and shared buckets are preserved.",
+                        preview.memories
+                    ),
+                ),
+            ];
+            if !form.reviewing {
+                let mark = match count {
+                    0 => None,
+                    3 => Some("icons/check.svg"),
+                    _ => Some("icons/minus.svg"),
+                };
+                panel = panel.child(
+                    div()
+                        .id("boss-reset-select-all")
+                        .tab_index(0)
+                        .focus_visible(|style| style.bg(theme.focus_highlight()))
+                        .flex()
+                        .gap(px(8.0))
+                        .items_center()
+                        .child(boss_reset_checkbox(mark, theme))
+                        .child("Select all")
+                        .on_activation(cx, move |this, _, cx| {
+                            if let Some(form) = &mut this.boss_reset {
+                                form.selected = [count != 3; 3];
+                            }
+                            cx.notify();
+                        }),
+                );
+            }
+            for (index, (name, detail)) in categories.iter().enumerate() {
+                let description = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(*name)
+                    .child(div().text_color(theme.text_secondary).child(detail.clone()));
+                if form.reviewing {
+                    if form.selected[index] {
+                        panel = panel.child(description);
+                        if index == 1 {
+                            for scope in &preview.pins {
+                                let name = scope.project_id.map_or_else(
+                                    || "All-project rules".into(),
+                                    |id| {
+                                        self.state
+                                            .projects
+                                            .iter()
+                                            .find(|project| project.id == id)
+                                            .map(|project| project.name.clone())
+                                            .unwrap_or_else(|| format!("Project {id}"))
+                                    },
+                                );
+                                panel = panel.child(format!(
+                                    "{name} · {} active, {} pending",
+                                    scope.active, scope.pending
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    let mark = form.selected[index].then_some("icons/check.svg");
+                    panel = panel.child(
+                        div()
+                            .id(("boss-reset-category", index))
+                            .tab_index(0)
+                            .focus_visible(|style| style.bg(theme.focus_highlight()))
+                            .flex()
+                            .gap(px(8.0))
+                            .child(boss_reset_checkbox(mark, theme))
+                            .child(description)
+                            .on_activation(cx, move |this, _, cx| {
+                                if let Some(form) = &mut this.boss_reset {
+                                    form.selected[index] = !form.selected[index];
+                                }
+                                cx.notify();
+                            }),
+                    );
+                }
+            }
+            if form.reviewing {
+                panel = panel.child("Chats, tasks, files and unselected categories are preserved.")
+                    .child(div().text_color(theme.danger)
+                        .child("This can’t be undone. Context already sent to a running turn can’t be retracted."));
+                let [personas, instructions, memories] = form.selected;
+                let reviewed = preview.clone();
+                actions = actions.child(settings_button(
+                    "boss-reset-confirm",
+                    format!("Reset {category_count}"),
+                    count > 0,
+                    true,
+                    false,
+                    theme,
+                    cx,
+                    move |this, _, cx| {
+                        this.request_boss_reset(
+                            BossOperation::ResetData {
+                                personas,
+                                instructions,
+                                memories,
+                                reviewed: reviewed.clone(),
+                            },
+                            cx,
+                        );
+                    },
+                ));
+            } else {
+                actions = actions.child(settings_button(
+                    "boss-reset-review",
+                    "Review reset".into(),
+                    count > 0,
+                    false,
+                    false,
+                    theme,
+                    cx,
+                    |this, _, cx| {
+                        if let Some(form) = &mut this.boss_reset {
+                            form.reviewing = true;
+                        }
+                        cx.notify();
+                    },
+                ));
+            }
+        } else {
+            actions = actions.child(settings_button(
+                "boss-reset-retry",
+                "Reload counts".into(),
+                true,
+                false,
+                false,
+                theme,
+                cx,
+                |this, _, cx| this.request_boss_reset(BossOperation::PreviewResetData, cx),
+            ));
+        }
+        panel.child(actions).into_any_element()
     }
 
     /// Guided reading's three parameters: fixation 1–5, saccade 10–50 in

@@ -5,7 +5,6 @@
 //! content operation.
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, OpenOptions},
@@ -200,7 +199,6 @@ impl BucketStore {
             let path = self.bucket_dir(bucket_id).join("LOG.jsonl");
             let notes = read_notes(&path)?;
             let retracted = self.retracted_ids(bucket_id)?;
-            let digest = hex_digest(text.as_bytes());
             // A retracted note frees its retry key: an undo followed by the
             // same record call lands as a fresh note rather than reviving
             // the tombstoned one.
@@ -208,7 +206,7 @@ impl BucketStore {
                 .iter()
                 .find(|note| note.retry_key == retry_key && !retracted.contains(&note.id))
             {
-                if hex_digest(existing.text.as_bytes()) != digest || existing.kind != kind {
+                if existing.text != text || existing.kind != kind {
                     bail!("memory retry key was already used for a different note")
                 }
                 let compression = self.next_compression(bucket_id)?;
@@ -218,7 +216,7 @@ impl BucketStore {
                 });
             }
             let note = BucketNote {
-                id: format!("{}-{}", notes.len() + 1, digest),
+                id: format!("{}-{}", notes.len() + 1, uuid::Uuid::new_v4()),
                 bucket_id: bucket_id.to_owned(),
                 sequence: notes.len() as u64 + 1,
                 kind,
@@ -292,6 +290,27 @@ impl BucketStore {
                 .into_iter()
                 .filter(|note| !retracted.contains(&note.id))
                 .collect())
+        })
+    }
+
+    /// Erase note bodies and their derived summaries while retaining bucket metadata.
+    pub fn erase_notes(&self, bucket: &Bucket) -> Result<()> {
+        validate_id(&bucket.id)?;
+        self.with_bucket_lock(&bucket.id, || {
+            let dir = self.bucket_dir(&bucket.id);
+            match fs::remove_dir_all(dir.join("summaries")) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            for name in ["LOG.jsonl", "RETRACTED.jsonl"] {
+                match fs::remove_file(dir.join(name)) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Ok(())
         })
     }
 
@@ -447,6 +466,7 @@ impl BucketStore {
                 }
                 bail!("summary range {start}–{end} already has a different summary")
             }
+            fs::create_dir_all(path.parent().context("summary path has no parent")?)?;
             write_atomic(&path, &serde_json::to_vec_pretty(&summary)?)?;
             self.next_compression(bucket_id)
         })
@@ -677,13 +697,6 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 #[cfg(test)]

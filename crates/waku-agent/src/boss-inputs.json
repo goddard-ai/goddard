@@ -88,6 +88,46 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "previewResetData"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "resetData"
+            },
+            "personas": {
+              "type": "boolean"
+            },
+            "instructions": {
+              "type": "boolean"
+            },
+            "memories": {
+              "type": "boolean"
+            },
+            "reviewed": {
+              "$ref": "#/definitions/BossResetPreview"
+            }
+          },
+          "required": [
+            "type",
+            "personas",
+            "instructions",
+            "memories",
+            "reviewed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "getChatPage"
             },
             "cursor": {
@@ -3178,6 +3218,70 @@
       ],
       "additionalProperties": true
     },
+    "BossResetPreview": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "defaultPersonas": {
+          "type": "integer"
+        },
+        "customPersonas": {
+          "type": "integer"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BossResetPinScope"
+          }
+        },
+        "memories": {
+          "type": "integer"
+        },
+        "memoryVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "defaultPersonas",
+        "customPersonas",
+        "pins",
+        "memories",
+        "memoryVersion"
+      ],
+      "additionalProperties": true
+    },
+    "BossResetPinScope": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active": {
+          "type": "integer"
+        },
+        "pending": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "pending"
+      ],
+      "additionalProperties": true
+    },
     "ChainOperation": {
       "anyOf": [
         {
@@ -5231,6 +5335,22 @@
     },
     "BossResult": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "resetDataPreview"
+            },
+            "preview": {
+              "$ref": "#/definitions/BossResetPreview"
+            }
+          },
+          "required": [
+            "type",
+            "preview"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
