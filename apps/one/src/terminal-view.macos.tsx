@@ -487,17 +487,16 @@ export function TerminalView({
                       const owner = commandOwner.current
                       if (!input || !owner.active) return
                       const task = owner.commandTask()
-                      const directory = owner.shell.workingDirectory || cwd
                       setFind(null)
                       void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
                       setBarFocus(value => value + 1)
                       setBar(previous => previous ?? createTerminalCommand({
-                        client, task: () => commandOwner.current.commandTask(), cwd: directory,
-                        shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
+                        client, task: () => commandOwner.current.commandTask(),
+                        get cwd() { return commandOwner.current.shell.workingDirectory || cwd },
+                        shell: command?.shell?.trim() || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
                         current: () => !disposed && input.current() && commandOwner.current.active &&
-                          (commandOwner.current.shell.workingDirectory || cwd) === directory &&
                           commandOwner.current.commandTask()?.id === task?.id,
-                        context: () => webview.evaluateJavaScript('window.terminalCommandContext()'),
+                        context: () => input.context(() => webview.evaluateJavaScript('window.terminalCommandContext()')),
                         mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
                         insert: input.insert,
                         close: () => setBar(null),

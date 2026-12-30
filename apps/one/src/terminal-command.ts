@@ -32,7 +32,7 @@ type CommandHost = {
 }
 
 export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) {
-  const { client, cwd } = host
+  const { client } = host
   const state = proxy({
     phase: 'describe' as 'describe' | 'generating' | 'review',
     text: '',
@@ -42,9 +42,11 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
   })
   let closed = false
   let inserting = false
+  let reviewDirectory: string | undefined
   const current = () => !closed && host.current() && client.connected
-  function check() {
-    if (!current()) throw new Error('The terminal changed. Reopen the command bar.')
+  function check(directory = reviewDirectory) {
+    if (!current() || (directory !== undefined && host.cwd !== directory))
+      throw new Error('The terminal changed. Reopen the command bar.')
   }
   function dismiss() {
     closed = true
@@ -54,17 +56,19 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
     if (!request) return
     // Resolve the live selection on Enter, before any settings or probe request.
     const task = host.task()
-    const owner = task && {
+    if (!task) throw new Error(desktopText(locale, 'terminal_command.agent_unavailable'))
+    const cwd = host.cwd
+    const shell = host.shell?.trim().split('/').pop() || null
+    const owner = {
       id: task.id,
       provider: task.provider,
       model: task.model,
       effort: task.reasoning_effort,
     }
     function checkGeneration() {
-      check()
+      check(cwd)
       const next = host.task()
       if (
-        !owner ||
         !next ||
         owner.id !== next.id ||
         owner.provider !== next.provider ||
@@ -76,14 +80,14 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
     }
     state.phase = 'generating'
     try {
+      const scrollback = await host.context()
+      checkGeneration()
       const invocation = await generationInvocation(
         client,
         task,
         desktopText(locale, 'terminal_command.agent_unavailable'),
         checkGeneration,
       )
-      checkGeneration()
-      const scrollback = await host.context()
       checkGeneration()
       const reply = await client.request({
         type: 'workspace',
@@ -93,7 +97,7 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
           request,
           invocation,
           scrollback: typeof scrollback === 'string' && scrollback.trim() ? scrollback : null,
-          shell: host.shell?.trim().split('/').pop() || null,
+          shell,
         },
       })
       checkGeneration()
@@ -107,6 +111,7 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
       // Only insertion needs a stable, freshly sampled terminal mode.
       state.text = reply.result.command.replace(/\r\n?/g, '\n')
       state.provider = generationProviders[invocation.provider]
+      reviewDirectory = cwd
       state.phase = 'review'
     } catch (error) {
       state.phase = 'describe'

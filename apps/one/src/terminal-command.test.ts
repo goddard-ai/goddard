@@ -8,6 +8,9 @@ function fixture() {
   const state = {
     active: true,
     mode: 'plain',
+    directory: '/remote/repo',
+    output: 'recent output',
+    onSettings: () => {},
     command: 'git status',
     closed: false,
     installed: true,
@@ -28,6 +31,7 @@ function fixture() {
       calls.push(payload)
       switch (payload.type) {
         case 'getSettings':
+          state.onSettings()
           return {
             type: 'settings',
             settings: { provider_binary_overrides: { codex: '/bin/agent' } },
@@ -48,12 +52,14 @@ function fixture() {
     {
       task: () => state.task,
       client,
-      cwd: '/remote/repo',
+      get cwd() {
+        return state.directory
+      },
       shell: '/bin/zsh',
       current: () => state.active,
       context: async () => {
         state.readContext()
-        return 'recent output'
+        return state.output
       },
       mode: async () => state.mode,
       insert: (data) => input.push(data),
@@ -240,4 +246,41 @@ test('a live multiline hint cannot authorize insertion and clears a resolved pas
   expect(input).toEqual(['\x1b[200~one\ntwo\x1b[201~'])
   bar.updateHint(false)
   expect(bar.state.bracketed).toBeTrue()
+})
+
+test('generation captures the directory and terminal output at Enter before provider lookup', async () => {
+  const { state, calls, input, bar } = fixture()
+  state.directory = '/remote/other'
+  state.output = 'build failed'
+  state.onSettings = () => {
+    state.output = 'unrelated later output'
+  }
+  await bar.confirm(false)
+  expect(calls.find((call) => call.type === 'workspace').operation).toMatchObject({
+    cwd: '/remote/other',
+    scrollback: 'build failed',
+  })
+  expect(bar.state.phase).toBe('review')
+  state.directory = '/remote/repo'
+  await bar.confirm(true)
+  expect(input).toEqual([])
+  expect(bar.state.error).toContain('terminal changed')
+})
+
+test('a directory change during lookup cancels generation and retry takes a fresh snapshot', async () => {
+  const { state, calls, input, bar } = fixture()
+  state.onSettings = () => {
+    state.directory = '/remote/new'
+  }
+  await bar.confirm(true)
+  expect(calls.map((call) => call.type)).toEqual(['getSettings'])
+  expect(bar.state.phase).toBe('describe')
+  expect(bar.state.text).toBe('  show changes  ')
+  state.output = '   '
+  await bar.confirm(true)
+  expect(calls.find((call) => call.type === 'workspace').operation).toMatchObject({
+    cwd: '/remote/new',
+    scrollback: null,
+  })
+  expect(input).toEqual([])
 })

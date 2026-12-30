@@ -231,6 +231,18 @@ export class TerminalBridge {
     let sampled: Promise<void> | undefined
     return {
       current,
+      // Put the screen read between the output already received at Enter
+      // and later PTY writes. Never hold this queue during provider lookup.
+      context: (read: () => Promise<unknown>) => {
+        const snapshot = this.output.then(async () => {
+          if (!current()) throw new Error('The terminal input changed.')
+          const text = await read()
+          if (!current()) throw new Error('The terminal input changed.')
+          return text
+        })
+        this.output = snapshot.then(() => {}, () => {})
+        return snapshot
+      },
       mode: async (read: () => Promise<unknown>) => {
         sampled = undefined
         const output = this.output

@@ -872,3 +872,43 @@ test('checkout rechecks prompt output before interrupt and before pasting the di
     await bridge.close()
   }
 })
+
+test('terminal context includes queued writes at Enter, excludes later writes and recovers from a failed read', async () => {
+  let output!: (event: unknown) => void
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    request: async () => ({ type: 'ack' }),
+    notify: async () => {},
+  } as unknown as WakuClient
+  let screen = ''
+  const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+    write: async (data) => { screen += atob(data) },
+    title() {},
+    exit() {},
+    error() {},
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  const target = bridge.commandTarget(bridge.inputEpoch)!
+  const emit = (data: string) =>
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(data) } } })
+  emit('before')
+  const first = target.context(async () => {
+    await Bun.sleep(0)
+    return screen
+  })
+  emit(' after')
+  expect(await first).toBe('before')
+  expect(await target.context(async () => screen)).toBe('before after')
+  await expect(target.context(async () => { throw new Error('read failed') })).rejects.toThrow('read failed')
+  emit(' recovered')
+  expect(await target.context(async () => screen)).toBe('before after recovered')
+  await expect(target.context(async () => {
+    bridge.receive({ type: 'input', data: 'changed' })
+    return screen
+  })).rejects.toThrow('input changed')
+  await bridge.close()
+})

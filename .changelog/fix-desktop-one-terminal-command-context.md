@@ -1,0 +1,1 @@
+- In One, terminal command generation uses the working directory and output at the moment you press Enter, even if more output arrives while the provider loads.
