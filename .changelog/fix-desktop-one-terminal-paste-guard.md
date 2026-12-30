@@ -1,0 +1,1 @@
+- In One, a failed terminal paste discards keystrokes queued behind it so Enter cannot run an incomplete command.

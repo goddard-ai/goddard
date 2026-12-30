@@ -913,7 +913,11 @@ test('terminal context includes queued writes at Enter, excludes later writes an
   await bridge.close()
 })
 
-async function reconnectScreen(pasteMode?: (screen: string) => Promise<boolean>) {
+async function reconnectScreen(
+  pasteMode?: (screen: string) => Promise<unknown>,
+  beforeWrite?: () => Promise<void>,
+) {
+  const resizes: number[] = []
   const pasted: string[] = []
   let connection!: (state: 'connected' | 'disconnected') => void
   let output!: (event: unknown) => void
@@ -957,7 +961,9 @@ async function reconnectScreen(pasteMode?: (screen: string) => Promise<boolean>)
         }
       return { type: 'ack' }
     },
-    notify: async ({ data }: { data?: string }) => {
+    notify: async ({ data, cols }: { data?: string; cols?: number }) => {
+      if (cols) resizes.push(cols)
+      if (data) await beforeWrite?.()
       if (data) writes.push(Buffer.from(data, 'base64').toString('utf8'))
     },
   } as unknown as WakuClient
@@ -989,6 +995,7 @@ async function reconnectScreen(pasteMode?: (screen: string) => Promise<boolean>)
   return {
     bridge,
     writes,
+    resizes,
     pasted,
     errors,
     reconnect,
@@ -1135,10 +1142,73 @@ test('keyboard paste cannot write using a mode overtaken by new output', async (
   })
   f.claim()
   f.releaseReset()
+  const epoch = f.bridge.inputEpoch
   f.bridge.receive({ type: 'paste', data: 'stale' })
+  f.bridge.receive({ type: 'input', data: '\r' })
+  await Bun.sleep(0)
+  f.bridge.receive({ type: 'input', data: 'late callback' }, epoch)
   await Bun.sleep(0)
   expect(f.errors[0]).toContain('output changed')
   expect(f.pasted).toEqual([])
   expect(f.writes).toEqual([])
   await f.bridge.close()
 })
+
+test('missing paste mode drops queued input but preserves resizes and a fresh retry', async () => {
+  let reads = 0
+  const f = await reconnectScreen(async () => (++reads === 1 ? null : false))
+  f.claim()
+  f.releaseReset()
+  f.bridge.receive({ type: 'paste', data: 'first' })
+  f.bridge.receive({ type: 'paste', data: 'second' })
+  f.bridge.receive({ type: 'resize', cols: 90, rows: 24 })
+  f.bridge.receive({ type: 'input', data: 'suffix\r' })
+  await Bun.sleep(0)
+  expect(f.writes).toEqual([])
+  expect(f.pasted).toEqual([])
+  expect(f.errors).toHaveLength(1)
+  expect(f.resizes).toEqual([90])
+  f.bridge.receive({ type: 'paste', data: 'retry' })
+  f.bridge.receive({ type: 'input', data: '\r' })
+  await Bun.sleep(0)
+  expect(f.writes).toEqual(['retry', '\r'])
+  expect(reads).toBe(2)
+  await f.bridge.close()
+})
+
+for (const reconnect of [false, true]) {
+  test(`rejected paste write drops Enter and allows fresh input ${reconnect ? 'after reconnect' : 'on the same PTY'}`, async () => {
+    let rejectWrite!: (reason: Error) => void
+    let first = true
+    const f = await reconnectScreen(
+      async () => false,
+      async () => {
+        if (!first) return
+        first = false
+        return new Promise<void>((_, reject) => {
+          rejectWrite = reject
+        })
+      },
+    )
+    f.claim()
+    f.releaseReset()
+    f.bridge.receive({ type: 'paste', data: 'missing' })
+    f.bridge.receive({ type: 'input', data: '\r' })
+    await Bun.sleep(0)
+    const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
+    if (reconnect) {
+      f.reconnect()
+      f.claim()
+      f.bridge.receive({ type: 'input', data: 'fresh' })
+    }
+    rejectWrite(new Error('write failed'))
+    await Bun.sleep(0)
+    expect(target.current()).toBe(false)
+    expect(f.errors).toEqual(reconnect ? [] : ['write failed'])
+    expect(f.pasted).toEqual([])
+    if (!reconnect) f.bridge.receive({ type: 'input', data: 'fresh' })
+    await Bun.sleep(0)
+    expect(f.writes).toEqual(['fresh'])
+    await f.bridge.close()
+  })
+}

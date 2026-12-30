@@ -290,7 +290,8 @@ export class TerminalBridge {
     await output
     if (!current()) return
     const bracketed = await this.events.pasteMode?.()
-    if (!current() || typeof bracketed !== 'boolean') return
+    if (!current()) return
+    if (typeof bracketed !== 'boolean') throw new Error('Could not read terminal paste mode.')
     if (output !== this.output) throw new Error('Terminal output changed. Try pasting again.')
     await this.session.write(encodeUtf8(terminalPaste(text, bracketed)), epoch)
     if (current()) this.events.pasted?.()
@@ -358,7 +359,16 @@ export class TerminalBridge {
       const text = message.data
       if (!text || epoch === null || epoch !== this.inputEpoch) return
       this.inputRevision++
-      this.enqueue(() => this.paste(text, epoch))
+      this.enqueue(async () => {
+        try {
+          await this.paste(text, epoch)
+        } catch (cause) {
+          if (this.disposed || this.exited || this.inputEpoch !== epoch) return
+          this.session.invalidateInput(epoch)
+          this.checkout.invalidate()
+          throw cause
+        }
+      })
     } else if (
       this.ready &&
       (message.type === 'input' || message.type === 'mouse') &&

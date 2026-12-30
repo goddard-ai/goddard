@@ -24,6 +24,7 @@ export class TerminalSession {
   // SSH reconnect can replace the entire client and renderer for the same
   // daemon PTY. A session-local counter would reuse the old input token.
   private connectionEpoch = Symbol()
+  private inputToken = Symbol()
   private attachedEpoch?: symbol
   private size = { cols: 80, rows: 24 }
   private readonly replay = new TerminalReplay()
@@ -55,14 +56,14 @@ export class TerminalSession {
         if (this.disposed) return
         if (this.exited) {
           if (state === 'disconnected' && this.replayBuffer) {
-            this.connectionEpoch = Symbol()
+            this.resetConnection()
             this.flushReplay()
           }
           return
         }
         if (state === 'disconnected') {
           this.disconnected = true
-          this.connectionEpoch = Symbol()
+          this.resetConnection()
           if (!this.opening) return
           this.initialClaim = false
           // A lost acknowledgement does not undo a daemon tail drain.
@@ -184,10 +185,21 @@ export class TerminalSession {
     return this.opening ?? Promise.resolve().then(() => this.opening)
   }
 
+  private resetConnection() {
+    this.connectionEpoch = Symbol()
+    this.inputToken = Symbol()
+  }
+
+  // A failed paste invalidates queued keys (including Enter) without
+  // disturbing the PTY claim or forcing another replay.
+  invalidateInput(epoch: symbol) {
+    if (this.inputEpoch === epoch) this.inputToken = Symbol()
+  }
+
   // Capture at keypress time, before the bridge queues the write. A new
   // connection must never inherit input intended for the old screen.
   get inputEpoch(): symbol | null {
-    return this.disconnected || this.client.connected === false ? null : this.connectionEpoch
+    return this.disconnected || this.client.connected === false ? null : this.inputToken
   }
 
   async write(bytes: Uint8Array, epoch = this.inputEpoch): Promise<void> {
