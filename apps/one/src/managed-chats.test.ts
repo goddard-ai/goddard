@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { snapshot } from 'onyxia/valtio'
 import type { Command, DaemonSettings, WakuClient } from '@waku/client'
 import {
   managedChats,
@@ -128,6 +129,7 @@ test('managed rows follow both experiment flags without opening chats', async ()
   f.changed()
   expect(chats.state.rows.map((row) => row.role)).toEqual(['boss'])
   await Bun.sleep(0)
+  expect(chats.state.panels?.counselId).toBe(f.task.id)
   f.disconnect()
   expect(chats.state.rows).toEqual([])
   expect(f.calls.filter((c) => c.type === 'boss').every((c) => c.operation.type === 'view')).toBe(
@@ -149,19 +151,28 @@ test('a stale Boss document cannot reverse a rotation, but a new identity or con
     await Bun.sleep(0)
     return chats.state.rows[0]?.sessionId
   }
+  const panels = snapshot(chats.state).panels!
+  panels.tasks.query = 'review'
   expect(await refresh('successor', 3)).toBe('successor')
   expect(await refresh('retired', 2)).toBe('successor')
   expect(chats.state.goals?.sessionId).toBe('successor')
+  expect(snapshot(chats.state).panels).toBe(panels)
+  expect(chats.state.panels?.tasks.query).toBe('review')
   expect(Object.keys(chats.state.members)).toEqual(['successor'])
   f.boss.identity = { id: 'other', name: 'Other' }
   expect(await refresh('other', 2)).toBe('other')
+  const replacement = chats.state.panels!
+  expect(replacement.scope).not.toBe(panels.scope)
+  expect(replacement.tasks.query).toBe('')
   f.disconnect()
   expect(chats.state.goals).toBeNull()
+  expect(chats.state.panels).toBeNull()
   f.boss.sessionId = 'restored'
   f.boss.revision = 1
   f.reconnect()
   await Bun.sleep(0)
   expect(chats.state.rows[0]?.sessionId).toBe('restored')
+  expect(chats.state.panels?.scope).not.toBe(replacement.scope)
   expect(rotations).toEqual([['boss', 'successor']])
   stop?.()
 })

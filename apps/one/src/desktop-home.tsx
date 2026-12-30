@@ -74,6 +74,7 @@ import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BossResourcesPanel } from './boss-resources-panel'
+import { bossPanelOwner } from './boss-panel-state'
 import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
@@ -952,23 +953,52 @@ function DesktopWorkspace() {
       terminalHosts.refresh(null, [])
     }
   }, [remoteWorkspace, terminalHosts])
+  const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
+  const bossRotation = useRef<(client: WakuClient, from: string, to: string, host?: RemoteChatHost) => void>(() => {})
+  useEffect(() => chats.observe((from, to) => {
+    if (connectedClient) bossRotation.current(connectedClient, from, to)
+  }), [chats, connectedClient])
+  const localRoster = useSnapshot(chats.state)
+  const chatRows = localRoster.rows
+  const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
+  const [chatHosts, setChatHosts] = useState<RemoteChatHost[]>([])
+  useEffect(() => {
+    setChatHosts([])
+    if (remoteWorkspace) return observeRemoteChats(remoteWorkspace.remotes, setChatHosts,
+      (host, from, to) => bossRotation.current(host.client, from, to, host))
+  }, [remoteWorkspace])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
   const panelHost = remoteWorkspace?.catalogs.selection.state.hostId
   const panelIdentity = panelHost && remoteWorkspace?.remotes.identityFor(panelHost)
   const pageScope = selectedTerminalId ? `terminal:${selectedTerminalId}`
     : remoteSelected ? `remote:${panelIdentity ? remoteFinderEditorOwner(panelIdentity) : ''}:${remoteSelected}`
     : selectedTaskId ? `task:${selectedTaskId}` : 'workspace'
+  const remoteSession = remoteWorkspace?.catalogs.selection.state.sessionId
+  const panelCatalog = panelHost ? remoteWorkspace?.catalogs.hosts[panelHost]?.catalog : undefined
+  const bossPanels = useMemo(() => {
+    if (selectedTerminalId) return null
+    if (!remoteSelected)
+      return bossPanelOwner(localRoster.panels, selectedTaskId, chatRows, taskState?.sessions ?? [])
+    if (!panelHost || !panelIdentity || !remoteSession || !remoteWorkspace ||
+        remoteSelected !== JSON.stringify([panelHost, remoteSession])) return null
+    const host = chatHosts.find(item => item.hostId === panelHost && item.identity === panelIdentity)
+    if (!host || !ownsChatHost(remoteWorkspace.remotes, host)) return null
+    const sessions = panelCatalog && 'type' in panelCatalog ? panelCatalog.sessions : []
+    return bossPanelOwner(host.chats.state.panels, remoteSession, host.rows, sessions)
+  }, [selectedTerminalId, remoteSelected, localRoster.panels, selectedTaskId, chatRows, taskState?.sessions,
+    panelHost, panelIdentity, remoteSession, remoteWorkspace, chatHosts, panelCatalog])
+  const panelScope = bossPanels?.scope ?? pageScope
   const [panelTabs, setPanelTabs] = useState<PanelTabs>({ tabs: [], selected: {} })
   const [panelModes, setPanelModes] = useState<Record<string, TaskPanel | null | undefined>>({})
   const [sideTerminalScopes, setSideTerminalScopes] = useState<ReadonlySet<string>>(() => new Set())
   const terminalRequest = useRef<string | null>(null)
   const [remoteDockVisible, setRemoteDockVisible] = useState(false)
-  const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === pageScope), [panelTabs.tabs, pageScope])
-  const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[pageScope])
+  const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === panelScope), [panelTabs.tabs, panelScope])
+  const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[panelScope])
   const goalsTab = pageTabs.find(tab => tab.kind === 'bossGoals')
   const commitsTab = pageTabs.find(tab => tab.kind === 'bossCommits')
   // Undefined follows the selected tab. Null hides the strip without closing its contents.
-  const mode = panelModes[pageScope]
+  const mode = panelModes[panelScope]
   const activeTab = mode === undefined ? selectedTab : undefined
   const browserVisible = activeTab?.kind === 'browser'
   const planVisible = (activeTab?.kind === 'plan' || activeTab?.kind === 'planFile') && !githubPageOpen && !projectFile && !selectedTerminalId
@@ -988,7 +1018,7 @@ function DesktopWorkspace() {
   const taskPanel: TaskPanel | null = mode ?? (activeTab?.kind === 'files' ? 'files'
     : activeTab?.kind === 'review' ? 'right' : null)
   function setMode(next: TaskPanel | null | undefined) {
-    setPanelModes(current => ({ ...current, [pageScope]: next }))
+    setPanelModes(current => ({ ...current, [panelScope]: next }))
   }
   function activateTab(tab: PanelTab) {
     setPanelTabs(current => openPanelTab(current, tab))
@@ -998,17 +1028,17 @@ function DesktopWorkspace() {
     const next = typeof update === 'function' ? update(taskPanel) : update
     if (next === 'files' || next === 'right') {
       const kind = next === 'files' ? 'files' : 'review'
-      activateTab({ scope: pageScope, id: kind + ':' + pageScope, kind })
+      activateTab({ scope: panelScope, id: kind + ':' + panelScope, kind })
     } else setMode(next)
   }
-  function openFilesPanel(scope = pageScope, intent?: 'finder' | 'link') {
+  function openFilesPanel(scope = panelScope, intent?: 'finder' | 'link') {
     // Wait for GitPanel to validate the request against the live checkout before adding a tab.
-    if (intent && (scope !== pageScope || requestedTaskPanel(taskPanel) === 'right')) {
-      if (intent === 'link' && scope === pageScope && activeTab?.kind === 'files') return
+    if (intent && (scope !== panelScope || requestedTaskPanel(taskPanel) === 'right')) {
+      if (intent === 'link' && scope === panelScope && activeTab?.kind === 'files') return
       setPanelModes(current => ({ ...current, [scope]: 'files' }))
       return
     }
-    if (scope !== pageScope) {
+    if (scope !== panelScope) {
       setPanelTabs(state => openPanelTab(state, { scope, id: 'files:' + scope, kind: 'files' }))
       setPanelModes(current => ({ ...current, [scope]: undefined }))
       return
@@ -2152,20 +2182,6 @@ function DesktopWorkspace() {
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
   const taskHistory = useMemo(() => createDesktopNavigationHistory(), [])
-  const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
-  const bossRotation = useRef<(client: WakuClient, from: string, to: string, host?: RemoteChatHost) => void>(() => {})
-  useEffect(() => chats.observe((from, to) => {
-    if (connectedClient) bossRotation.current(connectedClient, from, to)
-  }), [chats, connectedClient])
-  const localRoster = useSnapshot(chats.state)
-  const chatRows = localRoster.rows
-  const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
-  const [chatHosts, setChatHosts] = useState<RemoteChatHost[]>([])
-  useEffect(() => {
-    setChatHosts([])
-    if (remoteWorkspace) return observeRemoteChats(remoteWorkspace.remotes, setChatHosts,
-      (host, from, to) => bossRotation.current(host.client, from, to, host))
-  }, [remoteWorkspace])
   const managedRemoteIds = useMemo(() => remoteChatIds(chatHosts), [chatHosts])
   const openingChat = useRef<WakuClient | null>(null)
   bossRotation.current = (client, from, to, host) => {
@@ -2810,7 +2826,7 @@ function DesktopWorkspace() {
       id: crypto.randomUUID(), taskId: selectedTask.id, cwd: target.root,
       daemon: daemonIdentity, standalone, target,
     })
-    openFilesPanel(pageScope, standalone ? undefined : 'link')
+    openFilesPanel(panelScope, standalone ? undefined : 'link')
   }
   function openRemoteWorkspaceFile(target: GitFileTarget, standaloneRoot?: string, finder = false) {
     if (!remoteFinderClient || !remoteTaskFileScope || !remoteFinderCurrentVisit()) return
@@ -2841,7 +2857,7 @@ function DesktopWorkspace() {
       current: remoteFinderCurrentVisit,
     })
     setRemoteFinderOpen(false)
-    openFilesPanel(pageScope, standaloneRoot || activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined ? undefined : finder ? 'finder' : 'link')
+    openFilesPanel(panelScope, standaloneRoot || activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined ? undefined : finder ? 'finder' : 'link')
   }
   useEffect(() => {
     setRemoteFinderOpen(false)
@@ -4607,7 +4623,7 @@ function DesktopWorkspace() {
     setProjectFile(null)
     const id = crypto.randomUUID()
     setPanelTabs(state => openPastedTab(state, {
-      id, kind: 'paste', scope: pageScope, label: 'Pasted text', client, attachment, restoreFocus,
+      id, kind: 'paste', scope: panelScope, label: 'Pasted text', client, attachment, restoreFocus,
       current: () => client.connected && navigationVersion.current === version && current(),
     }))
     setMode(undefined)
@@ -5996,15 +6012,27 @@ function DesktopWorkspace() {
       for (const task of taskState.sessions) live.add(`task:${task.id}`)
       for (const id of Object.keys(draftTasks)) live.add(`task:${id}`)
     }
+    if (localRoster.panels) live.add(localRoster.panels.scope)
+    for (const host of chatHosts) {
+      const owner = host.chats.state.panels
+      if (owner) live.add(owner.scope)
+    }
     const stale = panelTabs.tabs.filter(tab =>
-      (tab.scope.startsWith('terminal:') || (taskState && tab.scope.startsWith('task:'))) &&
-      tab.scope !== pageScope && !live.has(tab.scope),
+      (tab.scope.startsWith('boss:') || tab.scope.startsWith('terminal:') || (taskState && tab.scope.startsWith('task:'))) &&
+      tab.scope !== panelScope && !live.has(tab.scope),
     )
-    if (stale.length) setPanelTabs(state => stale.reduce(removePanelTab, state))
-  }, [panelTabs.tabs, pageScope, terminals, taskState, draftTasks])
+    if (stale.length) {
+      setPanelTabs(state => stale.reduce(removePanelTab, state))
+      setPanelModes(current => {
+        const next = { ...current }
+        for (const tab of stale) if (tab.scope.startsWith('boss:')) delete next[tab.scope]
+        return next
+      })
+    }
+  }, [panelTabs.tabs, panelScope, terminals, taskState, draftTasks, chatHosts, localRoster.panels])
   function openBrowserTab(url = '') {
     setDaemonSettings(null)
-    activateTab({kind: 'browser', id: crypto.randomUUID(), url, scope: pageScope})
+    activateTab({kind: 'browser', id: crypto.randomUUID(), url, scope: panelScope})
   }
   function openServer(inTab = false) {
     if (!server || !terminals.some(item => item.id === server.id)) return
@@ -6024,7 +6052,7 @@ function DesktopWorkspace() {
     }
     document.addEventListener('keydown', keyDown)
     return () => document.removeEventListener('keydown', keyDown)
-  }, [server, terminals, pageScope])
+  }, [server, terminals, panelScope])
 
   function restoreMissingTerminal(terminal: DesktopTerminal) {
     const oldId = terminal.id
@@ -6393,7 +6421,7 @@ function DesktopWorkspace() {
   const planPath = planningTask?.planning?.planFile ?? null
   function openLinkedPlanFile(path: string, location?: PlanLocation) {
     if (!planPath || planVisit !== navigationVersion.current) return
-    setPanelTabs(state => openPlanFile(state, pageScope, planPath, path, location))
+    setPanelTabs(state => openPlanFile(state, panelScope, planPath, path, location))
     setMode(undefined)
   }
   const planVisit = navigationVersion.current
@@ -6436,8 +6464,8 @@ function DesktopWorkspace() {
     planPrompt.prompt,
     () => {
       setPanelTabs(state => {
-        const next = syncPlanTab(state, pageScope, planPath, true)
-        return { ...next, selected: { ...next.selected, [pageScope]: 'plan:' + pageScope } }
+        const next = syncPlanTab(state, panelScope, planPath, true)
+        return { ...next, selected: { ...next.selected, [panelScope]: 'plan:' + panelScope } }
       })
       setProjectFile(null)
       setMode(undefined)
@@ -6455,7 +6483,7 @@ function DesktopWorkspace() {
   const pullControl = desktopPreferences.sidebarPullRequests && panelTask && !panelTask.boss_managed &&
     panelClient && pullProjectPath && !selectedTerminalId && !githubPageOpen && !projectFile ? (
       <TaskPullRequest key={pageScope} task={panelTask as AgentSession} client={panelClient} cwd={pullProjectPath}
-        open={entry => activateTab(taskPullRequestTab(pageScope, panelTask.project_id, pullProjectPath, entry))} />
+        open={entry => activateTab(taskPullRequestTab(panelScope, panelTask.project_id, pullProjectPath, entry))} />
     ) : null
   const localGithub: GithubDestination = {
     client: connectedClient,
@@ -6567,8 +6595,8 @@ function DesktopWorkspace() {
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
   useEffect(() => {
     if (panelTask && (planReady || pageTabs.some(tab => tab.kind === 'plan')))
-      setPanelTabs(state => syncPlanTab(state, pageScope, planPath, planReady))
-  }, [pageScope, panelTask?.id, planPath, planReady])
+      setPanelTabs(state => syncPlanTab(state, panelScope, planPath, planReady))
+  }, [panelScope, panelTask?.id, planPath, planReady])
   const panelCwd = remoteSelected ? paletteRemoteTarget?.cwd : gitCwd
   const panelStorageScope = remoteSelected ? paletteRemoteScope : selectionScope
   const panelTaskId = !selectedTerminalId && panelTask && panelTaskEligible(panelTask) &&
@@ -6626,8 +6654,8 @@ function DesktopWorkspace() {
     if (planPath && wireframeDestination(path, planPath) === 'plan') {
       setRequestedPlan({ client: panelClient, session: panelTask.id, path: planPath, reveal: wireframeReveal() })
       setPanelTabs(state => {
-        const next = syncPlanTab(state, pageScope, planPath, true)
-        return { ...next, selected: { ...next.selected, [pageScope]: 'plan:' + pageScope } }
+        const next = syncPlanTab(state, panelScope, planPath, true)
+        return { ...next, selected: { ...next.selected, [panelScope]: 'plan:' + panelScope } }
       })
       setMode(undefined)
     } else if (fileWireframes && wireframeCwd) {
@@ -6635,11 +6663,11 @@ function DesktopWorkspace() {
       if (remoteSelected) openRemoteWorkspaceFile(target)
       else {
         setFileToOpen({ id, taskId: panelTask.id, cwd: wireframeCwd, daemon: daemonIdentity, target })
-        openFilesPanel(pageScope, 'link')
+        openFilesPanel(panelScope, 'link')
       }
     }
   }, [wireframesEnabled, wireframeRevision, wireframes, panelClient, panelTask?.id, panelTask?.archived_at,
-    selectedTerminalId, githubPageOpen, projectFile, daemonSettings, remoteSelected, panelIdentity, wireframeCwd, pageScope, planPath])
+    selectedTerminalId, githubPageOpen, projectFile, daemonSettings, remoteSelected, panelIdentity, wireframeCwd, panelScope, planPath])
   useEffect(() => {
     if (!layoutOwner || loadedPanel !== layoutOwner || mode === 'files' || !terminalStorage || terminalDrag.current) return
     const key = panelLayoutKey(layoutOwner)
@@ -6876,7 +6904,7 @@ function DesktopWorkspace() {
       return openPastedTextPanel(panelClient, action.attachment, rushAction.pending.current, focusPanelTask)
     if (action.kind === 'review') return openTaskReview(action.request)
     if (action.kind === 'file') return openTranscriptFile(action)
-    if (action.kind === 'work') return activateTab(backgroundTab(pageScope, action.runtimeId, action.item))
+    if (action.kind === 'work') return activateTab(backgroundTab(panelScope, action.runtimeId, action.item))
     if (remoteSelected) {
       if (panelIdentity && remoteRow?.target.identity === panelIdentity && !panelTask.boss_managed)
         remoteDock(panelIdentity, panelTask.id, panelCwd).runCommand(action.command)
@@ -7562,13 +7590,13 @@ function DesktopWorkspace() {
     : undefined
   const currentSubmissionCatalogs = useCallback(() => workspaceCatalogs.current, [])
   const currentSubmissionClient = useCallback(() => connectedClientRef.current, [])
-  const bossChat = member?.role === 'boss'
+  const bossChat = !!bossPanels && !!panelTask && !githubPageOpen && !projectFile
   useEffect(() => {
-    if (bossChat) setPanelTabs(state => ensureBossTabs(state, pageScope,
+    if (bossChat) setPanelTabs(state => ensureBossTabs(state, panelScope,
       desktopText(desktopPreferences.locale, 'right_panel.goals'),
       desktopText(desktopPreferences.locale, 'right_panel.resources'),
       desktopText(desktopPreferences.locale, 'boss.commits')))
-  }, [pageScope, bossChat, desktopPreferences.locale])
+  }, [panelScope, bossChat, desktopPreferences.locale])
   const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
   const noticeGeneration = panelTask?.history_generation ?? 0
   const rotationLog = useMemo(
@@ -8306,7 +8334,7 @@ function DesktopWorkspace() {
           cwd: panelCwd,
         } : undefined,
         openDocument(owner, target, finder) {
-          setPanelTabs(state => openPanelDocument(state, pageScope, owner, target, finder))
+          setPanelTabs(state => openPanelDocument(state, panelScope, owner, target, finder))
           setMode(undefined)
         },
         rememberSource, rememberFile, tabs: pageTabs, active: activeTab?.id, select: selectPanelTab, close: closeTab,
@@ -8362,7 +8390,7 @@ function DesktopWorkspace() {
             onReview={openTaskReview}
             pullControl={pullControl}
             onEnvironmentCommit={openEnvironmentCommit}
-            onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
+            onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -8412,7 +8440,7 @@ function DesktopWorkspace() {
           {!remoteSelected && !selectedTerminalId && !githubPageOpen && !projectFile && viewedTask && (
             <TaskEnvironment key={pageScope} task={activeLive?.session ?? viewedTask}
               work={live.taskId === viewedTask.id ? live.work : null}
-              onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
+              onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
               git={gitCwd && connectedClient && !viewedTask.boss_managed ? {
                 client: connectedClient, daemon: daemonIdentity, cwd: gitCwd,
                 current: () => connectedClientRef.current === connectedClient &&
@@ -8861,7 +8889,7 @@ function DesktopWorkspace() {
             }}
             onTurnTail={activeLanding ? () => returnToLatest(selectedTask.id) : undefined}
             backgroundWork={live.taskId === selectedTaskId ? live.work : null}
-            onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
+            onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
             onReviewTurn={openTaskReview}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
@@ -9568,24 +9596,24 @@ function DesktopWorkspace() {
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
-      {bossChat && goalsTab && (
-        <BossGoalsPanel key={goalsTab.id} visible={activeTab?.kind === 'bossGoals'}
+      {bossChat && bossPanels && goalsTab && (
+        <BossGoalsPanel key={goalsTab.id} controls={bossPanels.tasks} visible={activeTab?.kind === 'bossGoals'}
           client={remoteSelected ? selectedChatHost?.client ?? null : connectedClient}
-          roster={employeeRoster?.goals?.sessionId === panelTask?.id ? employeeRoster?.goals ?? null : null}
+          roster={employeeRoster?.goals ?? null}
           tasks={remoteSelected ? liveGoalCatalog?.sessions ?? [] : taskState?.sessions ?? []}
           projects={goalProjects} remote={!!remoteSelected || daemonConfig.kind !== 'unconfigured'}
           visit={openManagedTask} />
       )}
-      {bossChat && panelClient && (
-        <BossResourcesPanel key={pageScope} visible={activeTab?.kind === 'bossResources'}
+      {bossChat && bossPanels && panelClient && (
+        <BossResourcesPanel key={panelScope} controls={bossPanels.resources} visible={activeTab?.kind === 'bossResources'}
           client={panelClient} current={managedVisit} />
       )}
-      {bossChat && commitsTab && (
-        <BossCommitsPanel key={commitsTab.id} visible={activeTab?.kind === 'bossCommits'}
+      {bossChat && bossPanels && commitsTab && (
+        <BossCommitsPanel key={commitsTab.id} controls={bossPanels.commits} visible={activeTab?.kind === 'bossCommits'}
           local={connectedClient} currentLocal={currentSubmissionClient}
           currentCatalogs={currentSubmissionCatalogs} catalogs={remoteWorkspace?.catalogs}
           primaryRemote={daemonConfig.kind !== 'unconfigured'}
-          review={row => setPanelTabs(state => openSubmittedDiff(state, pageScope, row))}
+          review={row => setPanelTabs(state => openSubmittedDiff(state, panelScope, row))}
           sourceTask={({ owner, commit }) => {
             if (!commit.taskId || !owner.current()) return
             if (!owner.host) {

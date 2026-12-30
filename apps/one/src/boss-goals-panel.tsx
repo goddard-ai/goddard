@@ -1,3 +1,5 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { toggleGoalGroup, type BossPanels } from './boss-panel-state'
 import { bossRequest, type BossTaskHandoff, type WakuClient } from '@waku/client'
 import { Input, Menu, VirtualList } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -107,19 +109,13 @@ function marker(status: GoalRow['status']) {
   )
 }
 
-function toggle(set: Set<string>, key: string, expanded = !set.has(key)) {
-  const next = new Set(set)
-  if (expanded) next.add(key)
-  else next.delete(key)
-  return next
-}
-
 type Item =
   | { key: string; type: 'section'; section: GoalSection; count: number; closed: boolean }
   | { key: string; type: 'task'; row: GoalRow }
   | { key: string; type: 'more'; section: GoalSection; count: number }
 
 export function BossGoalsPanel({
+  controls,
   roster,
   client,
   visible,
@@ -128,6 +124,7 @@ export function BossGoalsPanel({
   remote,
   visit,
 }: {
+  controls: BossPanels['tasks']
   roster: GoalRoster | null
   client: WakuClient | null
   visible: boolean
@@ -137,17 +134,12 @@ export function BossGoalsPanel({
   visit: (id: string) => void
 }) {
   const locale = useContext(DesktopLanguage)
-  const [query, searchFor] = useState('')
-  const [filter, select] = useState<string>()
-  const [handoffs, showHandoffs] = useState(false)
+  const { query, filter, handoffs, collapsed, expanded, older } = useSnapshot(controls)
   const [result, setResult] = useState<{
     client: WakuClient
     rows: BossTaskHandoff[]
     failed: boolean
   }>()
-  const [collapsed, collapse] = useState(new Set<string>(['pending']))
-  const [expanded, expand] = useState(new Set<string>())
-  const [older, reveal] = useState(new Set<string>())
   const [now, tick] = useState(() => Math.floor(Date.now() / 1000))
   useEffect(() => {
     if (!visible || !client) return
@@ -219,12 +211,12 @@ export function BossGoalsPanel({
           type="button"
           data-gap={index > 0}
           aria-expanded={!closed}
-          onClick={() => collapse(toggle(collapsed, section))}
+          onClick={() => toggleGoalGroup(controls, 'collapsed', section)}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
             event.preventDefault()
             event.stopPropagation()
-            collapse(toggle(collapsed, section, event.key === 'ArrowLeft'))
+            toggleGoalGroup(controls, 'collapsed', section, event.key === 'ArrowLeft')
           }}
         >
           {desktopText(
@@ -238,7 +230,7 @@ export function BossGoalsPanel({
     }
     if (item.type === 'more')
       return (
-        <More type="button" onClick={() => reveal(toggle(older, item.section))}>
+        <More type="button" onClick={() => toggleGoalGroup(controls, 'older', item.section)}>
           {desktopText(
             locale,
             older.has(item.section) ? 'boss.goals_show_less' : 'boss.goals_show_older',
@@ -261,12 +253,12 @@ export function BossGoalsPanel({
             title,
             status: label(status),
           })}
-          onClick={() => expand(toggle(expanded, item.key))}
+          onClick={() => toggleGoalGroup(controls, 'expanded', item.key)}
           onKeyDown={(event) => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
             event.preventDefault()
             event.stopPropagation()
-            expand(toggle(expanded, item.key, event.key === 'ArrowRight'))
+            toggleGoalGroup(controls, 'expanded', item.key, event.key === 'ArrowRight')
           }}
         >
           <span className={styles.title}>
@@ -379,7 +371,9 @@ export function BossGoalsPanel({
               aria-label={prompt}
               placeholder={prompt}
               value={query}
-              onValueChange={searchFor}
+              onValueChange={(value) => {
+                controls.query = value
+              }}
               className={search.input}
             />
           </div>
@@ -388,11 +382,22 @@ export function BossGoalsPanel({
               {commandIcons.folder(12)} {project?.label ?? all}
             </Menu.Trigger>
             <Menu.Popup className={home.taskMenu}>
-              <Menu.Item className={home.taskMenuItem} onClick={() => select(undefined)}>
+              <Menu.Item
+                className={home.taskMenuItem}
+                onClick={() => {
+                  controls.filter = undefined
+                }}
+              >
                 {all}
               </Menu.Item>
               {projects.map((item) => (
-                <Menu.Item className={home.taskMenuItem} key={item.id} onClick={() => select(item.id)}>
+                <Menu.Item
+                  className={home.taskMenuItem}
+                  key={item.id}
+                  onClick={() => {
+                    controls.filter = item.id
+                  }}
+                >
                   {item.label}
                 </Menu.Item>
               ))}
@@ -400,10 +405,22 @@ export function BossGoalsPanel({
           </Menu.Root>
         </div>
         <div className={styles.modes}>
-          <Mode type="button" aria-pressed={!handoffs} onClick={() => showHandoffs(false)}>
+          <Mode
+            type="button"
+            aria-pressed={!handoffs}
+            onClick={() => {
+              controls.handoffs = false
+            }}
+          >
             {desktopText(locale, 'boss.handoff_all_tasks')}
           </Mode>
-          <Mode type="button" aria-pressed={handoffs} onClick={() => showHandoffs(true)}>
+          <Mode
+            type="button"
+            aria-pressed={handoffs}
+            onClick={() => {
+              controls.handoffs = true
+            }}
+          >
             {desktopText(
               locale,
               current && !current.failed ? 'boss.handoff_filter_count' : 'boss.handoff_filter',

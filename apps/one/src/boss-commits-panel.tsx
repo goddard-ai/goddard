@@ -1,3 +1,5 @@
+import { useSnapshot } from 'onyxia/valtio'
+import type { BossPanels } from './boss-panel-state'
 import { One, type VirtualListHandle } from 'one'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { Input, Menu, VirtualList } from 'one/ui'
@@ -16,7 +18,6 @@ import { workspaceReviewFiles, type ReviewFile } from './workspace-review-data'
 import {
   type Submission,
   type SubmissionFeed,
-  type SubmissionProject,
   submissionAge,
   submissionOwners,
   readSubmissions,
@@ -32,6 +33,7 @@ import home from './desktop-home.style'
 const Row = createButton(() => styles.row)
 
 export function BossCommitsPanel({
+  controls,
   visible,
   local,
   currentLocal,
@@ -41,6 +43,7 @@ export function BossCommitsPanel({
   review,
   sourceTask,
 }: {
+  controls: BossPanels['commits']
   visible: boolean
   local: WakuClient | null
   currentLocal: () => WakuClient | null
@@ -52,8 +55,7 @@ export function BossCommitsPanel({
 }) {
   const locale = useContext(DesktopLanguage)
   const [feed, setFeed] = useState<SubmissionFeed>()
-  const [query, searchFor] = useState('')
-  const [project, select] = useState<SubmissionProject>()
+  const { query, project } = useSnapshot(controls)
   const [copyError, setCopyError] = useState(false)
   const list = useRef<VirtualListHandle>(null)
   const buttons = useRef(new Map<string, HTMLButtonElement>())
@@ -197,7 +199,9 @@ export function BossCommitsPanel({
               aria-label={prompt}
               placeholder={prompt}
               value={query}
-              onValueChange={searchFor}
+              onValueChange={(value) => {
+                controls.query = value
+              }}
               className={search.input}
             />
           </div>
@@ -206,11 +210,22 @@ export function BossCommitsPanel({
               {projects.find((p) => p.key === project?.key)?.label ?? all}
             </Menu.Trigger>
             <Menu.Popup className={home.taskMenu}>
-              <Menu.Item className={home.taskMenuItem} onClick={() => select(undefined)}>
+              <Menu.Item
+                className={home.taskMenuItem}
+                onClick={() => {
+                  controls.project = undefined
+                }}
+              >
                 {all}
               </Menu.Item>
               {projects.map((item) => (
-                <Menu.Item className={home.taskMenuItem} key={item.key} onClick={() => select(item)}>
+                <Menu.Item
+                  className={home.taskMenuItem}
+                  key={item.key}
+                  onClick={() => {
+                    controls.project = item
+                  }}
+                >
                   {item.label}
                 </Menu.Item>
               ))}

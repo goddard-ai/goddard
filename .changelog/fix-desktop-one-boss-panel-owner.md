@@ -1,0 +1,1 @@
+- One keeps the selected Boss tab, filters and expanded rows when you visit a task or the Boss conversation rotates.

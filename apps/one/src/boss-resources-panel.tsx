@@ -1,3 +1,4 @@
+import type { BossPanels } from './boss-panel-state'
 import type { Reservation, WakuClient } from '@waku/client'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -14,7 +15,6 @@ import {
   resourceGroups,
   resourceMonitor,
   resourceNames,
-  type Pool,
 } from './boss-resources'
 import panel from './pasted-text-attachment.style'
 import dialog from './git-panel.style'
@@ -34,10 +34,12 @@ function Capacity({ used, total }: { used: number; total: number }) {
 }
 
 export function BossResourcesPanel({
+  controls,
   visible,
   client,
   current,
 }: {
+  controls: BossPanels['resources']
   visible: boolean
   client: WakuClient
   current: () => boolean
@@ -57,7 +59,7 @@ export function BossResourcesPanel({
     [client],
   )
   const { status, error, notice, busy, fresh } = useSnapshot(monitor.state)
-  const [expanded, setExpanded] = useState<Partial<Record<Pool, boolean>>>({})
+  const expanded = useSnapshot(controls)
   const [target, confirm] = useState<Reservation | null>(null)
   useLayoutEffect(() => {
     confirm(null)
@@ -133,7 +135,9 @@ export function BossResourcesPanel({
                     <Toggle
                       type="button"
                       aria-expanded={open}
-                      onClick={() => setExpanded((previous) => ({ ...previous, [pool]: !open }))}
+                      onClick={() => {
+                        controls[pool] = !open
+                      }}
                     >
                       <svg
                         aria-hidden="true"

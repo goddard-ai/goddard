@@ -16,6 +16,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import { proxy, ref } from 'onyxia/valtio'
+import { createBossPanels, type BossPanels } from './boss-panel-state'
 import type { GoalRoster } from './boss-goals'
 
 export const counselReviewPrompt =
@@ -258,12 +259,14 @@ export function managedChats(client: WakuClient | null) {
     direct: string | null
     rows: ChatRow[]
     members: Record<string, ManagedMember>
+    panels: ReturnType<typeof ref<BossPanels>> | null
     goals: ReturnType<typeof ref<GoalRoster>> | null
   }>({
     recipients: {},
     direct: null,
     rows: [],
     members: {},
+    panels: null,
     goals: null,
   })
   const retired = new Set<string>()
@@ -328,6 +331,11 @@ export function managedChats(client: WakuClient | null) {
               ),
             ),
           })
+        // Counsel can disappear from the sidebar while its session is still in the catalog.
+        const counselId = roster.counsel.sessionId
+        if (state.panels?.identity !== id) state.panels = ref(createBossPanels(id, counselId))
+        else if (state.panels.counselId !== counselId)
+          state.panels = ref({ ...state.panels, counselId })
         accepted = { id, revision: roster.revision }
         const showCounsel = enabled(latest, 'counsel')
         const rows = chatRows(roster, latest)
@@ -374,6 +382,7 @@ export function managedChats(client: WakuClient | null) {
         state.direct = null
         state.recipients = {}
         state.members = {}
+        state.panels = null
         state.goals = null
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
@@ -391,6 +400,7 @@ export function managedChats(client: WakuClient | null) {
       state.direct = null
       state.recipients = {}
       state.members = {}
+      state.panels = null
       state.goals = null
       state.rows = []
       flags = undefined
