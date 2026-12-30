@@ -45,6 +45,50 @@ impl Server {
         rx
     }
 }
+/// Guided attempts require an exact capability path. The legacy broadcast
+/// socket has its own listener and never receives a guided capability.
+pub(super) fn accept_target(
+    stream: TcpStream,
+    origins: &[String],
+    capability_path: Option<&str>,
+) -> anyhow::Result<WebSocket<TcpStream>> {
+    let timeout = Some(if capability_path.is_some() {
+        Duration::from_millis(500)
+    } else {
+        Duration::from_secs(2)
+    });
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    let callback = |req: &Request, res: Response| {
+        let mut headers = req.headers().get_all("origin").iter();
+        let origin_allowed = headers
+            .next()
+            .is_none_or(|origin| origins.iter().any(|s| origin.as_bytes() == s.as_bytes()))
+            && headers.next().is_none();
+        let path_allowed = capability_path
+            .is_none_or(|path| req.uri().path() == path && req.uri().query().is_none());
+        if origin_allowed && path_allowed {
+            return Ok(res);
+        }
+        let mut rejected = ErrorResponse::new(None);
+        *rejected.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+        Err(rejected)
+    };
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(if capability_path.is_some() {
+            8192
+        } else {
+            1024
+        }))
+        .max_frame_size(Some(if capability_path.is_some() {
+            8192
+        } else {
+            1024
+        }));
+    tungstenite::accept_hdr_with_config(stream, callback, Some(config))
+        .map_err(|_| anyhow::anyhow!("QA target handshake rejected"))
+}
+
 fn serve(listener: TcpListener, requests: Receiver<Run>, origins: Vec<String>) {
     let (connected, ready) = mpsc::sync_channel(16);
     let mut clients: Vec<WebSocket<TcpStream>> = vec![];
@@ -58,30 +102,7 @@ fn serve(listener: TcpListener, requests: Receiver<Run>, origins: Vec<String>) {
             let allowed = origins.clone();
             let tx = connected.clone();
             handshakes.push(thread::spawn(move || {
-                let timeout = Some(Duration::from_secs(2));
-                if stream.set_read_timeout(timeout).is_err()
-                    || stream.set_write_timeout(timeout).is_err()
-                {
-                    return;
-                }
-                let callback = move |req: &Request, res: Response| {
-                    if req
-                        .headers()
-                        .get_all("origin")
-                        .iter()
-                        .any(|v| !allowed.iter().any(|s| v.as_bytes() == s.as_bytes()))
-                    {
-                        let mut rejected = ErrorResponse::new(None);
-                        *rejected.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
-                        return Err(rejected);
-                    }
-                    Ok(res)
-                };
-                let config = tungstenite::protocol::WebSocketConfig::default()
-                    .max_message_size(Some(1024))
-                    .max_frame_size(Some(1024));
-                if let Ok(socket) =
-                    tungstenite::accept_hdr_with_config(stream, callback, Some(config))
+                if let Ok(socket) = accept_target(stream, &allowed, None)
                     && socket.get_ref().set_nonblocking(true).is_ok()
                 {
                     let _ = tx.try_send(socket);
