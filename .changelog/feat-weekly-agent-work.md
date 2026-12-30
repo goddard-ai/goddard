@@ -1,0 +1,1 @@
+- **Your week in Goddard** breaks agent time into Boss, Goal, and Task work, counts completed Goals, and excludes intermediate Goal replies and internal coordination from first-view times. Older work appears as Unclassified.

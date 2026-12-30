@@ -1,4 +1,4 @@
-//! Device-local recap. Only task IDs and timings enter this file, never transcript content.
+//! Device-local recap. Only identifiers, activity metadata and timings enter this file, never transcript content.
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
 use chrono::{Local, NaiveDate};
@@ -16,6 +16,24 @@ pub(crate) fn init(cx: &mut App) {
 
 const WEEK: u64 = 604800;
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+enum Work {
+    #[default]
+    Unclassified,
+    Boss,
+    Goal,
+    Task,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+enum Attention {
+    #[default]
+    AtFinish,
+    Internal,
+    PendingGoal(Uuid),
+    Ready(u64),
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Reply {
     task: Uuid,
@@ -23,6 +41,10 @@ struct Reply {
     end: u64,
     viewed: Option<u64>,
     completed: bool,
+    #[serde(default)]
+    work: Work,
+    #[serde(default)]
+    attention: Attention,
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct History {
@@ -30,6 +52,8 @@ struct History {
     next: u64,
     enabled: bool,
     replies: Vec<Reply>,
+    #[serde(default)]
+    goals: Vec<u64>,
     waiting: HashMap<Uuid, u64>,
     waits: Vec<(Uuid, u64, u64)>,
 }
@@ -41,6 +65,7 @@ impl History {
             next: now + WEEK,
             enabled: true,
             replies: vec![],
+            goals: vec![],
             waiting: HashMap::new(),
             waits: vec![],
         }
@@ -50,14 +75,37 @@ impl History {
     }
     fn prune(&mut self, now: u64) {
         let cutoff = now.saturating_sub(16 * 86400);
+        self.goals.retain(|end| *end >= cutoff);
         self.replies.retain(|r| r.end >= cutoff);
         self.waits.retain(|&(_, _, end)| end >= cutoff);
         self.waiting.retain(|_, start| *start >= cutoff);
     }
+    fn goal_stopped(
+        &mut self,
+        task: Uuid,
+        turn: Option<Uuid>,
+        completed: bool,
+        visible: bool,
+        now: u64,
+    ) {
+        if completed {
+            self.goals.push(now);
+        }
+        if let Some(reply) = self.replies.iter_mut().rev().find(|r| r.task == task)
+            && matches!(reply.attention, Attention::PendingGoal(id) if Some(id) == turn)
+        {
+            reply.attention = Attention::Ready(now);
+            reply.viewed = visible.then_some(now);
+        }
+    }
+
     fn viewed(&mut self, id: Uuid, now: u64) -> bool {
         let mut changed = false;
         for r in &mut self.replies {
-            if r.task == id && r.viewed.is_none() {
+            if r.task == id
+                && r.viewed.is_none()
+                && matches!(r.attention, Attention::AtFinish | Attention::Ready(_))
+            {
                 r.viewed = Some(now.max(r.end));
                 changed = true;
             }
@@ -70,6 +118,11 @@ impl History {
 struct Period {
     tasks: HashSet<Uuid>,
     work: u64,
+    boss: u64,
+    goal: u64,
+    task: u64,
+    unclassified: u64,
+    goals: usize,
     wait: u64,
     views: u64,
     delay: u64,
@@ -104,6 +157,11 @@ impl Period {
             p.wait += overlap(start, end);
             waits.entry(id).or_default().push((start, end));
         }
+        p.goals = h
+            .goals
+            .iter()
+            .filter(|end| (from..to).contains(*end))
+            .count();
         for r in &h.replies {
             let mut work = overlap(r.start, r.end);
             if let Some(intervals) = waits.get(&r.task) {
@@ -112,17 +170,28 @@ impl Period {
                 }
             }
             p.work += work;
-            if !(from..to).contains(&r.end) {
-                continue;
+            match r.work {
+                Work::Boss => p.boss += work,
+                Work::Goal => p.goal += work,
+                Work::Task => p.task += work,
+                Work::Unclassified => p.unclassified += work,
             }
-            if r.completed {
+            if r.completed && (from..to).contains(&r.end) {
                 p.tasks.insert(r.task);
             }
+            let ready = match r.attention {
+                Attention::AtFinish => r.end,
+                Attention::Ready(time) => time,
+                Attention::Internal | Attention::PendingGoal(_) => continue,
+            };
+            if !(from..to).contains(&ready) {
+                continue;
+            }
             if let Some(view) = r.viewed {
-                let delay = view.saturating_sub(r.end);
+                let delay = view.saturating_sub(ready);
                 p.views += 1;
                 p.delay += delay;
-                if let Some(day) = p.daily.get_mut((date(r.end) - first).num_days() as usize) {
+                if let Some(day) = p.daily.get_mut((date(ready) - first).num_days() as usize) {
                     day.0 += delay;
                     day.1 += 1;
                 }
@@ -140,6 +209,7 @@ impl Period {
 
 pub(super) struct Weekly {
     history: History,
+    starts: HashMap<Uuid, (Uuid, bool)>,
     writer: Option<std::sync::mpsc::Sender<History>>,
     pub(super) dialog: Option<Dialog>,
 }
@@ -156,6 +226,7 @@ impl Weekly {
         let now = unix_time();
         let mut result = Self {
             history: History::new(now),
+            starts: HashMap::new(),
             writer: None,
             dialog: None,
         };
@@ -225,18 +296,103 @@ impl Weekly {
             self.save();
         }
     }
-    pub(super) fn finish(&mut self, task: Uuid, start: u64, completed: bool, visible: bool) {
-        let end = unix_time();
-        self.history.replies.push(Reply {
-            task,
-            start,
-            end,
-            completed,
-            viewed: visible.then_some(end),
-        });
-        self.save();
+    pub(super) fn begin(&mut self, session: &AgentSession, turn: Uuid, pursuit: bool) {
+        if !session.incognito {
+            let goal = pursuit
+                || session
+                    .thread_goal
+                    .as_ref()
+                    .is_some_and(|g| g.status == crate::model::ThreadGoalStatus::Active);
+            self.starts.insert(session.id, (turn, goal));
+        }
     }
 }
+
+impl Waku {
+    fn weekly_visible(&self, task: Uuid) -> bool {
+        self.task_read_visits
+            .iter()
+            .flatten()
+            .any(|(id, _, _, _)| *id == task)
+    }
+
+    pub(super) fn weekly_goal_stopped(&mut self, task: Uuid, completed: bool) {
+        if self.session_incognito(task) {
+            return;
+        }
+        let now = unix_time();
+        let visible = self.weekly_visible(task);
+        let turn = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == task)
+            .and_then(|s| s.turns.last())
+            .map(|t| t.id);
+        self.weekly
+            .history
+            .goal_stopped(task, turn, completed, visible, now);
+        self.weekly.save();
+    }
+
+    pub(super) fn weekly_finish(&mut self, task: Uuid, completed: bool, quiet: bool) {
+        let started_goal = self.weekly.starts.remove(&task);
+        let Some(session) = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == task && !s.incognito)
+        else {
+            return;
+        };
+        let Some(turn) = session.turns.last() else {
+            return;
+        };
+        let active = session
+            .thread_goal
+            .as_ref()
+            .is_some_and(|g| g.status == crate::model::ThreadGoalStatus::Active);
+        let boss = session.boss_managed
+            || self.session_is_employee(session)
+            || self.boss_session_identity(task).is_some()
+            || self.boss_ui.request_sessions.contains(&task);
+        let work = if boss {
+            Work::Boss
+        } else if started_goal
+            .filter(|(id, _)| *id == turn.id)
+            .map_or(active, |(_, goal)| goal)
+        {
+            Work::Goal
+        } else {
+            Work::Task
+        };
+        let attention = if session.internal_research
+            || quiet
+            || (completed && self.boss_owns_completion_alert(session))
+            || !session.queued_messages.is_empty()
+        {
+            Attention::Internal
+        } else if active && completed {
+            Attention::PendingGoal(turn.id)
+        } else {
+            Attention::AtFinish
+        };
+        let end = unix_time();
+        let viewed =
+            (matches!(attention, Attention::AtFinish) && self.weekly_visible(task)).then_some(end);
+        self.weekly.history.replies.push(Reply {
+            task,
+            start: turn.started_at,
+            end,
+            completed,
+            viewed,
+            work,
+            attention,
+        });
+        self.weekly.save();
+    }
+}
+
 fn duration(s: u64) -> String {
     if s >= 3600 {
         format!("{}h {:02}m", s / 3600, s / 60 % 60)
@@ -334,9 +490,9 @@ impl Waku {
                     )))
                     .child(day.format("%a").to_string())
             }));
-        let metric = |label: &'static str, f: fn(&Period) -> String| {
+        let metric = |indent: bool, label: &'static str, f: fn(&Period) -> String| {
             row()
-                .child(div().flex_1().child(label))
+                .child(div().flex_1().when(indent, |el| el.pl_4()).child(label))
                 .child(div().w(px(100.)).text_right().child(f(p)))
                 .child(
                     div()
@@ -434,7 +590,7 @@ impl Waku {
                             .child(chart)
                             .child(div().ui_text(TextRole::Description).text_color(t.text_secondary).child(
                                 format!(
-                                    "From task idle to first view. {} viewed, {} still unseen.",
+                                    "Time to open a reply once it’s ready. {} viewed, {} still unseen.",
                                     p.views, p.unread
                                 ),
                             )),
@@ -446,9 +602,14 @@ impl Waku {
                             .child(div().w(px(100.)).text_right().child("This week"))
                             .child(div().w(px(100.)).text_right().child("Last week")),
                     )
-                    .child(metric("Tasks completed", |p| p.tasks.len().to_string()))
-                    .child(metric("Agent work", |p| duration(p.work)))
-                    .child(metric("Waiting for your input", |p| duration(p.wait))),
+                    .child(metric(false, "Tasks worked on", |p| p.tasks.len().to_string()))
+                    .child(metric(false, "Goals completed", |p| p.goals.to_string()))
+                    .child(metric(false, "Agent work", |p| duration(p.work)))
+                    .child(metric(true, "Boss work", |p| duration(p.boss)))
+                    .child(metric(true, "Goal work", |p| duration(p.goal)))
+                    .child(metric(true, "Task work", |p| duration(p.task)))
+                    .when(p.unclassified > 0 || d.previous.as_ref().is_some_and(|q| q.unclassified > 0), |el| el.child(metric(true, "Unclassified", |p| duration(p.unclassified))))
+                    .child(metric(false, "Waiting for your input", |p| duration(p.wait))),
             )
             .child(
                 row()
@@ -493,6 +654,46 @@ mod tests {
     }
 
     #[test]
+    fn weekly_only_final_goal_result_needs_a_view_and_all_work_counts() {
+        let now = unix_time();
+        let id = Uuid::new_v4();
+        let turn = Uuid::new_v4();
+        let mut h = History::new(now - 600);
+        for (work, attention, end) in [
+            (Work::Boss, Attention::Internal, now - 300),
+            (
+                Work::Goal,
+                Attention::PendingGoal(Uuid::new_v4()),
+                now - 200,
+            ),
+            (Work::Goal, Attention::PendingGoal(turn), now - 100),
+        ] {
+            h.replies.push(Reply {
+                task: id,
+                start: end - 60,
+                end,
+                viewed: None,
+                completed: true,
+                work,
+                attention,
+            });
+        }
+        h.waits.push((id, now - 140, now - 120));
+        let first = date(now) - chrono::Days::new(6);
+        assert!(!h.viewed(id, now - 90));
+        assert_eq!(Period::collect(&h, first, now).unread, 0);
+        h.goal_stopped(id, Some(turn), true, false, now - 60);
+        assert_eq!(Period::collect(&h, first, now).unread, 1);
+        assert!(h.viewed(id, now));
+        let p = Period::collect(&h, first, now);
+        assert_eq!((p.tasks.len(), p.goals, p.views, p.delay), (1, 1, 1, 60));
+        assert_eq!(
+            (p.work, p.boss, p.goal, p.task, p.wait),
+            (160, 60, 100, 0, 20)
+        );
+    }
+
+    #[test]
     fn weekly_first_view_is_once_per_reply_and_unseen_is_separate() {
         let now = unix_time();
         let id = Uuid::new_v4();
@@ -509,17 +710,25 @@ mod tests {
                 end,
                 viewed: None,
                 completed: true,
+                work: Work::Task,
+                attention: Attention::AtFinish,
             });
         }
         assert!(h.viewed(id, now - 100));
-        let mut restored: History =
-            serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
+        // A pre-breakdown reply retains its time without claiming it was Task work.
+        let mut saved = serde_json::to_value(&h).unwrap();
+        let legacy = saved["replies"][0].as_object_mut().unwrap();
+        legacy.remove("work");
+        legacy.remove("attention");
+        saved.as_object_mut().unwrap().remove("goals");
+        let mut restored: History = serde_json::from_value(saved).unwrap();
         assert!(!restored.viewed(id, now));
         restored.waits.push((id, now - 215, now - 205));
         restored.waiting.insert(id, now - 45);
         let p = Period::collect(&restored, date(now) - chrono::Days::new(6), now);
         assert_eq!((p.views, p.delay, p.unread), (2, 300, 1));
         assert_eq!((p.tasks.len(), p.work, p.wait), (2, 80, 55));
+        assert_eq!((p.task, p.unclassified), (50, 30));
         restored.prune(now + 17 * 86400);
         assert!(restored.replies.is_empty() && restored.waiting.is_empty());
     }
