@@ -17,6 +17,7 @@ import (
 // ModelChange binds a pending provider restart to the assignment it replaces.
 // Recovery uses this decision even if the catalog has changed since acceptance.
 type ModelChange struct {
+	IdleRetune bool   `json:"idleRetune,omitempty"`
 	Source     string `json:"source,omitempty"`
 	Generation uint64 `json:"generation"`
 	Provider   string `json:"provider"`
@@ -97,12 +98,16 @@ func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, 
 		if err != nil {
 			return err
 		}
-		var running bool
-		if err = conn.QueryRowContext(ctx, `SELECT coalesce(json_extract(d.data,'$.turns[#-1].status')='running',0) FROM sessions s JOIN session_details d ON d.session_id=s.id WHERE s.id=? AND s.provider=? AND s.boss_managed=1 AND s.archived_at IS NULL`, task, source).Scan(&running); err != nil {
+		var running, idlePair bool
+		if err = conn.QueryRowContext(ctx, `SELECT coalesce(json_extract(d.data,'$.turns[#-1].status')='running',0), s.status='idle' AND s.model IS ? FROM sessions s JOIN session_details d ON d.session_id=s.id WHERE s.id=? AND s.provider=? AND s.boss_managed=1 AND s.archived_at IS NULL`, model, task, source).Scan(&running, &idlePair); err != nil {
 			return err
 		}
 		if !running {
-			return errors.New("employee has no running turn to reconfigure")
+			prior, err := continuityRequired[string](ticket, "model")
+			if err != nil || !idlePair || source != provider || prior != model || change.Pending != "" {
+				return errors.New("employee has no running turn to reconfigure")
+			}
+			change.IdleRetune = true
 		}
 		employee["modelTransition"], err = json.Marshal(change)
 		return err
@@ -146,6 +151,12 @@ func (change ModelChange) ticket(employee planFields) (planFields, error) {
 	if err = errors.Join(e1, e2, e3, e4); err != nil {
 		return nil, err
 	}
+	if change.IdleRetune {
+		prior, err := continuityRequired[string](ticket, "model")
+		if err != nil || change.Provider != provider || change.Model != prior || pending != "" {
+			return nil, errors.New("idle employee selection changed during retirement")
+		}
+	}
 	if json.Unmarshal(employee["modelTransition"], &stored) != nil || stored != change || change.Model == "" || !storage.StableProviderSupported(change.Provider) || generation != change.Generation || provider != change.PreviousProvider() || held != change.Held || pending != change.Pending || string(employee["state"]) != `"working"` || string(employee["cancelled"]) == "true" {
 		return nil, errors.New("employee assignment changed during model retirement")
 	}
@@ -153,11 +164,21 @@ func (change ModelChange) ticket(employee planFields) (planFields, error) {
 }
 
 // FinishModelChangeInTransaction publishes the shell and replacement ticket
-// together after the old runtime and both reservations have retired.
+// together after the old runtime has retired. An idle effort edit retains
+// the assignment and starts no turn until the next prompt.
 func (l *PromptAuthorityLease) FinishModelChangeInTransaction(ctx context.Context, conn *sql.Conn, task, providerLabel string, change ModelChange) error {
 	return l.editEmployeeInTransaction(ctx, conn, "", task, func(conn *sql.Conn, state, employee planFields) error {
 		ticket, err := change.ticket(employee)
 		if err != nil {
+			return err
+		}
+		if change.IdleRetune {
+			delete(employee, "modelTransition")
+			delete(ticket, "reasoningEffort")
+			if change.Effort != "" {
+				ticket["reasoningEffort"], _ = json.Marshal(change.Effort)
+			}
+			employee["ticket"], err = json.Marshal(ticket)
 			return err
 		}
 		session, err := storage.ReadComposerResume(ctx, conn, task)

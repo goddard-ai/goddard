@@ -1095,6 +1095,11 @@ func testCandidate(t *testing.T, host string) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		employeeControl("892", map[string]any{"type": "setPermissions", "permissions": map[string]any{"integrationIds": []string{"fixture-only"}}})
+		employeeControl("895", map[string]any{"type": "setModel", "provider": "codex", "model": "gpt-5.5", "reasoningEffort": "high"})
+		var idleGeneration int
+		if err = db.QueryRowContext(ctx, `SELECT json_extract(r.data,'$.ticket.generation') FROM sessions s JOIN boss_records r ON s.id=json_extract(r.data,'$.sessionId') WHERE s.id=? AND r.collection='employees' AND r.lifecycle='working' AND s.status='idle' AND s.reasoning_effort='high' AND json_extract(r.data,'$.ticket.reasoningEffort')='high' AND json_extract(r.data,'$.modelTransition') IS NULL`, bossReply.Result.SessionID).Scan(&idleGeneration); err != nil || idleGeneration != generation+3 {
+			t.Fatal("idle effort change moved the assignment", idleGeneration, err)
+		}
 		employeeControl("893", map[string]any{"type": "prompt", "prompt": "cancel"})
 		if next := waitGeneration(generation + 3); next != generation+4 {
 			t.Fatal("unexpected cold prompt generation", next)

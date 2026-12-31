@@ -77,10 +77,12 @@ func (b *StableRuntimeBackend) FinishBossModelChange(ctx context.Context, db *sq
 	if err = b.StopBossProviderRuntime(ctx, task); err != nil {
 		return err
 	}
-	for _, id := range []string{change.Held, change.Pending} {
-		if id != "" {
-			if err = broker.CancelPrepared(task, id); err != nil {
-				return err
+	if !change.IdleRetune {
+		for _, id := range []string{change.Held, change.Pending} {
+			if id != "" {
+				if err = broker.CancelPrepared(task, id); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -93,7 +95,7 @@ func (b *StableRuntimeBackend) FinishBossModelChange(ctx context.Context, db *sq
 	if change.Effort != "" {
 		effort = &change.Effort
 	}
-	err = b.Sessions.UpdateBossModel(ctx, task, storage.BossModelSelection{Source: change.PreviousProvider(), Provider: change.Provider, Model: change.Model, Effort: effort, Restart: true, NewID: runtimeUUID}, func(ctx context.Context, conn *sql.Conn) error {
+	err = b.Sessions.UpdateBossModel(ctx, task, storage.BossModelSelection{Source: change.PreviousProvider(), Provider: change.Provider, Model: change.Model, Effort: effort, Restart: !change.IdleRetune, NewID: runtimeUUID}, func(ctx context.Context, conn *sql.Conn) error {
 		return lease.FinishModelChangeInTransaction(ctx, conn, task, providerDisplayNames[change.Provider], *change)
 	})
 	if err == nil && b.Hub != nil {
