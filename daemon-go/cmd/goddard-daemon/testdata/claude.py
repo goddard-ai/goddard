@@ -31,7 +31,7 @@ for line in sys.stdin:
             send("result", subtype="error_during_execution", is_error=True, result="fixture quota exhausted")
             continue
         send("stream_event", event={"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude stream"}})
-        send("assistant", message={"content":[{"type":"text","text":"Claude stream"}]})
+        send("assistant", message={"model":"main","usage":{"input_tokens":999,"iterations":[{"input_tokens":555},{"input_tokens":20,"cache_read_input_tokens":100,"cache_creation_input_tokens":4,"output_tokens":3}]},"content":[{"type":"text","text":"Claude stream"}]})
         if msg["message"]["content"][0]["text"] == "input":
             send("control_request",request_id="question",request={"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Label?","header":"Release","options":[{"label":"fixture","description":"Fixture"}]}]}})
         else:
@@ -55,4 +55,4 @@ for line in sys.stdin:
             if decision["behavior"] == "deny":
                 continue
             assert decision["behavior"] == "allow"
-        send("result",subtype="success",is_error=False,result="Claude stream")
+        send("result",subtype="success",is_error=False,result="Claude stream",modelUsage={"alias":{"canonicalModel":"main","contextWindow":200000},"helper":{"contextWindow":1000000}})

@@ -64,15 +64,16 @@ type modelChange struct {
 }
 
 type claude struct {
-	model, effort string
-	change        *modelChange
-	out, child    *json.Encoder
-	session       string
-	pending       map[string]control
-	prompt        any
-	interrupted   bool
-	streamed      strings.Builder
-	wroteText     bool
+	model, effort      string
+	lastAssistantModel string
+	change             *modelChange
+	out, child         *json.Encoder
+	session            string
+	pending            map[string]control
+	prompt             any
+	interrupted        bool
+	streamed           strings.Builder
+	wroteText          bool
 }
 
 // RunClaude starts exactly the executable selected by the host. The parent
@@ -214,6 +215,7 @@ func (c *claude) host(m object) error {
 		c.interrupted = false
 		c.streamed.Reset()
 		c.wroteText = false
+		c.lastAssistantModel = ""
 		return c.child.Encode(object{"type": "user", "message": object{"role": "user", "content": []object{{"type": "text", "text": str(obj(blocks[0])["text"])}}}, "parent_tool_use_id": nil})
 	case "session/cancel":
 		if c.prompt == nil || c.interrupted {
@@ -295,8 +297,15 @@ func (c *claude) native(m object) error {
 			}
 		}
 	case "assistant":
+		message := obj(m["message"])
+		if model := str(message["model"]); model != "" {
+			c.lastAssistantModel = model
+		}
+		if err := c.usage(claudeTokens(obj(message["usage"])), 0); err != nil {
+			return err
+		}
 		var snapshot strings.Builder
-		for _, v := range list(obj(m["message"])["content"]) {
+		for _, v := range list(message["content"]) {
 			if b := obj(v); b["type"] == "text" {
 				snapshot.WriteString(str(b["text"]))
 			}
@@ -308,6 +317,9 @@ func (c *claude) native(m object) error {
 			return c.chunk("agent_message_chunk", suffix)
 		}
 	case "result":
+		if err := c.usage(0, claudeWindow(obj(m["modelUsage"]), c.lastAssistantModel)); err != nil {
+			return err
+		}
 		result := object{"stopReason": "end_turn"}
 		if c.interrupted {
 			result["stopReason"] = "cancelled"
@@ -381,4 +393,50 @@ func (c *claude) request(id string, r object) error {
 	}
 	c.pending[key] = pending
 	return c.out.Encode(object{"jsonrpc": "2.0", "id": key, "method": method, "params": params})
+}
+
+// Claude reports aggregate usage across iterations. Only the last call
+// describes the context that is currently occupied.
+func claudeTokens(usage object) uint64 {
+	if calls := list(usage["iterations"]); len(calls) > 0 {
+		usage = obj(calls[len(calls)-1])
+	}
+	var used uint64
+	for _, key := range []string{"input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens"} {
+		used += tokenCount(usage[key])
+	}
+	return used
+}
+
+func tokenCount(value any) uint64 {
+	n, _ := value.(float64)
+	if n <= 0 || n > 1<<53 || float64(uint64(n)) != n {
+		return 0
+	}
+	return uint64(n)
+}
+
+func claudeWindow(models object, model string) uint64 {
+	if entry := obj(models[model]); model != "" && entry != nil {
+		return tokenCount(entry["contextWindow"])
+	}
+	var largest uint64
+	for _, raw := range models {
+		entry := obj(raw)
+		size := tokenCount(entry["contextWindow"])
+		if model != "" && entry["canonicalModel"] == model {
+			return size
+		}
+		largest = max(largest, size)
+	}
+	return largest
+}
+
+// ACP requires both counts. The daemon merges each nonzero value into
+// the saved usage, so a later window update preserves the earlier count.
+func (c *claude) usage(used, size uint64) error {
+	if used == 0 && size == 0 {
+		return nil
+	}
+	return c.out.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": c.session, "update": object{"sessionUpdate": "usage_update", "used": used, "size": size}}})
 }

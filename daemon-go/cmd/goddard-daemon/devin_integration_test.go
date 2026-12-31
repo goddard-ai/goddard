@@ -190,6 +190,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	var permission string
 	var finished, uncertain int
 	var providerError string
+	var tokens, window int
 	var settlement struct {
 		Success bool
 		Summary string
@@ -220,6 +221,17 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal("Fx startup notice leaked into transcript")
 		}
 		switch msg.Event.Kind {
+		case "usageUpdated":
+			var usage struct{ ContextTokens, ContextWindow *int }
+			if err := json.Unmarshal(msg.Event.Payload, &usage); err != nil {
+				t.Fatal(err)
+			}
+			if usage.ContextTokens != nil {
+				tokens = *usage.ContextTokens
+			}
+			if usage.ContextWindow != nil {
+				window = *usage.ContextWindow
+			}
 		case "permission", "userInputRequested":
 			if (readonly || mode == "fullAccess") && msg.Event.Kind == "permission" {
 				t.Fatal("automatic request reached client")
@@ -342,6 +354,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for finished <= i {
 			read()
 		}
+	}
+	if provider == "claude" && (tokens != 127 || window != 200000) {
+		t.Fatalf("Claude context usage = %d/%d", tokens, window)
 	}
 	if uncertain != 2 {
 		t.Fatalf("got %d answer uncertainty events, want 2", uncertain)
