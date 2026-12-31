@@ -1755,6 +1755,30 @@ func testCandidate(t *testing.T, host string) {
 			if out, err := planCommand(adviser, "boss", "context"); err != nil || len(out) == 0 {
 				t.Fatalf("Counsel context: %v %.180s", err, out)
 			}
+			proposal := `{"title":"Verify history","reason":"Task has evidence","instruction":"Inspect the first prompt","sources":["` + task + `"]}`
+			for range 2 {
+				if out, err := planCommand(adviser, "boss", "counsel", "propose", "--json", proposal); err != nil {
+					t.Fatalf("Counsel proposal: %v %.240s", err, out)
+				}
+			}
+			cards := counsel("20000000-0000-4000-8000-000000000981", map[string]any{"type": "view"})
+			var proposals struct {
+				Result struct {
+					State struct {
+						Recommendations []struct {
+							ID, Anchor, Instruction, Status string
+							Revision                        uint64
+						}
+					}
+				}
+			}
+			if err = json.Unmarshal(cards, &proposals); err != nil || len(proposals.Result.State.Recommendations) != 1 {
+				t.Fatalf("Counsel proposal retry: %v %s", err, cards)
+			}
+			card := proposals.Result.State.Recommendations[0]
+			if card.Anchor == "" || card.Instruction != "Inspect the first prompt" || card.Status != "proposed" || card.Revision != 1 {
+				t.Fatalf("invalid recommendation: %+v", card)
+			}
 			disabled["boss_experiment_enabled"] = json.RawMessage("true")
 			disabled["counsel_experiment_enabled"] = json.RawMessage("false")
 			counselOff, err := json.Marshal(disabled)

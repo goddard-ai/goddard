@@ -796,6 +796,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		CounselRecommendation: func(ctx context.Context, caller string, action map[string]json.RawMessage) (json.RawMessage, error) {
+			return gate.CounselRecommendation(ctx, db, caller, action, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
+		},
 		InstructionPins: func(ctx context.Context, caller string, action json.RawMessage) (any, error) {
 			return gate.InstructionPins(ctx, db, caller, action, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 		},

@@ -24,6 +24,10 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	}
 	keys := []string{"type"}
 	switch kind {
+	case "propose":
+		keys = append(keys, "title", "reason", "instruction", "sources", "replaces")
+	case "complete":
+		keys = append(keys, "id", "expectedRevision", "evidence")
 	case "open":
 		keys = append(keys, "provider", "model", "mode")
 	case "view", "regenerateAvatar":
@@ -32,7 +36,7 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	default:
 		return nil, errors.New("unsupported Counsel action")
 	}
-	if _, err = bossOperationFields(op["action"], keys...); err != nil {
+	if action, err = bossOperationFields(op["action"], keys...); err != nil {
 		return nil, err
 	}
 	settings, err := b.activateEnabled(ctx)
@@ -42,11 +46,12 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	if !settings.Counsel {
 		return nil, errors.New("Counsel is disabled by the experiment setting")
 	}
+	recommendation := kind == "propose" || kind == "complete"
 	if agent != "" {
 		if kind == "open" {
 			return nil, errors.New("only the human can open Counsel")
 		}
-		if kind != "view" || (b.FenceCaller == nil && !IsCounselRead(ctx, agent)) {
+		if (kind != "view" && !recommendation) || (b.FenceCaller == nil && !IsCounselRead(ctx, agent)) {
 			return nil, errors.New("only the human can change Counsel's identity")
 		}
 		if b.FenceCaller != nil {
@@ -70,7 +75,12 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 		return bossOperationResult(map[string]any{"type": "session", "session": session, "project": project}, err)
 	}
 	var roster json.RawMessage
-	if kind == "view" {
+	if recommendation {
+		if b.CounselRecommendation == nil {
+			return nil, errors.New("Counsel recommendations are unavailable")
+		}
+		roster, err = b.CounselRecommendation(ctx, agent, action)
+	} else if kind == "view" {
 		if b.Snapshot == nil {
 			return nil, errors.New("Counsel state unavailable")
 		}
@@ -135,7 +145,9 @@ func (c counselIngress) Handle(ctx context.Context, req transport.Request, agent
 				return nil, err
 			}
 			if string(op["type"]) == `"counsel"` {
-				if string(action["type"]) != `"view"` {
+				switch string(action["type"]) {
+				case `"view"`, `"propose"`, `"complete"`:
+				default:
 					return nil, denied
 				}
 			} else if string(action["type"]) != `"list"` && string(action["type"]) != `"resolve"` {

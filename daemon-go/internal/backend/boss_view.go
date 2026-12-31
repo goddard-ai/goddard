@@ -15,17 +15,18 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	Deliverable       func(context.Context, string, boss.DeliverableOperation) (any, error)
-	FinalizePlan      func(context.Context, map[string]json.RawMessage) (any, error)
-	CreatePlan        func(context.Context, string, boss.PlanRequest) (any, any, error)
-	InstructionPins   func(context.Context, string, json.RawMessage) (any, error)
-	PersonaDefaults   func(context.Context, string) (any, error)
-	ReportBlocker     func(context.Context, string, string) error
-	EditRoster        func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
-	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
-	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
-	HandoffSessions   *storage.LiveSessions
-	Roster            func(context.Context, string) (string, error)
+	CounselRecommendation func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
+	Deliverable           func(context.Context, string, boss.DeliverableOperation) (any, error)
+	FinalizePlan          func(context.Context, map[string]json.RawMessage) (any, error)
+	CreatePlan            func(context.Context, string, boss.PlanRequest) (any, any, error)
+	InstructionPins       func(context.Context, string, json.RawMessage) (any, error)
+	PersonaDefaults       func(context.Context, string) (any, error)
+	ReportBlocker         func(context.Context, string, string) error
+	EditRoster            func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
+	FileOperation         func(ctx context.Context, caller, kind, name, content string) (any, error)
+	SetResourcePolicy     func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+	HandoffSessions       *storage.LiveSessions
+	Roster                func(context.Context, string) (string, error)
 	// Resources reads status unless given a validated reservation to clear.
 	Resources                  func(clearID string) (any, error)
 	Hub                        *transport.Hub
