@@ -12,6 +12,7 @@ import (
 
 // BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
+	SetResources   func(context.Context, string, string, json.RawMessage) error
 	SetPermissions func(context.Context, string, string, json.RawMessage) error
 	SetPersona     func(context.Context, string, string, *string) error
 	SetPlan        func(context.Context, string, string, map[string]json.RawMessage) error
@@ -104,6 +105,8 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	keys := []string{"type"}
 	switch kind {
 	case "stop", "startNow":
+	case "setResources":
+		keys = append(keys, "resources")
 	case "setPermissions":
 		keys = append(keys, "permissions")
 	case "setPersona":
@@ -128,6 +131,12 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "setResources" {
+		if b.SetResources == nil {
+			return nil, errors.New("Boss resource control is unavailable")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetResources(ctx, agent, id, action["resources"]))
 	}
 	if kind == "setPermissions" {
 		if b.SetPermissions == nil {

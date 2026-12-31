@@ -310,7 +310,7 @@ func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt st
 	if continuityPresent(ticket["pendingResources"]) {
 		ticket["resources"] = ticket["pendingResources"]
 	}
-	for _, field := range []string{"pendingResources", "blockedBy", "dispatchEvent"} {
+	for _, field := range []string{"assignmentReservation", "pendingResources", "blockedBy", "dispatchEvent"} {
 		delete(ticket, field)
 	}
 	ticket["forceStart"] = json.RawMessage("false")

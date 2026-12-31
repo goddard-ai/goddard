@@ -367,8 +367,8 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		return nil, b.recoverStoppedStart(ctx, task, runtime, owner)
 	}
 	provisioned := owner.AgentProvisioned()
-	if provisioned && opts.BossAuthorize == nil && cfg.BindAgentResources != nil {
-		if err := cfg.BindAgentResources(ctx, owner, reattached); err != nil {
+	if provisioned && (opts.BossAuthorize == nil || agentGrant != nil) && cfg.BindAgentResources != nil {
+		if err := cfg.BindAgentResources(ctx, owner, reattached || reattachOnly); err != nil {
 			_ = owner.Close()
 			return nil, fmt.Errorf("bind agent resources: %w", err)
 		}

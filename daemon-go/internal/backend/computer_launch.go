@@ -159,6 +159,9 @@ func (e employeeAgentIngress) Handle(ctx context.Context, req transport.Request,
 	if err != nil || json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, denied
 	}
+	if kind == "agentResources" && e.grant != nil {
+		return e.backend.Handle(e.grant(ctx), req, agent)
+	}
 	if kind == "boss" && e.grant != nil {
 		command, err := exactObject(req.Command, "type", "operation")
 		if err != nil {
@@ -184,7 +187,7 @@ func (e employeeAgentIngress) Handle(ctx context.Context, req transport.Request,
 				return nil, denied
 			}
 			switch string(action["type"]) {
-			case `"setPermissions"`, `"setPlan"`, `"setPersona"`, `"setPurpose"`:
+			case `"setResources"`, `"setPermissions"`, `"setPlan"`, `"setPersona"`, `"setPurpose"`:
 				return e.backend.Handle(e.grant(ctx), req, agent)
 			default:
 				return nil, denied

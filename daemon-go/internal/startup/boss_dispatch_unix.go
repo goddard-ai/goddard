@@ -474,6 +474,15 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return gate.FinishPermissionChange(ctx, db, task, func() error { return runtime.StopBossProviderRuntime(ctx, task) }, func(id string) error { return broker.CancelPrepared(task, id) })
 	}
 	control := &backend.BossControlBackend{
+		SetResources: func(ctx context.Context, caller, task string, raw json.RawMessage) error {
+			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			if err != nil {
+				return err
+			}
+			defer release()
+			defer wake()
+			return gate.SetEmployeeResources(ctx, db, caller, task, raw, broker)
+		},
 		SetPermissions: func(ctx context.Context, caller, task string, changes json.RawMessage) error {
 			release, err := runtime.LockBossTaskLifecycles(ctx, task)
 			if err != nil {
@@ -912,7 +921,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				boss.CoordinatorRoster
 				Employees []struct {
 					SessionID            string
+					ResourceRelease      string
 					PermissionTransition *json.RawMessage
+					Ticket               struct{ PendingResources *json.RawMessage }
 				}
 				ResourcePolicy struct{ Host json.RawMessage }
 			}
@@ -940,17 +951,23 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
 			for _, employee := range roster.Employees {
-				if employee.PermissionTransition == nil {
+				if employee.ResourceRelease == "" && employee.PermissionTransition == nil && employee.Ticket.PendingResources == nil {
 					continue
 				}
 				release, err := runtime.LockBossTaskLifecycles(ctx, employee.SessionID)
 				if err != nil {
 					return err
 				}
-				err = finishPermissions(ctx, employee.SessionID)
+				if employee.ResourceRelease != "" {
+					err = gate.FinishResourceRelease(ctx, db, employee.SessionID, employee.ResourceRelease, broker)
+				} else if employee.PermissionTransition != nil {
+					err = finishPermissions(ctx, employee.SessionID)
+				} else {
+					err = gate.RetryEmployeeResources(ctx, db, employee.SessionID, broker, func(id string) error { return runtime.AnchorBossResourceUpdate(ctx, broker, employee.SessionID, id) })
+				}
 				release()
 				if err != nil {
-					fmt.Fprintln(stderr, "Boss permission recovery:", err)
+					fmt.Fprintln(stderr, "Boss employee recovery:", err)
 				}
 			}
 			if err = gate.DeliverPlanBlockers(ctx, db, raw, runtime.Sessions, runtime.DeliverBossReport); err != nil {

@@ -98,6 +98,17 @@ func activeEmployeeAssignment(current map[string]json.RawMessage) (*employeeAssi
 	if err != nil {
 		return nil, err
 	}
+	// A resource swap changes the broker claim without changing the assignment.
+	fields, err := continuityObject(current["ticket"])
+	if err != nil {
+		return nil, err
+	}
+	if continuityPresent(fields["assignmentReservation"]) {
+		ticket.Reservation, err = continuityUUID(fields, "assignmentReservation")
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &employeeAssignment{supervisor, ticket.Reservation, ticket.Generation}, nil
 }
 

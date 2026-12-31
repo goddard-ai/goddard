@@ -894,6 +894,43 @@ func testCandidate(t *testing.T, host string) {
 			send("20000000-0000-4000-8000-000000000885", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "stop"}}})
 
 		}
+		send("20000000-0000-4000-8000-000000000886", map[string]any{"type": "boss", "operation": map[string]any{
+			"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]any{"type": "setResources", "resources": map[string]any{"exclusive": []string{"fixture-tool"}}},
+		}})
+		resourceDeadline := time.Now().Add(10 * time.Second)
+		for {
+			raw, _, err := boss.ReadSnapshot(ctx, db)
+			var roster struct {
+				Employees []struct {
+					SessionID, State string
+					Ticket           struct {
+						Reservation, PendingReservation string
+						Resources                       struct{ Exclusive []string }
+					}
+				}
+			}
+			if err != nil || json.Unmarshal(raw, &roster) != nil {
+				t.Fatal("resource roster unavailable", err)
+			}
+			updated := false
+			for _, e := range roster.Employees {
+				if e.SessionID == bossReply.Result.SessionID {
+					updated = e.State == "working" && e.Ticket.Reservation != "" && e.Ticket.PendingReservation == "" && strings.Join(e.Ticket.Resources.Exclusive, ",") == "fixture-tool"
+				}
+			}
+			if updated {
+				break
+			}
+			if time.Now().After(resourceDeadline) {
+				t.Fatal("live employee resource grant did not settle", roster.Employees)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if helper != "" {
+			if output, err := employeeCommand("resource", "run", "--json", `{"resources":{"exclusive":["fixture-tool"]},"purpose":"borrow the replacement","wait_seconds":1}`, "--", "/usr/bin/true"); err != nil {
+				t.Fatalf("employee failed to borrow updated grant: %v %s", err, output)
+			}
+		}
 		send("20000000-0000-4000-8000-000000000884", map[string]any{"type": "boss", "operation": map[string]any{
 			"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]any{"type": "setPermissions", "permissions": map[string]any{"integrationIds": []string{}}},
 		}})

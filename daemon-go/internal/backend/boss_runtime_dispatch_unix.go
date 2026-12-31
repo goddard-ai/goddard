@@ -448,6 +448,20 @@ func (b *StableRuntimeBackend) PrepareSavedBossDispatch(
 	return session, nil
 }
 
+// AnchorBossResourceUpdate verifies the current provider under the caller's task lifecycle lock.
+func (b *StableRuntimeBackend) AnchorBossResourceUpdate(ctx context.Context, broker *resourcebroker.Broker, task, reservation string) error {
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return errors.New("Boss runtime route is unavailable")
+	}
+	route.mu.Lock()
+	runtime := route.runtime
+	route.mu.Unlock()
+	return b.anchorBossDispatchReservation(ctx, broker, task, runtime, reservation)
+}
+
 func (b *StableRuntimeBackend) anchorBossDispatchReservation(ctx context.Context, broker *resourcebroker.Broker, task, runtime, reservation string) error {
 	b.mu.Lock()
 	route := b.routes[task]

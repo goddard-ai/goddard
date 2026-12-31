@@ -124,7 +124,9 @@ func configureLocalAgents(ctx context.Context, state *startup.State, runtime *ba
 		}
 		return a.BindResourceOwner(ctx, broker, endpoint.PID)
 	}
-	runtime.Fallback = &backend.ResourcesBackend{Resolve: cfg.Manager.LeaseResourceOwner, IngressManager: cfg.Manager, Hub: runtime.Hub, Fallback: runtime.Fallback, IsBoss: func(task string) bool {
+	runtime.Fallback = &backend.ResourcesBackend{Resolve: cfg.Manager.LeaseResourceOwner, IngressManager: cfg.Manager, Hub: runtime.Hub, Fallback: runtime.Fallback, EmployeeReservation: func(ctx context.Context, task string, op resourcebroker.Operation) (string, error) {
+		return boss.EmployeeReservation(ctx, state.DB, task, op)
+	}, IsBoss: func(task string) bool {
 		role, err := boss.ReadProjectSubmissionRole(ctx, state.DB, task)
 		return err != nil || role.Boss
 	}}

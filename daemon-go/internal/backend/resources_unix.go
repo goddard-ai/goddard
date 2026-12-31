@@ -25,10 +25,11 @@ type ResourcesBackend struct {
 	// that same lease. The caller releases the gate after the operation.
 	Resolve func(context.Context, string, string) (*resourcebroker.TurnOwner, uint32, func(context.Context, string) (string, error), func(), error)
 	// IngressManager identifies the manager whose preflight leases are trusted.
-	IngressManager *storage.StableRuntimeManager
-	IsBoss         func(string) bool
-	Hub            *transport.Hub
-	Fallback       transport.RequestBackend
+	IngressManager      *storage.StableRuntimeManager
+	IsBoss              func(string) bool
+	EmployeeReservation func(context.Context, string, resourcebroker.Operation) (string, error)
+	Hub                 *transport.Hub
+	Fallback            transport.RequestBackend
 }
 
 func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -82,6 +83,15 @@ func (b *ResourcesBackend) Handle(ctx context.Context, request transport.Request
 	}
 	if owner == nil || release == nil || owner.TaskID() != task {
 		return nil, errors.New("resource authority is unavailable")
+	}
+	if b.EmployeeReservation != nil {
+		held, err := b.EmployeeReservation(ctx, task, op)
+		if err != nil {
+			return nil, err
+		}
+		if op.Action == "acquire" && op.Parent == "" {
+			op.Parent = held
+		}
 	}
 	if op.Action == "acquire" {
 		if prepare == nil {
