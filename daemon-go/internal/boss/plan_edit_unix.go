@@ -60,8 +60,8 @@ func (g *PromptAuthorityGate) EditPlanning(ctx context.Context, db *sql.DB, call
 		}
 		now := time.Now().Unix()
 		switch kind {
-		case "createOutcome", "setOutcomeWaiting", "attachPlan":
-			err = editOutcome(state, op, kind, uint64(now))
+		case "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
+			err = editOutcome(state, op, kind, actor, uint64(now))
 		default:
 			err = editPlan(state, op, actor, now)
 		}

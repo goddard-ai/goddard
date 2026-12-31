@@ -23,6 +23,7 @@ func startFixtureBossDispatch(ctx context.Context, db *sql.DB, owner *storage.Da
 		return nil, err
 	}
 	return startup.StartBossDispatch(ctx, db, owner, runtime, startup.BossDispatchConfig{
+		ReadSettings:  func() ([]byte, error) { return []byte("{}"), nil },
 		Broker:        broker,
 		ValidatePath:  func(path string) (string, error) { return fixtureBossPath(owner.Root(), path) },
 		ResolveBinary: func(context.Context, string) (string, error) { return binary, nil },

@@ -10,7 +10,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-func editOutcome(state, op planFields, kind string, now uint64) error {
+func editOutcome(state, op planFields, kind, actor string, now uint64) error {
 	if kind == "createOutcome" {
 		title, err := continuityRequired[string](op, "outcome")
 		if err != nil {
@@ -47,6 +47,10 @@ func editOutcome(state, op planFields, kind string, now uint64) error {
 			continue
 		}
 		switch kind {
+		case "setOutcomeState", "resolveHandoff":
+			if err = transitionOutcome(state, row, op, id, kind, actor, now); err != nil {
+				return err
+			}
 		case "setOutcomeWaiting":
 			if err = setOutcomeWaiting(row, op, now); err != nil {
 				return err

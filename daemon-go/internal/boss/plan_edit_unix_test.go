@@ -174,3 +174,88 @@ func TestBossOutcomeEdits(t *testing.T) {
 		t.Fatal(row)
 	}
 }
+
+func TestBossOutcomeTransitions(t *testing.T) {
+	const id = "20000000-0000-4000-8000-000000000001"
+	const queued = "20000000-0000-4000-8000-000000000002"
+	const active = "20000000-0000-4000-8000-000000000003"
+	const retired = "20000000-0000-4000-8000-000000000004"
+	const first = "20000000-0000-4000-8000-000000000005"
+	const second = "20000000-0000-4000-8000-000000000006"
+	const initial = `{"outcomes":[{"id":"` + id + `","state":"open","handoffs":[{"id":"` + first + `"},{"id":"` + second + `"}]}],
+ "employees":[{"sessionId":"` + queued + `","assignment":{"outcomeId":"` + id + `"},"state":"queued","ticket":{"generation":1}},
+ {"sessionId":"` + active + `","assignment":{"outcomeId":"` + id + `"},"state":"working"}],
+ "retiredEmployees":[{"sessionId":"` + retired + `","assignment":{"outcomeId":"` + id + `"}}],
+ "chains":[{"request":{"outcomeId":"` + id + `"},"finisherReserved":true}]}`
+	run := func(raw, command string, ok bool) string {
+		t.Helper()
+		var state, op planFields
+		if err := json.Unmarshal([]byte(raw), &state); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(`{"outcome":"`+id+`",`+command+`}`), &op); err != nil {
+			t.Fatal(err)
+		}
+		kind, _ := continuityRequired[string](op, "type")
+		err := editOutcome(state, op, kind, "boss", 77)
+		if (err == nil) != ok {
+			t.Fatal(command, err)
+		}
+		data, err := json.Marshal(state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	const complete = `"type":"setOutcomeState","state":"completed","evidence":"done"`
+	const decision = `"type":"resolveHandoff","handoff":"`
+	const dismiss = `","decision":{"type":"dismiss"}`
+	const finish = `","decision":{"type":"completeOutcome","evidence":" tested "}`
+	run(initial, complete, false)
+	run(initial, decision+first+finish, false)
+	run(initial, decision+first+`","decision":{"type":"assign","assignment":"`+second+`"}`, false)
+	partial := run(initial, decision+first+`","decision":{"type":"assign","assignment":"`+retired+`"}`, true)
+	run(partial, decision+first+dismiss, false)
+	settled := run(partial, decision+second+dismiss, true)
+	run(settled, `"type":"setOutcomeState","state":"completed","evidence":"  "`, false)
+	type result struct {
+		Employees []struct {
+			Cancelled bool
+			State     string
+		}
+		Outcomes []struct {
+			State, Evidence string
+			CompletedAt     uint64
+			History         []struct{ Actor string }
+		}
+		Chains []struct{ FinisherReserved bool }
+	}
+	check := func(raw string) result {
+		t.Helper()
+		var doc result
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatal(err)
+		}
+		if !doc.Employees[0].Cancelled || doc.Outcomes[0].History[0].Actor != "boss" {
+			t.Fatal(doc)
+		}
+		return doc
+	}
+	for _, raw := range []string{run(partial, decision+second+finish, true), run(settled, complete, true)} {
+		doc := check(raw)
+		if doc.Employees[1].Cancelled || doc.Outcomes[0].CompletedAt != 77 || doc.Outcomes[0].State != "completed" || doc.Outcomes[0].Evidence == "" {
+			t.Fatal(doc)
+		}
+	}
+	cancelled := run(initial, `"type":"setOutcomeState","state":"cancelled"`, true)
+	doc := check(cancelled)
+	if !doc.Employees[1].Cancelled || doc.Employees[1].State != "finishing" || doc.Chains[0].FinisherReserved {
+		t.Fatal(doc)
+	}
+	run(cancelled, decision+second+dismiss, false)
+	run(cancelled, complete, false)
+	reopened := check(run(cancelled, `"type":"setOutcomeState","state":"open"`, true))
+	if reopened.Outcomes[0].State != "open" || len(reopened.Outcomes[0].History) != 2 {
+		t.Fatal(reopened)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // BossDispatchConfig supplies the daemon's resource and provider authorities.
@@ -227,18 +228,22 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	summon := cfg.Summon(gate, wake)
 	summon.Fallback = runtime.Fallback
 	type stopRecord struct {
-		SessionID string
-		State     string
-		Cancelled bool
-		Expiry    struct{ Cause string }
-		Ticket    struct{ Reservation, PendingReservation string }
+		Assignment struct{ OutcomeID string }
+		SessionID  string
+		State      string
+		Cancelled  bool
+		Expiry     struct{ Cause string }
+		Ticket     struct{ Reservation, PendingReservation string }
 	}
 	readStopRecords := func(raw json.RawMessage) ([]stopRecord, error) {
 		var roster struct{ Employees []stopRecord }
 		err := json.Unmarshal(raw, &roster)
 		return roster.Employees, err
 	}
-	stopEmployeeIf := func(ctx context.Context, caller, task string, queuedOnly bool) error {
+	pendingStop := func(record stopRecord) bool {
+		return record.Cancelled && (record.State == "queued" || record.State == "finishing" && record.Expiry.Cause == "stopped")
+	}
+	stopEmployeeIf := func(ctx context.Context, caller, task string, matches func(stopRecord) bool) error {
 		if caller != "" {
 			return errors.New("Boss stop requires a human client")
 		}
@@ -269,7 +274,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				selected = &record
 			}
 		}
-		if queuedOnly && (selected == nil || selected.State != "queued") {
+		if matches != nil && (selected == nil || !matches(*selected)) {
 			return nil
 		}
 		if selected == nil {
@@ -312,7 +317,27 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		err = lease.CompleteActiveEmployeeStop(ctx, conn, task, validate)
 		return errors.Join(err, conn.Close())
 	}
-	stopEmployee := func(ctx context.Context, caller, task string) error { return stopEmployeeIf(ctx, caller, task, false) }
+	stopEmployee := func(ctx context.Context, caller, task string) error { return stopEmployeeIf(ctx, caller, task, nil) }
+	// Recheck the stop marker after acquiring both lifecycle and authority
+	// locks. A stale reconciler snapshot must never stop a revived employee.
+	settlePendingStops := func(ctx context.Context, raw json.RawMessage, outcome string) (bool, error) {
+		records, err := readStopRecords(raw)
+		if err != nil {
+			return false, err
+		}
+		matches := func(record stopRecord) bool {
+			return pendingStop(record) && (outcome == "" || record.Assignment.OutcomeID == outcome)
+		}
+		var stopErr error
+		found := false
+		for _, record := range records {
+			if matches(record) {
+				found = true
+				stopErr = errors.Join(stopErr, stopEmployeeIf(ctx, "", record.SessionID, matches))
+			}
+		}
+		return found, stopErr
+	}
 	runtime.StopRemovedEmployees = func(ctx context.Context, ids []string) {
 		raw, err := readState(ctx)
 		if err != nil || len(raw) == 0 {
@@ -328,7 +353,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		for _, r := range records {
 			if r.State == "queued" && removed[r.SessionID] {
-				if err := stopEmployeeIf(ctx, "", r.SessionID, true); err != nil {
+				if err := stopEmployeeIf(ctx, "", r.SessionID, func(current stopRecord) bool { return current.State == "queued" }); err != nil {
 					fmt.Fprintf(stderr, "stop queued employee after project removal: %v\n", err)
 				}
 			}
@@ -443,8 +468,29 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	runtime.Fallback = &backend.BossViewBackend{
 		EditPlanning: func(ctx context.Context, caller string, op map[string]json.RawMessage) (json.RawMessage, error) {
 			state, err := gate.EditPlanning(ctx, db, caller, op, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
-			if err == nil {
-				wake()
+			if err != nil {
+				return nil, err
+			}
+			defer wake()
+			if string(op["type"]) == `"setOutcomeState"` || string(op["type"]) == `"resolveHandoff"` {
+				var outcome string
+				if err = json.Unmarshal(op["outcome"], &outcome); err != nil {
+					return nil, err
+				}
+				outcome, err = wireuuid.Normalize(outcome)
+				if err != nil {
+					return nil, err
+				}
+				changed, err := settlePendingStops(ctx, state, outcome)
+				if err != nil {
+					return nil, err
+				}
+				if changed {
+					err = withBossState(ctx, caller, "Boss planning authority changed", func(raw json.RawMessage) error { state = raw; return nil })
+					if err != nil {
+						return nil, err
+					}
+				}
 			}
 			return state, err
 		},
@@ -654,23 +700,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err != nil || len(raw) == 0 {
 				return err
 			}
-			tasks, err := boss.CancelledQueuedEmployeeIDs(raw)
-			if err != nil {
-				return err
-			}
-			records, err := readStopRecords(raw)
-			if err != nil {
-				return err
-			}
-			for _, record := range records {
-				if record.State == "finishing" && record.Cancelled && record.Expiry.Cause == "stopped" {
-					tasks = append(tasks, record.SessionID)
-				}
-			}
-			var stopErr error
-			for _, task := range tasks {
-				stopErr = errors.Join(stopErr, stopEmployee(ctx, "", task))
-			}
+			_, stopErr := settlePendingStops(ctx, raw, "")
 			return stopErr
 		},
 		Recovery: func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*storage.StableAdmissionOptions, *boss.ChainWorkspaceEvidence, error) {

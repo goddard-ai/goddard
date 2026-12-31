@@ -64,12 +64,16 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
-	case "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan":
+	case "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlanning == nil {
 			return nil, errors.New("Boss planning is unavailable")
 		}
 		keys := []string{"type", "plan"}
 		switch kind {
+		case "setOutcomeState":
+			keys = []string{"type", "outcome", "state", "evidence"}
+		case "resolveHandoff":
+			keys = []string{"type", "outcome", "handoff", "decision"}
 		case "createOutcome":
 			keys = []string{"type", "outcome", "successCriteria"}
 		case "setOutcomeWaiting":

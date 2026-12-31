@@ -22,8 +22,19 @@ import (
 )
 
 func TestFixtureBossDispatchSurvivesProcessRestart(t *testing.T) {
+	testBossProcessRestart(t, false)
+}
+
+func TestFixtureBossOutcomeCancellationAfterRestart(t *testing.T) {
+	if os.Getenv("GODDARD_RUNTIME_HOST_BINARY") == "" {
+		t.Skip("requires Rust runtime host")
+	}
+	testBossProcessRestart(t, true)
+}
+
+func testBossProcessRestart(t *testing.T, cancelOutcome bool) {
 	hostBinary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
-	fixtureHost := hostBinary != ""
+	fixtureHost := hostBinary != "" && !cancelOutcome
 	if !fixtureHost {
 		hostBinary = os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 		if hostBinary == "" {
@@ -190,9 +201,18 @@ func TestFixtureBossDispatchSurvivesProcessRestart(t *testing.T) {
 		}
 	}
 	if !fixtureHost {
-		requestFixtureBoss(t, ctx, secondAddress, map[string]any{
-			"type": "control", "sessionId": task, "action": map[string]string{"type": "stop"},
-		}, "saved")
+		if cancelOutcome {
+			state, _, err := boss.ReadSnapshot(ctx, db)
+			var doc struct{ Outcomes []struct{ ID string } }
+			if err != nil || json.Unmarshal(state, &doc) != nil || len(doc.Outcomes) != 1 {
+				t.Fatal("missing outcome", err)
+			}
+			requestFixtureBoss(t, ctx, secondAddress, map[string]any{"type": "setOutcomeState", "outcome": doc.Outcomes[0].ID, "state": "cancelled"}, "state")
+		} else {
+			requestFixtureBoss(t, ctx, secondAddress, map[string]any{
+				"type": "control", "sessionId": task, "action": map[string]string{"type": "stop"},
+			}, "saved")
+		}
 		state, _, err := boss.ReadSnapshot(ctx, db)
 		if err != nil || !strings.Contains(string(state), `"state":"expired"`) || !strings.Contains(string(state), `"cancelled":true`) {
 			t.Fatalf("stop did not settle: %s, err=%v", state, err)
@@ -238,7 +258,7 @@ func requestFixtureBoss(t *testing.T, ctx context.Context, address string, opera
 	}
 	const client = "20000000-0000-4000-8000-000000000012"
 	request := "20000000-0000-4000-8000-000000000013"
-	if operation["type"] == "control" {
+	if operation["type"] == "control" || operation["type"] == "setOutcomeState" {
 		request = "20000000-0000-4000-8000-000000000015"
 	}
 	if err = ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": 21, "clientId": client, "token": "fixture-secret"}); err != nil {
