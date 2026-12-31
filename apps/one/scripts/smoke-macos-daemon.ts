@@ -18,7 +18,7 @@ import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
-import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt, checkStoppedQueue } from './smoke-first-prompt'
+import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt, checkStoppedQueue, checkWorkspaceRecovery } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkIntegrations } from './smoke-integrations'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
@@ -117,7 +117,8 @@ const automationsOnly = process.argv[2] === '--automations-only'
 const archiveOnly = process.argv[2] === '--archive-only'
 const integrationsOnly = process.argv[2] === '--integrations-only'
 const gitOnly = process.argv[2] === '--git-only'
-const promptOnly = process.argv[2] === '--prompt-only'
+const recoveryOnly = process.argv[2] === '--recovery-only'
+const promptOnly = recoveryOnly || process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
 const focused = automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
@@ -232,7 +233,6 @@ async function checkWorktreePreferences(client: WakuClient) {
   const repo = join(data, 'worktree-settings')
   const upstream = join(data, 'worktree-settings.git')
   await createRepository(repo)
-  const project = await addProject(client, repo)
   const original = git(repo, 'rev-parse', 'HEAD')
   git(repo, 'init', '--bare', '-b', 'main', upstream)
   git(repo, 'remote', 'add', 'origin', upstream)
@@ -245,6 +245,8 @@ async function checkWorktreePreferences(client: WakuClient) {
   const advanced = git(repo, 'rev-parse', 'HEAD')
   git(repo, 'push', 'origin', 'HEAD:main', 'HEAD:release', 'HEAD:unlisted')
 
+  // Finish writing the tracking refs before the daemon can refresh them.
+  const project = await addProject(client, repo)
   const storage = fixtureStorage()
   saveWorkspaceEdit('fixture', { syncDefault: true }, storage)
   saveWorkspaceEdit('fixture', { syncBranches: syncBranchNames('release, release') }, storage)
@@ -3806,18 +3808,29 @@ async function runSmoke() {
   }
   // The synthetic provider returns a fixed thread ID. Give each task a
   // separate daemon so two live runtimes never claim the same thread.
-  for (const workspace of ['local', 'newWorktree', 'replacement', 'stopped'] as const) {
+  for (const workspace of ['local', 'newWorktree', 'replacement', 'stopped', 'recovery'] as const) {
+    if (recoveryOnly && workspace !== 'recovery') continue
     const promptData = join(data, 'first-prompt-' + workspace)
     await mkdir(promptData)
     const promptRepository = join(promptData, 'project')
     await createRepository(promptRepository)
     const promptDaemon = makeDaemon(promptData)
     const promptClient = await connect(promptDaemon)
-    const verifyPrompt = workspace === 'replacement'
-      ? await checkRewindPrompt(promptClient, promptData, promptRepository, fixtureStorage(), git)
-      : workspace === 'stopped'
-        ? await checkStoppedQueue(promptClient, promptData, promptRepository, fixtureStorage())
-        : await checkFirstPrompt(promptClient, promptData, promptRepository, fixtureStorage(), workspace)
+    let verifyPrompt: (reader: WakuClient) => Promise<void>
+    let success: string
+    if (workspace === 'recovery') {
+      verifyPrompt = await checkWorkspaceRecovery(promptClient, promptData, promptRepository, git)
+      success = 'Restored the missing checkout and delivered its queued prompt once across daemon restart.'
+    } else if (workspace === 'replacement') {
+      verifyPrompt = await checkRewindPrompt(promptClient, promptData, promptRepository, fixtureStorage(), git)
+      success = 'Bundled daemon recovered one accepted rewind replacement after reply loss and restart.'
+    } else if (workspace === 'stopped') {
+      verifyPrompt = await checkStoppedQueue(promptClient, promptData, promptRepository, fixtureStorage())
+      success = 'Bundled daemon sent a selected legacy follow-up after Stop, steered that turn and kept the first prompt parked across restart.'
+    } else {
+      verifyPrompt = await checkFirstPrompt(promptClient, promptData, promptRepository, fixtureStorage(), workspace)
+      success = `Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`
+    }
     promptClient.disconnect()
     await promptDaemon.stop()
     const recoveredDaemon = makeDaemon(promptData)
@@ -3825,12 +3838,9 @@ async function runSmoke() {
     await verifyPrompt(recoveredClient)
     recoveredClient.disconnect()
     await recoveredDaemon.stop()
-    console.log(workspace === 'replacement'
-      ? 'Bundled daemon recovered one accepted rewind replacement after reply loss and restart.'
-      : workspace === 'stopped'
-        ? 'Bundled daemon sent a selected legacy follow-up after Stop, steered that turn and kept the first prompt parked across restart.'
-        : `Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`)
+    console.log(success)
   }
+  if (recoveryOnly) return
   if (promptOnly) {
     if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
       const { task } = prepareNewTask(newTask(project.id), 'SSH prompt fixture')

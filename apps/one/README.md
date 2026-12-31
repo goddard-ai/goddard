@@ -74,6 +74,13 @@ the replies to a queued prompt and an accepted steer, reconnects, and
 counts requests at the fixture provider. Each must arrive once, while a
 rejected steer must remain queued.
 
+The prompt suite also restores a missing worktree from a saved snapshot.
+To run just that case, use
+`bun apps/one/scripts/smoke-macos-daemon.ts --recovery-only`. After a
+daemon restart, the check confirms that the restored worktree contains
+the saved edit, the original checkout is unchanged, and the provider
+received the queued follow-up exactly once.
+
 To check just MCP integrations, run
 `bun apps/one/scripts/smoke-macos-daemon.ts --integrations-only` from the
 repository root. The test uses a temporary provider configuration and a

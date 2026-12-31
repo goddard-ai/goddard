@@ -3,6 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sessionAcceptsImmediateSteer, type AgentSession, type WakuClient } from '@waku/client'
 import { createSteerDeliveryLedger } from '../src/steer-delivery-ledger'
+import { repairTaskWorkspace } from '../src/task-workspace-recovery'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
@@ -79,7 +80,7 @@ export async function checkStoppedQueue(
     if (!reconnect) return send()
     let dropped = false
     const owner = client
-    queue.setClient({
+    const interrupted: Pick<WakuClient, 'connected' | 'subscribe' | 'request'> = {
       get connected() { return owner.connected },
       // Drop live events with the reply. Reconciliation must use the next connection.
       subscribe: () => () => {},
@@ -91,7 +92,8 @@ export async function checkStoppedQueue(
         }
         return response
       },
-    } as WakuClient)
+    }
+    queue.setClient(interrupted as WakuClient)
     await queue.refresh(task.id)
     await rejects(send, kind === 'steer' ? /delivery could not be confirmed/ : PromptDeliveryUncertainError)
     ok(dropped)
@@ -111,7 +113,7 @@ export async function checkStoppedQueue(
     await queue.refresh(task.id)
     const message = queue.queues[task.id]?.find(row => row.id === selected.id)
     ok(message && !message.durable)
-    await dispatch('promptWithConfiguration', () => queue.steer(task.id, message.id, message))
+    await dispatch('promptWithConfiguration', () => queue.steer(task.id, message.id, selected))
     let steered = false
     const deadline = Date.now() + 10000
     while (true) {
@@ -209,6 +211,7 @@ export async function checkFirstPrompt(
   equal(firstPromptStarted(initial.session, project.id, expected, messageId), false)
   let lost = false
   const interrupted = {
+    get connected() { return client.connected },
     async request(...args: Parameters<WakuClient['request']>) {
       const [command] = args
       if (command.type === 'start') equal(command.options.binary, binary)
@@ -311,6 +314,7 @@ export async function checkRewindPrompt(
   const prompt = 'Review the restored checkout'
   let lost = false
   const interrupted = {
+    get connected() { return client.connected },
     async request(...args: Parameters<WakuClient['request']>) {
       const [command] = args
       if (command.type === 'start') equal(command.options.binary, binary)
@@ -451,5 +455,77 @@ export async function checkRemoteFirstPrompt(
     await verifySinglePrompt(pending.worktreePath, 'abandon')
   } finally {
     await reader.request({ type: 'updateSettings', settings })
+  }
+}
+
+// Use a real checkpoint ref with a parent and a different file tree. Neither
+// the original working directory nor today's HEAD contains the recovered edit.
+export async function checkWorkspaceRecovery(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  git: (cwd: string, ...args: string[]) => string,
+) {
+  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
+  const project = await addProject(client, repository)
+  const { task } = prepareNewTask(newTask(project.id), 'Original question')
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  task.workspace = { kind: 'newWorktree', baseBranch: 'main' }
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  equal(saved.type, 'taskStateSaved')
+  const file = 'unstaged.txt'
+  const edit = 'only present in the snapshot\n'
+  await writeFile(join(repository, file), edit)
+  git(repository, 'add', '--', file)
+  const tree = git(repository, 'write-tree').trim()
+  const snapshot = git(repository, 'commit-tree', tree, '-p', 'HEAD', '-m', 'Task snapshot').trim()
+  git(repository, 'update-ref', 'refs/waku/session-' + task.id + '-turn-1', snapshot)
+  git(repository, 'restore', '--staged', '--worktree', '--', file)
+  const message = { id: crypto.randomUUID(), content: 'Review the recovered checkout', created_at: task.created_at }
+  equal((await client.request({
+    type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message,
+  }, task.id)).type, 'ack')
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {}, directory)
+  queue.setClient(client)
+  let cwd: string
+  try {
+    await queue.refresh(task.id)
+    ok(queue.errors[task.id]?.includes('needs to be recovered'), queue.errors[task.id])
+    equal(queue.queues[task.id]?.[0]?.id, message.id)
+    const prior = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(prior.type === 'session' && prior.session)
+    await repairTaskWorkspace(client, prior.session, project.path, { restore: true }, () => client.connected)
+    const deadline = Date.now() + 15000
+    for (;;) {
+      const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
+      ok(reply.type === 'session' && reply.session?.workspace?.kind === 'worktree')
+      cwd = reply.session.workspace.path
+      if (reply.session.turns.length === 2 && reply.session.turns[1]?.status === 'completed') break
+      if (Date.now() > deadline) {
+        const { turns, queued_messages } = reply.session
+        throw new Error(queue.errors[task.id] ??
+          `Recovered follow-up did not settle (${turns.length} turns, last ${turns.at(-1)?.status}, ${queued_messages?.length ?? 0} queued).`)
+      }
+      await Bun.sleep(50)
+    }
+  } finally {
+    queue.setClient(null)
+  }
+  return async (reader: WakuClient) => {
+    const reply = await reader.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(reply.type === 'session' && reply.session?.workspace?.kind === 'worktree')
+    equal(reply.session.workspace.path, cwd)
+    ok(!reply.session.workspace.borrowed)
+    ok(cwd !== project.path)
+    equal(reply.session.turns.length, 2)
+    equal(reply.session.turns[1]?.status, 'completed')
+    equal(reply.session.messages.filter(item => item.id === message.id).length, 1)
+    equal(reply.session.queued_messages?.length ?? 0, 0)
+    equal(await readFile(join(repository, file), 'utf8'), 'original\n')
+    equal(await readFile(join(cwd, file), 'utf8'), edit)
+    await verifySinglePrompt(cwd, message.content)
   }
 }
