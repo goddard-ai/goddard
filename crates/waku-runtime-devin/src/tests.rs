@@ -82,6 +82,23 @@ fn permission(rx: &Receiver<ProviderEvent>) -> String {
 }
 
 #[test]
+fn unsupported_restore_never_starts_an_empty_session() {
+    let fixture = Fixture::new();
+    let (sink, _rx) = sync_channel(16);
+    // This peer accepts session/new but advertises no recovery methods.
+    let result = DevinFactory::new(fixture.binary.clone()).spawn(SessionContext {
+        session_id: Uuid::new_v4(),
+        generation: 1,
+        namespace: "devin-test".into(),
+        adapter: "devin".into(),
+        launch: json!({"cwd":fixture.root, "resumeSessionId":"saved"}),
+        requested: RequestedConfig::default(),
+        sink,
+    });
+    assert!(result.is_err());
+}
+
+#[test]
 fn goose_rejects_wrong_executable_and_provider_before_spawn() {
     let fixture = Fixture::new();
     let factory = AcpFactory::goose(fixture.binary.canonicalize().unwrap());

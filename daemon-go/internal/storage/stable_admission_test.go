@@ -281,3 +281,32 @@ func TestStableCopilotTierConfirmation(t *testing.T) {
 		}
 	}
 }
+
+func TestStableLaunchACPIdentity(t *testing.T) {
+	for _, provider := range []string{"devin", "goose", "droid", "kimi", "antigravity", "fx", "cursor", "grok"} {
+		t.Run(provider, func(t *testing.T) {
+			session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`)}
+			opts := StableAdmissionOptions{Provider: provider, Mode: "ask", Binary: "/tmp/acp", CWD: "/tmp/project"}
+			columns := SessionColumns{Provider: provider}
+			if err := activateNativeCursor(provider, session, json.RawMessage(`{"options":{"nativeSessionId":"saved"}}`)); err != nil {
+				t.Fatal(err)
+			}
+			saved := session["provider_cursor"]
+			if err := activateNativeCursor(provider, session, json.RawMessage(`{"options":{"nativeSessionId":"other"}}`)); err == nil {
+				t.Fatal("rebound task to a different session")
+			}
+			launch, err := stableLaunchPayload(opts, session, columns)
+			if err != nil || !strings.Contains(string(launch), `"resumeSessionId":"saved"`) {
+				t.Fatalf("restore %s: %v", launch, err)
+			}
+			opts.ResumeCursor = json.RawMessage(strings.Replace(string(saved), "saved", "other", 1))
+			if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+				t.Fatal("substituted client cursor accepted")
+			}
+			delete(session, "provider_cursor")
+			if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+				t.Fatal("client cursor without durable binding accepted")
+			}
+		})
+	}
+}

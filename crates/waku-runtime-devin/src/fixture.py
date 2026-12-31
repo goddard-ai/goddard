@@ -56,15 +56,35 @@ def reply(request, result):
 def update(text):
     send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
 
+restore = Path("restore").exists()
+attempts = []
 for raw in sys.stdin:
     request = json.loads(raw)
     method = request.get("method")
     if method == "initialize":
         if cursor:
             assert request["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"]
-        reply(request, {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}, "authMethods": []})
-    elif method == "session/new":
-        session = {"sessionId": "original", "configOptions": config}
+        caps = {"loadSession": restore}
+        if restore and not cursor:
+            caps["sessionCapabilities"] = {"resume": {}}
+        reply(request, {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": []})
+    elif method in ("session/new", "session/resume", "session/load"):
+        session = {"configOptions": config}
+        if restore:
+            assert request["params"]["sessionId"] == "original"
+            assert Path(request["params"]["cwd"]).samefile(".")
+            attempts.append(method)
+            if Path(sys.argv[0]).name == "agy" and len(attempts) < 3:
+                assert attempts == ["session/resume", "session/load"][:len(attempts)]
+                send({"jsonrpc":"2.0", "id":request["id"], "error":{"code":-32603, "message":"busy", "data":{"fixture/retryable":method == "session/load"}}})
+                continue
+            assert attempts == (["session/load"] if cursor else ["session/resume", "session/load", "session/load"] if Path(sys.argv[0]).name == "agy" else ["session/resume"])
+            # The employee subsequently launched in this directory starts fresh.
+            Path("restore").unlink()
+            update("historical ACP message")
+        else:
+            assert method == "session/new"
+            session["sessionId"] = "original"
         if cursor:
             session["modes"] = {"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"agent","name":"Agent"}]}
         if fx:

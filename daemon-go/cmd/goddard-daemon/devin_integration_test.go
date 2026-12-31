@@ -30,6 +30,16 @@ func TestCandidateClaudeACP(t *testing.T) { testNativeACP(t, "claude") }
 
 // Exercise the shipping ACP adapter with the runtime crate's deterministic
 // peer. No installed CLI, user profile, or service credentials are needed.
+func TestCandidateResumeACP(t *testing.T) {
+	for _, tc := range []struct{ provider, field string }{
+		{"devin", "sessionId"}, {"cursor", "sessionId"}, {"antigravity", "conversationId"},
+	} {
+		t.Run(tc.provider, func(t *testing.T) {
+			testACPWithCursor(t, tc.provider, "ask", false, map[string]string{"provider": tc.provider, tc.field: "original"})
+		})
+	}
+}
+
 func TestCandidateDevinACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "devin", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
@@ -111,6 +121,11 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
 	}
 	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	if savedCursor["sessionId"] == "original" || savedCursor["conversationId"] == "original" {
+		if err := os.WriteFile(filepath.Join(repo, "restore"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pi := provider == "pi" || provider == "ohMyPi"
 	model := "model-a"
 	if pi {
@@ -304,6 +319,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 				t.Fatalf("request %d: %s", sequence, msg.Outcome.Error.Message)
 			}
 			return msg.RequestID
+		}
+		if bytes.Contains(msg.Event.Payload, []byte("historical ACP message")) {
+			t.Fatal("restored history leaked into the current turn")
 		}
 		if bytes.Contains(msg.Event.Payload, []byte("fixture preamble")) {
 			t.Fatal("Fx startup notice leaked into transcript")
@@ -559,6 +577,21 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 		for finished <= i {
 			read()
+		}
+	}
+	if provider != "claude" {
+		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?mode=ro&_busy_timeout=500")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		field := "sessionId"
+		if provider == "antigravity" {
+			field = "conversationId"
+		}
+		var id string
+		if err := db.QueryRowContext(ctx, `SELECT json_extract(data, ?) FROM session_details WHERE session_id=?`, "$.provider_cursor."+field, task).Scan(&id); err != nil || id != "original" {
+			t.Fatalf("saved ACP session %q: %v", id, err)
 		}
 	}
 	if provider == "claude" && !titled {

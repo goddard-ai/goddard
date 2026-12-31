@@ -155,6 +155,18 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if err != nil || resume != cursor.SessionID {
 			return nil, errors.New("invalid durable native resume cursor")
 		}
+	} else if genericACPProvider(opts.Provider) && (saved != nil || requested != nil) {
+		cursor, ok := decodeProviderCursor(saved)
+		if !ok || requested != nil && !bytes.Equal(requested, saved) {
+			return nil, errors.New("ACP session does not match the task")
+		}
+		if context, _ := cursor["forkContext"].(string); context != "" {
+			return nil, errors.New("Cursor fork context is unsupported")
+		}
+		resume, _ = cursor[nativeIDField(opts.Provider)].(string)
+		if !validACPSessionID(resume) {
+			return nil, errors.New("invalid ACP session identity")
+		}
 	} else if saved != nil || requested != nil {
 		if opts.Provider != "codex" || !opts.PersistentCodex {
 			return nil, errors.New("the stable runtime cannot resume a legacy provider session")
@@ -201,7 +213,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if opts.Provider == "amp" && resume != "" {
 			launch["resumeThreadId"] = resume
 		}
-		if oneOf(opts.Provider, "claude", "copilot", "deepSeek", "openCode") && resume != "" {
+		if opts.Provider != "amp" && resume != "" {
 			launch["resumeSessionId"] = resume
 		}
 		if opts.Provider == "droid" {
@@ -272,8 +284,12 @@ func StableProviderSupported(provider string) bool {
 	return provider == "codex" || stableACPProvider(provider)
 }
 
+func genericACPProvider(provider string) bool {
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok")
+}
+
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode", "muse")
+	return genericACPProvider(provider) || oneOf(provider, "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode", "muse")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before

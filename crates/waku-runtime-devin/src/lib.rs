@@ -1,14 +1,15 @@
 //! ACP sessions for Antigravity, Cursor, Devin, Goose, Droid, Fx, Grok and Kimi, owned by the stable host.
 //!
-//! Admission creates a fresh session. Reattachment never calls session/new or
-//! resume: controllers attach to the host's journal, not to this transport.
+//! Admission creates or restores a native session. Controllers reattaching to a
+//! live host use its journal without repeating either operation.
 //! Native responder delivery has no consumption acknowledgement in ACP v1.
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
     CancelNotification, ClientCapabilities, ContentBlock, Implementation, InitializeRequest,
-    NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
+    LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionNotification,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
 };
@@ -216,6 +217,7 @@ struct Bridge {
     fast: bool,
 }
 struct Shared {
+    resume_session: Option<String>,
     bridge: Option<Bridge>,
     access_mode: Option<String>,
     provider: &'static str,
@@ -510,6 +512,21 @@ impl AdapterFactory for AcpFactory {
         } else {
             None
         };
+        let resume_session = if bridge.is_none() {
+            payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("resumeSessionId"))
+                .map(|value| {
+                    value
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty() && !id.contains('\0'))
+                        .map(str::to_owned)
+                        .ok_or_else(|| SpawnError("invalid ACP session id".into()))
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let launch: Launch = serde_json::from_value(payload)
             .map_err(|_| SpawnError("invalid ACP launch; expected absolute cwd only".into()))?;
         if !self.binary.is_absolute()
@@ -538,6 +555,7 @@ impl AdapterFactory for AcpFactory {
         let (commands, rx) = smol::channel::bounded(8);
         let (stop, stop_rx) = smol::channel::bounded(1);
         let shared = Arc::new(Shared {
+            resume_session,
             bridge,
             access_mode,
             provider: self.provider,
@@ -1542,6 +1560,75 @@ fn initial_config(
     effective
 }
 
+// A failed restore must never fork the task onto an empty session.
+async fn establish_session(
+    connection: &ConnectionTo<Agent>,
+    cwd: PathBuf,
+    existing: Option<&str>,
+    can_resume: bool,
+    can_load: bool,
+) -> agent_client_protocol::Result<NewSessionResponse> {
+    let Some(id) = existing else {
+        return connection
+            .send_request(NewSessionRequest::new(cwd))
+            .block_task()
+            .await;
+    };
+    if can_resume {
+        match connection
+            .send_request(ResumeSessionRequest::new(id.to_owned(), cwd.clone()))
+            .block_task()
+            .await
+        {
+            Ok(session) => {
+                return Ok(NewSessionResponse::new(id.to_owned())
+                    .modes(session.modes)
+                    .config_options(session.config_options));
+            }
+            Err(error) if !can_load => return Err(error),
+            Err(_) => {}
+        }
+    }
+    if !can_load {
+        return Err(config_error(
+            "ACP provider cannot restore the saved session",
+        ));
+    }
+    // Some agents briefly retain the session lock after a host exits.
+    let mut retries = 6;
+    loop {
+        match connection
+            .send_request(LoadSessionRequest::new(id.to_owned(), cwd.clone()))
+            .block_task()
+            .await
+        {
+            Ok(session) => {
+                return Ok(NewSessionResponse::new(id.to_owned())
+                    .modes(session.modes)
+                    .config_options(session.config_options));
+            }
+            Err(error) => {
+                let retryable =
+                    error
+                        .data
+                        .as_ref()
+                        .and_then(Value::as_object)
+                        .is_some_and(|data| {
+                            data.iter().any(|(key, value)| {
+                                key.rsplit('/').next() == Some("retryable")
+                                    && value.as_bool() == Some(true)
+                            })
+                        });
+                if !retryable || retries == 0 {
+                    return Err(error);
+                }
+                retries -= 1;
+                smol::Timer::after(Duration::from_millis(400)).await;
+            }
+        }
+    }
+}
+
 async fn connection(
     agent: impl ConnectTo<Client>,
     cwd: PathBuf,
@@ -1687,8 +1774,9 @@ async fn connection(
                 meta.insert("parameterizedModelPicker".into(),Value::Bool(true));
                 capabilities=capabilities.meta(meta);
             }
-            connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
-            let session = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?;
+            let initialized = connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
+            let caps = initialized.agent_capabilities;
+            let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session).await?;
             if shared.provider=="cursor" && let Some(modes)=session.modes.as_ref()
                 && modes.current_mode_id.to_string().eq_ignore_ascii_case("plan")
                 && let Some(mode)=modes.available_modes.iter().find(|m| matches!(m.id.to_string().to_ascii_lowercase().as_str(),"agent"|"default"))

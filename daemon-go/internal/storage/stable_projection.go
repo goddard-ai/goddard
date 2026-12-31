@@ -861,7 +861,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			previous := decodeActivation(string(candidate["config_activation"]))
 			if previous == nil || *generation > previous.Generation || (*generation == previous.Generation && *revision > previous.Revision) {
-				if oneOf(columns.Provider, "muse", "openCode", "deepSeek", "copilot", "claude") && provider != nil && *provider == columns.Provider && *revision == 0 {
+				if (genericACPProvider(columns.Provider) || oneOf(columns.Provider, "muse", "openCode", "deepSeek", "copilot", "claude")) && provider != nil && *provider == columns.Provider && *revision == 0 {
 					if err := activateNativeCursor(columns.Provider, candidate, body["effective"]); err != nil {
 						return columns, nil, err
 					}

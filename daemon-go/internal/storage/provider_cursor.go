@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -150,6 +151,17 @@ func (s *LiveSessions) ImportedProviderIDs(provider string) map[string]bool {
 	return ids
 }
 
+func nativeIDField(provider string) string {
+	if provider == "antigravity" {
+		return "conversationId"
+	}
+	return "sessionId"
+}
+
+func validACPSessionID(id string) bool {
+	return strings.TrimSpace(id) != "" && !strings.ContainsRune(id, 0)
+}
+
 // A resumed session keeps its rewind checkpoint. Never rebind a saved
 // task to an unexpected native session.
 func activateNativeCursor(provider string, session map[string]json.RawMessage, effective json.RawMessage) error {
@@ -162,7 +174,12 @@ func activateNativeCursor(provider string, session map[string]json.RawMessage, e
 		return errors.New("invalid native session configuration")
 	}
 	id := config.Options.NativeSessionID
-	if provider == "muse" {
+	field := nativeIDField(provider)
+	if genericACPProvider(provider) {
+		if !validACPSessionID(id) {
+			return errors.New("invalid ACP session identity")
+		}
+	} else if provider == "muse" {
 		if id == "" {
 			return errors.New("empty Muse session identity")
 		}
@@ -183,13 +200,13 @@ func activateNativeCursor(provider string, session map[string]json.RawMessage, e
 			return errors.New("invalid saved provider cursor")
 		}
 		if cursor["provider"] == provider {
-			if cursor["sessionId"] != id {
+			if cursor[field] != id {
 				return errors.New("native session identity changed")
 			}
 			return nil
 		}
 	}
-	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": provider, "sessionId": id})
+	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": provider, field: id})
 	return nil
 }
 
