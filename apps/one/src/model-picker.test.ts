@@ -1,3 +1,4 @@
+import { composerRouting } from './composer-type-focus'
 import { discoverPickerModels } from './model-discovery'
 import { expect, test } from 'bun:test'
 import type { ProviderModel, WakuClient } from '@waku/client'
@@ -250,4 +251,18 @@ test('model picker matches a profile Option chord when macOS sends a symbol', ()
       ctrlKey: false,
     } as KeyboardEvent),
   ).toBe('forward')
+})
+
+test('model shortcuts and palette commands follow the last focused visible composer', () => {
+  const routing = composerRouting()
+  const client = { connected: true } as WakuClient
+  const main = { taskId: 'main', client, open() {} }
+  const panel = { taskId: 'panel', client, open() {} }
+  routing.focus(panel)
+  const selected = routing.typing(main, panel)
+  expect(modelCommandForPrompt(main, selected)).toBeNull()
+  expect(modelCommandForPrompt(panel, selected)).toBe(panel)
+  expect(modelCommandForPrompt(panel, routing.typing(main))).toBeNull()
+  routing.focus()
+  expect(modelCommandForPrompt(main, routing.typing(main, panel))).toBe(main)
 })

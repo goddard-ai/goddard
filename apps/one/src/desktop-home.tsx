@@ -373,7 +373,7 @@ import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelCommandHost } from './model-picker-control'
 import { modelCommandForPrompt, type ModelCommand } from './model-picker'
-import { ModelOptions } from './model-options'
+import { ModelOptions, ModelShortcutOwner } from './model-options'
 import { sidebarProjectWindow, revealNextProjectPage, type ProjectReveals } from './sidebar-project-window'
 import { promoteRemoteRush, remoteRushIds, remoteRushKey, type RemoteRushTarget } from './remote-rush'
 import { remoteProjectGroups, remoteProjectWindows, visibleRemoteProjects } from './remote-sidebar-groups'
@@ -3222,8 +3222,13 @@ function DesktopWorkspace() {
   }
 
   const modelCommand = useRef<ModelCommand | null>(null)
+  const panelModelCommand = useRef<ModelCommand | null>(null)
+  function modelPrompt() {
+    return composerKeys.typing(activePrompt(), visiblePanelPrompt())
+  }
   function activeModelCommand() {
-    return modelCommandForPrompt(modelCommand.current, activePrompt())
+    const prompt = modelPrompt()
+    return modelCommandForPrompt(prompt === panelPrompt.current ? panelModelCommand.current : modelCommand.current, prompt)
   }
 
   // Both commands need their composer mounted and the palette dismissed.
@@ -3239,13 +3244,13 @@ function DesktopWorkspace() {
     const request = pendingComposerCommand.current
     pendingComposerCommand.current = null
     if (!request || request.visit !== navigationVersion.current) return
-    const prompt = activePrompt()
+    const prompt = request.action === 'modelPicker' ? modelPrompt() : activePrompt()
     if (prompt?.taskId !== request.taskId || prompt.client !== request.client) return
     if (request.action === 'usage') prompt.toggleUsage(request.restore)
     else activeModelCommand()?.open()
   }, [commandPaletteOpen, daemonSettings])
   function requestComposerCommand(action: 'usage' | 'modelPicker') {
-    const prompt = activePrompt()
+    const prompt = action === 'modelPicker' ? modelPrompt() : activePrompt()
     if (!prompt) return
     setDaemonSettings(null)
     pendingComposerCommand.current = {
@@ -8728,6 +8733,10 @@ function DesktopWorkspace() {
     <PromptPosition.Provider value={desktopPreferences}>
     <ResponseSpeed.Provider value={desktopPreferences.showResponseTokenSpeed}>
     <DesktopFavorites.Provider value={favorites}>
+    <ModelShortcutOwner.Provider value={chatTab && !rushPage ? (id, client) => {
+      const prompt = modelPrompt()
+      return prompt?.taskId === id && prompt.client === client
+    } : null}>
     <ModelCommandHost.Provider value={modelCommand}>
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
@@ -10627,7 +10636,9 @@ function DesktopWorkspace() {
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
       {chatTab && panelClient && (!remoteSelected || chatTarget) && (
-        <PanelChat key={chatVisit ?? chatTab.visit} tab={chatTab} client={panelClient}
+        <ModelCommandHost.Provider value={panelModelCommand}>
+        <PanelChat terminalFocused={() => !!(remoteSelected ? remoteTerminalFocused.current : focusedTerminalId)}
+          key={chatVisit ?? chatTab.visit} tab={chatTab} client={panelClient}
           checkout={{
             path: chatTask && moveProjectFor(chatTask, chatTarget ?? undefined)?.path,
             remote: !!chatTarget || daemonConfig.kind !== 'unconfigured',
@@ -10683,6 +10694,7 @@ function DesktopWorkspace() {
           referencePath={checkout?.editor.cwd}
           onLinkPress={followPanelChatLink}
         />
+        </ModelCommandHost.Provider>
       )}
       {chatFile && panelClient && chatTask && checkout?.key === chatFile.checkout && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
@@ -11825,6 +11837,7 @@ function DesktopWorkspace() {
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>
     </ModelCommandHost.Provider>
+    </ModelShortcutOwner.Provider>
     </DesktopFavorites.Provider>
     </ResponseSpeed.Provider>
     </PromptPosition.Provider>

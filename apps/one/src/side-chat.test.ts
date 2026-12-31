@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
+import { chooseModelTrait, sameModelOwner } from './model-settings'
 import { newTask, prepareNewTask } from './new-task'
 import {
   claimSidePrompt,
@@ -12,6 +13,7 @@ import {
   ownsSideChat,
   parseSideCommand,
   sendSidePrompt,
+  sideModelOptions,
   sideChatTab,
   syncSideChats,
 } from './side-chat'
@@ -431,4 +433,76 @@ test('catalog discovery cannot send to a side chat moved to another parent', asy
     }),
   ).rejects.toThrow('side chat changed')
   expect(calls.some(({ command }) => command.type === 'promptWithConfiguration')).toBe(false)
+})
+
+test('side model choices preserve the parent, panel ownership, access and inherited checkout', () => {
+  const { child, tab, parent } = fixture()
+  const draft = { ...tab, initial: child }
+  const before = openEmployeeTab({ tabs: [], selected: {} }, draft)
+  const changes = sideModelOptions({
+    ...newTask('another', 'claude'),
+    title: 'Another',
+    model: 'beta',
+    reasoning_effort: 'high',
+    service_tier: 'fast',
+    context_window: 'long',
+    agent_preset: 'review',
+    auto_route: false,
+    runtime_mode: 'fullAccess',
+  })
+  const next = editSideDraft(draft, changes)(before).tabs[0]
+  if (next?.kind !== 'sideChat' || !next.initial) throw new Error('Expected a panel draft')
+  expect(prepareNewTask(next.initial, 'inspect').task).toMatchObject({
+    id: child.id,
+    title: child.title,
+    project_id: parent.project_id,
+    side_chat_of: parent.id,
+    incognito: true,
+    workspace: parent.workspace,
+    runtime_mode: child.runtime_mode,
+    model: 'beta',
+    provider: 'claude',
+    reasoning_effort: 'high',
+    context_window: 'long',
+    agent_preset: 'review',
+    service_tier: 'fast',
+    auto_route: false,
+  })
+  expect(parent.model).toBe('model')
+  expect(child.model).toBe('model')
+})
+
+test('pending model changes cannot cross a panel owner or privacy boundary', async () => {
+  const { child, client } = fixture()
+  const task = { ...child }
+  expect(sameModelOwner(task, child)).toBe(true)
+  for (const changed of [
+    { side_chat_of: null },
+    { side_chat_of: 'another' },
+    { incognito: false },
+    { boss_managed: true },
+    { project_id: 'elsewhere' },
+  ])
+    expect(sameModelOwner(task, { ...child, ...changed })).toBe(false)
+  child.side_chat_of = 'other'
+  let saved = false
+  await expect(
+    chooseModelTrait(
+      {
+        task,
+        client,
+        draft: false,
+        cwd: '/work',
+        current: () => true,
+        observe: async () => {},
+        notify: () => {},
+        saveModelOptions: async () => {
+          saved = true
+        },
+      },
+      'reasoning_effort',
+      'high',
+    ),
+  ).rejects.toThrow('Task settings changed')
+  expect(saved).toBe(false)
 })

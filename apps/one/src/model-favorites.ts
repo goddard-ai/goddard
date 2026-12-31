@@ -12,7 +12,7 @@ import {
 import { providers, sidebarCatalogModel, suffixEffort } from './sidebar-model-detail'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { shortcutLabel, shortcutSequence, optionLetter } from './shortcut-sequence'
-import { effortLocked } from './model-settings'
+import { effortLocked, sameModelOwner } from './model-settings'
 
 export type ModelFavorite = {
   provider: ProviderKind
@@ -220,8 +220,7 @@ export async function resolveFavorite(
     const session = result.type === 'session' && result.session
     if (
       !session ||
-      session.id !== task.id ||
-      session.project_id !== task.project_id ||
+      !sameModelOwner(task, session) ||
       session.archived_at != null ||
       effortLocked(session.status) ||
       !sameSessionRuntimeOptions(task, session)

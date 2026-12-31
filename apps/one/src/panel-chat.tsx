@@ -24,7 +24,9 @@ import { TranscriptView } from './transcript-view'
 import { transcriptLanding } from './transcript-landing'
 import { TranscriptAnnotationOffer } from './annotation-offer'
 import type { EmployeeCheckout } from './employee-workspace'
-import { sendSidePrompt, sideDraftGoal } from './side-chat'
+import { ModelOptions } from './model-options'
+import type { CompactTarget } from './compact-context'
+import { sendSidePrompt, sideDraftGoal, sideModelOptions, type SideDraftChange } from './side-chat'
 import { saveModelSettings } from './model-settings'
 import { Composer } from './composer'
 import type { EmployeeRoute } from './employee-route'
@@ -58,7 +60,8 @@ type Props = Pick<
   route?: EmployeeRoute
   notify: (message: string) => void
   refresh: () => void
-  editDraft(change: Pick<AgentSession, 'title'> | Pick<AgentSession, 'service_tier'>): void
+  editDraft(change: SideDraftChange): void
+  terminalFocused(): boolean
   prepareSide: NonNullable<Parameters<typeof sendSidePrompt>[8]['prepare']>
   readyQueue(id: string): Promise<RemoteQueue | null>
   current(): boolean
@@ -75,6 +78,7 @@ export function PanelChat({
   task,
   route,
   editDraft,
+  terminalFocused,
   prepareSide,
   readyQueue,
   notify,
@@ -181,6 +185,32 @@ export function PanelChat({
     active.error && task && !archived && !historical
       ? void runtime.open(client, task)
       : void saved.retry(client)
+  const target: CompactTarget | null =
+    side && task && referencePath
+      ? {
+          client,
+          task,
+          cwd: referencePath,
+          draft,
+          draftGoal: draft ? sideDraftGoal(tab, current, refresh) : undefined,
+          current,
+          notify,
+          remote: checkout.remote,
+          observe: (session) => runtime.open(client, session),
+          goalChanged: queue?.observeGoal,
+          providerSwitched(session) {
+            if (!current()) return
+            void runtime.open(client, session)
+            refresh()
+          },
+          saveModelOptions: async (next) => {
+            if (!current()) throw new Error('The side chat changed.')
+            if (draft) return editDraft(sideModelOptions(next))
+            await saveModelSettings(client, next, task)
+            refresh()
+          },
+        }
+      : null
   return (
     <DesktopSidePanel
       data-chat-panel=""
@@ -326,81 +356,74 @@ export function PanelChat({
           )}
           {annotationError && <div role="alert">{annotationError}</div>}
           {canCompose && (
-            <Composer
-              {...composer}
-              onRename={draft ? async (title) => editDraft({ title }) : composer.onRename}
+            <ModelOptions
+              panel
+              accessScope={null}
               client={client}
               task={task}
-              compact={
-                side && referencePath
-                  ? {
-                      client,
-                      task,
-                      cwd: referencePath,
-                      draft,
-                      draftGoal:
-                        draft && tab.kind === 'sideChat'
-                          ? sideDraftGoal(tab, current, refresh)
-                          : undefined,
-                      current,
-                      notify,
-                      remote: checkout.remote,
-                      observe: (session) => runtime.open(client, session),
-                      goalChanged: queue?.observeGoal,
-                      saveModelOptions: async (next) => {
-                        if (!current()) throw new Error('The side chat changed.')
-                        if (draft) return editDraft({ service_tier: next.service_tier })
-                        await saveModelSettings(client, next, task)
-                        refresh()
-                      },
-                    }
-                  : null
+              target={target}
+              disabled={!side || !!(input || permission || request || archived)}
+              terminalFocused={terminalFocused}
+              liveStatus={live?.session.status}
+              transcriptReady={!!data}
+              onChange={
+                draft
+                  ? async (patch) => editDraft(sideModelOptions({ ...task, ...patch }))
+                  : undefined
               }
-              goalState={side ? task.thread_goal : undefined}
-              employeeRoute={route && { ...route, supportsSteer: active.supportsSteer }}
-              openingSidePrompt={tab.kind === 'sideChat' ? tab.opening : undefined}
-              usageLive={live}
-              savedTranscript={data}
-              panelCheckout={checkout}
-              focusRequest={focus}
-              escapeBlocked={!!(input || permission || request)}
-              pick={(valid) => pickMacAttachments(client, () => current() && valid())}
-              stop={async () => {
-                await stopOwnedTask(
-                  client,
-                  task.id,
-                  current,
-                  runtime.runtimeId ? runtime.work : null,
-                )
-                if (current()) refresh()
-              }}
-              send={async (selected, text, attachments, steer, annotations, source) => {
-                if (!side) throw new Error('The employee conversation changed.')
-                const receipt = await sendSidePrompt(
-                  client,
-                  tab,
-                  selected,
-                  text,
-                  attachments,
-                  steer,
-                  annotations,
-                  source === 'continue',
-                  {
+            >
+              <Composer
+                {...composer}
+                onRename={draft ? async (title) => editDraft({ title }) : composer.onRename}
+                client={client}
+                task={task}
+                compact={target}
+                goalState={side ? task.thread_goal : undefined}
+                employeeRoute={route && { ...route, supportsSteer: active.supportsSteer }}
+                openingSidePrompt={tab.kind === 'sideChat' ? tab.opening : undefined}
+                usageLive={live}
+                savedTranscript={data}
+                panelCheckout={checkout}
+                focusRequest={focus}
+                escapeBlocked={!!(input || permission || request)}
+                pick={(valid) => pickMacAttachments(client, () => current() && valid())}
+                stop={async () => {
+                  await stopOwnedTask(
+                    client,
+                    task.id,
                     current,
-                    cwd: referencePath,
-                    suggestion: source === 'suggestion',
-                    prepare: prepareSide,
-                    queue: readyQueue,
-                    record: composer.store.recordDirectPrompt,
-                    observe: async () => {
-                      if (current()) await runtime.open(client, selected)
+                    runtime.runtimeId ? runtime.work : null,
+                  )
+                  if (current()) refresh()
+                }}
+                send={async (selected, text, attachments, steer, annotations, source) => {
+                  if (!side) throw new Error('The employee conversation changed.')
+                  const receipt = await sendSidePrompt(
+                    client,
+                    tab,
+                    selected,
+                    text,
+                    attachments,
+                    steer,
+                    annotations,
+                    source === 'continue',
+                    {
+                      current,
+                      cwd: referencePath,
+                      suggestion: source === 'suggestion',
+                      prepare: prepareSide,
+                      queue: readyQueue,
+                      record: composer.store.recordDirectPrompt,
+                      observe: async () => {
+                        if (current()) await runtime.open(client, selected)
+                      },
                     },
-                  },
-                )
-                refresh()
-                return receipt
-              }}
-            />
+                  )
+                  refresh()
+                  return receipt
+                }}
+              />
+            </ModelOptions>
           )}
         </div>
       )}

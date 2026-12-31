@@ -196,10 +196,35 @@ export function sideDraftGoal(
   }
 }
 
-export function editSideDraft(
-  tab: SideChatTab,
-  change: Pick<AgentSession, 'title'> | Pick<AgentSession, 'service_tier'>,
-) {
+// A model choice carries a full session. Keep the draft's ownership,
+// checkout, permissions and title independent of that snapshot.
+export function sideModelOptions(task: AgentSession) {
+  const {
+    provider,
+    model,
+    reasoning_effort,
+    service_tier,
+    context_window,
+    agent_preset,
+    auto_route,
+    route_decision,
+  } = task
+  return {
+    provider,
+    model,
+    reasoning_effort,
+    service_tier,
+    context_window,
+    agent_preset,
+    auto_route,
+    route_decision,
+  }
+}
+
+export type SideDraftChange =
+  Pick<AgentSession, 'title'> | Partial<ReturnType<typeof sideModelOptions>>
+
+export function editSideDraft(tab: SideChatTab, change: SideDraftChange) {
   const draft = tab.initial
   if (!draft || registered.has(draft) || attempts.has(tab.parent))
     throw new Error('Wait for the first side chat turn to appear.')

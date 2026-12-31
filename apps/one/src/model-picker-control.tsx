@@ -55,6 +55,7 @@ export function ModelPickerControl({
   allowAuto,
   disabled,
   terminalFocused,
+  chipDisabled,
   choose,
 }: {
   client: WakuClient | null
@@ -64,6 +65,7 @@ export function ModelPickerControl({
   locked: boolean
   disabled: boolean
   terminalFocused?: () => boolean
+  chipDisabled?: boolean
   choose: (favorite: ModelFavorite | 'auto') => void
 }) {
   const locale = useContext(DesktopLanguage)
@@ -613,7 +615,7 @@ export function ModelPickerControl({
             render={
               <Popover.Trigger
                 className={common.chip}
-                disabled={blocked}
+                disabled={blocked || chipDisabled}
                 aria-label={title + ' ' + trigger.label}
               />
             }

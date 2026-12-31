@@ -52,6 +52,9 @@ type Patch = Pick<
   | 'route_decision'
 >
 
+export const ModelShortcutOwner = createContext<
+  ((taskId: string, client: WakuClient | null) => boolean) | null
+>(null)
 export const ComposerModelControls = createContext<React.ReactNode>(null)
 
 type Options = {
@@ -60,6 +63,7 @@ type Options = {
   disabled: boolean
   target?: CompactTarget | null
   accessScope: string | null
+  panel?: boolean
   transcriptReady?: boolean
   liveStatus?: AgentSession['status']
   terminalFocused?: () => boolean
@@ -75,10 +79,13 @@ export function ModelOptions({
   accessScope,
   transcriptReady,
   liveStatus,
-  terminalFocused,
+  terminalFocused: terminalOwnsKeys,
+  panel = false,
   onChange,
 }: Options & { children: React.ReactNode }) {
   const locale = useContext(DesktopLanguage)
+  const ownsKeys = useContext(ModelShortcutOwner)
+  const terminalFocused = () => !!terminalOwnsKeys?.() || (!!ownsKeys && !ownsKeys(task.id, client))
   const [catalog, setCatalog] = useState<{
     client: WakuClient
     provider: AgentSession['provider']
@@ -307,11 +314,18 @@ export function ModelOptions({
         profile.reset()
         return
       }
-      dispatchFavorite(profile, event, slots, (favorite) => pickFavorite.current?.(favorite, true), {
-        blocked: () => !!document.querySelector(
-          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-        ),
-      })
+      dispatchFavorite(
+        profile,
+        event,
+        slots,
+        (favorite) => pickFavorite.current?.(favorite, true),
+        {
+          blocked: () =>
+            !!document.querySelector(
+              '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+            ),
+        },
+      )
     }
     pickFavorite.current = (favorite, fillDefault) => {
       const owner = latest.current.target
@@ -464,7 +478,7 @@ export function ModelOptions({
       project={task.project_id}
       scope={accessScope}
       mode={task.runtime_mode}
-      blocked={target === null || disabled || !client?.connected}
+      blocked={panel || target === null || disabled || !client?.connected}
       disabled={locked || saving}
       choose={async (mode) => {
         if (locked || saving || !client?.connected) return false
@@ -552,6 +566,7 @@ export function ModelOptions({
               allowAuto={allowAuto}
               locked={providerLocked}
               terminalFocused={terminalFocused}
+              chipDisabled={panel && !draft}
               disabled={!pickerEnabled || saving}
               choose={(combo) => pickFavorite.current?.(combo, false)}
             />
@@ -559,7 +574,14 @@ export function ModelOptions({
               <ModelTraitsMenu
                 key={JSON.stringify([task.id, task.provider, task.model])}
                 traits={traits}
-                disabled={target === null || disabled || locked || saving || !client?.connected}
+                disabled={
+                  (panel && !draft) ||
+                  target === null ||
+                  disabled ||
+                  locked ||
+                  saving ||
+                  !client?.connected
+                }
                 choose={chooseTrait}
               />
             )}

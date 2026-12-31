@@ -1,0 +1,1 @@
+- One now shows model and access controls in panel chats. Model shortcuts follow the focused composer, and new side chats can use a different model from the parent.

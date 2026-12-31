@@ -33,6 +33,18 @@ export function selectedModel(models: ProviderModel[], task: AgentSession) {
     : (models.find((item) => item.is_default) ?? models[0])
 }
 
+// The daemon may have reassigned a panel session while a picker was open.
+export function sameModelOwner(task: AgentSession, session: AgentSession) {
+  return (
+    session.id === task.id &&
+    session.project_id === task.project_id &&
+    (session.side_chat_of ?? null) === (task.side_chat_of ?? null) &&
+    !!session.incognito === !!task.incognito &&
+    !!session.boss_managed === !!task.boss_managed &&
+    (session.friend_peer_id ?? null) === (task.friend_peer_id ?? null)
+  )
+}
+
 export async function saveModelSettings(
   client: WakuClient,
   next: AgentSession,
@@ -90,8 +102,7 @@ export async function chooseModelTrait(
     const session = result.type === 'session' && result.session
     if (
       !session ||
-      session.id !== task.id ||
-      session.project_id !== task.project_id ||
+      !sameModelOwner(task, session) ||
       session.archived_at != null ||
       effortLocked(session.status) ||
       !sameSessionRuntimeOptions(task, session)

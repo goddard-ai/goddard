@@ -1,6 +1,6 @@
 import { selectedTier } from './sidebar-model-detail'
 import { sameSessionRuntimeOptions, type SlashCommand } from '@waku/client'
-import { providerModels, selectedModel } from './model-settings'
+import { providerModels, sameModelOwner, selectedModel } from './model-settings'
 import { discoverTaskCommands } from './command-submission'
 import type { CompactTarget } from './compact-context'
 
@@ -39,8 +39,7 @@ export async function toggleFast(
     const session = result.type === 'session' && result.session
     if (
       !session ||
-      session.id !== task.id ||
-      session.project_id !== task.project_id ||
+      !sameModelOwner(task, session) ||
       session.archived_at != null ||
       !sameSessionRuntimeOptions(task, session)
     )

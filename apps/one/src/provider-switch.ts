@@ -6,7 +6,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import { routingReady } from './auto-route'
-import { effortLocked } from './model-settings'
+import { effortLocked, sameModelOwner } from './model-settings'
 import { handoffEnvelope, handoffEvaluation, handoffItems, handoffPlan } from './provider-handoff'
 import type { CompactTarget } from './compact-context'
 
@@ -71,8 +71,7 @@ export async function switchProvider(proposal: SwitchProposal) {
     const task = response.type === 'session' && response.session
     if (
       !task ||
-      task.id !== id ||
-      task.project_id !== source.project_id ||
+      !sameModelOwner(source, task) ||
       task.archived_at != null ||
       task.detail_loaded === false ||
       effortLocked(task.status) ||
