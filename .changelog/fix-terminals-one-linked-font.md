@@ -1,0 +1,1 @@
+- Terminal text now follows changes to the code font size while both sizes match. Choosing a separate terminal size keeps it independent.

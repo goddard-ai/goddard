@@ -2,6 +2,7 @@ import { proxy } from 'onyxia/valtio'
 import {
   adjustFonts,
   defaultFonts,
+  editFontSize,
   fontAction,
   storedFonts,
   type FontAction,
@@ -16,8 +17,9 @@ export function setDesktopFontSize(
   size: number,
   storage: Pick<Storage, 'setItem'> = localStorage,
 ) {
-  storage.setItem(storageKey, JSON.stringify({ ...desktopFonts, [field]: size }))
-  desktopFonts[field] = size
+  const next = editFontSize(desktopFonts, field, size)
+  storage.setItem(storageKey, JSON.stringify(next))
+  Object.assign(desktopFonts, next)
 }
 
 export function applyFontAction(action: FontAction) {

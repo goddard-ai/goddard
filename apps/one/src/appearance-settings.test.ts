@@ -143,3 +143,31 @@ test('individual font edits share shortcut state and a failed write leaves the c
   expect(readWorkspaceOverrides('a', db)).toEqual({ accent: false })
   expect(readWorkspaceOverrides('b', db)).toEqual({})
 })
+
+test('terminal text follows matching code sizes across settings edits and persistence', () => {
+  const db = storage()
+  const before = { ...desktopFonts }
+  try {
+    Object.assign(desktopFonts, defaultFonts)
+    setDesktopFontSize('codeFontSize', 16, db)
+    expect(desktopFonts.terminalFontSize).toBe(16)
+    setDesktopFontSize('terminalFontSize', 12, db)
+    setDesktopFontSize('codeFontSize', 18, db)
+    expect(desktopFonts.terminalFontSize).toBe(12)
+    setDesktopFontSize('terminalFontSize', 18, db)
+    Object.assign(desktopFonts, storedFonts([...db.values.values()][0]!, defaultFonts))
+    setDesktopFontSize('codeFontSize', 14, db)
+    expect(storedFonts([...db.values.values()][0]!, defaultFonts)).toEqual({
+      uiFontSize: 14,
+      codeFontSize: 14,
+      terminalFontSize: 14,
+    })
+    expect(() => setDesktopFontSize('codeFontSize', 15, {
+      setItem() { throw Error('full') },
+    })).toThrow()
+    expect(desktopFonts.codeFontSize).toBe(14)
+    expect(desktopFonts.terminalFontSize).toBe(14)
+  } finally {
+    Object.assign(desktopFonts, before)
+  }
+})

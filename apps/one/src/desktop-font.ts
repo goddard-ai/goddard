@@ -22,6 +22,14 @@ export function fontAction(
   if (event.key === '0') return 'reset'
   return null
 }
+// GPUI stores a matching terminal size as None. One stores resolved sizes,
+// so equality restores the link without changing the preferences format.
+export function editFontSize(fonts: FontSizes, field: keyof FontSizes, size: number): FontSizes {
+  if (field === 'codeFontSize' && fonts.codeFontSize === fonts.terminalFontSize)
+    return { ...fonts, codeFontSize: size, terminalFontSize: size }
+  return { ...fonts, [field]: size }
+}
+
 export function adjustFonts(fonts: FontSizes, action: FontAction): FontSizes {
   if (action === 'reset') return { ...defaultFonts }
   const step = (size: number) =>
