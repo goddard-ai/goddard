@@ -1,0 +1,1 @@
+- In One, task links and new-task prompts open in the last focused workspace even when another window loaded in the background.

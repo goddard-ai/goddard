@@ -107,7 +107,7 @@ type NativeLinks = {
 // and both sources of live URLs together across workspace effect remounts.
 export function createDesktopLinkListener() {
   let phase: 'idle' | 'starting' | 'ready' = 'idle'
-  const workspaces: { receive: (url: string) => void }[] = []
+  const workspaces: { receive: (url: string) => void; wasFocused: boolean }[] = []
   let unsubscribe: (() => void) | undefined
   let firstNative: string | undefined
   const pending: string[] = []
@@ -118,9 +118,23 @@ export function createDesktopLinkListener() {
     drain()
   }
 
+  // Opening a URL can take focus away from the app before delivery.
+  // Keep focus order until a workspace closes, even while the app is inactive.
+  function focus(handler: (url: string) => void) {
+    const index = workspaces.findLastIndex((workspace) => workspace.receive === handler)
+    if (index < 0) return
+    const [workspace] = workspaces.splice(index, 1)
+    workspace.wasFocused = true
+    workspaces.push(workspace)
+  }
+
+  function destination() {
+    return workspaces.findLast((workspace) => workspace.wasFocused) ?? workspaces.at(-1)
+  }
+
   function drain() {
     if (phase !== 'ready') return
-    while (workspaces.length && pending.length) workspaces.at(-1)!.receive(pending.shift()!)
+    while (workspaces.length && pending.length) destination()!.receive(pending.shift()!)
   }
 
   function ready(initial: string | null) {
@@ -133,8 +147,8 @@ export function createDesktopLinkListener() {
   }
 
   function listen(links: NativeLinks, handler: (url: string) => void) {
-    // Effect lifetimes may overlap. Route once to the newest mounted workspace.
-    const workspace = { receive: handler }
+    // Before the first focus event, prefer the newest mounted workspace.
+    const workspace = { receive: handler, wasFocused: false }
     workspaces.push(workspace)
     try {
       unsubscribe ??= links.subscribe((url) => {
@@ -171,11 +185,11 @@ export function createDesktopLinkListener() {
   // Each mount needs its own callback, but only the top workspace should enqueue.
   function desktopCallback(handler: (url: string) => void) {
     return (url?: string) => {
-      if (workspaces.at(-1)?.receive === handler) openURL(url)
+      if (destination()?.receive === handler) openURL(url)
     }
   }
 
-  return { listen, openURL, desktopCallback }
+  return { listen, focus, openURL, desktopCallback }
 }
 
 export const desktopLinks = createDesktopLinkListener()

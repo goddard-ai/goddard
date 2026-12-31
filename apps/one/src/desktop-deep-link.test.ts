@@ -327,3 +327,48 @@ test('desktop links keep working when macOS linking throws before returning a pr
   expect(received).toEqual([first, second, second])
   expect(removed).toBe(true)
 })
+
+test('launch and live links follow focus history across background mounts and window closure', async () => {
+  const { listen, focus, desktopCallback } = createDesktopLinkListener()
+  const received: string[] = []
+  const native = new Set<(url: string) => void>()
+  const desktop = new Set<(url?: string) => void>()
+  const links = {
+    initialURL: async () => 'launch',
+    subscribe(send: (url: string) => void) {
+      native.add(send)
+      return () => { native.delete(send) }
+    },
+  }
+  function mount(name: string) {
+    const receive = (url: string) => { received.push(name + url) }
+    const stop = listen(links, receive)
+    const callback = desktopCallback(receive)
+    desktop.add(callback)
+    return {
+      activate: () => focus(receive),
+      close() {
+        desktop.delete(callback)
+        stop()
+      },
+    }
+  }
+  const first = mount('first ')
+  const second = mount('second ')
+  first.activate()
+  const background = mount('background ')
+  await Promise.resolve()
+  desktop.forEach(send => send('A'))
+  second.activate()
+  native.forEach(send => send('B'))
+  first.activate()
+  native.forEach(send => send('C'))
+  first.close()
+  first.activate()
+  desktop.forEach(send => send('D'))
+  second.close()
+  native.forEach(send => send('E'))
+  background.close()
+  expect(received).toEqual(['first launch', 'first A', 'second B', 'first C', 'second D', 'background E'])
+  expect(native.size).toBe(0)
+})

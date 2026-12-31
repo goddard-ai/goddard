@@ -4467,6 +4467,9 @@ function DesktopWorkspace() {
     setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link, destination ?? undefined))
   }, [revealVisit])
   useEffect(() => desktopLinks.listen(One.Linking, handleDesktopURL), [handleDesktopURL])
+  useEffect(() => {
+    if (desktopWindow.state.focused) desktopLinks.focus(handleDesktopURL)
+  }, [desktopWindow.state.focused, handleDesktopURL])
   const desktopOpenURL = useMemo(() => desktopLinks.desktopCallback(handleDesktopURL), [handleDesktopURL])
   useAppEvent('openURL', desktopOpenURL)
   const pendingDesktopLink = pendingDesktopLinks[0]
