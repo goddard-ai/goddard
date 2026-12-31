@@ -65,6 +65,13 @@ kept its attachment, and the unwanted worktree edit was reverted.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 
+To check prompt recovery alone, run
+`bun apps/one/scripts/smoke-macos-daemon.ts --prompt-only`. Set
+`GODDARD_ONE_SMOKE_SSH=1` to include loopback SSH. The SSH check drops
+the replies to a queued prompt and an accepted steer, reconnects, and
+counts requests at the fixture provider. Each must arrive once, while a
+rejected steer must remain queued.
+
 To check just MCP integrations, run
 `bun apps/one/scripts/smoke-macos-daemon.ts --integrations-only` from the
 repository root. The test uses a temporary provider configuration and a

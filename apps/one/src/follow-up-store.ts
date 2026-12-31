@@ -152,6 +152,12 @@ export function createFollowUpStore(
   const temporaryUncertain = new Set<string>()
   const temporaryInFlight = new Set<string>()
   const temporarySteers = new Map<string, () => void>()
+  const savedSteers = new Map<string, () => void>()
+
+  function stopWatchingSteer(id: string) {
+    savedSteers.get(id)?.()
+    savedSteers.delete(id)
+  }
   const state$ = proxy<State>({
     goals: {},
     observeGoal,
@@ -285,6 +291,8 @@ export function createFollowUpStore(
       temporaryUncertain.add(id)
     }
     temporarySteers.clear()
+    for (const unsubscribe of savedSteers.values()) unsubscribe()
+    savedSteers.clear()
     if (next && next !== annotationOwner) {
       // Temporary queues themselves survive a reconnect in this daemon's
       // service. Keep only their matching drafts; durable queue drafts stay
@@ -426,16 +434,19 @@ export function createFollowUpStore(
       state$.queues[taskId] = queue
       const queuedIds = new Set(queue.map((entry) => entry.id))
       const messageIds = new Set(task.messages.map((message) => message.id))
+      let uncertain = false
       for (const id of deliveryLedger.ids(taskId)) {
         if (!queuedIds.has(id) && messageIds.has(id)) {
+          stopWatchingSteer(id)
           deliveryLedger.remove(taskId, id)
           paused.delete(id)
-          if (state$.errors[taskId] === uncertainMessage) state$.errors[taskId] = undefined
-        } else if (!steeringRequests.has(id)) {
+        } else if (!steeringRequests.has(id) && !state$.steering[id]) {
           paused.add(id)
-          state$.errors[taskId] = uncertainMessage
+          uncertain = true
         }
       }
+      if (uncertain) state$.errors[taskId] = uncertainMessage
+      else if (state$.errors[taskId] === uncertainMessage) state$.errors[taskId] = undefined
       for (const id of Object.keys(state$.steering)) {
         if (
           steeringTasks.get(id) === taskId &&
@@ -1008,10 +1019,10 @@ export function createFollowUpStore(
       onChange()
       return
     }
+    const binding = generation
     const listed = state$.queues[taskId]?.find(item => item.id === id)
     if (listed && !listed.durable) {
       if ((mutations.get(taskId) ?? 0) > 1) throw new Error('Wait for the queue to finish updating.')
-      const binding = generation
       const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
       const selected = latest.type === 'session' && latest.session
       if (!selected || selected.id !== taskId || binding !== generation)
@@ -1042,7 +1053,10 @@ export function createFollowUpStore(
       )
       if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
     }
-    if (client === current && annotationDrafts.get(id)?.taskId === taskId)
+    if (binding !== generation) return
+    stopWatchingSteer(id)
+    if (listed && deliveryLedger.has(taskId, id)) deliveryLedger.remove(taskId, id)
+    if (annotationDrafts.get(id)?.taskId === taskId)
       annotationDrafts.delete(id)
     paused.delete(id)
     deferred.delete(id)
@@ -1170,6 +1184,7 @@ export function createFollowUpStore(
         throw new Error('The follow-up changed. Review the queue before steering.')
       if (!sessionAcceptsImmediateSteer(latest))
         throw new SteerNotReadyError('The task cannot accept a steer yet. The follow-up remains queued.')
+      let resolved = false
       if (temporary) {
         const unsubscribe = current.subscribe(taskId, attached.runtimeId, ({ event }) => {
           if (request !== generation || !temporarySteers.has(id)) return
@@ -1205,8 +1220,36 @@ export function createFollowUpStore(
           onChange()
         })
         temporarySteers.set(id, unsubscribe)
-      } else if (!deliveryLedger.add(taskId, id))
-        throw new Error('Could not save steer delivery state. The follow-up remains queued.')
+      } else {
+        // An RPC acknowledgement only confirms handoff to the daemon. A
+        // matching provider rejection returns the prompt to the normal queue.
+        // subscribe may synchronously replay events from before this attempt.
+        let unsubscribe: (() => void) | undefined
+        unsubscribe = current.subscribe(taskId, attached.runtimeId, ({ event }) => {
+          if (!unsubscribe || request !== generation || savedSteers.get(id) !== unsubscribe) return
+          if (event.kind === 'processExited') {
+            stopWatchingSteer(id)
+          } else {
+            if (event.kind !== 'steerAccepted' && event.kind !== 'steerRejected') return
+            const payload = event.payload as { submissionId?: string; hidden?: boolean } | null
+            if (payload?.submissionId !== id || payload.hidden) return
+            resolved = true
+            stopWatchingSteer(id)
+            if (event.kind === 'steerRejected') {
+              deliveryLedger.remove(taskId, id)
+              paused.delete(id)
+            }
+          }
+          delete state$.steering[id]
+          steeringTasks.delete(id)
+          void refresh(taskId)
+        })
+        savedSteers.set(id, unsubscribe)
+        if (!deliveryLedger.add(taskId, id)) {
+          stopWatchingSteer(id)
+          throw new Error('Could not save steer delivery state. The follow-up remains queued.')
+        }
+      }
       let result
       try {
         // The daemon validates the steer payload against the submitted prompt,
@@ -1225,12 +1268,12 @@ export function createFollowUpStore(
           attached.runtimeId,
         )
       } catch {
-        if (temporary && request === generation && !temporarySteers.has(id)) return
+        if (resolved || (temporary && request === generation && !temporarySteers.has(id))) return
         if (temporary && temporarySteers.has(id)) temporaryUncertain.add(id)
         throw new SteerDeliveryUncertainError(uncertainMessage)
       }
       if (result.type !== 'ack') {
-        if (temporary && request === generation && !temporarySteers.has(id)) return
+        if (resolved || (temporary && request === generation && !temporarySteers.has(id))) return
         if (temporary && temporarySteers.has(id)) temporaryUncertain.add(id)
         throw new SteerDeliveryUncertainError(uncertainMessage)
       }
@@ -1240,6 +1283,7 @@ export function createFollowUpStore(
       }
     } catch (cause) {
       if (request === generation) {
+        if (!(cause instanceof SteerDeliveryUncertainError)) stopWatchingSteer(id)
         delete state$.steering[id]
         steeringTasks.delete(id)
       }

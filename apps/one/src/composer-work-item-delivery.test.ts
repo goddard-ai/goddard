@@ -79,6 +79,7 @@ test('steers use references learned by another task in the same workspace and ke
     let sent: any
     const client = {
       connected: true,
+      subscribe: () => () => {},
       request: async (command: any) => {
         if (command.type === 'setDesktopQueuedPrompt') {
           saved = command.message

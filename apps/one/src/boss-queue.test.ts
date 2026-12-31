@@ -29,6 +29,7 @@ function fixture(loseAck = false) {
   let loseSave = false
   const client = {
     connected: true,
+    subscribe: () => () => {},
     async request(command: Command, sessionId?: string) {
       switch (command.type) {
         case 'hydrateSession':

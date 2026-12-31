@@ -31,6 +31,9 @@ for line in sys.stdin:
         with open("received.jsonl", "a") as log:
             log.write(json.dumps(message) + "\n")
         assert message["params"]["expectedTurnId"] == turn["id"]
+        if message["params"]["input"][0]["text"] == "Keep parked":
+            emit({"id": message["id"], "error": {"code": -32602, "message": "Steer rejected"}})
+            continue
         emit({"id": message["id"], "result": {"turnId": turn["id"]}})
         turn["status"] = "completed"
         emit({"method": "turn/completed", "params": params})

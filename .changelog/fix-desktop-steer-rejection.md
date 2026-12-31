@@ -1,0 +1,1 @@
+- When a provider rejects a steer, its follow-up stays queued and can be retried. Reconnecting keeps unresolved deliveries separate.

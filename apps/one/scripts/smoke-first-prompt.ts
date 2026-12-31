@@ -46,8 +46,14 @@ async function verifySinglePrompt(cwd: string, text: string) {
   equal(starts[0].params.input[0].text, text)
 }
 
-export async function checkStoppedQueue(client: WakuClient, directory: string, repository: string, storage: Storage) {
-  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
+export async function checkStoppedQueue(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  storage: Storage,
+  reconnect?: () => Promise<WakuClient>,
+) {
+  const { settings } = await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
   const project = await addProject(client, repository)
   const { task } = prepareNewTask(newTask(project.id), 'Stopped question')
   task.status = 'idle'
@@ -62,24 +68,64 @@ export async function checkStoppedQueue(client: WakuClient, directory: string, r
   equal(saved.type, 'taskStateSaved')
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
-  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  const scope = reconnect ? JSON.stringify(['remote', 'ssh']) : 'local'
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {}, scope)
+  // Lose the reply after the daemon accepts the exact request. The
+  // next operation runs on a real replacement SSH connection.
+  async function dispatch(kind: 'promptWithConfiguration' | 'steer', send: () => Promise<void>) {
+    if (!reconnect) return send()
+    let dropped = false
+    const owner = client
+    queue.setClient({
+      get connected() { return owner.connected },
+      // Drop live events with the reply. Reconciliation must use the next connection.
+      subscribe: () => () => {},
+      async request(...args: Parameters<WakuClient['request']>) {
+        const response = await owner.request(...args)
+        if (args[0].type === kind && response.type === 'ack') {
+          dropped = true
+          throw new Error('Lost SSH acknowledgement')
+        }
+        return response
+      },
+    } as WakuClient)
+    await queue.refresh(task.id)
+    await rejects(send, kind === 'steer' ? /delivery could not be confirmed/ : PromptDeliveryUncertainError)
+    ok(dropped)
+    queue.setClient(null)
+    client = await reconnect()
+    queue.setClient(client)
+    await queue.refresh(task.id)
+  }
   queue.setClient(client)
   try {
     await queue.refresh(task.id)
     const message = queue.queues[task.id]?.find(row => row.id === selected.id)
     ok(message && !message.durable)
-    await queue.steer(task.id, message.id, message)
+    await dispatch('promptWithConfiguration', () => queue.steer(task.id, message.id, message))
     let steered = false
     const deadline = Date.now() + 10000
     while (true) {
       const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
       ok(reply.type === 'session' && reply.session)
       if (!steered && sessionAcceptsImmediateSteer(reply.session)) {
-        await queue.steer(task.id, steer.id)
+        await queue.steer(task.id, first.id)
+        while (queue.steering[first.id]) {
+          if (Date.now() > deadline) throw new Error('The rejected steer stayed in flight.')
+          await Bun.sleep(50)
+        }
+        await queue.refresh(task.id)
+        equal(queue.errors[task.id], undefined)
+        ok(queue.queues[task.id]?.some(row => row.id === first.id))
+        await dispatch('steer', () => queue.steer(task.id, steer.id))
         steered = true
       }
       if (reply.session.turns.at(-1)?.status === 'completed') {
         ok(steered)
+        await queue.refresh(task.id)
+        equal(queue.errors[task.id], undefined)
+        equal(queue.queues[task.id]?.length, 1)
+        equal(queue.queues[task.id]?.[0]?.id, first.id)
         break
       }
       if (Date.now() > deadline) throw new Error('The selected legacy follow-up did not finish.')
@@ -89,6 +135,7 @@ export async function checkStoppedQueue(client: WakuClient, directory: string, r
     queue.setClient(null)
     if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
     else Reflect.deleteProperty(globalThis, 'localStorage')
+    if (reconnect && client.connected) await client.request({ type: 'updateSettings', settings })
   }
   return async (reader: WakuClient) => {
     const reply = await reader.request({ type: 'hydrateSession', sessionId: task.id })
@@ -101,8 +148,9 @@ export async function checkStoppedQueue(client: WakuClient, directory: string, r
     await verifySinglePrompt(repository, selected.content)
     const log = await readFile(join(repository, 'received.jsonl'), 'utf8')
     const steers = log.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'turn/steer')
-    equal(steers.length, 1)
-    equal(steers[0].params.input[0].text, steer.content)
+    equal(steers.length, 2)
+    equal(steers[0].params.input[0].text, first.content)
+    equal(steers[1].params.input[0].text, steer.content)
   }
 }
 

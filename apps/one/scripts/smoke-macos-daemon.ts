@@ -3220,6 +3220,23 @@ async function checkArchivedSettings(client: WakuClient, project: Project) {
   console.log('Bundled daemon passed archived transcript search, restore, stale removal rejection and removal.')
 }
 
+async function checkSshPrompts(directory: string, reconnect: () => Promise<WakuClient>) {
+  const queueDirectory = join(directory, 'stopped-queue')
+  await mkdir(queueDirectory)
+  const queueRepository = join(queueDirectory, 'project')
+  await createRepository(queueRepository)
+  const verifyQueue = await checkStoppedQueue(
+    await reconnect(), queueDirectory, queueRepository, fixtureStorage(), reconnect,
+  )
+  await verifyQueue(await reconnect())
+  console.log('SSH reconnect recovered a selected follow-up and steer after lost replies without replay.')
+  const firstRepository = join(directory, 'first-prompt')
+  await createRepository(firstRepository)
+  await checkRemoteFirstPrompt(
+    await reconnect(), directory, firstRepository, fixtureStorage(), reconnect,
+  )
+}
+
 async function runSmoke() {
   const repository = join(data, 'repository')
   await createRepository(repository)
@@ -3370,7 +3387,17 @@ async function runSmoke() {
         ? 'Bundled daemon sent a selected legacy follow-up after Stop, steered that turn and kept the first prompt parked across restart.'
         : `Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`)
   }
-  if (promptOnly) return
+  if (promptOnly) {
+    if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
+      const { task } = prepareNewTask(newTask(project.id), 'SSH prompt fixture')
+      task.status = 'idle'
+      task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+      await checkSshRemote(resolve(bundle), task, project, 'valid', async (_, directory, reconnect) => {
+        await checkSshPrompts(directory, reconnect)
+      })
+    }
+    return
+  }
   const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
   const previousExecutable = rollbackApp && join(resolve(rollbackApp), 'Contents/MacOS/Goddard')
   const legacy = previousExecutable
@@ -3623,11 +3650,7 @@ async function runSmoke() {
         const attentionCheckout = join(attentionDirectory, 'project')
         await createRepository(attentionCheckout)
         await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect, openSibling)
-        const firstRepository = join(directory, 'first-prompt')
-        await createRepository(firstRepository)
-        await checkRemoteFirstPrompt(
-          await reconnect(), directory, firstRepository, fixtureStorage(), reconnect,
-        )
+        await checkSshPrompts(directory, reconnect)
       })
     console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }

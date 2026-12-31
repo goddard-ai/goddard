@@ -208,6 +208,7 @@ test('empty-field steering skips hidden, daemon and transcript rows and stays on
     )
     store.setClient({
       connected: true,
+      subscribe: () => () => {},
       async request(command: Command) {
         if (command.type === 'hydrateSession')
           return { type: 'session', session: structuredClone(session) }
@@ -324,4 +325,70 @@ test('a stale save cannot publish or remove pending rows on a replacement connec
   await next
   expect(store.pendingWrites[session.id]).toBeUndefined()
   store.setClient(null)
+})
+
+test('only a matching rejection releases a saved steer, even if its acknowledgement was lost', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  })
+  try {
+    for (const lost of [false, true]) {
+      const session = {
+        ...newTask('project'),
+        status: 'working',
+        turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+        queued_messages: [user],
+      } as AgentSession
+      let attempts = 0
+      let listener: ((data: { event: { kind: string; payload: unknown } }) => void) | undefined
+      const reject = (submissionId: string, hidden = false) =>
+        listener?.({ event: { kind: 'steerRejected', payload: { submissionId, hidden } } })
+      const client = {
+        connected: true,
+        subscribe(_task: string, _runtime: string, receive: typeof listener) {
+          listener = receive
+          reject(user.id) // Buffered before the new request.
+          return () => { listener = undefined }
+        },
+        async request(command: Command) {
+          if (command.type === 'hydrateSession') return { type: 'session', session: structuredClone(session) }
+          if (command.type === 'attachSession')
+            return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
+          if (command.type === 'steer') {
+            if (++attempts === 1 && lost) throw new Error('lost reply')
+            return { type: 'ack' }
+          }
+          throw new Error(command.type)
+        },
+      } as unknown as WakuClient
+      const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+      store.setClient(client)
+      const first = store.steer(session.id, user.id)
+      if (lost) await expect(first).rejects.toThrow('delivery could not be confirmed')
+      else await first
+      reject('other')
+      reject(user.id, true)
+      await expect(store.steer(session.id, user.id)).rejects.toThrow('delivery could not be confirmed')
+      expect(attempts).toBe(1)
+      reject(user.id)
+      expect(listener).toBeUndefined()
+      await Bun.sleep(0)
+      expect(store.steering[user.id]).toBeUndefined()
+      expect(store.errors[session.id]).toBeUndefined()
+      expect(store.queues[session.id]).toEqual([user])
+      await store.steer(session.id, user.id)
+      expect(attempts).toBe(2)
+      store.setClient(null)
+      expect(listener).toBeUndefined()
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
 })
