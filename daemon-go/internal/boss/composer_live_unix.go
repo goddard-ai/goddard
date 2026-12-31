@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -166,15 +167,15 @@ func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt
 	if sender == nil && receipt.Sender != "" || sender != nil && (receipt.Sender == "" || receipt.Sender != *sender) {
 		return false, nil
 	}
-	return receipt.Accepted && receipt.Prompt == prompt && (receipt.Delivery == "queue" || receipt.Delivery == "interrupt"), nil
+	return receipt.SteerTurn == "" && receipt.Accepted && receipt.Prompt == prompt && (receipt.Delivery == "queue" || receipt.Delivery == "interrupt"), nil
 }
 
 // RecordComposerSteer commits intent before the provider call. Only an
 // acceptance for the same submission may complete it. A crash between
 // writes leaves the intent uncertain and prevents automatic redelivery.
-func (l *PromptAuthorityLease) RecordComposerSteer(ctx context.Context, conn *sql.Conn, task string, input ControlPrompt, accepted bool) error {
+func (l *PromptAuthorityLease) RecordComposerSteer(ctx context.Context, conn *sql.Conn, task string, input ControlPrompt, control bool, delivery storage.EmployeeSteerDelivery) error {
 	id, err := wireuuid.Normalize(input.ID)
-	if err != nil || input.Sender != "" || (input.Delivery != "steer" && input.Delivery != "interrupt") {
+	if err != nil || delivery.Turn == "" || (!control && (input.Sender != "" || input.JobTitle != nil)) || (input.Delivery != "steer" && input.Delivery != "interrupt") {
 		return errors.New("invalid employee composer steer")
 	}
 	return queueAttemptTransaction(ctx, conn, func() error {
@@ -193,16 +194,29 @@ func (l *PromptAuthorityLease) RecordComposerSteer(ctx context.Context, conn *sq
 		if err != nil {
 			return err
 		}
-		if !accepted {
+		intent := composerReceipt{SubmissionID: id, Prompt: input.Prompt, Delivery: input.Delivery, Sender: input.Sender,
+			Control: control, SteerTurn: delivery.Turn, Transport: delivery.Transport}
+		if !delivery.Accepted {
 			if prior != nil {
 				return errors.New("employee submission already recorded")
 			}
-			intent, _ := json.Marshal(composerReceipt{SubmissionID: id, Prompt: input.Prompt, Delivery: input.Delivery})
-			row.receipts = append(row.receipts, intent)
+			if input.Sender != "" {
+				if err := l.requireControl(ctx, conn, row.state, row.employee, input.Sender); err != nil {
+					return err
+				}
+			}
+			if input.JobTitle != nil {
+				if err := setEmployeeJobTitle(row.employee, *input.JobTitle); err != nil {
+					return err
+				}
+			}
+			raw, _ := json.Marshal(intent)
+			row.receipts = append(row.receipts, raw)
 		} else {
-			if prior == nil || prior.Accepted || prior.Sender != "" || prior.Prompt != input.Prompt || prior.Delivery != input.Delivery {
+			if prior == nil || *prior != intent {
 				return errors.New("employee steer intent changed")
 			}
+			delete(row.employee, "blocker")
 			prior.Accepted = true
 			row.receipts[index], _ = json.Marshal(prior)
 		}

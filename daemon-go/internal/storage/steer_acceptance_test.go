@@ -120,3 +120,45 @@ func TestLateUserSteerKeepsOriginalTurn(t *testing.T) {
 		t.Fatalf("late acceptance: %s %+v", candidate["messages"], emitted)
 	}
 }
+
+func TestEmployeeSteerReplayUsesOriginalSenderAndTurn(t *testing.T) {
+	const turn = "00000000-0000-4000-8000-000000000081"
+	const sender = "00000000-0000-4000-8000-000000000082"
+	const delivery = "00000000-0000-4000-8000-000000000083"
+	const native = "00000000-0000-4000-8000-000000000084"
+	ctx := t.Context()
+	conn := newSavedTranscript(t, 1).reader
+	// Provider acceptance survived a crash before the second receipt write.
+	record := `{"sessionId":"` + transcriptTask + `","ticket":{"composerReceipts":[{"submissionId":"` + delivery + `","control":true,"sender":"` + sender + `","prompt":"redirect","transport":"provider envelope","delivery":"steer","steerTurn":"` + turn + `","accepted":false}]}}`
+	if _, err := conn.ExecContext(ctx, `INSERT INTO boss_records(collection,parent_id,id,position,data) VALUES('retiredEmployees','','"employee"',0,?)`, record); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct{ task, id, turn, text string }{
+		{sender, delivery, turn, "provider envelope"},
+		{transcriptTask, sender, turn, "provider envelope"},
+		{transcriptTask, delivery, native, "provider envelope"},
+		{transcriptTask, delivery, turn, "redirect"},
+	} {
+		if _, err := loadEmployeeSteer(ctx, conn, bad.task, bad.id, bad.turn, bad.text); err == nil {
+			t.Fatal("accepted mismatched receipt", bad)
+		}
+	}
+	session := sessionFields{"messages": json.RawMessage(`[]`), "turns": json.RawMessage(`[{"id":"` + turn + `","status":"completed"}]`), "queued_messages": json.RawMessage(`[]`)}
+	state := StableProjectionState{RuntimeTurnProducts: map[string]string{native: turn}, employeeSteer: func(id, product, message string) (employeeSteer, error) {
+		return loadEmployeeSteer(ctx, conn, transcriptTask, id, product, message)
+	}}
+	event := json.RawMessage(`{"event":{"kind":"userSteerAccepted","deliveryId":"` + delivery + `","turnId":"` + native + `","message":"provider envelope","hidden":false}}`)
+	var emitted []StableDriverEvent
+	_, candidate, err := projectStablePage(SessionColumns{Provider: "codex", BossManaged: true}, session, []json.RawMessage{event}, 10, 10000, func() (string, error) { return "", nil }, &state, &emitted, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []sessionFields
+	if json.Unmarshal(candidate["messages"], &messages) != nil || len(messages) != 1 || jsonString(messages[0]["content"]) != "redirect" || jsonString(messages[0]["sent_by_task"]) != sender || jsonString(messages[0]["turn_id"]) != turn {
+		t.Fatal("incorrect transcript", messages)
+	}
+	var payload sessionFields
+	if len(emitted) != 1 || emitted[0].Kind != "steerAccepted" || json.Unmarshal(emitted[0].Payload, &payload) != nil || string(payload["submissionId"]) != "null" || jsonString(payload["sentByTask"]) != sender || jsonString(payload["message"]) != "redirect" {
+		t.Fatal("incorrect steer event", emitted)
+	}
+}

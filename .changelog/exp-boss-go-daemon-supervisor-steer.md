@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, supervisors can redirect a running employee. The transcript shows who sent the instruction, and the roster reflects any new job title.

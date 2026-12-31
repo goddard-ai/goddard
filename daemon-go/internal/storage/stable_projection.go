@@ -27,8 +27,9 @@ func ProjectStableTextPage(columns SessionColumns, session map[string]json.RawMe
 // StableProjectionState belongs to one live attachment. Publish the returned
 // state only with the committed session; discard it on a failed checkpoint.
 type StableProjectionState struct {
-	IgnoredRuntimeTurns         map[string]bool // transient, supplied by the owner for a locally held successor
-	SettledRuntimeTurns         map[string]bool // checkpointed terminal runtime turns
+	employeeSteer               func(id, turn, message string) (employeeSteer, error) // scoped to the page transaction
+	IgnoredRuntimeTurns         map[string]bool                                       // transient, supplied by the owner for a locally held successor
+	SettledRuntimeTurns         map[string]bool                                       // checkpointed terminal runtime turns
 	RuntimeTurnProducts         map[string]string
 	NewRuntimeTurnProducts      map[string]string // committed with this page, then cleared
 	HistoricalChanged           bool              // this page requires a committed transcript revision
@@ -322,12 +323,28 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if err != nil || id == "00000000-0000-0000-0000-000000000000" || !userSteerProvider(columns.Provider) || projection == nil || projection.RuntimeTurnProducts[turn] == "" || json.Unmarshal(body["hidden"], &hidden) != nil || hidden == nil || json.Unmarshal(body["message"], &text) != nil || text == nil {
 				return columns, nil, errors.New("invalid user steer acceptance")
 			}
-			var submission *string
+			var submission, sender *string
 			if !*hidden {
 				submission = &id
+				if columns.BossManaged {
+					if projection.employeeSteer == nil {
+						return columns, nil, errors.New("employee steer receipt unavailable")
+					}
+					receipt, err := projection.employeeSteer(id, projection.RuntimeTurnProducts[turn], *text)
+					if err != nil {
+						return columns, nil, err
+					}
+					text = &receipt.Prompt
+					if receipt.Control {
+						submission = nil
+					}
+					if receipt.Sender != "" {
+						sender = &receipt.Sender
+					}
+				}
 				candidate["messages"], _ = json.Marshal(messages)
 				candidate["turns"], _ = json.Marshal(turns)
-				columns, candidate, err = projectAcceptedUserSteer(columns, candidate, id, *text, projection.RuntimeTurnProducts[turn], nowSeconds, nowMillis)
+				columns, candidate, err = projectAcceptedUserSteer(columns, candidate, id, *text, projection.RuntimeTurnProducts[turn], sender, nowSeconds, nowMillis)
 				if err != nil {
 					return columns, nil, err
 				}
@@ -335,7 +352,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					return columns, nil, err
 				}
 			}
-			emit("steerAccepted", map[string]any{"submissionId": submission, "message": *text, "sentByTask": nil, "hidden": *hidden, "reportTrigger": nil}, true)
+			emit("steerAccepted", map[string]any{"submissionId": submission, "message": *text, "sentByTask": sender, "hidden": *hidden, "reportTrigger": nil}, true)
 			continue
 		}
 		sessionScopedACP := false

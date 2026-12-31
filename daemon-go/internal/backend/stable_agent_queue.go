@@ -392,7 +392,7 @@ var ErrNoEmployeeTurn = errors.New("employee has no steerable running turn")
 
 // SteerEmployeeComposer requires the dedicated employee route. Ordinary
 // task steering cannot write or consume employee admission receipts.
-func (b *StableRuntimeBackend) SteerEmployeeComposer(ctx context.Context, task, id, prompt string, receipt storage.ComposerSteerReceipt) error {
+func (b *StableRuntimeBackend) SteerEmployeeComposer(ctx context.Context, task, id, prompt, sender string, receipt storage.ComposerSteerReceipt) error {
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()
@@ -407,12 +407,12 @@ func (b *StableRuntimeBackend) SteerEmployeeComposer(ctx context.Context, task, 
 	current := b.routes[task] == route
 	b.mu.Unlock()
 	owner, ok := route.owner.(interface {
-		SubmitComposerSteer(context.Context, string, string, storage.ComposerSteerReceipt) (bool, error)
+		SubmitComposerSteer(context.Context, string, string, string, storage.ComposerSteerReceipt) (bool, error)
 	})
 	if !current || !ok || !route.queueReady || route.composer == nil {
 		return ErrNoEmployeeTurn
 	}
-	accepted, err := owner.SubmitComposerSteer(ctx, id, prompt, receipt)
+	accepted, err := owner.SubmitComposerSteer(ctx, id, prompt, sender, receipt)
 	if err != nil {
 		return err
 	}

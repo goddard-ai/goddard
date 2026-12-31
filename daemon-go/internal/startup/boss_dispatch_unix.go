@@ -515,7 +515,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			queued = err == nil
 		}
 		if errors.Is(err, boss.ErrComposerLive) && !runtime.HasEmployeeRoute(task) {
-			if composer && input.Delivery == "steer" {
+			if input.Delivery == "steer" {
 				return errors.Join(backend.ErrNoEmployeeTurn, conn.Close())
 			}
 			stale, err = lease.QueueDetachedEmployee(ctx, conn, task, input, composer)
@@ -523,18 +523,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		closeErr := conn.Close()
 		if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
-			if composer && (input.Delivery == "steer" || input.Delivery == "interrupt") {
-				id, err := wireuuid.Normalize(input.ID)
-				if err != nil {
-					return err
-				}
-				err = runtime.SteerEmployeeComposer(ctx, task, id, input.Prompt, func(ctx context.Context, conn *sql.Conn, accepted bool) error {
-					return lease.RecordComposerSteer(ctx, conn, task, input, accepted)
-				})
-				if input.Delivery == "steer" || !errors.Is(err, backend.ErrNoEmployeeTurn) {
-					return err
-				}
-			}
+			// The Boss principal interrupts through the queue. Delegated
+			// supervisors and the human composer steer an active turn.
 			var live storage.EmployeeInput
 			if input.Sender != "" {
 				live.Sender = &input.Sender
@@ -542,11 +532,23 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				if err != nil {
 					return err
 				}
-				if role.BossPrincipal() {
+				if role.BossPrincipal() && input.Delivery != "steer" {
 					live.InterruptID, err = resourcebroker.NewReservationID()
 					if err != nil {
 						return err
 					}
+				}
+			}
+			if input.Delivery == "steer" || input.Delivery == "interrupt" && live.InterruptID == "" {
+				id, err := wireuuid.Normalize(input.ID)
+				if err != nil {
+					return err
+				}
+				err = runtime.SteerEmployeeComposer(ctx, task, id, input.Prompt, input.Sender, func(ctx context.Context, conn *sql.Conn, delivery storage.EmployeeSteerDelivery) error {
+					return lease.RecordComposerSteer(ctx, conn, task, input, !composer, delivery)
+				})
+				if input.Delivery == "steer" || !errors.Is(err, backend.ErrNoEmployeeTurn) {
+					return err
 				}
 			}
 			return runtime.EnqueueEmployeeComposer(ctx, task, input.ID, input.Prompt, live, func(ctx context.Context, conn *sql.Conn) error {

@@ -15,6 +15,9 @@ import (
 )
 
 type composerReceipt struct {
+	Control      bool   `json:"control,omitempty"`
+	SteerTurn    string `json:"steerTurn,omitempty"`
+	Transport    string `json:"transport,omitempty"`
 	SubmissionID string `json:"submissionId"`
 	Prompt       string `json:"prompt"`
 	Delivery     string `json:"delivery"`
@@ -57,7 +60,7 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 			return false, err
 		}
 		if prior != nil {
-			if prior.Sender != "" || prior.Prompt != prompt || prior.Delivery != delivery {
+			if prior.Control || prior.Sender != "" || prior.Prompt != prompt || prior.Delivery != delivery {
 				return false, errors.New("composer submission id was reused with different content")
 			}
 			if !prior.Accepted {

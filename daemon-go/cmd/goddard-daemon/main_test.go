@@ -964,6 +964,34 @@ func testCandidate(t *testing.T, host string) {
 			if !verified {
 				t.Fatal("delegation exceeded supervisor grants")
 			}
+			if out, err := employeeCommand("boss", "prompt", child.ID, "--text", "change delegated direction", "--delivery", "steer"); err != nil {
+				t.Fatalf("supervisor steer: %v %s", err, out)
+			}
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+				var count int
+				if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND role='user' AND sent_by_task=? AND content='change delegated direction' AND turn_id IS NOT NULL`, child.ID, bossReply.Result.SessionID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("supervisor steer lost sender or original prompt")
+				}
+			}
+			providerDir := project
+			if checkout != "" {
+				providerDir = checkout
+			}
+			providerLog, err := os.ReadFile(filepath.Join(providerDir, "received.jsonl"))
+			if err != nil || !strings.Contains(string(providerLog), "task id "+bossReply.Result.SessionID+")") || strings.Count(string(providerLog), "change delegated direction") != 1 {
+				t.Fatal("provider did not receive supervisor envelope", err)
+			}
+			send("20000000-0000-4000-8000-000000000917", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "steer", "prompt": "finish delegated review", "jobTitle": "  Reviewer  "}}})
+			var title string
+			if err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.jobTitle') FROM boss_records WHERE collection='employees' AND json_extract(data,'$.sessionId')=?`, child.ID).Scan(&title); err != nil || title != "Reviewer" {
+				t.Fatal("steer retitle", title, err)
+			}
 			if out, err := employeeCommand("boss", "prompt", child.ID, "--text", "supervisor followup", "--delivery", "queue"); err != nil {
 				t.Fatalf("queue supervisor prompt: %v %s", err, out)
 			}

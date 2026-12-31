@@ -58,11 +58,9 @@ func (l *PromptAuthorityLease) QueueControlPrompt(ctx context.Context, conn *sql
 				}
 			}
 			if input.JobTitle != nil {
-				title := strings.TrimSpace(*input.JobTitle)
-				if title == "" || utf8.RuneCountInString(title) > 100 {
-					return false, errors.New("name must contain 1–100 characters")
+				if err := setEmployeeJobTitle(employee, *input.JobTitle); err != nil {
+					return false, err
 				}
-				employee["jobTitle"], _ = json.Marshal(title)
 			}
 			session, err := storage.ReadComposerResume(ctx, conn, task)
 			if err != nil {
@@ -75,9 +73,6 @@ func (l *PromptAuthorityLease) QueueControlPrompt(ctx context.Context, conn *sql
 		} else {
 			if string(employee["state"]) == `"queued"` && input.Delivery == "steer" {
 				return false, errors.New("employee is queued, not running — steer needs a live turn")
-			}
-			if input.Delivery == "steer" {
-				return false, errors.New("employee has no steerable running turn")
 			}
 			if string(employee["state"]) != `"queued"` {
 				return false, ErrComposerLive
@@ -107,4 +102,13 @@ func appendEmployeePrompt(employee, ticket planFields, prompt string) error {
 	text, _ := json.Marshal(prompt)
 	ticket["pendingPrompts"], err = json.Marshal(append(pending, text))
 	return err
+}
+
+func setEmployeeJobTitle(employee planFields, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" || utf8.RuneCountInString(title) > 100 {
+		return errors.New("name must contain 1–100 characters")
+	}
+	employee["jobTitle"], _ = json.Marshal(title)
+	return nil
 }

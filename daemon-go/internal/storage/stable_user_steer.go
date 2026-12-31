@@ -25,19 +25,25 @@ func (a *ManagedStableAttachment) SupportsUserSteer(provider string) bool {
 // An ambiguous response is never reported as a rejection: the host may
 // still publish the original acceptance on its ordered event stream.
 func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery, prompt string, hidden bool) (bool, error) {
-	return a.submitUserSteer(ctx, delivery, prompt, hidden, nil)
+	return a.submitUserSteer(ctx, delivery, prompt, hidden, "", nil)
 }
 
-type ComposerSteerReceipt func(context.Context, *sql.Conn, bool) error
+type EmployeeSteerDelivery struct {
+	Turn      string
+	Transport string // provider envelope, empty for an unwrapped human prompt
+	Accepted  bool
+}
 
-func (a *ManagedStableAttachment) SubmitComposerSteer(ctx context.Context, delivery, prompt string, receipt ComposerSteerReceipt) (bool, error) {
+type ComposerSteerReceipt func(context.Context, *sql.Conn, EmployeeSteerDelivery) error
+
+func (a *ManagedStableAttachment) SubmitComposerSteer(ctx context.Context, delivery, prompt, sender string, receipt ComposerSteerReceipt) (bool, error) {
 	if receipt == nil {
 		return false, errors.New("employee steer authority is missing")
 	}
-	return a.submitUserSteer(ctx, delivery, prompt, false, receipt)
+	return a.submitUserSteer(ctx, delivery, prompt, false, sender, receipt)
 }
 
-func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery, prompt string, hidden bool, composer ComposerSteerReceipt) (bool, error) {
+func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery, prompt string, hidden bool, sender string, composer ComposerSteerReceipt) (bool, error) {
 	id, err := wireuuid.Normalize(delivery)
 	if err != nil || id != delivery || id == "00000000-0000-0000-0000-000000000000" {
 		return false, errors.New("invalid steer identity")
@@ -132,11 +138,17 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 	if stored == nil || *stored != attachment.row {
 		return false, errors.New("stable runtime attachment owner changed")
 	}
+	transport := ""
+	if sender != "" && sender != a.taskID {
+		transport = agentPromptEnvelope(a.taskID, live.agentPromptSender(sender), prompt)
+		prompt = transport
+	}
 	action, err := json.Marshal(map[string]any{"op": "steer", "turnId": gate.active, "deliveryId": id, "input": map[string]any{"message": prompt, "hidden": hidden}})
 	if err != nil {
 		return false, err
 	}
 	ref := &runtimeipc.SessionRef{SessionID: stored.RuntimeSessionID, Generation: stored.Generation}
+	steer := EmployeeSteerDelivery{Turn: product, Transport: transport}
 	if composer != nil {
 		var exists bool
 		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)", id).Scan(&exists); err != nil {
@@ -145,7 +157,7 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 		if exists {
 			return false, errors.New("employee steer conflicts with an existing message")
 		}
-		if err := composer(ctx, conn, false); err != nil {
+		if err := composer(ctx, conn, steer); err != nil {
 			return false, err
 		}
 	}
@@ -160,7 +172,8 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 			return false, nil
 		case "providerAccepted":
 			if composer != nil {
-				return true, composer(context.WithoutCancel(ctx), conn, true)
+				steer.Accepted = true
+				return true, composer(context.WithoutCancel(ctx), conn, steer)
 			}
 			return true, nil
 		}

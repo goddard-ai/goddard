@@ -24,7 +24,7 @@ func (s *LiveSessions) RecordAcceptedUserSteer(ctx context.Context, task, submis
 	if !sessionDetailLoaded(snapshot) {
 		return false, errors.New("task detail is unavailable")
 	}
-	columns, candidate, err := projectAcceptedUserSteer(columns, snapshot, id, message, "", now, millis)
+	columns, candidate, err := projectAcceptedUserSteer(columns, snapshot, id, message, "", nil, now, millis)
 	if err != nil || candidate == nil {
 		return false, err
 	}
@@ -36,7 +36,7 @@ func (s *LiveSessions) RecordAcceptedUserSteer(ctx context.Context, task, submis
 
 // Replay uses the product turn originally bound to the native delivery.
 // A late confirmation must never be assigned to a newer running turn.
-func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id, message, boundTurn string, now, millis uint64) (SessionColumns, sessionFields, error) {
+func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id, message, boundTurn string, sender *string, now, millis uint64) (SessionColumns, sessionFields, error) {
 	var turns, messages []map[string]json.RawMessage
 	if json.Unmarshal(snapshot["turns"], &turns) != nil || json.Unmarshal(snapshot["messages"], &messages) != nil {
 		return columns, nil, errors.New("invalid task transcript")
@@ -102,6 +102,9 @@ func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id
 			target["id"], _ = json.Marshal(id)
 			target["created_at"], _ = json.Marshal(now)
 			messages = append(messages, target)
+		}
+		if sender != nil {
+			target["sent_by_task"], _ = json.Marshal(*sender)
 		}
 		target["role"], _ = json.Marshal("user")
 		target["content"], _ = json.Marshal(message)

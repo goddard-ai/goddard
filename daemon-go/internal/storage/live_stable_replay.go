@@ -79,6 +79,11 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 	var eventsOut []StableDriverEvent
 	result, err := applyStablePage(ctx, conn, host, epoch, row, page, func(events []json.RawMessage) (*ExistingSessionWrite, error) {
 		projectedState := state
+		if columns.BossManaged {
+			projectedState.employeeSteer = func(id, turn, message string) (employeeSteer, error) {
+				return loadEmployeeSteer(ctx, conn, row.SessionID, id, turn, message)
+			}
+		}
 		projectedColumns, projected, err := projectStablePage(columns, snapshot, events, nowSeconds, nowMillis, newID, &projectedState, &eventsOut, wantsSnapshot)
 		if err != nil {
 			return nil, err
@@ -87,6 +92,7 @@ func (s *LiveSessions) applyStableLivePage(ctx context.Context, host StableAckno
 		if err != nil {
 			return nil, err
 		}
+		projectedState.employeeSteer = nil
 		nextColumns, nextState = projectedColumns, projectedState
 		return candidate, nil
 	}, func(next *SessionWriteBaseline) {

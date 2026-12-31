@@ -147,7 +147,7 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 	defer conn.Close()
 	const steer = "20000000-0000-4000-8000-000000000015"
 	input := ControlPrompt{ID: steer, Prompt: "redirect", Delivery: "steer"}
-	if err := lease.RecordComposerSteer(ctx, conn, id, input, false); err != nil {
+	if err := lease.RecordComposerSteer(ctx, conn, id, input, false, storage.EmployeeSteerDelivery{Turn: "turn"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := lease.QueueComposerPrompt(ctx, conn, id, steer, input.Prompt, input.Delivery); err == nil || !strings.Contains(err.Error(), "uncertain") {
@@ -155,10 +155,10 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 	}
 	changed := input
 	changed.Prompt = "replacement"
-	if err := lease.RecordComposerSteer(ctx, conn, id, changed, true); err == nil {
+	if err := lease.RecordComposerSteer(ctx, conn, id, changed, false, storage.EmployeeSteerDelivery{Turn: "turn", Accepted: true}); err == nil {
 		t.Fatal("accepted changed steer")
 	}
-	if err := lease.RecordComposerSteer(ctx, conn, id, input, true); err != nil {
+	if err := lease.RecordComposerSteer(ctx, conn, id, input, false, storage.EmployeeSteerDelivery{Turn: "turn", Accepted: true}); err != nil {
 		t.Fatal(err)
 	}
 	if added, _, err := lease.QueueComposerPrompt(ctx, conn, id, steer, input.Prompt, input.Delivery); added || err != nil {
