@@ -183,6 +183,7 @@ struct Bridge {
     executable: PathBuf,
     mode: String,
     resume: Option<String>,
+    session_file: Option<String>,
     fast: bool,
 }
 struct Shared {
@@ -337,6 +338,7 @@ impl AdapterFactory for AcpFactory {
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
+            let mut session_file = None;
             let resume = if self.provider == "claude" {
                 payload
                     .as_object_mut()
@@ -356,6 +358,22 @@ impl AdapterFactory for AcpFactory {
                             .ok_or_else(|| SpawnError("invalid Amp thread".into()))
                     })
                     .transpose()?
+            } else if let Some(cursor) = payload
+                .as_object_mut()
+                .and_then(|o| o.remove("resumeSession"))
+            {
+                let id = cursor
+                    .get("sessionId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| SpawnError("missing Pi session id".into()))?;
+                let path = cursor
+                    .get("sessionFile")
+                    .and_then(Value::as_str)
+                    .filter(|s| std::path::Path::new(s).is_absolute())
+                    .ok_or_else(|| SpawnError("missing Pi session file".into()))?;
+                session_file = Some(path.to_owned());
+                Some(id.to_owned())
             } else {
                 None
             };
@@ -372,6 +390,7 @@ impl AdapterFactory for AcpFactory {
                 false
             };
             Some(Bridge {
+                session_file,
                 fast,
                 executable: executable.clone(),
                 mode: mode.to_owned(),
@@ -847,6 +866,9 @@ async fn run_owned(
             ]);
             if let Some(id) = &bridge.resume {
                 provider_args.push(id.clone());
+            }
+            if let Some(path) = &bridge.session_file {
+                provider_args.push(path.clone());
             }
             if bridge.fast {
                 provider_args.push("--fast".into());

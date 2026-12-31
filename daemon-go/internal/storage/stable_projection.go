@@ -657,13 +657,16 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				candidate["updated_at"], _ = json.Marshal(nowSeconds)
 				continue
 			case "session_info_update":
-				if columns.Provider == "amp" && turnID != "" && fields["_meta"] != nil && projection != nil && projection.RuntimeTurnProducts[turn] == turnID {
-					if err := recordAmpThread(candidate, fields["_meta"]); err != nil {
-						return columns, nil, err
+				if turnID != "" && fields["_meta"] != nil && projection != nil && projection.RuntimeTurnProducts[turn] == turnID {
+					switch columns.Provider {
+					case "amp":
+						err = recordAmpThread(candidate, fields["_meta"])
+					case "claude":
+						err = recordClaudeCheckpoint(candidate, turns[len(turns)-1], fields["_meta"])
+					case "pi", "ohMyPi":
+						err = recordPiSession(candidate, columns.Provider, fields["_meta"])
 					}
-				}
-				if columns.Provider == "claude" && turnID != "" && projection != nil && projection.RuntimeTurnProducts[turn] == turnID && fields["_meta"] != nil {
-					if err := recordClaudeCheckpoint(candidate, turns[len(turns)-1], fields["_meta"]); err != nil {
+					if err != nil {
 						return columns, nil, err
 					}
 				}

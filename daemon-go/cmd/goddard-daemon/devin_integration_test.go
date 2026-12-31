@@ -60,6 +60,13 @@ func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
 func TestCandidatePiACP(t *testing.T) {
 	for _, provider := range []string{"pi", "ohMyPi"} {
 		t.Run(provider, func(t *testing.T) { testACP(t, provider, "fullAccess", false) })
+		t.Run(provider+"/resume", func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "saved session.jsonl")
+			if err := os.WriteFile(path, []byte(`{"type":"session","id":"pi-fixture"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+			testACPWithCursor(t, provider, "fullAccess", false, map[string]string{"provider": provider, "sessionId": "pi-fixture", "sessionFile": path})
+		})
 	}
 }
 
@@ -123,6 +130,9 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if pi && savedCursor != nil {
+		raw = bytes.Replace(raw, []byte(`"get_state","set_model"`), []byte(`"get_state","switch_session","set_model"`), 1)
 	}
 	if provider == "amp" && savedCursor != nil {
 		raw = bytes.Replace(raw, []byte(`["--execute"`), []byte(`["threads","continue","T-fixture","--execute"`), 1)

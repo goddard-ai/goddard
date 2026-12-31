@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -234,4 +235,24 @@ func ampForkContext(raw json.RawMessage) (map[string]any, string, error) {
 		return nil, "", errors.New("invalid Amp fork history")
 	}
 	return cursor, context, nil
+}
+
+func recordPiSession(session map[string]json.RawMessage, provider string, raw json.RawMessage) error {
+	var meta struct{ PiSessionID, PiSessionFile string }
+	if json.Unmarshal(raw, &meta) != nil || meta.PiSessionID == "" || !filepath.IsAbs(meta.PiSessionFile) || filepath.Ext(meta.PiSessionFile) != ".jsonl" {
+		return errors.New("invalid Pi session identity")
+	}
+	saved, err := LaunchCursor(provider, session["provider_cursor"])
+	if err != nil {
+		return err
+	}
+	if saved != nil {
+		cursor, _ := decodeProviderCursor(saved)
+		if cursor["sessionId"] != meta.PiSessionID || cursor["sessionFile"] != meta.PiSessionFile {
+			return errors.New("Pi session identity changed")
+		}
+		return nil
+	}
+	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": provider, "sessionId": meta.PiSessionID, "sessionFile": meta.PiSessionFile})
+	return nil
 }

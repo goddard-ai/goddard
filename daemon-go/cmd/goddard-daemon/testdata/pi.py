@@ -14,18 +14,22 @@ def send(kind, **fields):
     print(json.dumps(dict(type=kind, **fields)),flush=True)
 
 setup = (["negotiate_protocol"] if omp else []) + ["get_state","set_model","get_state"]
+session_file = str(Path.cwd() / "new.jsonl")
 prompts = ["first","second","failure"]
 for line in sys.stdin:
     req = json.loads(line)
     cmd = req["type"]
     if setup:
         assert cmd == setup.pop(0)
+        if cmd == "switch_session":
+            session_file = req["sessionPath"]
+            assert json.loads(Path(session_file).read_text())["id"] == "pi-fixture"
         if cmd == "set_model":
             assert req["provider"]=="vendor" and req["modelId"]=="model-a"
         if cmd == "negotiate_protocol":
             assert req["protocolVersion"]==2
         send("response", id="unrelated", command=cmd, success=False)
-        send("response", id=req["id"], command=cmd, success=True, data={"sessionId":"pi-fixture"})
+        send("response", id=req["id"], command=cmd, success=True, data={"sessionId":"pi-fixture","sessionFile":session_file})
         continue
     assert cmd == "prompt" and req["message"]==prompts.pop(0)
     if req["message"]=="failure":

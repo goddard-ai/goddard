@@ -205,3 +205,28 @@ func TestStableAmpReattachmentPreservesTier(t *testing.T) {
 		t.Fatal("reattached a standard session to a fast runtime")
 	}
 }
+
+func TestStablePiResumeMatchesSavedSession(t *testing.T) {
+	for _, provider := range []string{"pi", "ohMyPi"} {
+		session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"fullAccess"`)}
+		opts := StableAdmissionOptions{Provider: provider, Mode: "fullAccess", CWD: "/tmp", Binary: "/tmp/pi"}
+		cols := SessionColumns{Provider: provider}
+		if err := recordPiSession(session, provider, json.RawMessage(`{"piSessionId":"one","piSessionFile":"/tmp/one.jsonl"}`)); err != nil {
+			t.Fatal(err)
+		}
+		launch, err := stableLaunchPayload(opts, session, cols)
+		if err != nil || !strings.Contains(string(launch), `"sessionFile":"/tmp/one.jsonl"`) {
+			t.Fatalf("missing session: %s %v", launch, err)
+		}
+		opts.ResumeCursor = json.RawMessage(`{"provider":"` + provider + `","sessionId":"one","sessionFile":"/tmp/two.jsonl"}`)
+		if _, err := stableLaunchPayload(opts, session, cols); err == nil {
+			t.Fatal("accepted client-selected file")
+		}
+		opts.ResumeCursor = nil
+		opts.Mode = "ask"
+		session["runtime_mode"] = json.RawMessage(`"ask"`)
+		if _, err := stableLaunchPayload(opts, session, cols); err == nil {
+			t.Fatal("accepted supervised mode")
+		}
+	}
+}

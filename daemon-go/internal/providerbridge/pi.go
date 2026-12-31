@@ -1,11 +1,13 @@
 package providerbridge
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -13,6 +15,8 @@ import (
 )
 
 type piSession struct {
+	resumeID, path         string
+	published              bool
 	omp                    bool
 	open                   any
 	setup                  []object
@@ -23,7 +27,7 @@ type piSession struct {
 }
 
 func RunPi(ctx context.Context, provider string, args []string, stdin io.Reader, stdout io.Writer) error {
-	if (provider != "pi" && provider != "ohMyPi") || len(args) != 4 || !filepath.IsAbs(args[0]) || args[1] != "fullAccess" {
+	if (provider != "pi" && provider != "ohMyPi") || (len(args) != 4 && len(args) != 6) || !filepath.IsAbs(args[0]) || args[1] != "fullAccess" {
 		return errors.New("invalid Pi launch")
 	}
 	p := &piSession{omp: provider == "ohMyPi"}
@@ -33,6 +37,13 @@ func RunPi(ctx context.Context, provider string, args []string, stdin io.Reader,
 		p.setup = append(p.setup, object{"type": "negotiate_protocol", "protocolVersion": 2})
 	}
 	p.setup = append(p.setup, object{"type": "get_state"})
+	if len(args) == 6 {
+		p.resumeID, p.path = args[4], args[5]
+		if !piSessionMatches(p.path, p.resumeID) {
+			return errors.New("Pi session file does not match the saved task")
+		}
+		p.setup = append(p.setup, object{"type": "switch_session", "sessionPath": p.path})
+	}
 	if args[2] != "" {
 		vendor, model, ok := strings.Cut(strings.TrimSpace(args[2]), "/")
 		if !ok || vendor == "" || model == "" {
@@ -102,7 +113,7 @@ func (c *streamSession) piMessage(m object) error {
 			return errors.New("Pi command mismatch")
 		}
 		if p.open != nil {
-			if m["success"] != true {
+			if m["success"] != true || obj(m["data"])["cancelled"] == true {
 				return errors.New("Pi initialization failed")
 			}
 			if len(p.setup) > 0 {
@@ -113,6 +124,11 @@ func (c *streamSession) piMessage(m object) error {
 			if c.session == "" {
 				return errors.New("missing Pi session")
 			}
+			path := str(state["sessionFile"])
+			if p.resumeID != "" && (p.resumeID != c.session || path != p.path) {
+				return errors.New("Pi switched to a different session")
+			}
+			p.path = path
 			id := p.open
 			p.request, p.open = "", nil
 			return c.reply(id, object{"sessionId": c.session, "configOptions": c.options()})
@@ -141,6 +157,10 @@ func (c *streamSession) piMessage(m object) error {
 	switch kind {
 	case "agent_start", "turn_start":
 		p.started = true
+		if !p.published && filepath.IsAbs(p.path) && filepath.Ext(p.path) == ".jsonl" {
+			p.published = true
+			return c.update(object{"sessionUpdate": "session_info_update", "_meta": object{"piSessionId": c.session, "piSessionFile": p.path}})
+		}
 	case "command_output":
 		if text := str(m["text"]); text != "" {
 			p.started = true
@@ -262,4 +282,24 @@ func (a *piChunks) accept(m object) (object, error) {
 	}
 	*a = piChunks{}
 	return out, nil
+}
+
+// Verify the header before asking Pi to load any history. A matching reply
+// from get_state is also required after the switch.
+func piSessionMatches(path, id string) bool {
+	if id == "" || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
+		return false
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	reader := bufio.NewScanner(file)
+	reader.Buffer(nil, 1<<20)
+	var header struct{ Type, ID string }
+	return reader.Scan() && json.Unmarshal(reader.Bytes(), &header) == nil && header.Type == "session" && header.ID == id
 }

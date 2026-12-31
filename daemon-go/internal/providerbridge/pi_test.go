@@ -3,6 +3,8 @@ package providerbridge
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -48,6 +50,26 @@ func TestPiSettleAndCancellation(t *testing.T) {
 		}
 		if err := c.piMessage(object{"type": terminal}); err != nil || !bytes.Contains(out.Bytes(), []byte(`"stopReason":"cancelled"`)) {
 			t.Fatal(out.String())
+		}
+	}
+}
+
+func TestPiResumeChecksBothFileAndSwitchedState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(`{"type":"session","id":"native"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if !piSessionMatches(path, "native") || piSessionMatches(path, "other") {
+		t.Fatal("session header mismatch")
+	}
+	for _, response := range []object{
+		{"sessionId": "other", "sessionFile": path},
+		{"sessionId": "native", "sessionFile": path + "-other"},
+		{"sessionId": "native", "sessionFile": path, "cancelled": true},
+	} {
+		c := streamSession{pi: &piSession{open: "open", resumeID: "native", path: path, request: "request", command: "get_state"}}
+		if err := c.piMessage(object{"type": "response", "success": true, "id": "request", "data": response}); err == nil {
+			t.Fatal("accepted a mismatched or cancelled session switch")
 		}
 	}
 }

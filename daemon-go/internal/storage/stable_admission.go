@@ -108,7 +108,16 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, err
 	}
 	var resume string
-	if opts.Provider == "amp" && (saved != nil || requested != nil) {
+	if oneOf(opts.Provider, "pi", "ohMyPi") && (saved != nil || requested != nil) {
+		if saved == nil || (requested != nil && !bytes.Equal(saved, requested)) {
+			return nil, errors.New("Pi session does not match the task")
+		}
+		cursor, _ := decodeProviderCursor(saved)
+		path, _ := cursor["sessionFile"].(string)
+		if cursor["sessionId"] == "" || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
+			return nil, errors.New("Pi requires a saved native session file")
+		}
+	} else if opts.Provider == "amp" && (saved != nil || requested != nil) {
 		cursor, _, err := ampForkContext(saved)
 		if err != nil {
 			return nil, err
@@ -162,6 +171,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if oneOf(opts.Provider, "pi", "ohMyPi") && saved != nil {
+			launch["resumeSession"] = saved
+		}
 		if opts.Provider == "amp" && fastTier(opts.ServiceTier) {
 			launch["serviceTier"] = "fast"
 		}
