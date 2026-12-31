@@ -1218,15 +1218,18 @@ fn config_writes(
     let mut writes = Vec::new();
     for (model, value) in [(true, &target.model), (false, &target.effort)] {
         let Some(value) = value else { continue };
-        // Claude takes a model ID in a native set_model request. The Go
-        // bridge updates its current value only on the matching CLI reply.
-        if provider == "claude" && model {
+        // These native setters take IDs directly. The bridge publishes
+        // the new selection only after the corresponding CLI reply.
+        if (provider == "claude" && model) || matches!(provider, "pi" | "ohMyPi") {
             if value.trim().is_empty() {
-                return Err("Claude requires a model ID");
+                return Err("missing native selection");
             }
-            let active = config_option(provider,options,true).is_some_and(|o| matches!(&o.kind, SessionConfigKind::Select(s) if s.current_value.to_string()==*value));
+            let active = config_option(provider, options, model).is_some_and(|o| {
+                matches!(&o.kind, SessionConfigKind::Select(s) if s.current_value.to_string()==*value)
+            });
             if !active {
-                writes.push(("model".into(), value.clone()));
+                let id = if model { "model" } else { "thought_level" };
+                writes.push((id.into(), value.clone()));
             }
             continue;
         }

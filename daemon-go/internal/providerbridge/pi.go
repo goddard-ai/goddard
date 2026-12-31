@@ -15,6 +15,9 @@ import (
 )
 
 type piSession struct {
+	changeID               any
+	changeValue            string
+	window                 uint64
 	resumeID, path         string
 	published              bool
 	omp                    bool
@@ -45,11 +48,11 @@ func RunPi(ctx context.Context, provider string, args []string, stdin io.Reader,
 		p.setup = append(p.setup, object{"type": "switch_session", "sessionPath": p.path})
 	}
 	if args[2] != "" {
-		vendor, model, ok := strings.Cut(strings.TrimSpace(args[2]), "/")
-		if !ok || vendor == "" || model == "" {
-			return errors.New("Pi requires provider/model")
+		command, err := piModelCommand(args[2])
+		if err != nil {
+			return err
 		}
-		p.setup = append(p.setup, object{"type": "set_model", "provider": vendor, "modelId": model})
+		p.setup = append(p.setup, command)
 	}
 	if args[3] != "" {
 		p.setup = append(p.setup, object{"type": "set_thinking_level", "level": args[3]})
@@ -128,10 +131,25 @@ func (c *streamSession) piMessage(m object) error {
 			if p.resumeID != "" && (p.resumeID != c.session || path != p.path) {
 				return errors.New("Pi switched to a different session")
 			}
+			p.window = tokenCount(obj(state["model"])["contextWindow"])
 			p.path = path
 			id := p.open
 			p.request, p.open = "", nil
 			return c.reply(id, object{"sessionId": c.session, "configOptions": c.options()})
+		}
+		if p.changeID != nil {
+			if m["success"] != true {
+				return errors.New("Pi rejected the configuration change")
+			}
+			if p.command == "set_model" {
+				c.model = p.changeValue
+				p.window = tokenCount(obj(m["data"])["contextWindow"])
+			} else {
+				c.effort = p.changeValue
+			}
+			id := p.changeID
+			p.changeID, p.request, p.changeValue = nil, "", ""
+			return c.reply(id, object{"configOptions": c.options()})
 		}
 		if c.prompt != nil && m["success"] != true {
 			p.failure = str(m["error"])
@@ -201,7 +219,7 @@ func (c *streamSession) piMessage(m object) error {
 				tokens += tokenCount(usage[key])
 			}
 		}
-		if err := c.usage(tokens, 0); err != nil {
+		if err := c.usage(tokens, p.window); err != nil {
 			return err
 		}
 		for _, v := range list(msg["content"]) {
@@ -302,4 +320,35 @@ func piSessionMatches(path, id string) bool {
 	reader.Buffer(nil, 1<<20)
 	var header struct{ Type, ID string }
 	return reader.Scan() && json.Unmarshal(reader.Bytes(), &header) == nil && header.Type == "session" && header.ID == id
+}
+
+func piModelCommand(value string) (object, error) {
+	vendor, model, ok := strings.Cut(strings.TrimSpace(value), "/")
+	if !ok || vendor == "" || model == "" {
+		return nil, errors.New("Pi requires provider/model")
+	}
+	return object{"type": "set_model", "provider": vendor, "modelId": model}, nil
+}
+
+func (c *streamSession) piChange(id any, key, value string) error {
+	p := c.pi
+	if id == nil || p.open != nil || p.changeID != nil || c.prompt != nil || strings.TrimSpace(value) == "" {
+		return errors.New("invalid Pi configuration request")
+	}
+	var command object
+	switch key {
+	case "model":
+		var err error
+		command, err = piModelCommand(value)
+		if err != nil {
+			return err
+		}
+	case "thought_level":
+		command = object{"type": "set_thinking_level", "level": value}
+	default:
+		return errors.New("unknown Pi configuration option")
+	}
+	p.changeID, p.changeValue = id, value
+	p.setup = append(p.setup, command)
+	return c.nextPiCommand()
 }

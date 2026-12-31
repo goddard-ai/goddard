@@ -375,12 +375,18 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	send(start)
 	if provider == "amp" || pi {
 		for i, prompt := range []string{"first", "second", "failure"} {
+			if pi && i == 1 {
+				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": "vendor/model-b", "reasoningEffort": "high"}})
+			}
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
 			for finished <= i {
 				read()
 			}
 			if i < 2 && (!settlement.Success || tokens != 42 || !failedRead) {
 				t.Fatalf("provider stopped before settlement: %+v %d %v %s", settlement, tokens, failedRead, providerError)
+			}
+			if pi && i == 1 && window != 128000 {
+				t.Fatalf("missing new model context window: %d", window)
 			}
 			tokens, failedRead, startedRead = 0, false, false
 		}

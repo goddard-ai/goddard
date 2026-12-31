@@ -195,7 +195,10 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_config_option":
-		if c.amp != nil || c.pi != nil {
+		if c.pi != nil {
+			return c.piChange(m["id"], str(params["configId"]), str(params["value"]))
+		}
+		if c.amp != nil {
 			return errors.New("provider changes require a new session")
 		}
 		model := str(params["value"])
@@ -210,7 +213,7 @@ func (c *streamSession) host(m object) error {
 		return c.child.Encode(object{"type": "control_request", "request_id": id, "request": object{"subtype": "set_model", "model": model}})
 	case "session/prompt":
 		blocks := list(params["prompt"])
-		if c.change != nil || c.prompt != nil || m["id"] == nil || len(blocks) != 1 || obj(blocks[0])["type"] != "text" {
+		if c.change != nil || c.prompt != nil || (c.pi != nil && c.pi.changeID != nil) || m["id"] == nil || len(blocks) != 1 || obj(blocks[0])["type"] != "text" {
 			return errors.New("invalid provider prompt")
 		}
 		c.prompt = m["id"]

@@ -16,6 +16,7 @@ def send(kind, **fields):
 setup = (["negotiate_protocol"] if omp else []) + ["get_state","set_model","get_state"]
 session_file = str(Path.cwd() / "new.jsonl")
 prompts = ["first","second","failure"]
+changes = ["set_model","set_thinking_level"]
 for line in sys.stdin:
     req = json.loads(line)
     cmd = req["type"]
@@ -30,6 +31,15 @@ for line in sys.stdin:
             assert req["protocolVersion"]==2
         send("response", id="unrelated", command=cmd, success=False)
         send("response", id=req["id"], command=cmd, success=True, data={"sessionId":"pi-fixture","sessionFile":session_file})
+        continue
+    if len(prompts)==2 and changes:
+        assert cmd == changes.pop(0)
+        if cmd == "set_model":
+            assert req["provider"]=="vendor" and req["modelId"]=="model-b"
+        else:
+            assert req["level"]=="high"
+        send("response", id="unrelated", command=cmd, success=False)
+        send("response", id=req["id"], command=cmd, success=True, data={"contextWindow":128000})
         continue
     assert cmd == "prompt" and req["message"]==prompts.pop(0)
     if req["message"]=="failure":
