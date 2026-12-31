@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func discoverDroidModels(parent context.Context, binary string, searchPath *string, shellEnv []string) []providers.Model {
@@ -27,6 +28,11 @@ func discoverDroidModels(parent context.Context, binary string, searchPath *stri
 		return nil
 	}
 	defer os.RemoveAll(cwd)
+	releasePermit, permitErr := subprocess.Acquire(ctx, "droid:exec")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "exec", "--output-format", "acp")
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), shellEnv...)

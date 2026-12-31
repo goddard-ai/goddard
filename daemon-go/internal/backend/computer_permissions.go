@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type computerPermissions struct {
@@ -154,7 +155,7 @@ func copyComputerBundle(ctx context.Context, source, version, bundle string, fin
 		}
 		defer os.RemoveAll(tmp)
 		staged := filepath.Join(tmp, bundle)
-		if err = exec.CommandContext(ctx, "/usr/bin/ditto", source, staged).Run(); err != nil {
+		if err = subprocess.Run(ctx, exec.CommandContext(ctx, "/usr/bin/ditto", source, staged), "ditto"); err != nil {
 			return fmt.Errorf("could not copy Computer Use helper: %w", err)
 		}
 		if copied, err := os.ReadFile(filepath.Join(staged, helperFingerprint)); err != nil || !bytes.Equal(fingerprint, copied) {
@@ -206,7 +207,7 @@ func runComputerProbe(ctx context.Context, helper string, prompt bool) (json.Raw
 	cmd.Stdin = strings.NewReader(`{"operation":"` + operation + `"}`)
 	var stdout, stderr helperOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := subprocess.Run(ctx, cmd, "computer:permissions")
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

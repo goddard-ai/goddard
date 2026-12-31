@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type acpReplay struct {
@@ -295,6 +297,11 @@ func (b *FixtureProviderProbeBackend) nativeEnvironment(ctx context.Context) ([]
 
 func startSessionRPC(parent context.Context, binary, cwd string, env []string, args ...string) (*sessionRPCClient, func(), error) {
 	ctx, cancel := context.WithCancel(parent)
+	release, err := subprocess.Acquire(ctx, "provider:sessions")
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = cwd
 	cmd.Env = env
@@ -303,6 +310,7 @@ func startSessionRPC(parent context.Context, binary, cwd string, env []string, a
 	input, err := cmd.StdinPipe()
 	if err != nil {
 		cancel()
+		release()
 		return nil, nil, err
 	}
 
@@ -310,11 +318,13 @@ func startSessionRPC(parent context.Context, binary, cwd string, env []string, a
 	if err != nil {
 		_ = input.Close()
 		cancel()
+		release()
 		return nil, nil, err
 	}
 	if err := cmd.Start(); err != nil {
 		_ = input.Close()
 		cancel()
+		release()
 		return nil, nil, err
 	}
 
@@ -344,5 +354,6 @@ func startSessionRPC(parent context.Context, binary, cwd string, env []string, a
 		_ = cmd.Wait()
 		timer.Stop()
 		cancel()
+		release()
 	}, nil
 }

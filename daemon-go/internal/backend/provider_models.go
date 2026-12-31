@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const providerCatalogLimit = 1 << 20
@@ -67,7 +68,7 @@ func captureProviderCatalogStreams(ctx context.Context, binary string, searchPat
 	stdout, stderr := catalogOutput{cancel: cancel}, catalogOutput{cancel: cancel}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	prepareProjectCommand(cmd)
-	err := cmd.Run()
+	err := subprocess.Run(runCtx, cmd, "provider:catalog")
 	if cmd.Process != nil {
 		killProjectCommand(cmd)
 	}

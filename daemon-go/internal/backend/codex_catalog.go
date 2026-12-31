@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func discoverCodexModels(parent context.Context, binary string, searchPath *string, shellEnv []string, tr providers.Translate) []providers.Model {
@@ -21,6 +22,11 @@ func discoverCodexModels(parent context.Context, binary string, searchPath *stri
 	case <-ctx.Done():
 		return nil
 	}
+	releasePermit, permitErr := subprocess.Acquire(ctx, "codex:app-server")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "app-server", "--listen", "stdio://")
 	cmd.Env = append(os.Environ(), shellEnv...)
 	if searchPath != nil {

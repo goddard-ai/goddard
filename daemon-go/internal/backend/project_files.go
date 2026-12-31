@@ -13,14 +13,13 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const projectFileCap = 50000
 const projectOutputLimit = 32 * 1024 * 1024
 const projectWalkLimit = 250000
-
-// Reserve daemon capacity for interactive work while bounding file-index Git processes.
-var projectGitSlots = make(chan struct{}, 7)
 
 type projectListing struct {
 	kind  string
@@ -113,12 +112,11 @@ func captureWorkspaceGitWithOptions(ctx context.Context, root string, options wo
 		result.stdout = []byte{}
 		return result, nil
 	}
-	select {
-	case projectGitSlots <- struct{}{}:
-		defer func() { <-projectGitSlots }()
-	case <-ctx.Done():
-		return result, ctx.Err()
+	release, err := subprocess.Acquire(ctx, "git:-C")
+	if err != nil {
+		return result, err
 	}
+	defer release()
 	args = append([]string{"-C", root}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0")

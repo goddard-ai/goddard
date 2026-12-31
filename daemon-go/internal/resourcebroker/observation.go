@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const observationTTL = 2 * time.Second
@@ -40,7 +42,7 @@ func probe(program string, args ...string) ([]byte, error) {
 	cmd.WaitDelay = time.Second
 	var output boundedOutput
 	cmd.Stdout = &output
-	if err := cmd.Run(); err != nil {
+	if err := subprocess.Run(ctx, cmd, "resource:probe"); err != nil {
 		return nil, err
 	}
 	return output.Bytes(), nil

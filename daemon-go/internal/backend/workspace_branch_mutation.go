@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 // mutateWorkspaceGit drains bounded diagnostic prefixes without aborting a
@@ -18,12 +20,7 @@ func mutateWorkspaceGit(ctx context.Context, cwd string, args ...string) (worksp
 
 func runWorkspaceMutation(ctx context.Context, cwd string, cmd *exec.Cmd) (workspaceGitResult, error) {
 	var result workspaceGitResult
-	select {
-	case projectGitSlots <- struct{}{}:
-		defer func() { <-projectGitSlots }()
-	case <-ctx.Done():
-		return result, ctx.Err()
-	}
+
 	cmd.Dir = cwd
 	if cmd.Env == nil {
 		cmd.Env = os.Environ()
@@ -33,7 +30,17 @@ func runWorkspaceMutation(ctx context.Context, cwd string, cmd *exec.Cmd) (works
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	prepareProjectCommand(cmd)
-	err := cmd.Run()
+	label := "sh:-c"
+	if len(cmd.Args) > 0 && cmd.Args[0] == "git" {
+		label = "git"
+		if len(cmd.Args) > 1 {
+			switch cmd.Args[1] {
+			case "add", "branch", "checkout", "commit", "fetch", "merge", "push", "rebase", "reset", "restore", "switch", "update-ref", "worktree", "-c":
+				label += ":" + cmd.Args[1]
+			}
+		}
+	}
+	err := subprocess.Run(ctx, cmd, label)
 	result.stdout = stdout.data
 	result.stderr = stderr.data
 	if ctx.Err() != nil {

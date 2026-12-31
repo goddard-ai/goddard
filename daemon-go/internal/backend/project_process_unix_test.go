@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -57,14 +58,13 @@ func TestProjectListingRejectsMalformedFields(t *testing.T) {
 }
 
 func TestProjectGitAdmissionHonorsDeadline(t *testing.T) {
-	for i := 0; i < cap(projectGitSlots); i++ {
-		projectGitSlots <- struct{}{}
-	}
-	defer func() {
-		for i := 0; i < cap(projectGitSlots); i++ {
-			<-projectGitSlots
+	for range 7 {
+		release, err := subprocess.Acquire(t.Context(), "test")
+		if err != nil {
+			t.Fatal(err)
 		}
-	}()
+		defer release()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	if _, ok := runProjectGit(ctx, t.TempDir(), -1, "status"); ok {

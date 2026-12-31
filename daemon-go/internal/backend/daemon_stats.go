@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -33,7 +34,7 @@ type daemonStatsSample struct {
 	Children      []daemonStatsChild                     `json:"children"`
 	SessionsTotal int                                    `json:"sessionsTotal"`
 	Sessions      []storage.SessionSample                `json:"sessions"`
-	Subprocesses  map[string]any                         `json:"subprocesses"`
+	Subprocesses  map[string]subprocess.Sample           `json:"subprocesses"`
 	RequestPools  map[string]transport.RequestPoolSample `json:"requestPools"`
 }
 
@@ -125,7 +126,7 @@ func (b *DaemonStatsBackend) Handle(ctx context.Context, request transport.Reque
 }
 
 func (b *DaemonStatsBackend) probe(ctx context.Context) (daemonStatsSample, bool) {
-	sample := daemonStatsSample{Children: []daemonStatsChild{}, Sessions: []storage.SessionSample{}, Subprocesses: map[string]any{}}
+	sample := daemonStatsSample{Children: []daemonStatsChild{}, Sessions: []storage.SessionSample{}}
 	r := b.Runtime
 	if !r.mu.TryLock() {
 		return sample, false
@@ -166,6 +167,7 @@ func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
 		}
 		sample.ProbeDeferred = true
 	}
+	sample.Subprocesses = subprocess.Snapshot()
 	sample.RequestPools = b.Pools.Snapshot()
 	sample.At = time.Now().Unix()
 	b.current = &sample

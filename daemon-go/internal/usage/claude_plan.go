@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func claudeCredentials(ctx context.Context) (object, error) {
@@ -20,7 +22,7 @@ func claudeCredentials(ctx context.Context) (object, error) {
 	if runtime.GOOS == "darwin" {
 		read, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		data, err := exec.CommandContext(read, "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w").Output()
+		data, err := subprocess.Output(read, exec.CommandContext(read, "/usr/bin/security", "find-generic-password", "-s", "Claude Code-credentials", "-w"), "security:find-generic-password")
 		if err == nil {
 			raw = data
 		}

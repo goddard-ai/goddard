@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const providerVersionOutputLimit = 16 << 10
@@ -50,7 +52,7 @@ func probeProviderVersion(parent context.Context, binary string, searchPath *str
 	var stdout, stderr providerVersionPrefix
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	prepareProjectCommand(cmd)
-	err := cmd.Run()
+	err := subprocess.Run(ctx, cmd, "provider:--version")
 	if cmd.Process != nil {
 		// Reap descendants that inherited the probe's process group, even if
 		// the CLI itself exited before them.

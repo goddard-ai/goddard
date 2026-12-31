@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type ghClient struct {
@@ -52,7 +53,7 @@ func (c ghClient) run(ctx context.Context, out io.Writer, args ...string) (strin
 	prepareProjectCommand(cmd)
 	var stderr providerVersionPrefix
 	cmd.Stdout, cmd.Stderr = out, &stderr
-	err := cmd.Run()
+	err := subprocess.Run(ctx, cmd, "gh")
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

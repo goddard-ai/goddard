@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const automationPrecheckOutputLimit = 4096
@@ -58,7 +59,7 @@ func runAutomationPrecheck(ctx context.Context, input storage.AutomationPrecheck
 		return cmd.Process.Kill()
 	}
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err := subprocess.Run(deadline, cmd, "sh:-c")
 	if ctx.Err() != nil {
 		return storage.AutomationPrecheckResult{Detail: "precheck was canceled"}
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type slashEntry struct {
@@ -132,6 +133,11 @@ func (b *FixtureProviderProbeBackend) slashCatalog(parent context.Context, provi
 	case "ohMyPi":
 		args = []string{"--mode", "rpc", "--no-session"}
 	}
+	releasePermit, permitErr := subprocess.Acquire(ctx, "provider:commands")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir, cmd.Env, cmd.WaitDelay = root, env, time.Second
 	prepareProjectCommand(cmd)
@@ -349,7 +355,7 @@ func (b *FixtureProviderProbeBackend) openCodeCommandService(ctx context.Context
 	prepareProjectCommand(version)
 	var stdout, stderr providerVersionPrefix
 	version.Stdout, version.Stderr = &stdout, &stderr
-	_ = version.Run()
+	_ = subprocess.Run(probe, version, "opencode:--version")
 	cancel()
 	line, _, _ := strings.Cut(strings.TrimSpace(string(stdout.data)+"\n"+string(stderr.data)), "\n")
 	line = strings.TrimSpace(line)

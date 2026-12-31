@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 // readClaudeInitialization ignores unrelated messages and oversized lines.
@@ -54,6 +55,11 @@ func discoverClaudeModels(parent context.Context, binary string, searchPath *str
 	case <-ctx.Done():
 		return nil
 	}
+	releasePermit, permitErr := subprocess.Acquire(ctx, "claude:--output-format")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "--output-format", "stream-json", "--verbose", "--input-format", "stream-json", "--no-session-persistence", "--mcp-config", `{"mcpServers":{}}`, "--strict-mcp-config", "--setting-sources", "user")
 	cmd.Env = append(os.Environ(), shellEnv...)
 	if searchPath != nil {

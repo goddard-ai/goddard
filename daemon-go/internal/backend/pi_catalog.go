@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func discoverPiModels(parent context.Context, binary, dialect string, searchPath *string, shellEnv []string, tr providers.Translate) []providers.Model {
@@ -25,6 +26,11 @@ func discoverPiModels(parent context.Context, binary, dialect string, searchPath
 	if dialect == "ohMyPi" {
 		args = []string{"--mode", "rpc", "--no-session", "--no-skills", "--no-rules", "--no-extensions"}
 	}
+	releasePermit, permitErr := subprocess.Acquire(ctx, "pi:catalog")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = append(os.Environ(), shellEnv...)
 	if searchPath != nil {

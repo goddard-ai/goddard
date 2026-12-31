@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func discoverDevinACP(parent context.Context, binary string, searchPath *string, shellEnv []string, tr providers.Translate) []providers.Model {
@@ -26,6 +27,11 @@ func discoverDevinACP(parent context.Context, binary string, searchPath *string,
 		return nil
 	}
 	defer os.RemoveAll(cwd)
+	releasePermit, permitErr := subprocess.Acquire(ctx, "devin:acp")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "acp")
 	cmd.Dir = cwd
 	cmd.Env = append(os.Environ(), shellEnv...)

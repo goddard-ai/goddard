@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type generationInvocation struct {
@@ -144,7 +146,7 @@ func (i generationInvocation) run(ctx context.Context, env []string, cwd string,
 	cmd.WaitDelay = time.Second
 	stdout, stderr := generationOutput{limit: 1 << 20}, generationOutput{limit: 256 << 10}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := subprocess.Run(ctx, cmd, "provider:generate")
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}

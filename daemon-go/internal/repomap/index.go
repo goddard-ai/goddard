@@ -14,6 +14,8 @@ import (
 	"unicode/utf8"
 
 	ts "github.com/tree-sitter/go-tree-sitter"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type Index struct {
@@ -99,15 +101,15 @@ func sources(ctx context.Context, dir string) ([]string, error) {
 		return c
 	}
 	args := []string{"ls-files", "-z", "--others"}
-	if err := git("rev-parse", "--show-toplevel").Run(); err != nil {
-		if err := git("init", "--quiet", "--bare", "--template=", tmp).Run(); err != nil {
+	if err := subprocess.Run(ctx, git("rev-parse", "--show-toplevel"), "git:rev-parse"); err != nil {
+		if err := subprocess.Run(ctx, git("init", "--quiet", "--bare", "--template=", tmp), "git:init"); err != nil {
 			return nil, err
 		}
 		args = append([]string{"--git-dir=" + tmp, "--work-tree=" + dir}, args...)
 	}
 	// Git supports only one per-directory exclusion file per invocation.
 	// Intersect both listings so .ignore cannot expose a .gitignore entry.
-	names, err := listSources(git(append(args, "--exclude-standard", "--", ".")...), nil)
+	names, err := listSources(ctx, git(append(args, "--exclude-standard", "--", ".")...), nil)
 	if err != nil || len(names) == 0 {
 		return nil, err
 	}
@@ -115,9 +117,14 @@ func sources(ctx context.Context, dir string) ([]string, error) {
 	for _, n := range names {
 		allowed[n] = true
 	}
-	return listSources(git(append(args, "--exclude-per-directory=.ignore", "--", ".")...), allowed)
+	return listSources(ctx, git(append(args, "--exclude-per-directory=.ignore", "--", ".")...), allowed)
 }
-func listSources(cmd *exec.Cmd, allowed map[string]bool) ([]string, error) {
+func listSources(ctx context.Context, cmd *exec.Cmd, allowed map[string]bool) ([]string, error) {
+	release, err := subprocess.Acquire(ctx, "git:ls-files")
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	out, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err

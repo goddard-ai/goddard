@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 	"github.com/goddard-ai/goddard/daemon-go/internal/usage"
 )
 
@@ -189,7 +190,7 @@ func copilotAccount(ctx context.Context, env []string) (string, string) {
 	prepareProjectCommand(cmd)
 	out := helperOutput{limit: 64 << 10}
 	cmd.Stdout = &out
-	if cmd.Run() != nil || out.overflow {
+	if subprocess.Run(probe, cmd, "gh:auth") != nil || out.overflow {
 		return api, ""
 	}
 	return api, strings.TrimSpace(out.buf.String())
@@ -218,7 +219,7 @@ func (b *FixtureProviderProbeBackend) ampPlan(ctx context.Context, override *str
 	prepareProjectCommand(cmd)
 	stdout, stderr := helperOutput{limit: 1 << 20}, helperOutput{limit: 1 << 20}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err = cmd.Run()
+	err = subprocess.Run(probe, cmd, "amp:usage")
 	fail := func(reason string) error {
 		return &usage.PlanError{Key: "usage_error.probe_failed", Args: map[string]string{"provider": "Amp", "error": reason}}
 	}

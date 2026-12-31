@@ -16,6 +16,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func (b *FixtureProviderProbeBackend) nativeJSON(ctx context.Context, binary, cwd string, result any, args ...string) error {
@@ -40,7 +41,7 @@ func (b *FixtureProviderProbeBackend) nativeOutput(ctx context.Context, binary, 
 	prepareProjectCommand(cmd)
 	output := catalogOutput{cancel: cancel, limit: 64 << 20}
 	cmd.Stdout = &output
-	err = cmd.Run()
+	err = subprocess.Run(ctx, cmd, "amp:sessions")
 	if output.overflow {
 		return nil, errors.New("provider session output exceeds 64 MiB")
 	}

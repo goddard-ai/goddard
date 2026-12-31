@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 // Serialize transient catalog hosts. Live sessions own dedicated hosts in
@@ -92,7 +93,7 @@ func withDeepSeekHost(parent context.Context, binary string, env []string, run f
 	help.Stdout = &helpOut
 	help.Stderr = io.Discard
 	prepareProjectCommand(help)
-	_ = help.Run()
+	_ = subprocess.Run(helpCtx, help, "deepseek:web")
 	if help.Process != nil {
 		killProjectCommand(help)
 	}
@@ -109,6 +110,11 @@ func withDeepSeekHost(parent context.Context, binary string, env []string, run f
 		return err
 	}
 	defer os.RemoveAll(cwd)
+	releasePermit, permitErr := subprocess.Acquire(ctx, "deepseek:web")
+	if permitErr != nil {
+		return permitErr
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Dir = cwd
 	cmd.Env = env

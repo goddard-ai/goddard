@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 func (b *FixtureProviderProbeBackend) shuruBinary() (string, error) {
@@ -53,7 +54,7 @@ func ensureSandboxGuest(ctx context.Context, binary string, guest providers.Sand
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	if err := shuruCommand(ctx, binary, "init").Run(); err != nil {
+	if err := subprocess.Run(ctx, shuruCommand(ctx, binary, "init"), "shuru:init"); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -68,7 +69,7 @@ func ensureSandboxGuest(ctx context.Context, binary string, guest providers.Sand
 	cmd := shuruCommand(listing, binary, "checkpoint", "list")
 	out := helperOutput{limit: 1 << 20}
 	cmd.Stdout = &out
-	if err := cmd.Run(); err != nil {
+	if err := subprocess.Run(listing, cmd, "shuru:checkpoint"); err != nil {
 		if listing.Err() != nil {
 			return fmt.Errorf("could not list shuru checkpoints: %w", listing.Err())
 		}
@@ -86,7 +87,7 @@ func ensureSandboxGuest(ctx context.Context, binary string, guest providers.Sand
 			return nil
 		}
 	}
-	err := shuruCommand(ctx, binary, "checkpoint", "create", guest.Checkpoint, "--allow-net", "--", "sh", "-c", guest.Install).Run()
+	err := subprocess.Run(ctx, shuruCommand(ctx, binary, "checkpoint", "create", guest.Checkpoint, "--allow-net", "--", "sh", "-c", guest.Install), "shuru:checkpoint")
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

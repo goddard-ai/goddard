@@ -10,6 +10,8 @@ import (
 	"math"
 	"os/exec"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 type codexForkReply struct {
@@ -56,6 +58,11 @@ type codexCall func(string, map[string]any, any) error
 func withCodexServer(parent context.Context, binary, cwd string, env []string, operation func(codexCall) error) error {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
+	releasePermit, permitErr := subprocess.Acquire(ctx, "codex:app-server")
+	if permitErr != nil {
+		return permitErr
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "app-server", "--stdio")
 	cmd.Env = env
 	cmd.Dir, cmd.Stderr = cwd, io.Discard

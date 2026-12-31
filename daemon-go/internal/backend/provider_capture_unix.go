@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 // captureProviderShellFile uses a private FIFO so capture bytes never occupy
@@ -91,7 +93,7 @@ func captureProviderShellFile(ctx context.Context, shell string, args []string, 
 	cmd.Env = append(os.Environ(), "GODDARD_SHELL_ENV_CAPTURE_FILE="+path, "DISABLE_AUTO_UPDATE=true", "ZSH_TMUX_AUTOSTARTED=true", "ZSH_TMUX_AUTOSTART=false")
 	cmd.WaitDelay = time.Second
 	prepareProjectCommand(cmd)
-	err = cmd.Run()
+	err = subprocess.Run(childCtx, cmd, "shell:env")
 	if cmd.Process != nil {
 		killProjectCommand(cmd)
 	}

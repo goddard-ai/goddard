@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
@@ -85,6 +86,9 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	var action string
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
+	}
+	if action == "inspectCheckoutStatus" || action == "captureTurnStart" {
+		ctx = subprocess.WithInteractive(ctx, action)
 	}
 	switch action {
 	case "commit", "push", "pushBase", "land", "rebaseOnto":

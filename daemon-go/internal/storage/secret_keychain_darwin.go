@@ -7,6 +7,8 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 const keychainService = "ai.goddard.integrations"
@@ -24,7 +26,7 @@ func securityQuote(value string) string {
 func securityCommand(ctx context.Context, command string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/security", "-i")
 	cmd.Stdin = strings.NewReader(command)
-	out, err := cmd.Output()
+	out, err := subprocess.Output(ctx, cmd, "security:-i")
 	if err != nil {
 		return nil, errors.New("credential store is unavailable")
 	}

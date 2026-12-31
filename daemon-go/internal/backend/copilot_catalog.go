@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subprocess"
 )
 
 // discoverCopilotModels speaks the SDK's stdio transport. Failed probes return
@@ -64,6 +65,11 @@ func copilotRequest(parent context.Context, binary, cwd string, env []string, me
 	case <-ctx.Done():
 		return nil
 	}
+	releasePermit, permitErr := subprocess.Acquire(ctx, "copilot:--server")
+	if permitErr != nil {
+		return nil
+	}
+	defer releasePermit()
 	cmd := exec.CommandContext(ctx, binary, "--server", "--stdio", "--no-auto-update")
 	cmd.Env = env
 	cmd.Dir = cwd
