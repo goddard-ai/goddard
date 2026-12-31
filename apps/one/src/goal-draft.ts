@@ -63,6 +63,17 @@ export async function activateGoalDraft(
     )
   )
     throw new Error('The draft project changed.')
+  if (task.side_chat_of) {
+    const parent = catalog.sessions.find((s) => s.id === task.side_chat_of)
+    if (
+      !parent ||
+      parent.archived_at != null ||
+      parent.side_chat_of ||
+      parent.project_id !== task.project_id ||
+      !!parent.incognito !== !!task.incognito
+    )
+      throw new Error('The parent task changed.')
+  }
   const existing = catalog.sessions.find((s) => s.id === task.id)
   if (existing) {
     if (existing.project_id === task.project_id) draftGoal.created(existing)

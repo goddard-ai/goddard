@@ -24,7 +24,7 @@ import { TranscriptView } from './transcript-view'
 import { transcriptLanding } from './transcript-landing'
 import { TranscriptAnnotationOffer } from './annotation-offer'
 import type { EmployeeCheckout } from './employee-workspace'
-import { sendSidePrompt } from './side-chat'
+import { sendSidePrompt, sideDraftGoal } from './side-chat'
 import { saveModelSettings } from './model-settings'
 import { Composer } from './composer'
 import type { EmployeeRoute } from './employee-route'
@@ -335,6 +335,10 @@ export function PanelChat({
                       task,
                       cwd: referencePath,
                       draft,
+                      draftGoal:
+                        draft && tab.kind === 'sideChat'
+                          ? sideDraftGoal(tab, current, refresh)
+                          : undefined,
                       current,
                       notify,
                       remote: checkout.remote,

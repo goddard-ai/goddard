@@ -166,6 +166,26 @@ type PreparedSideChat = ReturnType<typeof prepareNewTask> & { expectedProjectPat
 const attempts = new WeakMap<SideChatTab['parent'], PreparedSideChat>()
 const registered = new WeakSet<AgentSession>()
 
+export function sideDraftGoal(
+  tab: SideChatTab,
+  current: () => boolean,
+  refresh: () => void,
+): import('./goal-draft').GoalDraftOwner | undefined {
+  const draft = tab.initial
+  if (!draft) return
+  return {
+    current: () => current() && !registered.has(draft) && !attempts.has(tab.parent),
+    created(saved) {
+      if (saved.id !== draft.id || !ownsSideChat(tab.parent, saved))
+        throw new Error('The side chat changed.')
+      registered.add(draft)
+      refresh()
+    },
+    // Side chats inherit a checkout and never provision their own.
+    retainWorkspace() {},
+  }
+}
+
 export function editSideDraft(
   tab: SideChatTab,
   change: Pick<AgentSession, 'title'> | Pick<AgentSession, 'service_tier'>,

@@ -3,6 +3,7 @@ import type { AgentSession, SlashCommand, WakuClient } from '@waku/client'
 import type { CompactTarget } from './compact-context'
 import { submitGoal, dispatchGoal, saveObjective, type GoalEditor } from './goal-command'
 import { prepareGoalTask } from './goal-draft'
+import { newSideChat, sideChatTab, sideDraftGoal } from './side-chat'
 import { newTask } from './new-task'
 
 const builtin: SlashCommand = {
@@ -12,7 +13,7 @@ const builtin: SlashCommand = {
   description: '',
   argument_hint: null,
 }
-function fixture() {
+function fixture(parent?: AgentSession) {
   const task = newTask('project')
   const state = { saved: null as AgentSession | null, fail: false, active: true }
   const calls: any[] = []
@@ -27,7 +28,7 @@ function fixture() {
           return {
             type: 'taskState',
             projects: [{ id: task.project_id, path: '/repo' }],
-            sessions: state.saved ? [state.saved] : [],
+            sessions: [...(parent ? [parent] : []), ...(state.saved ? [state.saved] : [])],
           }
         case 'workspace':
           return {
@@ -164,4 +165,26 @@ test('managed goal-first tasks record one notice then start a hidden prompt on t
     command: { type: 'promptWithConfiguration', hidden: true },
   })
   expect(calls.at(-1).command.prompt).toContain('Start working toward this goal.')
+})
+
+test('goal-first side chats start on the child and refuse an archived parent', async () => {
+  const parent = newTask('project')
+  const { target, submit, calls, state } = fixture(parent)
+  const child = newSideChat(parent)
+  const tab = sideChatTab('task', 'host', parent, child, 'Side chat')
+  tab.initial = child
+  target.task = child
+  let refreshed = 0
+  target.draftGoal = sideDraftGoal(tab, () => true, () => refreshed++)
+  parent.archived_at = 1
+  await expect(submit('/goal review')).rejects.toThrow('parent task changed')
+  expect(state.saved).toBeNull()
+  parent.archived_at = null
+  await submit('/goal review')
+  expect(refreshed).toBe(1)
+  expect(state.saved).toMatchObject({
+    id: child.id, side_chat_of: parent.id, messages: [{ content: 'Set goal: review' }],
+  })
+  expect(calls.at(-1)).toMatchObject({ id: child.id, command: { type: 'goal' } })
+  expect(target.draftGoal?.current()).toBe(false)
 })

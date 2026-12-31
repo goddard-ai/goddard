@@ -90,6 +90,8 @@ async function loadTask(target: CompactTarget) {
     !live ||
     live.id !== task.id ||
     live.project_id !== task.project_id ||
+    (live.side_chat_of ?? null) !== (task.side_chat_of ?? null) ||
+    !!live.incognito !== !!task.incognito ||
     live.archived_at != null ||
     !sameSessionRuntimeOptions(live, task) ||
     (live.history_generation ?? 0) !== (task.history_generation ?? 0) ||

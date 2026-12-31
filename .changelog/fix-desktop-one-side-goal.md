@@ -1,0 +1,1 @@
+- Start a side chat in One with `/goal` before sending a message.
