@@ -1,0 +1,1 @@
+- Change Base Branch in One now discards stale branch choices after a disconnect or another Git operation on the same checkout.

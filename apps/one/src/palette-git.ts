@@ -349,6 +349,7 @@ export function paletteGit(
     }
   }
   return {
+    checkout,
     syncScope: { client, daemon, cwd, current, remoteOwner },
     base: recovering ? null : base,
     client,

@@ -29,6 +29,7 @@ import {
   type CompactTarget,
 } from './compact-context'
 import { GitCommitDialog } from './git-commit-dialog'
+import { watchBasePicker, type BasePickerChoices } from './git-base-picker'
 import type { PaletteGit } from './palette-git'
 import {
   type CommandSection,
@@ -232,33 +233,27 @@ export function CommandPalette({
   const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts' | 'issue-project' | 'issue-template'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
-    choices?: Awaited<ReturnType<PaletteGit['load']>>
+    choices?: BasePickerChoices
     error?: string
   } | null>(null)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (mode !== 'base' || !picker) return
     const command = picker.command
-    if (!worktreeGit?.canChange || command.id !== worktreeGit.id || command.client !== worktreeGit.client) {
+    function invalidate() {
+      setPicker(null)
       setMode('main')
       setQuery('')
-      return
+      setSelected(0)
+      setSelectedId(null)
     }
-    let active = true
-    void command.load().then(
-      (choices) => {
-        if (active) setPicker({ command, choices })
-      },
-      (error) => {
-        if (active)
-          setPicker({
-            command,
-            error: error instanceof Error ? error.message : 'Could not load branches.',
-          })
-      },
+    if (!worktreeGit?.canChange || command.id !== worktreeGit.id || command.client !== worktreeGit.client)
+      return invalidate()
+    return watchBasePicker(
+      command,
+      (choices) => setPicker({ command, choices }),
+      (error) => setPicker({ command, error }),
+      invalidate,
     )
-    return () => {
-      active = false
-    }
   }, [mode, picker?.command, worktreeGit?.canChange, worktreeGit?.id, worktreeGit?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -476,8 +471,7 @@ export function CommandPalette({
       if (choices && picker.command.id === worktreeGit?.id && picker.command.client === worktreeGit.client)
         choices.names.forEach((name, index) =>
           add('base:' + name, name, name === worktreeGit.base ? desktopText(locale, 'command_palette.current_base') : undefined, -index, () => {
-            onClose()
-            void picker.command.choose(choices.branch, name)
+            if (choices.choose(name)) onClose()
           }),
         )
     } else if (mode === 'focus') {
