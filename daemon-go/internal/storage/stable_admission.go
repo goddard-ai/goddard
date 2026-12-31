@@ -126,74 +126,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if err != nil {
 		return nil, err
 	}
-	var resume string
-	if opts.Provider == "muse" && (saved != nil || requested != nil) {
-		cursor, ok := decodeProviderCursor(saved)
-		if !ok || cursor["sessionId"] == "" || (requested != nil && !bytes.Equal(requested, saved)) {
-			return nil, errors.New("Muse session does not match the task")
-		}
-	} else if oneOf(opts.Provider, "pi", "ohMyPi") && (saved != nil || requested != nil) {
-		if saved == nil || (requested != nil && !bytes.Equal(saved, requested)) {
-			return nil, errors.New("Pi session does not match the task")
-		}
-		cursor, _ := decodeProviderCursor(saved)
-		path, _ := cursor["sessionFile"].(string)
-		if cursor["sessionId"] == "" || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
-			return nil, errors.New("Pi requires a saved native session file")
-		}
-	} else if opts.Provider == "amp" && (saved != nil || requested != nil) {
-		cursor, _, err := providerForkContext(opts.Provider, saved)
-		if err != nil {
-			return nil, err
-		}
-		resume, _ = cursor["threadId"].(string)
-		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
-			return nil, errors.New("invalid or mismatched durable Amp thread")
-		}
-	} else if oneOf(opts.Provider, "claude", "copilot", "deepSeek", "openCode") && (saved != nil || requested != nil) {
-		var cursor struct {
-			SessionID string `json:"sessionId"`
-		}
-		if json.Unmarshal(saved, &cursor) != nil || (requested != nil && !bytes.Equal(requested, saved)) {
-			return nil, errors.New("native resume cursor does not match the task")
-		}
-		if opts.Provider == "openCode" {
-			if !providers.ValidOpenCodeSession(cursor.SessionID) {
-				return nil, errors.New("invalid OpenCode session")
-			}
-			resume = cursor.SessionID
-		} else {
-			resume, err = wireuuid.Normalize(cursor.SessionID)
-		}
-		if err != nil || resume != cursor.SessionID {
-			return nil, errors.New("invalid durable native resume cursor")
-		}
-	} else if genericACPProvider(opts.Provider) && (saved != nil || requested != nil) {
-		cursor, _, err := providerForkContext(opts.Provider, saved)
-		if err != nil {
-			return nil, err
-		}
-		if cursor == nil || requested != nil && !bytes.Equal(requested, saved) {
-			return nil, errors.New("ACP session does not match the task")
-		}
-		resume, _ = cursor[nativeIDField(opts.Provider)].(string)
-		if !(opts.Provider == "cursor" && resume == "") && !validACPSessionID(resume) {
-			return nil, errors.New("invalid ACP session identity")
-		}
-	} else if saved != nil || requested != nil {
-		if opts.Provider != "codex" || !opts.PersistentCodex {
-			return nil, errors.New("the stable runtime cannot resume a legacy provider session")
-		}
-		var cursor struct {
-			ThreadID string `json:"threadId"`
-		}
-		if json.Unmarshal(saved, &cursor) != nil || cursor.ThreadID == "" {
-			return nil, errors.New("invalid durable Codex resume cursor")
-		}
-		resume = cursor.ThreadID
-		if requested != nil && (json.Unmarshal(requested, &cursor) != nil || cursor.ThreadID != resume) {
-			return nil, errors.New("runtime resume cursor does not match the task")
-		}
+	resume, err := stableResumeID(opts.Provider, opts.PersistentCodex, saved, requested)
+	if err != nil {
+		return nil, err
 	}
 	if saveNonNull(session["pending_provider_context"]) {
 		_, hasContext, err := pendingPromptContext(session)
@@ -777,4 +712,80 @@ func (m MCPLaunch) acpStdio() ([]map[string]any, error) {
 		servers = append(servers, map[string]any{"name": "goddard_" + server.ID, "command": server.Command, "args": append([]string{}, server.Args...), "env": env})
 	}
 	return servers, nil
+}
+
+// stableResumeID validates native resume state for both admission and idle
+// cleanup. Muse and Pi pass the entire saved cursor instead of a string ID.
+func stableResumeID(provider string, persistentCodex bool, saved, requested json.RawMessage) (string, error) {
+	var err error
+	var resume string
+	if provider == "muse" && (saved != nil || requested != nil) {
+		cursor, ok := decodeProviderCursor(saved)
+		if !ok || cursor["sessionId"] == "" || (requested != nil && !bytes.Equal(requested, saved)) {
+			return "", errors.New("Muse session does not match the task")
+		}
+	} else if oneOf(provider, "pi", "ohMyPi") && (saved != nil || requested != nil) {
+		if saved == nil || (requested != nil && !bytes.Equal(saved, requested)) {
+			return "", errors.New("Pi session does not match the task")
+		}
+		cursor, _ := decodeProviderCursor(saved)
+		path, _ := cursor["sessionFile"].(string)
+		if cursor["sessionId"] == "" || !filepath.IsAbs(path) || filepath.Ext(path) != ".jsonl" {
+			return "", errors.New("Pi requires a saved native session file")
+		}
+	} else if provider == "amp" && (saved != nil || requested != nil) {
+		cursor, _, err := providerForkContext(provider, saved)
+		if err != nil {
+			return "", err
+		}
+		resume, _ = cursor["threadId"].(string)
+		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
+			return "", errors.New("invalid or mismatched durable Amp thread")
+		}
+	} else if oneOf(provider, "claude", "copilot", "deepSeek", "openCode") && (saved != nil || requested != nil) {
+		var cursor struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(saved, &cursor) != nil || (requested != nil && !bytes.Equal(requested, saved)) {
+			return "", errors.New("native resume cursor does not match the task")
+		}
+		if provider == "openCode" {
+			if !providers.ValidOpenCodeSession(cursor.SessionID) {
+				return "", errors.New("invalid OpenCode session")
+			}
+			resume = cursor.SessionID
+		} else {
+			resume, err = wireuuid.Normalize(cursor.SessionID)
+		}
+		if err != nil || resume != cursor.SessionID {
+			return "", errors.New("invalid durable native resume cursor")
+		}
+	} else if genericACPProvider(provider) && (saved != nil || requested != nil) {
+		cursor, _, err := providerForkContext(provider, saved)
+		if err != nil {
+			return "", err
+		}
+		if cursor == nil || requested != nil && !bytes.Equal(requested, saved) {
+			return "", errors.New("ACP session does not match the task")
+		}
+		resume, _ = cursor[nativeIDField(provider)].(string)
+		if !(provider == "cursor" && resume == "") && !validACPSessionID(resume) {
+			return "", errors.New("invalid ACP session identity")
+		}
+	} else if saved != nil || requested != nil {
+		if provider != "codex" || !persistentCodex {
+			return "", errors.New("the stable runtime cannot resume a legacy provider session")
+		}
+		var cursor struct {
+			ThreadID string `json:"threadId"`
+		}
+		if json.Unmarshal(saved, &cursor) != nil || cursor.ThreadID == "" {
+			return "", errors.New("invalid durable Codex resume cursor")
+		}
+		resume = cursor.ThreadID
+		if requested != nil && (json.Unmarshal(requested, &cursor) != nil || cursor.ThreadID != resume) {
+			return "", errors.New("runtime resume cursor does not match the task")
+		}
+	}
+	return resume, nil
 }

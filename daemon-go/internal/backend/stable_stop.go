@@ -20,6 +20,7 @@ type stableStopper interface {
 	StopCurrentAndNotify(context.Context, string, uint64, storage.StopLabels, func() (string, error), func(error)) (runtimeipc.CommandReceipt, error)
 }
 type stableStopRoute struct {
+	lastActive       time.Time
 	scopedMCP        storage.ScopedMCP
 	mu               sync.Mutex
 	settingsGate     chan struct{}
@@ -124,7 +125,7 @@ func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStoppe
 	if b.Hub == nil || owner == nil || owner.TaskID() != task {
 		return errors.New("stable stop route is invalid")
 	}
-	next := &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
+	next := &stableStopRoute{lastActive: time.Now(), runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
 	for {
 		b.mu.Lock()
 		old := b.routes[task]
@@ -420,6 +421,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		return nil, errors.New("daemon runtime was replaced")
 	}
+	route.lastActive = time.Now()
 	if kind == "applyOptions" {
 		return b.handleStableOptions(ctx, task, runtime, route, request.Command)
 	}

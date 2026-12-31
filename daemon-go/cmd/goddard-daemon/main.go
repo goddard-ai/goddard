@@ -330,7 +330,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("load memory recovery: %w", err)
 	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
-	memory.WatchPressure(runtimeCtx)
+	pressure := memory.WatchPressure(runtimeCtx)
 	runtime := &backend.StableRuntimeBackend{
 		MemoryRecovery: memory,
 		Hub:            hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
@@ -594,6 +594,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		defer stop()
 		metadata.SidebarBoss = runtime.SidebarBoss
+	}
+	if runtime.Start != nil {
+		stopReaper := runtime.StartIdleReaper(runtimeCtx, pressure, readSettings, func(err error) { fmt.Fprintf(stderr, "idle runtime cleanup: %v\n", err) })
+		defer stopReaper()
 	}
 	stopPromptStarts := runtime.StartLocalPromptWorker(runtimeCtx, func(err error) { fmt.Fprintf(stderr, "agent prompt startup: %v\n", err) })
 	defer stopPromptStarts()

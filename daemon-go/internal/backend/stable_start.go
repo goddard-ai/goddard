@@ -128,7 +128,7 @@ func (b *StableRuntimeBackend) bindFresh(task, runtime string, owner stableStopp
 	if err := b.ensureSessionNotRemoved(task); err != nil {
 		return nil, err
 	}
-	route := &stableStopRoute{runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
+	route := &stableStopRoute{lastActive: time.Now(), runtime: runtime, owner: owner, settingsGate: make(chan struct{}, 1), retired: make(chan struct{})}
 	route.mu.Lock()
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -2,7 +2,10 @@ package storage
 
 import "golang.org/x/sys/unix"
 
-func hostMemoryCritical() bool {
+func hostMemoryLevel() memoryLevel {
 	usable, err := unix.SysctlUint32("kern.memorystatus_level")
-	return err == nil && macMemoryCritical(int32(usable))
+	if err != nil {
+		return normalMemory
+	}
+	return macMemoryLevel(int32(usable))
 }

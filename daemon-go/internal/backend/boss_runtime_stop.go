@@ -55,7 +55,7 @@ func (b *StableRuntimeBackend) StopBossProviderRuntime(ctx context.Context, task
 	for {
 		err = b.withProviderSwitch(ctx, task, command, func(stop func() error) error {
 			return stop()
-		}, interrupt)
+		}, interrupt, nil)
 		if !errors.Is(err, storage.ErrSwitchReplayChanged) && !errors.Is(err, storage.ErrRuntimeWorkUnsettled) && !errors.Is(err, storage.ErrProviderTerminationPending) && !errors.Is(err, storage.ErrProviderStopReconciliation) {
 			return err
 		}

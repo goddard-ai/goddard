@@ -30,6 +30,7 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	for _, provider := range []string{"devin", "codex"} {
 		t.Run(provider, func(t *testing.T) { testStableStartWebSocket(t, provider, false, false, "") })
 	}
+	t.Run("idle", func(t *testing.T) { testStableStartWebSocket(t, "codex", false, false, "idle") })
 	t.Run("activation failure", func(t *testing.T) { testStableStartWebSocket(t, "codex", true, false, "") })
 	t.Run("agent admission", func(t *testing.T) { testStableStartWebSocket(t, "codex", false, true, "") })
 }
@@ -114,7 +115,11 @@ func TestBossSchedulerReattachesAfterDaemonRestart(t *testing.T) {
 	testStableStartWebSocket(t, "codex", false, false, "scheduler-restart")
 }
 
-func testStableStartWebSocket(t *testing.T, provider string, failActivation, agentAdmission bool, bossPath string) {
+func testStableStartWebSocket(t *testing.T, provider string, failActivation, agentAdmission bool, scenario string) {
+	bossPath := scenario
+	if scenario == "idle" {
+		bossPath = ""
+	}
 	binary := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if binary == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to Rust runtime fixture")
@@ -195,7 +200,12 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		t.Fatal("invalid fixture identity")
 	}
 	dataRoot := t.TempDir()
-	db := seedHydrationDB(t, dataRoot, true, false, false, false)
+	db := seedHydrationDetail(t, dataRoot, true, false, false, false, func(detail map[string]any) {
+		if scenario == "idle" {
+			detail["queued_messages"] = []any{}
+			detail["provider_cursor"] = map[string]any{"provider": "codex", "threadId": "fixture-thread"}
+		}
+	})
 	if bossPath != "" {
 		if err = db.Close(); err != nil {
 			t.Fatal(err)
@@ -263,6 +273,7 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		}
 	}
 	ingressErrors := make(chan error, 2)
+	backend.Start.PersistentCodex = scenario == "idle"
 	backend.Start.IngressBackend = backend
 	backend.Start.OnIngressExit = func(_, _ string, err error) { ingressErrors <- err }
 	if strings.HasPrefix(bossPath, "scheduler") {
@@ -424,6 +435,51 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	_ = conn.Close()
 	if err != nil || storedRuntime != runtime {
 		t.Fatalf("durable daemon route = %q, want %q: %v", storedRuntime, runtime, err)
+	}
+	if scenario == "idle" {
+		backend.mu.Lock()
+		route := backend.routes[fixtureID]
+		backend.mu.Unlock()
+		if route == nil {
+			t.Fatal("missing runtime")
+		}
+		reap := func(now time.Time, seconds uint64, shed bool, want int) {
+			t.Helper()
+			// A pass may skip a busy route while the startup pump drains events.
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				if err := backend.reapIdle(ctx, now, seconds, shed); err != nil {
+					t.Fatal(err)
+				}
+				if want != 0 || backend.RuntimeCount() == 0 || time.Now().After(deadline) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if got := backend.RuntimeCount(); got != want {
+				t.Fatalf("live runtimes = %d, want %d, eligible %t", got, want, backend.Sessions.RuntimeEvictable(fixtureID, true))
+			}
+		}
+		reap(time.Now(), 1800, false, 1)
+		reap(time.Now().Add(time.Hour), 0, true, 1)
+		route.mu.Lock()
+		last := route.lastActive
+		route.lastActive = time.Now()
+		route.mu.Unlock()
+		if err := backend.reapIdleRoute(ctx, fixtureID, route, last); !errors.Is(err, storage.ErrRuntimeWorkUnsettled) {
+			t.Fatalf("stale activity check: %v", err)
+		}
+		reap(time.Now(), 1800, true, 0)
+		var links int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM stable_runtime_links WHERE session_id=?", fixtureID).Scan(&links); err != nil || links != 0 {
+			t.Fatalf("remaining stable links %d: %v", links, err)
+		}
+		restarted := send("00000000-0000-4000-8000-000000000096", "00000000-0000-4000-8000-000000000097", map[string]any{"type": "start", "options": opts})
+		if restarted["outcome"].(map[string]any)["status"] != "ok" {
+			t.Fatalf("restart after eviction: %+v", restarted)
+		}
+		reap(time.Now().Add(time.Hour), 1800, false, 0)
+		return
 	}
 	if agentAdmission {
 		cli := exec.CommandContext(ctx, helper, "read")

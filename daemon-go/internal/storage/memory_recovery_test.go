@@ -67,7 +67,7 @@ func TestMemoryRecovery(t *testing.T) {
 }
 
 func TestMemoryPressureAdmission(t *testing.T) {
-	if macMemoryCritical(15) || !macMemoryCritical(14) {
+	if macMemoryLevel(15) != elevatedMemory || macMemoryLevel(14) != criticalMemory || macMemoryLevel(25) != normalMemory || macMemoryLevel(24) != elevatedMemory {
 		t.Fatal("wrong macOS critical threshold")
 	}
 	for input, want := range map[string]bool{
@@ -76,9 +76,12 @@ func TestMemoryPressureAdmission(t *testing.T) {
 		"some avg10=invalid":                                false,
 		"full avg10=99":                                     false,
 	} {
-		if linuxMemoryCritical(input) != want {
+		if (linuxMemoryLevel(input) == criticalMemory) != want {
 			t.Fatal(input)
 		}
+	}
+	if linuxMemoryLevel("some avg10=20.0") != normalMemory || linuxMemoryLevel("some avg10=20.1") != elevatedMemory {
+		t.Fatal("wrong Linux pressure threshold")
 	}
 	const task = "11111111-aaaa-4111-8111-111111111111"
 	m := &MemoryRecovery{}

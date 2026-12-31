@@ -2,7 +2,10 @@ package storage
 
 import "os"
 
-func hostMemoryCritical() bool {
+func hostMemoryLevel() memoryLevel {
 	data, err := os.ReadFile("/proc/pressure/memory")
-	return err == nil && linuxMemoryCritical(string(data))
+	if err != nil {
+		return normalMemory
+	}
+	return linuxMemoryLevel(string(data))
 }

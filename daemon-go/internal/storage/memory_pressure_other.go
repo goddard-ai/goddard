@@ -2,4 +2,4 @@
 
 package storage
 
-func hostMemoryCritical() bool { return false }
+func hostMemoryLevel() memoryLevel { return normalMemory }

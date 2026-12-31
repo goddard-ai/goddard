@@ -14,10 +14,10 @@ import (
 // WithProviderSwitch fences admission, event application and route replacement
 // through planning, confirmed host termination, durable commit and retirement.
 func (b *StableRuntimeBackend) WithProviderSwitch(ctx context.Context, taskID, commandID string, run func(func() error) error) error {
-	return b.withProviderSwitch(ctx, taskID, commandID, run, nil)
+	return b.withProviderSwitch(ctx, taskID, commandID, run, nil, nil)
 }
 
-func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, commandID string, run func(func() error) error, interrupt func(any) error) error {
+func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, commandID string, run func(func() error) error, interrupt func(any) error, idle *stableStopRoute) error {
 	task, err := wireuuid.Normalize(taskID)
 	if err != nil {
 		return err
@@ -30,6 +30,9 @@ func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, c
 		b.mu.Lock()
 		route := b.routes[task]
 		b.mu.Unlock()
+		if idle != nil && route != idle {
+			return storage.ErrRuntimeWorkUnsettled
+		}
 		called, stopped := false, false
 		stop := func() error {
 			if called {
@@ -39,6 +42,9 @@ func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, c
 			link, err := b.Sessions.StableLinkForSession(ctx, task)
 			if err != nil {
 				return err
+			}
+			if idle != nil && link == nil {
+				return storage.ErrRuntimeWorkUnsettled
 			}
 			if link != nil {
 				type switchOwner interface {
@@ -90,7 +96,16 @@ func (b *StableRuntimeBackend) withProviderSwitch(ctx context.Context, taskID, c
 					}
 				}
 				if !recovery {
-					if _, err = owner.StopProviderSessionForSwitch(ctx, commandID); err == nil {
+					if idle != nil {
+						managed, ok := owner.(*storage.ManagedStableAttachment)
+						if !ok {
+							return storage.ErrRuntimeWorkUnsettled
+						}
+						_, err = managed.StopIdleProviderSession(ctx, commandID, b.Start != nil && b.Start.PersistentCodex)
+					} else {
+						_, err = owner.StopProviderSessionForSwitch(ctx, commandID)
+					}
+					if err == nil {
 						stopped = true
 						return nil
 					} else if interrupt != nil && errors.Is(err, storage.ErrRuntimeWorkUnsettled) {

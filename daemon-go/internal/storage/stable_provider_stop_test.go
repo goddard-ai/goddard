@@ -43,6 +43,15 @@ func TestStopProviderRejectsUntrackedHostQueue(t *testing.T) {
 	attachment := &StableAttachment{live: live, row: row, host: fixture}
 	owner := &ManagedStableAttachment{manager: manager, taskID: row.SessionID, attachment: attachment, owner: fixture}
 	manager.attachments[row.SessionID] = owner
+	live.sessions[row.SessionID] = sessionFields{"status": json.RawMessage(`"idle"`), "turns": json.RawMessage("[]"), "messages": json.RawMessage("[]")}
+	if !live.RuntimeEvictable(row.SessionID, false) {
+		t.Fatal("expected idle before enqueue")
+	}
+	live.sessions[row.SessionID]["queued_messages"] = json.RawMessage(`[{"content":"new work"}]`)
+	if _, err := owner.StopIdleProviderSession(ctx, "00000000-0000-4000-8000-000000000004", false); !errors.Is(err, ErrRuntimeWorkUnsettled) {
+		t.Fatalf("late enqueue: %v", err)
+	}
+	delete(live.sessions[row.SessionID], "queued_messages")
 	if _, err := owner.StopProviderSessionForSwitch(ctx, "00000000-0000-4000-8000-000000000004"); err == nil {
 		t.Fatal("untracked host work was retired")
 	}

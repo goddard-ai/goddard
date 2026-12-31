@@ -27,6 +27,16 @@ var ErrSwitchReplayPending = errors.New("stopped runtime has events requiring re
 // Agent leases are retired only after confirmed termination, with durable
 // evidence retained across a lost release response.
 func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Context, commandID string) (runtimeipc.CommandReceipt, error) {
+	return a.stopProviderSession(ctx, commandID, false, false)
+}
+
+// StopIdleProviderSession performs the final queue and cursor check under
+// the same session write gate as the durable stop intent.
+func (a *ManagedStableAttachment) StopIdleProviderSession(ctx context.Context, commandID string, persistentCodex bool) (runtimeipc.CommandReceipt, error) {
+	return a.stopProviderSession(ctx, commandID, true, persistentCodex)
+}
+
+func (a *ManagedStableAttachment) stopProviderSession(ctx context.Context, commandID string, idleOnly, persistentCodex bool) (runtimeipc.CommandReceipt, error) {
 	var empty runtimeipc.CommandReceipt
 	commandID, err := wireuuid.Normalize(commandID)
 	if err != nil {
@@ -58,6 +68,9 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	}
 	attachment.live.writeMu.Lock()
 	defer attachment.live.writeMu.Unlock()
+	if idleOnly && !attachment.live.RuntimeEvictable(a.taskID, persistentCodex) {
+		return empty, ErrRuntimeWorkUnsettled
+	}
 	conn, err := attachment.live.db.Conn(ctx)
 	if err != nil {
 		return empty, err
@@ -74,6 +87,15 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 	if a.stream != nil {
 		if err := refreshSwitchSubmissionReceipts(ctx, conn, a.stream, *row); err != nil {
 			return empty, err
+		}
+	}
+	if idleOnly {
+		held, err := hasStoppedHostHolds(ctx, conn, a.taskID)
+		if err != nil {
+			return empty, err
+		}
+		if held {
+			return empty, ErrRuntimeWorkUnsettled
 		}
 	}
 	// Rust rollback and a future provider generation must not lose the only

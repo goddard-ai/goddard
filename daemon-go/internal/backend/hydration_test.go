@@ -58,6 +58,11 @@ func fixtureTranscriptBlocks() []any {
 
 func seedHydrationDB(t *testing.T, root string, indexed, updated, long, checkpointChanged bool) *sql.DB {
 	t.Helper()
+	return seedHydrationDetail(t, root, indexed, updated, long, checkpointChanged, nil)
+}
+
+func seedHydrationDetail(t *testing.T, root string, indexed, updated, long, checkpointChanged bool, configure func(map[string]any)) *sql.DB {
+	t.Helper()
 	checkpointChanged = checkpointChanged || !indexed
 	db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_journal_mode=WAL&_busy_timeout=5000")
 	if err != nil {
@@ -98,6 +103,9 @@ func seedHydrationDB(t *testing.T, root string, indexed, updated, long, checkpoi
 		"outcome_reminder": []any{map[string]any{"task_id": "00000000-0000-4000-8000-000000000005", "unattended_since": 1, "last_activity_at": 2}},
 		"report_trigger":   map[string]any{"eventId": "00000000-0000-4000-8000-000000000006", "employee": "00000000-0000-4000-8000-000000000005", "employeeName": "T", "jobTitle": "Researcher", "kind": "finished", "boundary": "opening"},
 	}}
+	if configure != nil {
+		configure(detail)
+	}
 	encoded, err := json.Marshal(detail)
 	if err != nil {
 		t.Fatal(err)

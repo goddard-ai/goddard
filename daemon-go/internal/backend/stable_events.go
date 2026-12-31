@@ -71,6 +71,9 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 	}
 	interrupt := false
 	result, err := poller.PollAndNotify(ctx, 0, seconds, millis, newID, func(events []storage.StableDriverEvent) {
+		if len(events) > 0 {
+			route.lastActive = time.Now()
+		}
 		for _, event := range events {
 			if route.observePlan != nil && route.observePlan(event.Kind, event.Payload) {
 				route.planBlocked = true
