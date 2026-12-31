@@ -242,6 +242,7 @@ export function modelPickerKeys(bytes?: ArrayBuffer) {
   ]
   const sequence = shortcutSequence<'forward' | 'backward'>()
   return {
+    shortcut: forward.at(-1),
     hint: forward.length ? shortcutLabel(forward[forward.length - 1]!) : undefined,
     reset: sequence.reset,
     match(event: KeyboardEvent) {

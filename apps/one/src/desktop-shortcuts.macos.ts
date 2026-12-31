@@ -1,3 +1,5 @@
+import { fileShortcuts } from './file-shortcuts'
+import { shortcutLabel } from './shortcut-sequence'
 import { useEffect, useState } from 'react'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
 import {
@@ -86,4 +88,23 @@ export function desktopPushBindings() {
 
 export function desktopTaskNavigation() {
   return profile().navigation
+}
+
+export function useFileShortcutHints() {
+  const [hints, setHints] = useState<
+    Partial<Record<'newTask' | 'newTaskIn' | 'newProject', string>>
+  >({})
+  useEffect(() => {
+    const { profile } = fileShortcuts(desktopShortcutProfile())
+    const label = (action: keyof typeof profile) => {
+      const keys = profile[action].at(-1)
+      return keys && shortcutLabel(keys)
+    }
+    setHints({
+      newTask: label('newTask'),
+      newTaskIn: label('newTaskIn'),
+      newProject: label('newProject'),
+    })
+  }, [])
+  return hints
 }

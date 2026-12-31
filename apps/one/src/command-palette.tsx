@@ -1,3 +1,4 @@
+import { useFileShortcutHints } from './desktop-shortcuts.macos'
 import { backupProjects } from './merge-submit-backup'
 import { BackupPicker } from './merge-submit-backup-picker'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -189,6 +190,7 @@ export function CommandPalette({
   identifiers?: readonly TaskIdentifier[]
   onCopyIdentifier(item: TaskIdentifier): void
 }) {
+  const fileHints = useFileShortcutHints()
   const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -639,7 +641,7 @@ export function CommandPalette({
           onNewIncognitoTask()
         }, 'incognito temporary chat private off the record')
       if (onNewTaskIn)
-        add('new-task-in', desktopText(locale, 'command_palette.new_task_in'), '⇧⌘N', 0, () => {
+        add('new-task-in', desktopText(locale, 'command_palette.new_task_in'), fileHints.newTaskIn, 0, () => {
           onClose()
           onNewTaskIn()
         }, 'project folder directory')
@@ -689,7 +691,7 @@ export function CommandPalette({
           rightPanel.toggle()
         }, 'toggle show hide right panel files diff review changes')
       if (onOpenProject)
-        add('open-project', 'Open project…', '⌘O', 0, () => {
+        add('open-project', 'Open project…', fileHints.newProject, 0, () => {
           onClose()
           onOpenProject()
         }, 'add project directory folder')
@@ -993,6 +995,7 @@ export function CommandPalette({
     compact,
     rush,
     compactScope,
+    fileHints,
     taskCommands,
     git,
     sync,

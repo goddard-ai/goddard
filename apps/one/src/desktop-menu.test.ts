@@ -131,3 +131,45 @@ test('native menu localization survives language changes and a One window reacti
     application.items.filter((item) => item.representedObject === 'openSettings'),
   ).toHaveLength(1)
 })
+
+test('menu tracking shows profile hints and releases keys back to the workspace', async () => {
+  const { desktopMenuShortcuts } = await import('./desktop-menu-shortcuts')
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'app.toggle_sidebar', operation: 'unbind' },
+        { command_id: 'app.toggle_git_panel', operation: 'replace', sequence: [['ctrl', 'h']] },
+        {
+          command_id: 'workspace.toggle_model_picker',
+          operation: 'replace',
+          sequence: [['cmd', 'k'], ['m']],
+        },
+      ],
+    }),
+  )
+  const delegate = desktopMenuShortcuts(bytes.buffer)
+  const items = [
+    'newTask',
+    'sidebar',
+    'gitPanel',
+    'modelPicker',
+    'fpsCounter',
+    'openSettings',
+    'closeSurface',
+  ].map((id) => ({
+    title: id,
+    representedObject: id,
+    keyEquivalent: id === 'closeSurface' ? 'w' : '',
+  }))
+  const menu = { items } as unknown as Parameters<NonNullable<typeof delegate.menuWillOpen>>[0]
+  for (let i = 0; i < 2; i++) {
+    delegate.menuWillOpen!(menu)
+    expect(items.map((item) => item.keyEquivalent)).toEqual(['n', '', 'h', '', 'f', ',', 'w'])
+    expect(items[2]).toMatchObject({ keyEquivalentModifierMask: ['control'] })
+    expect(items[3]?.title).toBe('modelPicker    ⌘K M')
+    expect(items[4]).toMatchObject({ keyEquivalentModifierMask: ['option', 'shift', 'command'] })
+    delegate.menuDidClose!(menu)
+    expect(items.map((item) => item.keyEquivalent)).toEqual(['', '', '', '', '', '', 'w'])
+    expect(items[3]?.title).toBe('modelPicker')
+  }
+})

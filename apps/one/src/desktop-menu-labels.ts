@@ -1,4 +1,4 @@
-import type { NSMenu, NSMenuItem } from 'one/macos/AppKit'
+import type { NSMenu, NSMenuDelegate, NSMenuItem } from 'one/macos/AppKit'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import type desktop from '../app/_desktop'
 
@@ -79,18 +79,20 @@ function installSettings(application: NSMenu, source: NSMenu) {
   application.insertItem(command, index)
 }
 
-export function applyDesktopMenus(main: NSMenu, locale: DesktopLocale) {
+export function applyDesktopMenus(main: NSMenu, locale: DesktopLocale, shortcuts?: NSMenuDelegate) {
   const items = main.items
   const application = items[0]?.submenu
   const source = items.find((item) => item.title === 'Workspace Commands')?.submenu
   if (!application || !source) return false
   installSettings(application, source)
+  if (shortcuts) application.delegate = shortcuts
   for (const item of application.items) translate(item, locale, app)
   for (const item of items.slice(1)) {
     if (item.isHidden) continue
     const key = identify(item.title, groups)
     const menu = item.submenu
     if (!key || !menu) continue
+    if (shortcuts && key !== 'menu.edit') menu.delegate = shortcuts
     item.title = menu.title = label(locale, key)
     for (const child of menu.items) translate(child, locale, key === 'menu.edit' ? edit : [])
   }

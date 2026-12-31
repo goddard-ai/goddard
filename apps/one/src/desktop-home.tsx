@@ -178,6 +178,7 @@ import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
 import { useDesktopMenus } from './use-desktop-menus.macos'
+import { fileShortcuts } from './file-shortcuts'
 import { FpsCounter, FrameRateProvider } from './fps-counter'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { ContextMenu } from 'one/ui'
@@ -4802,11 +4803,16 @@ function DesktopWorkspace() {
     return true
   }
 
+  const fileKeys = useRef<ReturnType<typeof fileShortcuts> | null>(null)
   const matchComposer = useRef<ReturnType<typeof composerMatcher> | null>(null)
   useEffect(() => {
+    const keys = fileShortcuts(desktopShortcutProfile())
+    fileKeys.current = keys
+    window.addEventListener('blur', keys.reset)
     matchComposer.current = composerMatcher(desktopComposerShortcuts(), () =>
       !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
     )
+    return () => window.removeEventListener('blur', keys.reset)
   }, [pageScope, connectedClient])
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -4819,8 +4825,10 @@ function DesktopWorkspace() {
         imageViewerOpen ||
         projectPickerOpen ||
         commandPaletteOpen
-      )
+      ) {
+        fileKeys.current?.reset()
         return
+      }
       if (!selectedTerminalId && (remoteSelected || selectedTask)) {
         const match = annotationFocusRequested(raw) ? 'focus' : matchComposer.current?.(event, pageScope)
         if (match) {
@@ -4833,23 +4841,17 @@ function DesktopWorkspace() {
           return
         }
       }
-      if (!event.metaKey || event.ctrlKey ||
-          document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return
-      const key = event.key.toLowerCase()
-      if (!event.altKey && !event.shiftKey && key === 'o') {
-        event.preventDefault()
-        if (!event.repeat) openProjectPicker()
+      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) {
+        fileKeys.current?.reset()
         return
       }
-      if (!event.altKey && event.shiftKey && key === 'n') {
-        event.preventDefault()
-        if (!event.repeat) openTaskProjectPicker()
-        return
-      }
-      if (event.altKey || event.shiftKey) return
-      if (key !== 'n') return
+      const action = fileKeys.current?.match(event)
+      if (!action) return
       event.preventDefault()
-      if (!selectedTerminalId && draftSwitcher.open(projectSources())) return
+      if (action === 'prefix') return
+      if (action === 'newProject') return openProjectPicker()
+      if (action === 'newTaskIn') return openTaskProjectPicker()
+      if (!selectedTerminalId && draftSwitcher.open(projectSources(), event)) return
       newTaskFromSelection()
     }
     document.addEventListener('keydown', onKeyDown)

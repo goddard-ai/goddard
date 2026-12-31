@@ -1,3 +1,4 @@
+import { useFileShortcutHints } from './desktop-shortcuts.macos'
 import type { DraftShortcut } from './draft-project-switcher'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { VirtualListHandle } from 'one'
@@ -67,6 +68,7 @@ export function ComposerProject({
   const [query, setQuery] = useState('')
   const [index, setIndex] = useState(-1)
   const [pending, setPending] = useState(false)
+  const fileHints = useFileShortcutHints()
   const [confirm, setConfirm] = useState<ProjectOption | null>(null)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<VirtualListHandle>(null)
@@ -208,7 +210,7 @@ export function ComposerProject({
             )}
           </Tooltip.Trigger>
           <Tooltip.Popup className={common.tooltip}>
-            {draft ? 'Choose a project (⌘N)' : 'Choose a project'}
+            {draft && fileHints.newTask ? 'Choose a project (' + fileHints.newTask + ')' : 'Choose a project'}
           </Tooltip.Popup>
         </Tooltip.Root>
         {open && (
@@ -324,7 +326,7 @@ export function ComposerProject({
               >
                 <PickerIcon icon="folder-new" />
                 <span className={styles.name}>New project…</span>
-                <span className={styles.hint}>⌘O</span>
+                {fileHints.newProject && <span className={styles.hint}>{fileHints.newProject}</span>}
               </Row>
               {draft && (
                 <Row

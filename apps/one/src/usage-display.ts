@@ -28,16 +28,3 @@ export function ringPath(percent: number | null) {
   const angle = fraction * Math.PI * 2
   return `M6.5 1.25 A5.25 5.25 0 ${fraction > 0.5 ? 1 : 0} 1 ${6.5 + Math.sin(angle) * 5.25} ${6.5 - Math.cos(angle) * 5.25}`
 }
-
-export function usageShortcut(event: KeyboardEvent) {
-  return (
-    event.metaKey &&
-    !event.altKey &&
-    !event.ctrlKey &&
-    !event.shiftKey &&
-    !event.repeat &&
-    !event.isComposing &&
-    !event.defaultPrevented &&
-    event.key.toLowerCase() === 'u'
-  )
-}

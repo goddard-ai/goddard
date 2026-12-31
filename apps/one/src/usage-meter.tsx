@@ -15,7 +15,10 @@ import {
 } from './compact-context'
 import { waitDeadline } from './compaction-wait'
 import type { LiveTranscript } from './live-transcript'
-import { contextDisplay, meterColor, ringPath, usageShortcut } from './usage-display'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { usageShortcuts } from './file-shortcuts'
+import { shortcutLabel } from './shortcut-sequence'
+import { contextDisplay, meterColor, ringPath } from './usage-display'
 import styles from './usage-meter.style'
 
 const unavailable = proxy({ redeeming: false, usage: null, loading: false, error: null })
@@ -49,6 +52,7 @@ export function UsageMeter({
   restoreFocus: () => void
   onError: (message: string) => void
 }) {
+  const [shortcut, setShortcut] = useState('')
   const [open, setOpen] = useState(false)
   const [supported, setSupported] = useState(false)
   const [now, setNow] = useState(0)
@@ -88,8 +92,8 @@ export function UsageMeter({
   const title = error
     ? 'Usage refresh failed: ' + error
     : percent == null
-      ? 'Usage (⌘U)'
-      : `Context window ${percent.toFixed(0)}% used (⌘U)`
+      ? 'Usage' + shortcut
+      : `Context window ${percent.toFixed(0)}% used${shortcut}`
   const wait = active?.compactionWait
   const deadline = waitDeadline(wait, session.turns.at(-1)?.id)
   const hint = wait?.prompt?.likely
@@ -103,14 +107,22 @@ export function UsageMeter({
       setOpen(false)
       return
     }
+    const keys = usageShortcuts(desktopShortcutProfile())
+    setShortcut(keys.shortcut ? ' (' + shortcutLabel(keys.shortcut) + ')' : '')
     const toggle = (raw: Event) => {
       const event = raw as KeyboardEvent
-      if (!usageShortcut(event)) return
+      const action = keys.match(event)
+      if (!action) return
       event.preventDefault()
+      if (action === 'prefix') return
       setOpen((previous) => !previous)
     }
     document.addEventListener('keydown', toggle)
-    return () => document.removeEventListener('keydown', toggle)
+    window.addEventListener('blur', keys.reset)
+    return () => {
+      document.removeEventListener('keydown', toggle)
+      window.removeEventListener('blur', keys.reset)
+    }
   }, [blocked, confirming])
   useEffect(() => {
     if (!open || deadline == null) return

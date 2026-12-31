@@ -112,6 +112,7 @@ export function effortKeys(
     ]).map((keys) => ({ keys, action: 'environment' as const }))
     const sequence = shortcutSequence<'forward' | 'environment'>()
     return {
+      shortcut: controls.at(-1)?.keys,
       hint: controls.length ? shortcutLabel(controls[controls.length - 1]!.keys) : undefined,
       reset: sequence.reset,
       match(event: KeyboardEvent) {
@@ -155,6 +156,7 @@ export function effortKeys(
   const forward = controls.filter((item) => item.action === 'forward').at(-1)
   return {
     hint: forward ? shortcutLabel(forward.keys) : undefined,
+    shortcut: forward?.keys,
     reset: sequence.reset,
     match(event: KeyboardEvent) {
       return sequence.match(optionLetter(event), event.isComposing, controls)
@@ -176,6 +178,7 @@ export function workspaceKeys(bytes?: ArrayBuffer, picker: 'workspace' | 'branch
   const sequence = shortcutSequence<'toggle'>()
   return {
     hint: controls.length ? shortcutLabel(controls[controls.length - 1]!.keys) : undefined,
+    shortcut: controls.at(-1)?.keys,
     reset: sequence.reset,
     match(event: KeyboardEvent) {
       return sequence.match(optionLetter(event), event.isComposing, controls)

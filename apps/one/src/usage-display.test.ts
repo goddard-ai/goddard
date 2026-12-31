@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient, PlanUsage } from '@waku/client'
-import { contextDisplay, meterColor, ringPath, usageShortcut } from './usage-display'
+import { usageShortcuts } from './file-shortcuts'
+import { contextDisplay, meterColor, ringPath } from './usage-display'
 import { creditSummary, planMeter, resetLabel } from './plan-usage'
 
 test('context figures distinguish unknown windows, measured zero, and overflow', () => {
@@ -21,7 +22,14 @@ test('context figures distinguish unknown windows, measured zero, and overflow',
   ])
 })
 test('usage shortcut leaves mark unread, composition and repeated keydowns alone', () => {
-  const key = { metaKey: true, key: 'u' } as KeyboardEvent
+  const usageShortcut = (event: KeyboardEvent) => usageShortcuts().match(event) === 'usage'
+  const key = {
+    metaKey: true,
+    key: 'u',
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+  } as KeyboardEvent
   expect(usageShortcut(key)).toBe(true)
   for (const other of [
     'altKey',

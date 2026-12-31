@@ -1,3 +1,4 @@
+import { draftCycle } from './file-shortcuts'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { projectsLocation, restoreProjectsTarget } from './desktop-navigation-history'
 import type { GithubProject } from './github-project-owner'
@@ -33,6 +34,7 @@ export type DraftShortcut = {
   restore: () => void
 }
 type Visit = {
+  cycle: ReturnType<typeof draftCycle>
   draft: DraftShortcut
   choices: SwitchChoices
   cursor: ProjectCursor
@@ -60,7 +62,7 @@ export function useDraftProjectSwitcher(
     // Visits are immutable snapshots. Keep clients and focus handles out of the proxy.
     active.current = next ? ref(next) : null
   }
-  function open(sources: ProjectSource[]) {
+  function open(sources: ProjectSource[], event: KeyboardEvent) {
     const draft = binding.current
     if (!draft?.current()) return false
     const options = projectOptions(sources, draft.client, draft.projectId, true)
@@ -70,6 +72,7 @@ export function useDraftProjectSwitcher(
     const choices = draftProjectChoices(options, history.current, key ?? '', locale)
     update({
       draft,
+      cycle: draftCycle(event),
       choices,
       cursor: projectCursor(choices),
       previous: document.activeElement as HTMLElement | null,
@@ -119,7 +122,13 @@ export function useDraftProjectSwitcher(
   }
 }
 
-function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCursor }>(
+function useProjectKeys<
+  T extends {
+    choices: SwitchChoices
+    cursor: ProjectCursor
+    cycle?: ReturnType<typeof draftCycle>
+  },
+>(
   active: { current: T | null },
   update: (next: T | null) => void,
   finish: (row?: SwitchRow) => void,
@@ -131,12 +140,14 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
       const visit = active.current
       if (!visit || event.defaultPrevented || event.isComposing) return
       const { choices, cursor } = visit
-      const chord =
-        !page &&
-        event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        (event.code === 'KeyN' || event.key.toLowerCase() === 'n')
+      const direction = visit.cycle?.direction(event)
+      const chord = visit.cycle
+        ? !!direction
+        : !page &&
+          event.metaKey &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          (event.code === 'KeyN' || event.key.toLowerCase() === 'n')
       const key = event.key
       const arrow =
         ['ArrowUp', 'ArrowDown'].includes(key) ||
@@ -157,13 +168,29 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
         })
         return
       }
-      const reverse = chord ? event.shiftKey : key === 'ArrowUp' || key === 'ArrowLeft'
-      update({ ...visit, cursor: advanceCursor(choices, cursor, reverse, chord || event.metaKey) })
+      const reverse = chord
+        ? visit.cycle
+          ? direction === 'reverse'
+          : event.shiftKey
+        : key === 'ArrowUp' || key === 'ArrowLeft'
+      update({
+        ...visit,
+        cursor: advanceCursor(
+          choices,
+          cursor,
+          reverse,
+          chord || (visit.cycle?.held(event) ?? event.metaKey),
+        ),
+      })
     }
     function keyup(raw: Event) {
       const cursor = active.current?.cursor
       const event = raw as KeyboardEvent
-      if (cursor?.cycling && (page ? releasesPageSwitch(event) : !event.metaKey))
+      const cycle = active.current?.cycle
+      if (
+        cursor?.cycling &&
+        (page ? releasesPageSwitch(event) : cycle ? !cycle.held(event) : !event.metaKey)
+      )
         finish(cursor.rows[cursor.index])
     }
     const blur = () => {
