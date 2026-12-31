@@ -589,3 +589,48 @@ test('offline pins cannot bypass private owners, pending closes or missing group
   storage.setItem(key, JSON.stringify(raw))
   expect(readTerminalLayout(storage, 'local', [], () => false).terminals).toEqual([])
 })
+
+test('pending anchor closure keeps the oldest surviving pane pinned in the original slot', () => {
+  const { a, b, c, storage, layout, save } = fixture()
+  const unrelated = terminal()
+  b.pinned = c.pinned = unrelated.pinned = false
+  layout.terminals.splice(1, 0, unrelated)
+  layout.groups = [{ first: c.id, second: { first: a.id, second: b.id, down: true }, down: false }]
+  save()
+  for (const catalog of [owners, []]) {
+    const restored = readTerminalLayout(storage, 'local', catalog, (id) => id === a.id)
+    expect(restored.terminals.map((pane) => pane.id)).toEqual([b.id, unrelated.id, c.id])
+    expect(restored.terminals[0]?.pinned).toBe(true)
+    expect(restored.terminals[0]?.owner).toBe(catalog.length ? 'task' : undefined)
+    expect(restored.groups).toEqual([{ first: c.id, second: b.id, down: false }])
+    const last = readTerminalLayout(storage, 'local', catalog, (id) => id === a.id || id === b.id)
+    expect(last.terminals.map((pane) => pane.id)).toEqual([c.id, unrelated.id])
+    expect(last.terminals[0]?.pinned).toBe(true)
+    expect(last.groups).toEqual([])
+    const closed = readTerminalLayout(storage, 'local', catalog, (id) => id !== unrelated.id)
+    expect(closed.terminals.map((pane) => pane.id)).toEqual([unrelated.id])
+    expect(closed.terminals[0]?.pinned).toBe(false)
+  }
+})
+
+test('a partial layout promotes the confirmed sibling without rewriting unrelated records', () => {
+  const { a, b, c, storage, layout, save, pair } = fixture()
+  b.pinned = c.pinned = false
+  const unrelated = terminal()
+  layout.terminals.splice(1, 0, unrelated)
+  save()
+  const key = storage.key(0)!
+  const raw = JSON.parse(storage.getItem(key)!)
+  const damaged = { id: 'broken', cwd: '/work', pinnedGroup: a.id }
+  const other = { id: b.id, remote: host, remoteCwd: '/server', pinnedGroup: a.id }
+  raw.terminals.push(damaged, other)
+  storage.setItem(key, JSON.stringify(raw))
+  forgetClosedLayoutPanes(storage, 'local', [a], [a, b, c])
+  const saved = JSON.parse(storage.getItem(key)!)
+  expect(saved.terminals.slice(-2)).toEqual([damaged, other])
+  expect(saved.terminals[0]).toMatchObject({ id: b.id, pinned: true, pinnedGroup: b.id })
+  const restored = readTerminalLayout(storage, 'local', [], () => false)
+  expect(restored.readOnly).toBe(true)
+  expect(restored.terminals.map((pane) => pane.id)).toEqual([b.id, unrelated.id, c.id])
+  expect(restored.groups).toEqual([pair])
+})

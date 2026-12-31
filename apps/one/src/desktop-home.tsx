@@ -6814,7 +6814,7 @@ function DesktopWorkspace() {
     if (terminalStorage && terminalLayoutReadOnly.current) {
       try {
         forgetClosedLayoutPanes(terminalStorage, terminalCloseScope,
-          row.members.filter(item => ids.includes(item.id)))
+          row.members.filter(item => ids.includes(item.id)), row.members)
       } catch {
         setWorkspaceError('The closed terminal could reappear because its saved tab could not be removed.')
       }

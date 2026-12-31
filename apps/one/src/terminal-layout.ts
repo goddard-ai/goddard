@@ -4,7 +4,7 @@ import type { CustomCommand } from '@waku/client'
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
 import type { TerminalShellState } from './terminal-shell-state'
-import { terminalRows } from './terminal-sidebar'
+import { terminalRows, withoutTerminal } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
 
 export type TerminalHost = { hostId: string; transport: string }
@@ -264,6 +264,7 @@ export function readTerminalLayout(
   const pinnedGroups = new Map<string, string>()
   let terminals: DesktopTerminal[] = []
   let readOnly = false
+  const pending = new Set<string>()
   const seen = new Set<string>()
   const ids = new Set<string>()
   for (const item of data.terminals) {
@@ -281,7 +282,9 @@ export function readTerminalLayout(
       readOnly = true
       continue
     }
-    if (remote ? remoteClosing!(remote, item.id) : closing(item.id)) continue
+    // Resolve group ownership before applying closes. The pending anchor
+    // can be the only record carrying the pin of the surviving split.
+    if (remote ? remoteClosing!(remote, item.id) : closing(item.id)) pending.add(item.id)
     const cwd = remote ? item.remoteCwd : item.cwd
     if (
       !checkPath(cwd) ||
@@ -294,7 +297,7 @@ export function readTerminalLayout(
     if (privateOwners.has(item.owner)) continue
     if (!dock && !remote && validId(item.pinnedGroup)) pinnedGroups.set(item.id, item.pinnedGroup)
     if (item.owner !== undefined && !owners.has(item.owner) && !pinnedGroups.has(item.id)) continue
-    seen.add(item.id)
+    if (!pending.has(item.id)) seen.add(item.id)
     terminals.push({
       id: item.id,
       cwd,
@@ -360,6 +363,15 @@ export function readTerminalLayout(
     })
     groups = repair(groups, terminals)
   }
+  if (pending.size) {
+    for (const { anchor, members } of terminalRows(terminals, groups)) {
+      if (members.length < 2 || !pending.has(anchor.id)) continue
+      const removed = members.filter((pane) => pending.has(pane.id)).map((pane) => pane.id)
+      terminals = withoutTerminal(terminals, members, removed)
+    }
+    terminals = terminals.filter((pane) => !pending.has(pane.id))
+    groups = repair(groups, terminals)
+  }
   return {
     terminals,
     ...(readOnly ? { readOnly } : {}),
@@ -375,23 +387,45 @@ export function forgetClosedLayoutPanes(
   storage: Storage,
   scope: string,
   closed: readonly Pick<DesktopTerminal, 'id' | 'remote'>[],
+  members?: readonly DesktopTerminal[],
 ) {
   const raw = storage.getItem(key(scope))
   if (raw === null) return
   const data = JSON.parse(raw)
   if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
-  const remaining = data.terminals.filter((item: { id?: unknown; remote?: unknown } | null) => {
-    if (!item || !validId(item.id)) return true
-    const pane = closed.find((candidate) => candidate.id === item.id)
-    if (!pane) return true
-    if (!pane.remote) return 'remote' in item
+  type Saved = { id?: unknown; remote?: unknown; pinned?: boolean; pinnedGroup?: unknown } | null
+  const matches = (item: Saved, pane: Pick<DesktopTerminal, 'id' | 'remote'>) => {
+    if (!item || !validId(item.id) || pane.id !== item.id) return false
+    if (!pane.remote) return !('remote' in item)
     return (
-      !validHost(item.remote) ||
-      item.remote.transport !== pane.remote.transport ||
-      item.remote.hostId !== pane.remote.hostId
+      validHost(item.remote) &&
+      item.remote.transport === pane.remote.transport &&
+      item.remote.hostId === pane.remote.hostId
     )
-  })
+  }
+  const remaining: Saved[] = data.terminals.filter(
+    (item: Saved) => !closed.some((pane) => matches(item, pane)),
+  )
   if (remaining.length === data.terminals.length) return
+  // Only the live, confirmed group can identify a successor in a damaged layout.
+  // Leave unrecognized records and same-ID panes on other transports untouched.
+  const anchor = members?.[0]
+  if (anchor && closed.length === 1 && closed[0].id === anchor.id && members?.[1]) {
+    const next = members[1]
+    const position = data.terminals.findIndex((item: Saved) => matches(item, anchor))
+    const index = remaining.findIndex((item) => matches(item, next))
+    if (position >= 0 && index >= 0) {
+      const [promoted] = remaining.splice(index, 1)
+      remaining.splice(position, 0, promoted)
+      if (anchor.pinned && promoted) {
+        promoted.pinned = true
+        for (const item of remaining) {
+          if (item?.pinnedGroup === anchor.id && members.some((pane) => matches(item, pane)))
+            item.pinnedGroup = next.id
+        }
+      }
+    }
+  }
   // Selection and split geometry are repaired against surviving IDs on read.
   storage.setItem(key(scope), JSON.stringify({ ...data, terminals: remaining }))
 }

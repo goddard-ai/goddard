@@ -1,0 +1,1 @@
+- Closing the pinned pane of a terminal split keeps its remaining panes pinned and in place across a restart.
