@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WakuRpcError, type WakuClient } from '@waku/client'
 import type { AgentSession, Project } from '@waku/client'
 import type { DesktopTerminal } from './terminal-layout'
@@ -10,7 +11,8 @@ export function relaunchTerminal(
   sessions: readonly AgentSession[],
   projects: readonly Pick<Project, 'id' | 'path'>[],
 ): DesktopTerminal | null {
-  if (!item.resume || item.exited || item.detached || item.command || item.commandTerminal) return null
+  if (!item.resume || item.exited || item.detached || item.command || item.commandTerminal)
+    return null
   if (item.owner) {
     const owner = sessions.find((task) => task.id === item.owner)
     if (!owner || owner.archived_at != null || owner.incognito || owner.friend_peer_id) return null
@@ -48,8 +50,7 @@ export function replacePaneId(tree: PaneTree, oldId: string, id: string): PaneTr
   }
 }
 
-export async function restoredDirectory(client: WakuClient, saved: string, root: string) {
-  if (saved === root) return root
+async function directoryExists(client: WakuClient, saved: string) {
   try {
     const reply = await client.request({
       type: 'workspace',
@@ -57,7 +58,7 @@ export async function restoredDirectory(client: WakuClient, saved: string, root:
     })
     if (reply.type !== 'workspace' || reply.result.type !== 'directory')
       throw new Error('Could not check the saved terminal directory.')
-    return saved
+    return true
   } catch (error) {
     // BrowseDirectory reports a context chain instead of a typed filesystem error.
     // A permission or service failure must not silently change the shell's cwd.
@@ -69,10 +70,29 @@ export async function restoredDirectory(client: WakuClient, saved: string, root:
         (message.startsWith(`could not open directory ${saved}: `) &&
           /\(os error (?:2|20)\)$/.test(message))
       )
-        return root
+        return false
     }
     throw error
   }
+}
+
+export async function restoredDirectory(
+  client: WakuClient,
+  saved: string,
+  root: string,
+  current = () => true,
+  workspaceBound = false,
+) {
+  // The workspace can be archived independently of the saved shell directory.
+  // Never open a replacement PTY until its anchor exists on the daemon host.
+  if (workspaceBound || saved === root) {
+    if (!(await directoryExists(client, root)) || !current()) return null
+    if (saved === root) return root
+    return (await directoryExists(client, saved)) ? saved : root
+  }
+  // Standalone terminals may have navigated away from their original directory.
+  if (await directoryExists(client, saved)) return saved
+  return current() && (await directoryExists(client, root)) ? root : null
 }
 
 // Only plain shells can be recreated. Returning no handler lets TerminalSession
@@ -83,6 +103,7 @@ export function missingShellHandler(
   saved: string,
   root: string,
   events: {
+    workspace?: { owner: string; signal: AbortSignal }
     current: () => boolean
     restore: (directory: string) => void
     error: (message: string) => void
@@ -90,26 +111,74 @@ export function missingShellHandler(
 ) {
   if (pane.command || pane.commandTerminal) return undefined
   return async () => {
-    if (!events.current()) return
+    const { workspace } = events
+    const current = () => !workspace?.signal.aborted && events.current()
+    if (!current()) return
     let interrupted = false
-    const stop = client.subscribeConnectionState((state) => {
-      if (state !== 'connected') interrupted = true
+    let stopped = false
+    let checking = false
+    let changed = false
+    let unwatch: (() => void) | undefined
+    const disconnect = client.subscribeConnectionState((state) => {
+      if (state === 'connected') return
+      interrupted = true
+      if (unwatch && !checking) stop()
     })
-    try {
-      const directory = await restoredDirectory(client, saved, root)
-      if (!events.current()) return
-      if (interrupted || !client.connected) {
-        events.error(
-          'Connection changed while restoring the terminal directory.',
-        )
+    function stop() {
+      if (stopped) return
+      stopped = true
+      disconnect()
+      unwatch?.()
+      workspace?.signal.removeEventListener('abort', stop)
+    }
+    async function check() {
+      if (stopped) return
+      if (checking) {
+        changed = true
         return
       }
-      events.restore(directory)
-    } catch {
-      if (events.current())
-        events.error('Could not restore the terminal directory.')
-    } finally {
-      stop()
+      checking = true
+      try {
+        do {
+          changed = false
+          if (!current()) return stop()
+          if (interrupted || !client.connected) break
+          const directory = await restoredDirectory(
+            client,
+            saved,
+            root,
+            () => current() && !interrupted,
+            !!workspace,
+          )
+          if (!current()) return stop()
+          if (interrupted || !client.connected) break
+          if (directory === null) {
+            if (changed) continue
+            // Like the Rust panel, wait silently for checkout restoration.
+            // A standalone terminal has no task to signal a later retry.
+            if (!workspace) {
+              events.error('Could not restore the terminal directory.')
+              stop()
+            }
+            return
+          }
+          events.restore(directory)
+          stop()
+          return
+        } while (changed)
+        events.error('Connection changed while restoring the terminal directory.')
+        stop()
+      } catch {
+        stop()
+        if (current()) events.error('Could not restore the terminal directory.')
+      } finally {
+        checking = false
+      }
     }
+    if (workspace) {
+      workspace.signal.addEventListener('abort', stop, { once: true })
+      unwatch = subscribeWorkspaceInvalidation(client, workspace.owner, () => void check())
+    }
+    await check()
   }
 }

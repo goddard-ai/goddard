@@ -30,8 +30,11 @@ export async function restoreTaskWorkspace(
   const workspace = task.workspace
   if (workspace?.kind !== 'worktree') {
     if (isProjectlessPath(project.path, catalog.projectlessRoot)) {
-      await restoreProjectless(client, project.path)
+      const created = await restoreProjectless(client, project.path)
       requireConnection(context)
+      const activated = await activate(task)
+      if (created) invalidateCheckout(client, project.path, task.id)
+      return activated
     }
     return activate(task)
   }
@@ -172,6 +175,7 @@ async function restoreProjectless(client: WakuClient, path: string) {
     typeof result.result.value !== 'boolean'
   )
     throw new Error('Could not restore the archived chat workspace.')
+  return result.result.value
 }
 
 async function ensureCheckout(
@@ -218,8 +222,9 @@ export async function ensurePromptWorkspace(
   if (workspace?.kind !== 'worktree') {
     if (restorableProjectlessPath(projectPath, projectlessRoot)) {
       check?.()
-      await restoreProjectless(client, projectPath)
+      const created = await restoreProjectless(client, projectPath)
       check?.()
+      if (created) invalidateCheckout(client, projectPath, task.id)
     }
     return null
   }
@@ -246,13 +251,13 @@ export async function ensurePromptWorkspace(
   const result = await ensureCheckout(context, projectPath, workspace, baseRef)
   let restored: AgentSession | null = null
   if (result.created) {
-    invalidateCheckout(client, workspace.path, task.id)
     const branch = result.branch ?? null
     if ((workspace.branch ?? null) !== branch) {
       requireConnection(context)
       const saved = await saveRestoredBranch(context, task, workspace, branch)
       restored = { ...task, workspace: saved.workspace, metadata_revision: saved.metadata_revision }
     } else restored = task
+    invalidateCheckout(client, workspace.path, task.id)
   }
   // Unlike unarchive, a live send consumes even a stale archive left beside
   // an existing checkout so it cannot shadow a newer turn checkpoint later.

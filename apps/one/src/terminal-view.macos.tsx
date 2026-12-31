@@ -306,6 +306,7 @@ export function TerminalView({
     setBar(null)
     setRendererReady(false)
     let disposed = false
+    const shellRestore = new AbortController()
     let controller: Awaited<WKWebViewConfiguration['userContentController']> | undefined
     let bridge: TerminalBridge | undefined
     let history: ReturnType<typeof createTerminalHistoryBinding> | undefined
@@ -406,6 +407,7 @@ export function TerminalView({
                 originalDirectory.current,
                 restoreRoot,
                 {
+                  workspace: owner ? { owner, signal: shellRestore.signal } : undefined,
                   current: () => !disposed && latestClient.current === client,
                   restore: directory => callbacks.current.onMissing(directory),
                   error: message => callbacks.current.onError(message),
@@ -641,6 +643,7 @@ export function TerminalView({
     return () => {
       currentBridge.current = null
       disposed = true
+      shellRestore.abort()
       if (historyBinding.current === history) historyBinding.current = null
       clearTimeout(tailTimer)
       history?.dispose()

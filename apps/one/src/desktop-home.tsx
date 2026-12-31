@@ -9692,7 +9692,7 @@ function DesktopWorkspace() {
                   commandTerminal={terminal.commandTerminal}
                   syncCommand={terminal.syncCommand}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
-                  restoreRoot={terminal.remote ? terminal.cwd : undefined}
+                  restoreRoot={terminal.cwd}
                   historyScope={terminal.remote ? standaloneScope(terminal.remote) : terminalCloseScope}
                   historyId={terminal.scrollbackId ?? terminal.id}
                   historyAllowed={() => terminalHistoryAllowed(terminal.owner, [

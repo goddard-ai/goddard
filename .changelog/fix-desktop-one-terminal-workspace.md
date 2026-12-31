@@ -1,0 +1,1 @@
+- Restored task terminals now wait for missing workspace folders to return before launching a replacement shell.
