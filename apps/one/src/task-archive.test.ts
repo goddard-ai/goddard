@@ -95,6 +95,8 @@ function fixture(worktree = false) {
               type: 'sidebarIntent',
               result: { type: 'blocked', reason: 'revision conflict' },
             }
+          if (intent.edit.edit.archived_at != null)
+            state.children = state.children.filter(child => child.side_chat_of !== state.task.id)
           state.task = {
             ...state.task,
             metadata_revision: generation + 4,
@@ -354,4 +356,36 @@ test('cancelled shells archive directly but a revived employee blocks the archiv
   const receipt = await archiveTask(context, state.task, scope)
   expect(receipt?.archived_at).toBeGreaterThan(0)
   expect(calls).not.toContain('attachSession')
+})
+
+
+test('only a confirmed parent archive removes its side chats through the daemon intent', async () => {
+  const { state, context, calls } = fixture(true)
+  const child = { ...state.task, id: 'side', side_chat_of: state.task.id, status: 'working' as const }
+  state.children = [child]
+  state.preview = { files: [{ path: 'notes', status: 'M' }], unpushed_commits: [] }
+  context.confirm = async () => false
+  expect(await archiveTask(context, state.task)).toBeNull()
+  expect(state.children).toEqual([child])
+  expect(calls).not.toContain('applySidebarIntent')
+  context.confirm = async () => true
+  state.blocked = true
+  await expect(archiveTask(context, state.task)).rejects.toThrow('revision conflict')
+  expect(state.children).toEqual([child])
+  state.blocked = false
+  const saved = await archiveTask(context, state.task)
+  expect(saved?.archived_at).toBeGreaterThan(0)
+  expect(state.children).toEqual([])
+  expect(calls).not.toContain('removeSession')
+  expect(calls).not.toContain('closeSession')
+})
+
+test('sweep and mismatched children never take the archive cascade path', async () => {
+  const { state, context, calls } = fixture()
+  const child = { ...state.task, id: 'side', side_chat_of: state.task.id }
+  state.children = [child]
+  await expect(sweepTask(context, state.task, null)).rejects.toThrow('side chats')
+  state.children = [{ ...child, project_id: 'other' }]
+  await expect(archiveTask(context, state.task)).rejects.toThrow('side chats')
+  expect(calls).not.toContain('applySidebarIntent')
 })

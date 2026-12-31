@@ -4,7 +4,8 @@ import { clearLandingFollowUp } from './landing-follow-up'
 import { stopAttachedRuntime } from './stop-recovering-task'
 import { insideWorkspace } from './archive-cleanup'
 import type { RemoteQueue } from './remote-follow-ups'
-import { retireWorkspace, withWorkspaceUse } from './workspace-use'
+import { ownsSideChat } from './side-chat'
+import { retireWorkspace, withWorkspaceUse, workspaceInUse } from './workspace-use'
 import {
   requireConnection,
   restoreTaskWorkspace,
@@ -34,7 +35,7 @@ export function archivableTask(task: AgentSession) {
   return !task.boss_managed && !task.friend_peer_id && sidebarTaskVisible(task)
 }
 
-async function freshTask(context: WorkspaceContext, expected: AgentSession) {
+async function freshTask(context: WorkspaceContext, expected: AgentSession, archiving = false) {
   requireConnection(context)
   const response = await context.client.request({ type: 'loadTaskState' })
   requireConnection(context)
@@ -48,8 +49,14 @@ async function freshTask(context: WorkspaceContext, expected: AgentSession) {
     JSON.stringify(task.workspace) !== JSON.stringify(expected.workspace)
   )
     throw new Error('The task changed elsewhere. Refresh before trying again.')
-  if (response.sessions.some((row) => row.side_chat_of === task.id && row.archived_at == null))
-    throw new Error('Close this task’s side chats before archiving.')
+  // The archive intent removes child sessions and retires their runtimes
+  // in the daemon. Never delete them before a confirmation or a blocked edit.
+  for (const child of response.sessions) {
+    if (child.side_chat_of !== task.id || child.archived_at != null) continue
+    if (!archiving || !child.id || !ownsSideChat(task, child))
+      throw new Error('Close this task’s side chats before continuing.')
+    if (workspaceInUse(child.id)) throw new Error('Wait for the side chat to finish sending.')
+  }
   return { task, catalog: response }
 }
 
@@ -160,7 +167,7 @@ async function prepareRetirement(
   days: number | null,
   roster?: RosterArchive,
 ) {
-  let { task, catalog } = await freshTask(context, selected)
+  let { task, catalog } = await freshTask(context, selected, !sweep)
   if (roster) {
     await checkRosterArchive(context.client, task, roster, context.current)
     // A queued shell may have no transcript or workspace to retire.
@@ -189,7 +196,7 @@ async function prepareRetirement(
       )
         throw new Error('Archive safety check failed.')
       preview = result.result.preview
-      const refreshed = await freshTask(context, task)
+      const refreshed = await freshTask(context, task, !sweep)
       task = refreshed.task
       catalog = refreshed.catalog
     } finally {
@@ -216,7 +223,7 @@ async function prepareRetirement(
       ...(canAskAgent ? { canAskAgent } : {}),
     })
     if (!choice) return null
-    const { task: latest, catalog: fresh } = await freshTask(context, task)
+    const { task: latest, catalog: fresh } = await freshTask(context, task, !sweep)
     if (choice === 'agent') {
       if (!canAskAgent || (latest.history_generation ?? 0) !== (task.history_generation ?? 0))
         throw new Error('The task is unavailable for cleanup.')
