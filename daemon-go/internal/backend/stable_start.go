@@ -391,7 +391,8 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	route.userSteer = opts.BossAuthorize == nil && !opts.BossCoordinator && owner.SupportsUserSteer(opts.Provider)
 	route.userInputActions = opts.Provider == "muse" && owner.SupportsMuseInputActions()
 	route.localQueue = cfg.LocalAgent != nil && opts.BossAuthorize == nil && !opts.BossCoordinator
-	if b.Maps != nil && provisioned && !opts.BossCoordinator {
+	// The Boss delegates code research. Planners research their own workspace.
+	if b.Maps != nil && provisioned && (!opts.BossCoordinator || b.Sessions.IsPlanning(task)) {
 		b.bindIndex(cfg.Context, route, opts.CWD)
 	}
 	if opts.BossAuthorize != nil && !opts.BossCoordinator {

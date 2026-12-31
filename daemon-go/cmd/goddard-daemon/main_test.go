@@ -1076,6 +1076,9 @@ func testCandidate(t *testing.T, host string) {
 		}
 		var created json.RawMessage
 		if helper != "" {
+			if err := os.WriteFile(filepath.Join(bossWorkspace, "design.go"), []byte("package design\nfunc mapDesignGoal() {}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
 			out, err := planCommand(firstChat, "boss", "plan", "create", "--plan-file", "design.md", "--title", " Design ", "--text", "Plan a fixture", "--model", "fixture")
 			if err != nil {
 				t.Fatalf("scoped plan create: %v %s", err, out)
@@ -1110,6 +1113,12 @@ func testCandidate(t *testing.T, host string) {
 		}
 		writeDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "writeFile", "path": "plans/design.md", "content": "Reviewed design"}}
 		if helper != "" {
+			if out, err := planCommand(firstChat, "map", "--text", "mapDesignGoal", "--path", "design.go"); err == nil || !strings.Contains(string(out), "delegates codebase research") {
+				t.Fatalf("coordinator map: %v %s", err, out)
+			}
+			if out, err := planCommand(planner, "map", "--text", "mapDesignGoal", "--path", "design.go"); err != nil || !strings.Contains(string(out), "design.go") {
+				t.Fatalf("planner map: %v %s", err, out)
+			}
 			if out, err := planCommand(planner, "boss", "file", "write", "plans/design.md", "--text", "Reviewed design"); err != nil {
 				t.Fatalf("scoped planning write: %v %s", err, out)
 			}

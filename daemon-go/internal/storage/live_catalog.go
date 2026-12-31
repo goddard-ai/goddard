@@ -156,3 +156,12 @@ func (s *LiveSessions) SessionModelUses() ([]SessionModelUse, error) {
 	}
 	return out, nil
 }
+
+// IsPlanning reports the persisted kind marker without cloning the transcript.
+// The runtime separately certifies the matching roster entry on admission.
+func (s *LiveSessions) IsPlanning(task string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.sessions[task]
+	return metadataBool(row, "boss_managed") && metadataPresent(row, "planning")
+}
