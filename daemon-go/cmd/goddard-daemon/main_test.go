@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/gorilla/websocket"
 )
@@ -1492,5 +1493,18 @@ func TestDebugDataRoot(t *testing.T) {
 	}
 	if got, err := daemonDataRoot(false); err != nil || got != "" {
 		t.Fatalf("release root override = %q, %v", got, err)
+	}
+}
+
+func TestHostExecutablesUseProviderOverrides(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, "goose cli")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	env := providers.SearchEnvironment{Home: home}
+	got := hostExecutables([]byte(`{"provider_binary_overrides":{"goose":"~/goose cli","devin":"~/absent","codex":"~/goose cli"}}`), env)
+	if got.Goose != path || got.Devin != "" {
+		t.Fatalf("unexpected host providers: %+v", got)
 	}
 }

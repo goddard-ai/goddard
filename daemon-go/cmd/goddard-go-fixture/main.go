@@ -223,7 +223,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 		metadata.Projectless = storage.NewProjectlessStore(filepath.Join(home, ".goddard", "projects"))
 	}
 	if *runtimeDiscover {
-		host, err := runtimeipc.EnsureHost(ctx, *runtimeRoot, *runtimeNamespace, *runtimeBinary)
+		host, err := runtimeipc.EnsureHost(ctx, *runtimeRoot, *runtimeNamespace, *runtimeBinary, runtimeipc.HostExecutables{})
 		if err != nil {
 			return fmt.Errorf("fixture runtime discovery: %w", err)
 		}

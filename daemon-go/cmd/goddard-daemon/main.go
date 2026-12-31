@@ -333,7 +333,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if root == "" {
 			root = filepath.Join(state.Owner.Root(), "runtime", "goddard")
 		}
-		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary)
+		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary, hostExecutables(initialSettings, probe.Config.Environment))
 		if err != nil {
 			return fmt.Errorf("runtime host startup: %w", err)
 		}
@@ -596,6 +596,24 @@ func readDaemonSettings(home, dataDir string) ([]byte, error) {
 		return raw, nil
 	}
 	return (storage.PartialDaemonSettingsCodec{}).DefaultDocument(), nil
+}
+
+// Only local daemon settings can supply executable overrides to a new host.
+// Never use a client start request to configure the host's trusted registry.
+func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.HostExecutables {
+	var settings struct {
+		Overrides map[string]string `json:"provider_binary_overrides"`
+	}
+	if json.Unmarshal(raw, &settings) != nil {
+		return runtimeipc.HostExecutables{}
+	}
+	resolve := func(provider string) string {
+		if path, ok := env.ResolveOverride(settings.Overrides[provider]); ok && filepath.IsAbs(path) {
+			return path
+		}
+		return ""
+	}
+	return runtimeipc.HostExecutables{Devin: resolve("devin"), Goose: resolve("goose")}
 }
 
 func configuredProviderResolver(probe *backend.FixtureProviderProbeBackend, readSettings func() ([]byte, error)) func(context.Context, string) (string, error) {

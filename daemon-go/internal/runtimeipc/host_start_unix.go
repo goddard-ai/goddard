@@ -36,7 +36,7 @@ var hostStartMu sync.Mutex
 // readiness. An error can still return Spawned: a timed-out launcher may have
 // started a live host, and terminating it without reconciliation would destroy
 // provider state.
-func EnsureHost(ctx context.Context, root, namespace, binary string) (HostStart, error) {
+func EnsureHost(ctx context.Context, root, namespace, binary string, providers HostExecutables) (HostStart, error) {
 	var result HostStart
 	if root == "" || namespace == "" {
 		return result, errors.New("runtime root and namespace are required")
@@ -105,6 +105,12 @@ func EnsureHost(ctx context.Context, root, namespace, binary string) (HostStart,
 	}
 	cmd := exec.Command(binary, "--root", root, "--namespace", namespace)
 	cmd.Stderr = os.Stderr
+	cmd.Env = os.Environ()
+	for key, path := range map[string]string{"WAKU_RUNTIME_DEVIN_BINARY": providers.Devin, "WAKU_RUNTIME_GOOSE_BINARY": providers.Goose} {
+		if _, explicit := os.LookupEnv(key); !explicit && path != "" {
+			cmd.Env = append(cmd.Env, key+"="+path)
+		}
+	}
 	if err = cmd.Start(); err != nil {
 		return result, fmt.Errorf("could not start runtime host: %w", err)
 	}

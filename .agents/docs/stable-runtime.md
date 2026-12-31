@@ -313,11 +313,12 @@ qualification gates.
 
 
 The production host registers Codex and discovers ACP executables at startup.
-Devin uses its explicit binary or the startup PATH. The Go daemon can also
-launch supervised Goose sessions through the shared ACP adapter. Set
-`WAKU_RUNTIME_GOOSE_BINARY` to an absolute path or put `goose` on the host's
-PATH. The selected executable must resolve to the same path as the host's
-registered binary. Goose runs with the `acp` subcommand. The host keeps
+The Go daemon supports supervised Devin and Goose sessions. When starting
+a new host, it resolves `provider_binary_overrides` from local daemon settings.
+Explicit `WAKU_RUNTIME_DEVIN_BINARY` and `WAKU_RUNTIME_GOOSE_BINARY` environment
+variables take precedence. The host otherwise searches its startup PATH.
+An already running host keeps its original registry. The selected Goose
+executable must resolve to the same path as the host's registered binary. Goose runs with the `acp` subcommand. The host keeps
 the provider identity fixed through configuration changes and reconnects.
 A daemon restart can reattach to that live session. Importing an earlier
 Goose session by cursor remains unsupported.

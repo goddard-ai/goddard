@@ -18,7 +18,20 @@ func TestEnsureHostStartsAndReusesRustRuntime(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "nested", "runtime")
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	started, err := EnsureHost(ctx, root, "goddard", binary)
+	t.Setenv("WAKU_RUNTIME_DEVIN_BINARY", "/explicit/devin")
+	t.Setenv("WAKU_RUNTIME_GOOSE_BINARY", "")
+	if err := os.Unsetenv("WAKU_RUNTIME_GOOSE_BINARY"); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := filepath.Join(t.TempDir(), "launch")
+	if err := os.WriteFile(wrapper, []byte(`#!/bin/sh
+[ "$WAKU_RUNTIME_DEVIN_BINARY" = "/explicit/devin" ] || exit 1
+[ "$WAKU_RUNTIME_GOOSE_BINARY" = "/selected/goose cli" ] || exit 1
+exec "$GODDARD_RUNTIME_FIXTURE_BINARY" "$@"
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	started, err := EnsureHost(ctx, root, "goddard", wrapper, HostExecutables{Devin: "/selected/devin", Goose: "/selected/goose cli"})
 	if started.Spawned != nil {
 		t.Cleanup(func() { _ = started.Spawned.Kill() })
 	}
@@ -55,7 +68,7 @@ func TestEnsureHostStartsAndReusesRustRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reused, err := EnsureHost(ctx, root, "goddard", "/nonexistent/runtime-host")
+	reused, err := EnsureHost(ctx, root, "goddard", "/nonexistent/runtime-host", HostExecutables{})
 	if err != nil || reused.Spawned != nil || reused.Endpoint.Instance != started.Endpoint.Instance {
 		t.Fatalf("host reuse: %+v %v", reused.Endpoint, err)
 	}
@@ -74,7 +87,7 @@ func TestEnsureHostRejectsUnsafeNamespace(t *testing.T) {
 	if err := os.Mkdir(root, 0755); err != nil {
 		t.Fatal(err)
 	}
-	result, err := EnsureHost(context.Background(), root, "goddard", "/nonexistent/runtime-host")
+	result, err := EnsureHost(context.Background(), root, "goddard", "/nonexistent/runtime-host", HostExecutables{})
 	if err == nil || result.Spawned != nil {
 		t.Fatalf("unsafe root accepted: %v", err)
 	}

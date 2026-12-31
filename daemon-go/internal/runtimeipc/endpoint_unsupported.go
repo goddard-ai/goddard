@@ -15,7 +15,7 @@ type HostStart struct {
 	Spawned    *os.Process
 }
 
-func EnsureHost(context.Context, string, string, string) (HostStart, error) {
+func EnsureHost(context.Context, string, string, string, HostExecutables) (HostStart, error) {
 	return HostStart{}, errors.New("runtime host startup is unavailable on this platform")
 }
 
