@@ -743,8 +743,18 @@ impl RuntimeHost {
             AGENT_STEER_FENCE_CAPABILITY.into(),
         ];
         let adapter_versions = self.factory.adapter_versions();
-        if adapter_versions.contains_key("codex") {
-            capabilities.push("codex-user-steer-v1".into());
+        for provider in [
+            "codex",
+            "devin",
+            "goose",
+            "cursor",
+            "antigravity",
+            "kimi",
+            "grok",
+        ] {
+            if adapter_versions.contains_key(provider) {
+                capabilities.push(format!("{provider}-user-steer-v1"));
+            }
         }
         if cfg!(unix) {
             capabilities.push("private-ipc-v1".into());

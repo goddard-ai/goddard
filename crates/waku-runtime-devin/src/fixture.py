@@ -8,6 +8,7 @@ from pathlib import Path
 assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)
 
 pending = None
+late_steer = None
 prompt_count = 0
 config = [
     {"id":"model", "name":"Model", "category":"model", "type":"select", "currentValue":"model-a", "options":[{"value":"model-a","name":"A"},{"value":"model-b","name":"B"},{"value":"ignored","name":"Ignored"},{"value":"no-response","name":"No response"}]},
@@ -57,6 +58,11 @@ def update(text):
     send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
 
 restore = Path("restore").exists()
+def params_id(request):
+    meta = request["params"]["_meta"]
+    assert meta["requestId"] == meta["promptId"]
+    return meta["promptId"]
+
 attempts = []
 for raw in sys.stdin:
     request = json.loads(raw)
@@ -144,6 +150,19 @@ for raw in sys.stdin:
             update("skill discovery warning: fixture preamble")
         if droid:
             assert Path("access-mode").read_text() == "Normal"
+        text = request["params"]["prompt"][0]["text"]
+        if text in ("early steer", "late steer"):
+            assert pending and pending["id"] != request["id"]
+            if grok:
+                assert params_id(request) != params_id(pending)
+            if text == "early steer":
+                send({"jsonrpc":"2.0","method":"_cognition.ai/agent_stopped","params":{"cause":"interrupted_by_new_prompt"}})
+                if grok:
+                    send({"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":{"sessionId":"original","promptId":params_id(request),"stopReason":"cancelled"}})
+                reply(request, {"stopReason": "end_turn" if cursor else "cancelled"})
+            else:
+                late_steer = request
+            continue
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         if Path("advertise-compact").exists():
@@ -217,7 +236,12 @@ for raw in sys.stdin:
             pending = None
     elif request.get("id") == "original-permission" and "result" in request and pending:
         if request["result"].get("outcome", {}).get("outcome") == "selected":
-            reply(pending, {"stopReason": "end_turn"})
+            if late_steer:
+                reply(pending, {"stopReason": "cancelled"})
+                reply(late_steer, {"stopReason": "cancelled" if cursor else "end_turn"})
+                late_steer = None
+            else:
+                reply(pending, {"stopReason": "end_turn"})
             pending = None
 
     elif request.get("id") == "original-input" and "result" in request and pending:

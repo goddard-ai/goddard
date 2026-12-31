@@ -299,7 +299,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
-	route.userSteer = opts.Provider == "codex" && opts.BossAuthorize == nil && !opts.BossCoordinator && owner.SupportsUserSteer()
+	route.userSteer = opts.BossAuthorize == nil && !opts.BossCoordinator && owner.SupportsUserSteer(opts.Provider)
 	route.userInputActions = opts.Provider == "muse" && owner.SupportsMuseInputActions()
 	route.localQueue = cfg.LocalAgent != nil && opts.BossAuthorize == nil && !opts.BossCoordinator
 	if b.Maps != nil && provisioned && !opts.BossCoordinator {

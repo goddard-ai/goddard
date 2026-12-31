@@ -317,6 +317,8 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		Success bool
 		Summary string
 	}
+	steering := provider == "devin" || provider == "goose" || provider == "cursor" || provider == "antigravity" || provider == "kimi" || provider == "grok"
+	var accepted []string
 	read := func() string {
 		t.Helper()
 		var msg struct {
@@ -326,6 +328,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 				Payload struct {
 					Type                     string
 					SupportsUserInputActions bool
+					SupportsSteer            bool
 				}
 				Error struct{ Message string }
 			}
@@ -344,6 +347,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			if (msg.Outcome.Payload.Type == "started" || msg.Outcome.Payload.Type == "sessionRuntime") && msg.Outcome.Payload.SupportsUserInputActions != (provider == "muse") {
 				t.Fatalf("input action capability on %s: %+v", provider, msg.Outcome.Payload)
 			}
+			if (msg.Outcome.Payload.Type == "started" || msg.Outcome.Payload.Type == "sessionRuntime") && msg.Outcome.Payload.SupportsSteer != steering {
+				t.Fatalf("steer capability on %s: %+v", provider, msg.Outcome.Payload)
+			}
 			return msg.RequestID
 		}
 		if bytes.Contains(msg.Event.Payload, []byte("historical ACP message")) {
@@ -353,6 +359,12 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal("Fx startup notice leaked into transcript")
 		}
 		switch msg.Event.Kind {
+		case "steerAccepted":
+			var event struct{ Message, SubmissionID string }
+			if err := json.Unmarshal(msg.Event.Payload, &event); err != nil || event.SubmissionID == "" {
+				t.Fatalf("missing steer submission: %s", msg.Event.Payload)
+			}
+			accepted = append(accepted, event.Message)
 		case "autoTitleUpdated":
 			if string(msg.Event.Payload) == `"Claude fixture title"` {
 				titled = true
@@ -598,6 +610,17 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			read()
 		}
 		if i == 0 {
+			if steering {
+				for index, note := range []string{"early steer", "late steer"} {
+					send(map[string]any{"type": "steer", "prompt": note})
+					for len(accepted) <= index && finished == 0 {
+						read()
+					}
+					if finished != 0 || accepted[index] != note {
+						t.Fatalf("steer settled pending approval: %v, finished=%d", accepted, finished)
+					}
+				}
+			}
 			send(map[string]any{"type": "respond", "requestId": permission, "optionId": "allow"})
 		} else if readonly {
 			original := permission
@@ -632,6 +655,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 		for finished <= i {
 			read()
+		}
+		if i == 0 && steering && (!settlement.Success || finished != 1 || len(accepted) != 2) {
+			t.Fatalf("steer settlement: %+v, %v, finished=%d", settlement, accepted, finished)
 		}
 	}
 	if provider != "claude" {

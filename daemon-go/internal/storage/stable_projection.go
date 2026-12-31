@@ -319,7 +319,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			id, err := wireuuid.Normalize(jsonString(body["deliveryId"]))
 			var hidden *bool
 			var text *string
-			if err != nil || id == "00000000-0000-0000-0000-000000000000" || columns.Provider != "codex" || projection == nil || projection.RuntimeTurnProducts[turn] == "" || json.Unmarshal(body["hidden"], &hidden) != nil || hidden == nil || json.Unmarshal(body["message"], &text) != nil || text == nil {
+			if err != nil || id == "00000000-0000-0000-0000-000000000000" || !userSteerProvider(columns.Provider) || projection == nil || projection.RuntimeTurnProducts[turn] == "" || json.Unmarshal(body["hidden"], &hidden) != nil || hidden == nil || json.Unmarshal(body["message"], &text) != nil || text == nil {
 				return columns, nil, errors.New("invalid user steer acceptance")
 			}
 			var submission *string

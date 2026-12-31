@@ -98,7 +98,7 @@ func (b *StableRuntimeBackend) handleUserSteer(ctx context.Context, task, runtim
 		if accepted {
 			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 		}
-		reason = "Codex could not steer the current turn"
+		reason = "The provider could not steer the current turn"
 	}
 	payload, err := json.Marshal(map[string]any{"submissionId": submissionID, "message": prompt, "reason": reason, "reasonI18n": nil, "hidden": hidden})
 	if err != nil {

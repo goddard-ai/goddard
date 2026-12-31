@@ -171,12 +171,18 @@ struct Launch {
     agent: Option<AgentIngress>,
 }
 
+struct UserSteer {
+    delivery: Uuid,
+    hidden: bool,
+    registered: SyncSender<bool>,
+}
 enum Command {
     Prompt {
         turn_id: Uuid,
         delivery_id: Uuid,
         text: String,
         compact: bool,
+        steer: Option<UserSteer>,
     },
     InputAnswer {
         id: String,
@@ -196,6 +202,10 @@ struct Turn {
     id: Uuid,
     delivery: Uuid,
     started: bool,
+    pending_prompts: Vec<Uuid>,
+    steered: bool,
+    wire_failure: Option<String>,
+    clean_reply: Option<Value>,
     produced_content: bool,
     grok_stop: Option<String>,
     cancel_requested: bool,
@@ -262,12 +272,19 @@ impl Shared {
         let Some(turn) = state.turn.as_mut() else {
             return;
         };
-        if params
-            .get("promptId")
-            .is_some_and(|id| id != &format!("waku-{}", turn.delivery))
-        {
-            return;
-        }
+        let index = match params.get("promptId") {
+            Some(id) => {
+                let Some(index) = turn
+                    .pending_prompts
+                    .iter()
+                    .position(|delivery| id == &format!("waku-{delivery}"))
+                else {
+                    return;
+                };
+                index
+            }
+            None => 0,
+        };
         match method {
             "_x.ai/session/update"
                 if params
@@ -284,12 +301,23 @@ impl Shared {
                 }
             }
             "_x.ai/session/prompt_complete" => {
-                self.started(&mut state);
-                let turn = state.turn.take().unwrap();
+                turn.pending_prompts.remove(index);
                 let reason = params
                     .get("stopReason")
                     .or_else(|| params.get("stop_reason"))
                     .and_then(Value::as_str);
+                if !turn.pending_prompts.is_empty() {
+                    match reason.unwrap_or("end_turn") {
+                        "end_turn" => {
+                            turn.clean_reply = Some(serde_json::json!({"stopReason":"end_turn"}))
+                        }
+                        "cancelled" => (),
+                        cause => turn.grok_stop = Some(cause.to_owned()),
+                    }
+                    return;
+                }
+                self.started(&mut state);
+                let turn = state.turn.take().unwrap();
                 self.finish_grok(turn, reason);
                 for (_, (responder, format)) in state.inputs.drain() {
                     let _ = responder.respond(format.cancel());
@@ -307,6 +335,7 @@ impl Shared {
     fn finish_grok(&self, turn: Turn, reason: Option<&str>) {
         let turn_id = turn.id;
         let result = match turn.grok_stop.as_deref().or(reason).unwrap_or("end_turn") {
+            "cancelled" if turn.clean_reply.is_some() => turn.clean_reply.unwrap(),
             "cancelled" if turn.cancel_requested => {
                 self.emit(ProviderEvent::TurnCancelled { turn_id });
                 return;
@@ -670,6 +699,10 @@ impl AdapterHandle for AcpHandle {
                     id: *turn_id,
                     delivery: *delivery_id,
                     started: false,
+                    pending_prompts: vec![*delivery_id],
+                    steered: false,
+                    wire_failure: None,
+                    clean_reply: None,
                     produced_content: false,
                     grok_stop: None,
                     cancel_requested: false,
@@ -681,6 +714,7 @@ impl AdapterHandle for AcpHandle {
                         delivery_id: *delivery_id,
                         text: text.into(),
                         compact,
+                        steer: None,
                     })
                     .is_err()
                 {
@@ -690,6 +724,55 @@ impl AdapterHandle for AcpHandle {
                 uncertain(
                     "queued on original ACP connection; provider acceptance requires turn evidence",
                 )
+            }
+            CanonicalAction::Steer {
+                turn_id,
+                delivery_id,
+                input,
+            } => {
+                let (Some(message), Some(hidden)) =
+                    (input["message"].as_str(), input["hidden"].as_bool())
+                else {
+                    return refused("ACP steering requires a typed user message");
+                };
+                let Some(turn) = state.turn.as_ref() else {
+                    return refused("ACP turn already settled");
+                };
+                if !matches!(
+                    self.shared.provider,
+                    "devin" | "goose" | "cursor" | "antigravity" | "kimi" | "grok"
+                ) || delivery_id.is_nil()
+                    || message.len() > 256 * 1024
+                    || turn.id != *turn_id
+                    || !turn.started
+                    || turn.cancel_requested
+                {
+                    return refused("ACP turn cannot accept steering");
+                }
+                let (registered, result) = std::sync::mpsc::sync_channel(1);
+                if self
+                    .commands
+                    .try_send(Command::Prompt {
+                        turn_id: *turn_id,
+                        delivery_id: turn.delivery,
+                        text: message.into(),
+                        compact: false,
+                        steer: Some(UserSteer {
+                            delivery: *delivery_id,
+                            hidden,
+                            registered,
+                        }),
+                    })
+                    .is_err()
+                {
+                    return refused("ACP command intake closed or full before dispatch");
+                }
+                drop(state);
+                match result.recv_timeout(Duration::from_secs(3)) {
+                    Ok(true) => DispatchOutcome::Accepted,
+                    Ok(false) => refused("ACP turn ended before steering"),
+                    Err(_) => uncertain("ACP prompt registration unconfirmed"),
+                }
             }
             CanonicalAction::ResolveRequest {
                 request_id,
@@ -1773,7 +1856,8 @@ async fn connection(
                 if shared.provider == "devin" && notice.method().trim_start_matches('_') == "cognition.ai/agent_stopped" {
                     let cause = notice.params().get("cause").and_then(Value::as_str);
                     let state = shared.state.lock().unwrap();
-                    if cause.is_some_and(|c| c != "complete" && !(c == "cancelled" && state.turn.as_ref().is_some_and(|t| t.cancel_requested))) {
+                    if cause.is_some_and(|c| c != "complete" && !state.turn.as_ref().is_some_and(|t|
+                        (c == "cancelled" && (t.cancel_requested || t.steered)) || (c == "interrupted_by_new_prompt" && t.steered))) {
                         shared.emit(ProviderEvent::ProviderFailed { detail: "ACP reported an external stop; turn outcome uncertain".into() });
                         shared.commands.close();
                         let _ = shared.stop.try_send(());
@@ -1825,7 +1909,7 @@ async fn connection(
             while let Ok(command) = commands.recv().await {
                 if shared.stopping.load(Ordering::Acquire) || shared.overflow.load(Ordering::Acquire) { break; }
                 match command {
-                    Command::Prompt { turn_id, delivery_id, text, compact } => {
+                    Command::Prompt { turn_id, delivery_id, text, compact, steer } => {
                         let kimi_session = (shared.provider == "kimi").then(|| session_id.to_string());
                         let wire = if let Some(native) = kimi_session {
                             Some(smol::unblock(move || {
@@ -1835,6 +1919,7 @@ async fn connection(
                         } else { None };
                         // Older bridges reject empty blocks. A missing extension
                         // must never turn compaction into an ordinary prompt.
+                        let accepted_text = steer.as_ref().map(|_| text.clone());
                         let blocks = if compact { vec![] } else { vec![ContentBlock::Text(TextContent::new(text))] };
                         let mut prompt=PromptRequest::new(session_id.clone(), blocks);
                         if compact {
@@ -1842,12 +1927,22 @@ async fn connection(
                             meta.insert("goddardCompact".into(),Value::Bool(true));
                             prompt=prompt.meta(meta);
                         }
+                        let prompt_id = steer.as_ref().map_or(delivery_id, |s| s.delivery);
                         if shared.provider=="grok" {
                             let mut meta=serde_json::Map::new();
-                            let id=Value::String(format!("waku-{delivery_id}"));
+                            let id=Value::String(format!("waku-{prompt_id}"));
                             meta.insert("promptId".into(),id.clone());
                             meta.insert("requestId".into(),id);
                             prompt=prompt.meta(meta);
+                        }
+                        // Registration and acceptance share the response callback's
+                        // lease so the original turn cannot finish between them.
+                        let mut lease = steer.as_ref().map(|_| shared.state.lock().unwrap());
+                        if let (Some(steer), Some(state)) = (&steer, &lease)
+                            && state.turn.as_ref().is_none_or(|t| t.id != turn_id || t.delivery != delivery_id || t.cancel_requested || t.pending_prompts.contains(&prompt_id) || t.pending_prompts.len() >= 64)
+                        {
+                            let _ = steer.registered.try_send(false);
+                            continue;
                         }
                         let sent=connection.send_request(prompt);
                         let callback = shared.clone();
@@ -1865,16 +1960,33 @@ async fn connection(
                             let mut state = callback.state.lock().unwrap();
                             if state.turn.as_ref().is_none_or(|t| t.id != turn_id || t.delivery != delivery_id) { return Ok(()); }
                             if result.is_ok() { callback.started(&mut state); }
+                            // Native ACP steers are concurrent prompts in one batch.
+                            // A superseded prompt can report cancellation in either order.
+                            let turn = state.turn.as_mut().unwrap();
+                            // Grok can send both an extension and the typed reply.
+                            let Some(index) = turn.pending_prompts.iter().position(|id| *id == prompt_id) else { return Ok(()) };
+                            turn.pending_prompts.remove(index);
+                            if native_failure.is_some() { turn.wire_failure = native_failure; }
+                            if result.as_ref().is_ok_and(|r| matches!(r.stop_reason, StopReason::EndTurn | StopReason::Cancelled)) && !turn.pending_prompts.is_empty() {
+                                if let Ok(response) = result && response.stop_reason == StopReason::EndTurn {
+                                    turn.clean_reply = Some(serde_json::to_value(response)?);
+                                }
+                                return Ok(());
+                            }
                             let turn = state.turn.take().unwrap();
                             match result {
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
+                                Ok(_) if !turn.produced_content && turn.wire_failure.is_some() =>
+                                    callback.emit(ProviderEvent::TurnCompleted { turn_id, result: serde_json::json!({"status":"failed","nativeFailure":turn.wire_failure}) }),
+                                Ok(response) if response.stop_reason == StopReason::Cancelled && turn.clean_reply.is_some() =>
+                                    callback.emit(ProviderEvent::TurnCompleted { turn_id, result: turn.clean_reply.unwrap() }),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
                                     let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" | "openCode" | "muse") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {
-                                        native_failure.filter(|_| !turn.produced_content)
+                                        None
                                     };
                                     let result = match failure {
                                         Some(detail) => serde_json::json!({"status":"failed","nativeFailure":detail}),
@@ -1906,6 +2018,15 @@ async fn connection(
                             }
                             Ok(())
                         })?;
+                        if let (Some(steer), Some(state), Some(message)) = (steer, lease.as_mut(), accepted_text) {
+                            let turn=state.turn.as_mut().unwrap();
+                            turn.pending_prompts.push(prompt_id);
+                            turn.steered=true;
+                            shared.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message, hidden:steer.hidden });
+                            if !shared.overflow.load(Ordering::Acquire) {
+                                let _ = steer.registered.try_send(true);
+                            }
+                        }
                     }
                     Command::Configure { revision, target } => {
                         let options = shared.state.lock().unwrap().config.clone();

@@ -9,10 +9,14 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-func (a *ManagedStableAttachment) SupportsUserSteer() bool {
+func userSteerProvider(provider string) bool {
+	return oneOf(provider, "codex", "devin", "goose", "cursor", "antigravity", "kimi", "grok")
+}
+
+func (a *ManagedStableAttachment) SupportsUserSteer(provider string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return !a.closed && a.stream != nil && a.stream.SupportsCapability("codex-user-steer-v1")
+	return !a.closed && a.stream != nil && userSteerProvider(provider) && a.stream.SupportsCapability(provider+"-user-steer-v1")
 }
 
 // The delivery ID also names the host command. Replaying the same queued
@@ -27,7 +31,7 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	owner, ok := a.owner.(*runtimeipc.SharedController)
-	if !ok || a.closed || a.manager == nil || a.attachment == nil || a.stream == nil || !a.stream.SupportsCapability("codex-user-steer-v1") {
+	if !ok || a.closed || a.manager == nil || a.attachment == nil || a.stream == nil {
 		return false, errors.New("user steering is unavailable")
 	}
 	a.manager.mu.Lock()
@@ -50,7 +54,7 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 	live.mu.Lock()
 	track := live.updates[a.taskID]
 	snapshot := live.sessions[a.taskID]
-	eligible := track != nil && track.columns.Provider == "codex" && track.columns.ArchivedAt == nil && !track.columns.BossManaged && !track.reserved && !track.dirty && !track.cold && !track.ephemeral && !metadataBool(snapshot, "boss_managed")
+	eligible := track != nil && userSteerProvider(track.columns.Provider) && a.stream.SupportsCapability(track.columns.Provider+"-user-steer-v1") && track.columns.ArchivedAt == nil && !track.columns.BossManaged && !track.reserved && !track.dirty && !track.cold && !track.ephemeral && !metadataBool(snapshot, "boss_managed")
 	live.mu.Unlock()
 	if !eligible {
 		return false, ErrSessionWriteConflict
