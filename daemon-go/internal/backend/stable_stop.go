@@ -20,21 +20,22 @@ type stableStopper interface {
 	StopCurrentAndNotify(context.Context, string, uint64, storage.StopLabels, func() (string, error), func(error)) (runtimeipc.CommandReceipt, error)
 }
 type stableStopRoute struct {
-	scopedMCP    storage.ScopedMCP
-	mu           sync.Mutex
-	settingsGate chan struct{}
-	retired      chan struct{}
-	runtime      string
-	cwd          string
-	computer     *computerKernel
-	index        *workspaceIndex
-	owner        stableStopper
-	pump         *runtimeEventPump
-	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
-	composer     storage.ComposerAuthority
-	reports      storage.ReportAuthority
-	localQueue   bool
-	queueReady   bool // guarded by route.mu; route activation completed
+	scopedMCP        storage.ScopedMCP
+	mu               sync.Mutex
+	settingsGate     chan struct{}
+	retired          chan struct{}
+	runtime          string
+	cwd              string
+	computer         *computerKernel
+	index            *workspaceIndex
+	owner            stableStopper
+	pump             *runtimeEventPump
+	queuePump        *runtimeEventPump // guarded by StableRuntimeBackend.mu
+	composer         storage.ComposerAuthority
+	reports          storage.ReportAuthority
+	bossQueueContext storage.BossQueueContext
+	localQueue       bool
+	queueReady       bool // guarded by route.mu; route activation completed
 	// Recovery requires restored requests and initial replay to have completed.
 	recoveryReady bool
 

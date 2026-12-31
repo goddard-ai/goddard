@@ -215,6 +215,22 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 		if err != nil || len(queue) != 1 || !strings.Contains(string(queue[0]), `"sentBy":null`) {
 			t.Fatalf("enqueue: %s %v", queue, err)
 		}
+		ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
+		committed, err := managed.DrainBossQueueOnce(ctx, 5, 5000, func() (string, error) { id := ids[0]; ids = ids[1:]; return id, nil }, func(SubmittedPrompt) { t.Fatal("stale persona notified") },
+			func(context.Context, *sql.Conn, string, string, string) (bool, error) { return true, nil },
+			func(context.Context, string) (func(context.Context, *sql.Conn) error, func(), error) {
+				t.Fatal("composer used report authority")
+				return nil, nil, nil
+			},
+			func(context.Context, string) (string, func(context.Context, *sql.Conn) error, error) {
+				return "stale prefix", func(context.Context, *sql.Conn) error { return ErrAgentQueueRetry }, nil
+			})
+		if committed || !errors.Is(err, ErrAgentQueueRetry) || len(owner.actions) != 0 {
+			t.Fatalf("stale roster committed: %v %v", committed, err)
+		}
+		if queue, err = live.AgentQueuedMessages(cols.ID); err != nil || len(queue) != 1 {
+			t.Fatal("stale roster consumed prompt", err)
+		}
 		drain := func(allowed bool) bool {
 			ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
 			committed, err := managed.DrainComposerQueueOnce(ctx, 5, 5000, func() (string, error) { id := ids[0]; ids = ids[1:]; return id, nil }, func(msg SubmittedPrompt) {

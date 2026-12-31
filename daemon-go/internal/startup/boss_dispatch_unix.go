@@ -129,6 +129,56 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, nil
 	}
+	coordinatorContext := func(raw json.RawMessage, task string) (string, error) {
+		prefix, err := boss.CoordinatorPersonaPrefix(raw, task, filepath.Join(owner.Root(), "boss", "files"))
+		if err != nil {
+			return "", err
+		}
+		projects, sessions := runtime.Sessions.CatalogSnapshot()
+		names := make(map[string]string, len(projects))
+		for _, project := range projects {
+			names[project.ID] = project.Name
+		}
+		pins, err := boss.InstructionPinContext(raw, names)
+		if err != nil {
+			return "", err
+		}
+		overview, err := boss.WorkOverview(raw, projects, sessions, uint64(time.Now().Unix()))
+		if err != nil {
+			return "", err
+		}
+
+		return overview + boss.DelegationContext + pins + prefix, nil
+	}
+	runtime.Start.BossQueueContext = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, error) {
+		raw, revision, err := boss.ReadSnapshot(ctx, db)
+		if err != nil {
+			return "", nil, err
+		}
+		var roster struct{ SessionID string }
+		if err = json.Unmarshal(raw, &roster); err != nil {
+			return "", nil, err
+		}
+		var prefix string
+		if roster.SessionID == task {
+			prefix, err = coordinatorContext(raw, task)
+		} else {
+			prefix, err = boss.QueuedEmployeePersonaPrefix(raw, task)
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return prefix, func(ctx context.Context, conn *sql.Conn) error {
+			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if current != revision {
+				return storage.ErrAgentQueueRetry
+			}
+			return nil
+		}, nil
+	}
 	runtime.Start.AuthorizeBossPrompt = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, func(), error) {
 		validate, release, err := authorizeBossChat(ctx, task)
 		if err != nil || validate == nil {
@@ -139,27 +189,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		prefix, err := boss.CoordinatorPersonaPrefix(raw, task, filepath.Join(owner.Root(), "boss", "files"))
+		prefix, err := coordinatorContext(raw, task)
 		if err != nil {
 			release()
 			return "", nil, nil, err
 		}
-		projects, sessions := runtime.Sessions.CatalogSnapshot()
-		names := make(map[string]string, len(projects))
-		for _, project := range projects {
-			names[project.ID] = project.Name
-		}
-		pins, err := boss.InstructionPinContext(raw, names)
-		if err != nil {
-			release()
-			return "", nil, nil, err
-		}
-		overview, err := boss.WorkOverview(raw, projects, sessions, uint64(time.Now().Unix()))
-		if err != nil {
-			release()
-			return "", nil, nil, err
-		}
-		return overview + pins + prefix, func(ctx context.Context, conn *sql.Conn) error {
+		return prefix, func(ctx context.Context, conn *sql.Conn) error {
 			if err := validate(ctx, conn); err != nil {
 				return err
 			}

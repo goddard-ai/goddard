@@ -222,7 +222,7 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 		if !ok {
 			return errors.New("Boss report queue owner is unavailable")
 		}
-		_, err = owner.DrainBossQueueOnce(ctx, seconds, millis, newID, notify, expected.composer, expected.reports)
+		_, err = owner.DrainBossQueueOnce(ctx, seconds, millis, newID, notify, expected.composer, expected.reports, expected.bossQueueContext)
 	} else if expected.composer != nil {
 		owner, ok := expected.owner.(employeeComposerOwner)
 		if !ok {

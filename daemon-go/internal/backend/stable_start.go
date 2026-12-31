@@ -38,6 +38,7 @@ type StableStartConfig struct {
 	PersistentCodex       bool
 	AuthorizeComposer     storage.ComposerAuthority
 	AuthorizeReport       storage.ReportAuthority
+	BossQueueContext      storage.BossQueueContext
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// EmployeePrompt renders a provider-only prefix and returns a validator for the dispatch transaction.
@@ -396,6 +397,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	if opts.BossAuthorize != nil || opts.BossCoordinator {
 		route.reports = b.Start.AuthorizeReport
+		route.bossQueueContext = b.Start.BossQueueContext
 	}
 	retireStartup := func() {
 		b.mu.Lock()

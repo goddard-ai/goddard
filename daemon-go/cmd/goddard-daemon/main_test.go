@@ -854,7 +854,7 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var configuredTurns int
+		var configuredTurns, reportTurns int
 		for _, line := range strings.Split(strings.TrimSpace(string(bossReceived)), "\n") {
 			var call struct {
 				Method string
@@ -865,6 +865,13 @@ func testCandidate(t *testing.T, host string) {
 			}
 			if err := json.Unmarshal([]byte(line), &call); err != nil {
 				t.Fatal(err)
+			}
+			if call.Method == "turn/start" && len(call.Params.Input) == 1 && strings.Contains(call.Params.Input[0].Text, "fixture-blocker") {
+				reportTurns++
+				text := call.Params.Input[0].Text
+				if !strings.HasPrefix(text, "<goddard-boss-context>") || !strings.Contains(text, boss.DelegationContext) || !strings.Contains(text, "<boss-persona>") || !strings.Contains(text, "</boss-persona>\n\nThe message below is from") {
+					t.Fatal("missing coordinator context on queued report")
+				}
 			}
 			if call.Method == "turn/start" && call.Params.Model == "fixture-updated" {
 				configuredTurns++
@@ -878,6 +885,9 @@ func testCandidate(t *testing.T, host string) {
 					t.Fatal("provider input is missing the current Boss work overview")
 				}
 			}
+		}
+		if helper != "" && reportTurns != 2 {
+			t.Fatalf("provider received %d reports, want 2", reportTurns)
 		}
 		if configuredTurns != 1 {
 			t.Fatalf("provider received %d turns with the updated Boss chat model, want 1", configuredTurns)

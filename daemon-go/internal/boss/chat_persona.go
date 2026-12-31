@@ -97,6 +97,16 @@ type promptEmployee struct {
 // EmployeePersonaPrefix uses the assignment's frozen permissions and pins,
 // alongside the current instructions of its base and assigned personas.
 func EmployeePersonaPrefix(raw json.RawMessage, task, supervisor string, generation uint64) (string, error) {
+	return employeePrefix(raw, task, &supervisor, generation)
+}
+
+// QueuedEmployeePersonaPrefix renders the current assignment. The queue
+// consumer revalidates its receipt and roster revision before publication.
+func QueuedEmployeePersonaPrefix(raw json.RawMessage, task string) (string, error) {
+	return employeePrefix(raw, task, nil, 0)
+}
+
+func employeePrefix(raw json.RawMessage, task string, supervisor *string, generation uint64) (string, error) {
 	var state struct {
 		promptRoster
 		Employees []promptEmployee
@@ -113,7 +123,7 @@ func EmployeePersonaPrefix(raw json.RawMessage, task, supervisor string, generat
 			employee = &state.Employees[i]
 		}
 	}
-	if employee == nil || employee.SupervisorID != supervisor || employee.Ticket.Generation != generation {
+	if employee == nil || supervisor != nil && (employee.SupervisorID != *supervisor || employee.Ticket.Generation != generation) {
 		return "", errors.New("employee assignment changed before persona injection")
 	}
 	instructions := state.employeeInstructions(employee.PersonaID)

@@ -22,7 +22,7 @@ var ErrAgentQueueRetry = errors.New("agent prompt queue changed before dispatch"
 // means delivery requires reconciliation. The lifecycle gate revalidates
 // eligibility and queue identity before the write.
 func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt)) (bool, error) {
-	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil, nil)
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil, nil, nil)
 }
 
 // ComposerAuthority verifies that a persisted human receipt still matches the
@@ -33,21 +33,25 @@ func (a *ManagedStableAttachment) DrainComposerQueueOnce(ctx context.Context, no
 	if authorize == nil {
 		return false, errors.New("employee prompt authority is unavailable")
 	}
-	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, authorize, nil)
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, authorize, nil, nil)
 }
 
 // ReportAuthority checks the managed recipient under the same transaction
 // as the transcript and submission intent. The lease pins rotation state.
 type ReportAuthority func(ctx context.Context, task string) (check func(context.Context, *sql.Conn) error, release func(), err error)
 
-func (a *ManagedStableAttachment) DrainBossQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), composer ComposerAuthority, report ReportAuthority) (bool, error) {
+// BossQueueContext captures provider-only instructions and a revision check
+// that runs in the transaction consuming the queue entry.
+type BossQueueContext func(context.Context, string) (string, func(context.Context, *sql.Conn) error, error)
+
+func (a *ManagedStableAttachment) DrainBossQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), composer ComposerAuthority, report ReportAuthority, contextualize BossQueueContext) (bool, error) {
 	if report == nil {
 		return false, errors.New("Boss report authority is unavailable")
 	}
-	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, composer, report)
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, composer, report, contextualize)
 }
 
-func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority, report ReportAuthority) (bool, error) {
+func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority, report ReportAuthority, contextualize BossQueueContext) (bool, error) {
 	if a == nil || ctx == nil || newID == nil || notify == nil {
 		return false, errors.New("agent queue drain is unavailable")
 	}
@@ -124,10 +128,12 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		committed = true
 		notify(prompt)
 	}
+	var check func(context.Context, *sql.Conn) error
 	if len(prompt.ReportTrigger) > 0 {
-		check, release, e := report(ctx, a.taskID)
-		if e != nil {
-			return false, e
+		var release func()
+		check, release, err = report(ctx, a.taskID)
+		if err != nil {
+			return false, err
 		}
 		if release != nil {
 			defer release()
@@ -135,12 +141,8 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		if check == nil {
 			return false, errors.New("Boss report authority is unavailable")
 		}
-		prompt.agentQueue = true
-		_, err = a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, publish, nil, check)
-	} else if authorize == nil {
-		_, err = a.submitAgentQueuedPrompt(ctx, prompt, delivery, "", nowSeconds, nowMillis, publish)
-	} else {
-		check := func(ctx context.Context, conn *sql.Conn) error {
+	} else if authorize != nil {
+		check = func(ctx context.Context, conn *sql.Conn) error {
 			allowed, err := authorize(ctx, conn, a.taskID, prompt.MessageID, prompt.Message)
 			if err != nil {
 				return err
@@ -149,6 +151,24 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 				return errAgentPromptNotReady
 			}
 			return nil
+		}
+	}
+	if check == nil {
+		_, err = a.submitAgentQueuedPrompt(ctx, prompt, delivery, "", nowSeconds, nowMillis, publish)
+	} else {
+		if contextualize != nil {
+			prefix, validate, e := contextualize(ctx, a.taskID)
+			if e != nil {
+				return false, e
+			}
+			delivery.Input = prefix
+			original := check
+			check = func(ctx context.Context, conn *sql.Conn) error {
+				if err := original(ctx, conn); err != nil {
+					return err
+				}
+				return validate(ctx, conn)
+			}
 		}
 		prompt.agentQueue = true
 		_, err = a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, publish, nil, check)

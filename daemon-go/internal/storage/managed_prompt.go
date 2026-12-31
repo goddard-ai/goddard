@@ -164,11 +164,12 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	}
 	var senderEvidence *agentPromptSenderEvidence
 	if prompt.agentQueue {
-		delivery.Input = prompt.Message
+		prefix := delivery.Input
+		delivery.Input = prefix + prompt.Message
 		if prompt.SentByTask != nil && *prompt.SentByTask != a.taskID {
 			evidence := live.agentPromptSender(*prompt.SentByTask)
 			senderEvidence = &evidence
-			delivery.Input = agentPromptEnvelope(a.taskID, evidence, prompt.Message)
+			delivery.Input = prefix + agentPromptEnvelope(a.taskID, evidence, prompt.Message)
 		}
 	}
 	var updated SessionColumns
