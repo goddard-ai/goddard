@@ -1,11 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // Keep this AppKit adapter independent of the Swift compiler used to build One.
 export function buildTrackpad(directory: string, signingFlags: string[]) {
   return buildPlugin(directory, signingFlags, 'Trackpad', ['AppKit'])
+}
+
+export function buildComposerEditor(directory: string, signingFlags: string[]) {
+  return buildPlugin(directory, signingFlags, 'ComposerTextView', ['AppKit'], ['file.svg'])
 }
 
 export function buildVoiceConsent(directory: string, signingFlags: string[]) {
@@ -23,10 +27,15 @@ function buildPlugin(
   signingFlags: string[],
   name: string,
   frameworks: string[],
+  icons: string[] = [],
 ) {
   const bundle = join(directory, name + '.bundle')
   const contents = join(bundle, 'Contents')
   mkdirSync(join(contents, 'MacOS'), { recursive: true })
+  for (const icon of icons) {
+    mkdirSync(join(contents, 'Resources'), { recursive: true })
+    copyFileSync(fileURLToPath(new URL('../../../assets/icons/' + icon, import.meta.url)), join(contents, 'Resources', icon))
+  }
   writeFileSync(
     join(contents, 'Info.plist'),
     `<?xml version="1.0" encoding="UTF-8"?>

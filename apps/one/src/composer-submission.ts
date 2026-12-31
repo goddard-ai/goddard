@@ -1,6 +1,6 @@
 import type { ComposerDraftAnnotation, Message } from '@waku/client'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
-import type { InlinePaste } from './composer-inline-pastes'
+import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 import { canOpenAllPastes } from './sent-paste'
 
 type Submission = { text: string; annotations?: AnnotationSubmission }
@@ -21,14 +21,13 @@ export function prepareComposerSubmission(
   let cursor = 0
   let body = ''
   let display = ''
-  for (const { start, end, category = 'Pasted text' } of pastes) {
+  for (const { start, end, category } of pastes) {
     if (start < cursor || end <= start || end > text.length) return plain
     const before = text.slice(cursor, start)
     const raw = text.slice(start, end)
     const payload = raw.trim()
     if (!payload) return plain
-    const lines = raw.split('\n').length - Number(raw.endsWith('\n'))
-    const label = lines > 1 ? `${category} (${lines} lines)` : category
+    const label = pasteLabel(raw, category)
     atoms.push({ label, payload })
     body += before + payload
     display += before + '\uFFF9' + label + '\uFFFA'

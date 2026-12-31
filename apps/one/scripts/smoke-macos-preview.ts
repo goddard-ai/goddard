@@ -144,6 +144,7 @@ async function verifyPreview(archive: string) {
     ...previewExecutables(app),
     previewDriver,
     previewSwiftLibrary,
+    'PlugIns/ComposerTextView.bundle/Contents/MacOS/ComposerTextView',
     'PlugIns/Trackpad.bundle/Contents/MacOS/Trackpad',
     'PlugIns/VoiceConsent.bundle/Contents/MacOS/VoiceConsent',
   ]
@@ -166,6 +167,10 @@ async function verifyPreview(archive: string) {
     await run('/usr/bin/xcrun', 'stapler', 'validate', app)
     await run('/usr/sbin/spctl', '--assess', '--type', 'execute', '--verbose=2', app)
   }
+  const composerCheck = join(fixture, 'check-composer-host')
+  await run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-framework', 'AppKit',
+    fileURLToPath(new URL('smoke-composer-host.m', import.meta.url)), '-o', composerCheck)
+  await run(composerCheck, join(app, 'Contents/PlugIns/ComposerTextView.bundle'))
   const pointerCheck = join(fixture, 'check-pointer-navigation')
   await run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-framework', 'AppKit',
     fileURLToPath(new URL('smoke-pointer-navigation.m', import.meta.url)), '-o', pointerCheck)

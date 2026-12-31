@@ -35,6 +35,7 @@
 @interface GoddardPasteAttachment : NSTextAttachment
 @property(copy) NSString *payload;
 @property(copy) NSString *revision;
+@property(copy) NSString *category;
 @end
 
 @implementation GoddardPasteAttachment
@@ -93,6 +94,7 @@
         NSRange slice = NSMakeRange(start, end - start);
         GoddardPasteAttachment *paste = [self attachment:[text substringWithRange:slice]
             label:label revision:revision];
+        paste.category = range[@"category"];
         [next replaceCharactersInRange:slice withAttributedString:
             [NSAttributedString attributedStringWithAttachment:paste]];
         limit = start;
@@ -148,7 +150,10 @@
         [text appendString:[storage substringWithRange:NSMakeRange(cursor, index - cursor)]];
         NSUInteger offset = text.length;
         [text appendString:paste.payload];
-        [pastes addObject:@{@"start": @(offset), @"end": @(text.length), @"revision": paste.revision}];
+        NSMutableDictionary *record = [@{@"start": @(offset), @"end": @(text.length),
+                                         @"revision": paste.revision} mutableCopy];
+        if (paste.category) record[@"category"] = paste.category;
+        [pastes addObject:record];
         if (index < selection.location) start += paste.payload.length - 1;
         if (index < NSMaxRange(selection)) end += paste.payload.length - 1;
         cursor = index + 1;
@@ -195,5 +200,132 @@
 
 - (NSArray<NSPasteboardType> *)readablePasteboardTypes {
     return @[NSPasteboardTypeString];
+}
+@end
+
+// One owns the NSScrollView handle. Keep each editor and its undo stack
+// local to that view. A detached visit cannot update a subsequent mount.
+@interface GoddardComposerHost : GoddardComposerTextView
+@property(copy) NSString *token;
+@property NSUInteger version;
+@property BOOL updating;
+@end
+
+@implementation GoddardComposerHost
++ (void)load {
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(mount:)
+        name:@"GoddardComposerMount" object:nil];
+}
+
++ (void)mount:(NSNotification *)notification {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self mount:notification]; });
+        return;
+    }
+    NSScrollView *scroll = notification.object;
+    NSString *token = notification.userInfo[@"token"];
+    if (![scroll isKindOfClass:NSScrollView.class] || ![token isKindOfClass:NSString.class] ||
+        !token.length || scroll.documentView) return;
+    scroll.drawsBackground = NO;
+    scroll.borderType = NSNoBorder;
+    scroll.hasVerticalScroller = YES;
+    scroll.autohidesScrollers = YES;
+    scroll.scrollerStyle = NSScrollerStyleOverlay;
+    GoddardComposerHost *view = [[self alloc] initWithFrame:scroll.contentView.bounds];
+    view.token = token;
+    view.editable = NO;
+    view.drawsBackground = NO;
+    view.textContainerInset = NSZeroSize;
+    view.textContainer.lineFragmentPadding = 0;
+    view.minSize = NSZeroSize;
+    view.maxSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+    view.horizontallyResizable = NO;
+    view.verticallyResizable = YES;
+    view.autoresizingMask = NSViewWidthSizable;
+    view.textContainer.widthTracksTextView = YES;
+    view.textContainer.heightTracksTextView = NO;
+    view.fileIcon = [[NSBundle bundleForClass:self] imageForResource:@"file"];
+    scroll.documentView = view;
+    [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(receive:)
+        name:[@"GoddardComposerCommand." stringByAppendingString:token] object:nil];
+    for (NSNotificationName name in @[NSUndoManagerDidUndoChangeNotification, NSUndoManagerDidRedoChangeNotification])
+        [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(historyChanged:)
+            name:name object:view.undoManager];
+    [view publish:@"mounted"];
+}
+
+- (void)publish:(NSString *)kind {
+    if (!self.token) return;
+    NSMutableDictionary *event = [@{@"kind": kind, @"version": @(self.version)} mutableCopy];
+    if ([kind isEqual:@"changed"] || [kind isEqual:@"conflict"])
+        event[@"draft"] = self.draftSnapshot;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+    [NSNotificationCenter.defaultCenter postNotificationName:
+        [@"GoddardComposerEvent." stringByAppendingString:self.token]
+        object:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+}
+
+- (void)didChangeText {
+    [super didChangeText];
+    if (!self.undoManager.undoing && !self.undoManager.redoing) [self publishEdit];
+}
+
+// AppKit can undo through textStorage without calling didChangeText. Wait
+// for the complete group so the snapshot includes the restored selection.
+- (void)historyChanged:(NSNotification *)notification {
+    [self publishEdit];
+}
+
+- (void)publishEdit {
+    if (!self.updating && self.token && !self.hasMarkedText) {
+        self.version++;
+        [self publish:@"changed"];
+    }
+}
+
+- (void)receive:(NSNotification *)notification {
+    if (!NSThread.isMainThread) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self receive:notification]; });
+        return;
+    }
+    if (!self.token || ![notification.object isKindOfClass:NSString.class]) return;
+    NSData *data = [notification.object dataUsingEncoding:NSUTF8StringEncoding];
+    NSDictionary *command = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![command isKindOfClass:NSDictionary.class]) return;
+    NSString *kind = command[@"kind"];
+    if ([kind isEqual:@"detach"]) {
+        [NSNotificationCenter.defaultCenter removeObserver:self
+            name:[@"GoddardComposerCommand." stringByAppendingString:self.token] object:nil];
+        [NSNotificationCenter.defaultCenter removeObserver:self name:nil object:self.undoManager];
+        self.token = nil;
+        self.enclosingScrollView.documentView = nil;
+        return;
+    }
+    if (![command[@"version"] isEqual:@(self.version)] || self.hasMarkedText) {
+        [self publish:self.hasMarkedText ? @"composing" : @"conflict"];
+        return;
+    }
+    if ([kind isEqual:@"focus"]) {
+        [self.window makeFirstResponder:self];
+        return;
+    }
+    if (![kind isEqual:@"load"]) return;
+    NSDictionary *draft = command[@"draft"];
+    if (![draft isKindOfClass:NSDictionary.class] ||
+        ![draft[@"text"] isKindOfClass:NSString.class] ||
+        ![draft[@"pastes"] isKindOfClass:NSArray.class]) return;
+    self.updating = YES;
+    BOOL loaded = [self loadText:draft[@"text"] pastes:draft[@"pastes"]];
+    if (loaded) {
+        self.editable = [command[@"editable"] boolValue];
+        self.accessibilityLabel = command[@"label"];
+        NSUInteger start = [draft[@"start"] unsignedIntegerValue];
+        NSUInteger end = [draft[@"end"] unsignedIntegerValue];
+        if (start <= end && end <= [draft[@"text"] length])
+            [self selectExpandedRange:NSMakeRange(start, end - start)];
+        self.version++;
+    }
+    self.updating = NO;
+    [self publish:loaded ? @"loaded" : @"conflict"];
 }
 @end

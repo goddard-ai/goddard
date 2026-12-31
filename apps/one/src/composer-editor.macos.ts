@@ -1,0 +1,64 @@
+import { NSScrollView } from 'one/macos/AppKit'
+import { Bundle, NotificationCenter, ProcessInfo } from 'one/macos/Foundation'
+import { isPackagedPreview } from './desktop-directory.macos'
+import { composerEditorLoad, type ComposerEditorEvent } from './composer-editor'
+import type { ComposerSelection } from './composer-edit-history'
+
+// The caller owns the AppKitView and must detach on task or host change.
+// Wait for the plug-in to acknowledge this specific view before exposing it.
+export async function mountComposerEditor(receive: (event: ComposerEditorEvent) => void) {
+  const path = isPackagedPreview()
+    ? Bundle.main.builtInPlugInsPath + '/ComposerTextView.bundle'
+    : ProcessInfo.processInfo.environment.GODDARD_ONE_COMPOSER
+  const plugin = path && Bundle.initPath(path)
+  if (!plugin) throw new Error('The composer editor is unavailable.')
+  if (!plugin.isLoaded) plugin.loadAndReturnError()
+  const view = await NSScrollView.initFrame({ x: 0, y: 0, width: 480, height: 56 })
+  const token = crypto.randomUUID()
+  const center = NotificationCenter.default
+  let detached = false
+  const command = (data: object) => {
+    if (!detached) center.postNameObject('GoddardComposerCommand.' + token, JSON.stringify(data))
+  }
+  let mounted!: () => void
+  const ready = new Promise<void>((resolve) => {
+    mounted = resolve
+  })
+  const observer = center.addObserver('GoddardComposerEvent.' + token, null, null, (note) => {
+    if (detached || typeof note.object !== 'string') return
+    const event: ComposerEditorEvent = JSON.parse(note.object)
+    if (event.kind === 'mounted') mounted()
+    else receive(event)
+  })
+  function detach() {
+    if (detached) return
+    center.removeObserver(observer)
+    command({ kind: 'detach' })
+    detached = true
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    center.postNameObjectUserInfo('GoddardComposerMount', view, new Map([['token', token]]))
+    await Promise.race([
+      ready,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('The composer editor did not mount.')), 3000)
+      }),
+    ])
+  } catch (error) {
+    detach()
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+  return {
+    view,
+    detach,
+    load(version: number, selection: ComposerSelection, label: string, editable: boolean) {
+      command(composerEditorLoad(version, selection, label, editable))
+    },
+    focus(version: number) {
+      command({ kind: 'focus', version })
+    },
+  }
+}

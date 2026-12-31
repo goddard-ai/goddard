@@ -2,6 +2,11 @@
 // selection, these never cross the daemon boundary.
 export type InlinePaste = { start: number; end: number; revision: string; category?: string }
 
+export function pasteLabel(text: string, category = 'Pasted text') {
+  const lines = text.split('\n').length - Number(text.endsWith('\n'))
+  return lines > 1 ? `${category} (${lines} lines)` : category
+}
+
 export function splicePastes(
   pastes: readonly InlinePaste[],
   start: number,

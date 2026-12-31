@@ -1,4 +1,4 @@
-import { buildTrackpad, buildVoiceConsent } from './native-plugins'
+import { buildComposerEditor, buildTrackpad, buildVoiceConsent } from './native-plugins'
 import { fontResources } from './bundled-fonts'
 import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
@@ -130,6 +130,7 @@ if (identity !== '-') {
   signingFlags.push('--options', 'runtime', '--timestamp')
   run('codesign', [...signingFlags, join(bundle, 'Contents', previewSwiftLibrary)])
 }
+buildComposerEditor(join(bundle, 'Contents/PlugIns'), signingFlags)
 buildTrackpad(join(bundle, 'Contents/PlugIns'), signingFlags)
 buildVoiceConsent(join(bundle, 'Contents/PlugIns'), signingFlags)
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', daemon])

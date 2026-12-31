@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
-import { mkdtempSync, rmdirSync, unlinkSync, existsSync } from 'node:fs'
+import { buildComposerEditor } from './native-plugins'
+import { composerEditorLoad, type ComposerEditorEvent } from '../src/composer-editor'
+import { mkdtempSync, rmdirSync, unlinkSync, existsSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { copyComposerPastes, pasteComposerPastes } from '../src/composer-clipboard'
@@ -57,6 +59,61 @@ test.skipIf(process.platform !== 'darwin')(
     } finally {
       if (existsSync(binary)) unlinkSync(binary)
       rmdirSync(dir)
+    }
+  },
+  30000,
+)
+
+test.skipIf(process.platform !== 'darwin')(
+  'relocated composer plug-in fences stale loads and emits only committed text across undo and IME',
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'one-composer-host-'))
+    try {
+      const bundle = buildComposerEditor(dir, ['--force', '--sign', '-'])
+      const relocated = join(dir, 'Relocated Composer.bundle')
+      renameSync(bundle, relocated)
+      const binary = join(dir, 'check-host')
+      const compile = Bun.spawnSync([
+        '/usr/bin/xcrun',
+        'clang',
+        '-Wall',
+        '-Werror',
+        '-fobjc-arc',
+        '-framework',
+        'AppKit',
+        join(import.meta.dir, 'smoke-composer-host.m'),
+        '-o',
+        binary,
+      ])
+      if (compile.exitCode !== 0) throw new Error(compile.stderr.toString())
+      const load = composerEditorLoad(
+        0,
+        {
+          value: '😀logs!',
+          start: 6,
+          end: 6,
+          pastes: [{ start: 2, end: 6, revision: 'paste', category: 'Logs' }],
+        },
+        'Message',
+        true,
+      )
+      const check = Bun.spawnSync([binary, relocated, '--events'], {
+        stdin: Buffer.from(JSON.stringify(load)),
+      })
+      if (check.exitCode !== 0) throw new Error(check.stderr.toString())
+      const events: ComposerEditorEvent[] = JSON.parse(check.stdout.toString())
+      expect(events.map((event) => [event.kind, event.version])).toEqual([
+        ['mounted', 0],
+        ['loaded', 1],
+        ['changed', 2],
+        ['conflict', 2],
+        ['changed', 3],
+        ['composing', 3],
+        ['changed', 4],
+        ['changed', 5],
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
     }
   },
   30000,
