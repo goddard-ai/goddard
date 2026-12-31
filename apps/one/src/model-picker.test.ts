@@ -5,6 +5,7 @@ import { newTask } from './new-task'
 import {
   filterModels,
   modelLabel,
+  modelCommandForPrompt,
   modelPickerKeys,
   modelRows,
   movePickerFavorite,
@@ -209,4 +210,44 @@ test('invalid and unchanged drops preserve the slot array', () => {
   for (const target of [-1, 0, 1, 3, NaN, 0.5])
     expect(movePickerFavorite(slots, 0, target)).toBe(slots)
   expect(movePickerFavorite(slots, 1, 2)).toBe(slots)
+})
+
+test('a model command belongs to the mounted prompt and its live connection', () => {
+  const client = { connected: true } as WakuClient
+  const command = { taskId: 'a', client, open() {} }
+  const prompt = { taskId: 'a', client }
+  expect(modelCommandForPrompt(command, prompt)).toBe(command)
+  expect(modelCommandForPrompt(null, prompt)).toBeNull()
+  expect(modelCommandForPrompt(command, undefined)).toBeNull()
+  expect(modelCommandForPrompt(command, { ...prompt, taskId: 'b' })).toBeNull()
+  const replacement = { connected: true } as WakuClient
+  expect(modelCommandForPrompt(command, { ...prompt, client: replacement })).toBeNull()
+  Object.assign(client, { connected: false })
+  expect(modelCommandForPrompt(command, prompt)).toBeNull()
+})
+
+test('model picker matches a profile Option chord when macOS sends a symbol', () => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        {
+          command_id: 'workspace.toggle_model_picker',
+          operation: 'replace',
+          sequence: [['alt', 'p']],
+        },
+      ],
+    }),
+  ).buffer
+  const keys = modelPickerKeys(bytes)
+  expect(keys.hint).toBe('⌥P')
+  expect(
+    keys.match({
+      key: 'π',
+      code: 'KeyP',
+      altKey: true,
+      shiftKey: false,
+      metaKey: false,
+      ctrlKey: false,
+    } as KeyboardEvent),
+  ).toBe('forward')
 })

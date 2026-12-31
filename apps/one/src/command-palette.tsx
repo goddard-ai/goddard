@@ -128,6 +128,8 @@ export function CommandPalette({
   identifiers,
   onCopyIdentifier,
   onToggleUsage,
+  modelCommand,
+  onChooseModel,
 }: {
   startSync: boolean
   sync: SyncPickerContext
@@ -191,6 +193,8 @@ export function CommandPalette({
   identifiers?: readonly TaskIdentifier[]
   onCopyIdentifier(item: TaskIdentifier): void
   onToggleUsage?: () => void
+  modelCommand: { hint?: string } | null
+  onChooseModel: () => void
 }) {
   const fileHints = useFileShortcutHints()
   const [openedAt] = useState(() => performance.now())
@@ -668,6 +672,11 @@ export function CommandPalette({
             openIncognito()
           }, 'incognito temporary session chat private ephemeral shared checkout branch')
       }
+      if (modelCommand)
+        add('choose-model', desktopText(locale, 'command_palette.choose_model'), modelCommand.hint, 0, () => {
+          onChooseModel()
+          onClose()
+        }, 'choose change select model provider agent', undefined, 'bot')
       if (branchCommand)
         add('toggle-branch-picker', desktopText(locale, 'menu.toggle_branch_picker'), branchCommand.hint, 0, () => {
           onClose()
@@ -820,7 +829,7 @@ export function CommandPalette({
         add('toggle-usage', desktopText(locale, 'menu.toggle_usage_panel'), fileHints.usage, 0, () => {
           onToggleUsage()
           onClose()
-        }, 'toggle usage limits rate quota panel')
+        }, 'toggle usage limits rate quota panel', undefined, 'command')
       if (issues)
         add('new-github-issue', desktopText(locale, 'command_palette.new_github_issue'), undefined, 0,
           () => startIssue(issues.infer()), 'new create file github issue bug report ticket template')
@@ -1068,6 +1077,8 @@ export function CommandPalette({
     identifiers,
     onCopyIdentifier,
     onToggleUsage,
+    modelCommand,
+    onChooseModel,
   ])
   const prompt = mode === 'base'
     ? git?.base

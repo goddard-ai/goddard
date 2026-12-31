@@ -281,3 +281,23 @@ test('usage targets docked tasks, preserves shell Ctrl-U and supports saved term
   expect(custom.match({ ...find, key: 'y' }, false, true)).toBe('prefix')
   expect(custom.match({ ...plain, key: 'u' }, false, true)).toBe('usage')
 })
+
+test('model picker only opens from a docked task and uses the saved forward binding', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  const slash = { ...find, key: '/', code: 'Slash' }
+  expect(grid.match(slash, false)).toBeNull()
+  expect(grid.match(slash, false, true)).toBe('modelPicker')
+  expect(grid.match({ ...slash, repeat: true }, false, true)).toBe('prefix')
+  expect(grid.match({ ...slash, shiftKey: true }, false, true)).toBeNull()
+  expect(grid.match({ ...plain, key: '/' }, false, true)).toBeNull()
+  const bytes = profile({
+    command_id: 'workspace.toggle_model_picker',
+    operation: 'replace',
+    sequence: [['alt', 'p']],
+  })
+  const custom = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(custom.match(slash, false, true)).toBeNull()
+  expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe(
+    'modelPicker',
+  )
+})

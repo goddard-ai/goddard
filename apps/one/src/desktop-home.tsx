@@ -350,6 +350,8 @@ import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
+import { ModelCommandHost } from './model-picker-control'
+import { modelCommandForPrompt, type ModelCommand } from './model-picker'
 import { ModelOptions } from './model-options'
 import { sidebarProjectWindow, revealNextProjectPage, type ProjectReveals } from './sidebar-project-window'
 import { promoteRemoteRush, remoteRushIds, remoteRushKey, type RemoteRushTarget } from './remote-rush'
@@ -3025,26 +3027,35 @@ function DesktopWorkspace() {
         connectedClientRef.current === prompt.client) return prompt
   }
 
-  // The palette blocks the meter until its close has committed.
-  const pendingUsage = useRef<{
+  const modelCommand = useRef<ModelCommand | null>(null)
+  function activeModelCommand() {
+    return modelCommandForPrompt(modelCommand.current, activePrompt())
+  }
+
+  // Both commands need their composer mounted and the palette dismissed.
+  const pendingComposerCommand = useRef<{
+    action: 'usage' | 'modelPicker'
     taskId: string
     client: WakuClient | null
     visit: number
     restore?: () => void
   } | null>(null)
   useEffect(() => {
-    if (commandPaletteOpen) return
-    const request = pendingUsage.current
-    pendingUsage.current = null
+    if (commandPaletteOpen || daemonSettings) return
+    const request = pendingComposerCommand.current
+    pendingComposerCommand.current = null
     if (!request || request.visit !== navigationVersion.current) return
     const prompt = activePrompt()
-    if (prompt?.taskId === request.taskId && prompt.client === request.client)
-      prompt.toggleUsage(request.restore)
-  }, [commandPaletteOpen])
-  function requestPaletteUsage() {
+    if (prompt?.taskId !== request.taskId || prompt.client !== request.client) return
+    if (request.action === 'usage') prompt.toggleUsage(request.restore)
+    else activeModelCommand()?.open()
+  }, [commandPaletteOpen, daemonSettings])
+  function requestComposerCommand(action: 'usage' | 'modelPicker') {
     const prompt = activePrompt()
     if (!prompt) return
-    pendingUsage.current = {
+    setDaemonSettings(null)
+    pendingComposerCommand.current = {
+      action,
       taskId: prompt.taskId,
       client: prompt.client,
       visit: navigationVersion.current,
@@ -7005,9 +7016,10 @@ function DesktopWorkspace() {
       if (workspaceCatalogs.current) setDaemonSettings({ page: 'general' })
       return
     }
-    if (action === 'usage') {
-      if (terminalId && taskAvailable && !showWatch && !projectFile && !rushPage)
-        activePrompt()?.toggleUsage(captureShortcutFocus(terminalId))
+    if (action === 'usage' || action === 'modelPicker') {
+      if (!terminalId || !taskAvailable || showWatch || projectFile || rushPage) return
+      if (action === 'usage') activePrompt()?.toggleUsage(captureShortcutFocus(terminalId))
+      else activeModelCommand()?.open()
       return
     }
     if (isTerminalNavigation(action)) {
@@ -8028,6 +8040,7 @@ function DesktopWorkspace() {
     <PromptPosition.Provider value={desktopPreferences}>
     <ResponseSpeed.Provider value={desktopPreferences.showResponseTokenSpeed}>
     <DesktopFavorites.Provider value={favorites}>
+    <ModelCommandHost.Provider value={modelCommand}>
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
     <GithubInboxProvider
@@ -10618,9 +10631,12 @@ function DesktopWorkspace() {
             const current = runtime?.taskId === panelTask.id ? runtime.live?.session : null
             return taskIdentifiers((current ?? panelTask) as AgentSession)
           })()}
-          onToggleUsage={!daemonSettings && !selectedTerminalId && !githubPageOpen && !projectFile &&
+          modelCommand={!selectedTerminalId && !githubPageOpen && !projectFile && !showWatch && !rushPage
+            ? activeModelCommand() : null}
+          onChooseModel={() => requestComposerCommand('modelPicker')}
+          onToggleUsage={!selectedTerminalId && !githubPageOpen && !projectFile &&
             !showWatch && !rushPage && (remoteSelected ? remoteRow && !remoteRow.status : viewedTask)
-            ? requestPaletteUsage : undefined}
+            ? () => requestComposerCommand('usage') : undefined}
           onCopyIdentifier={item => {
             void copyIdentifier(item.value).then(ok => pushNotice(ok
               ? desktopText(desktopPreferences.locale, item.copied) : 'Could not copy to clipboard.'))
@@ -10940,6 +10956,7 @@ function DesktopWorkspace() {
     </GithubInboxProvider>
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>
+    </ModelCommandHost.Provider>
     </DesktopFavorites.Provider>
     </ResponseSpeed.Provider>
     </PromptPosition.Provider>

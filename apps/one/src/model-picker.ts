@@ -1,4 +1,4 @@
-import type { AgentSession, ProviderKind, ProviderModel } from '@waku/client'
+import type { AgentSession, ProviderKind, ProviderModel, WakuClient } from '@waku/client'
 import { desktopText, requestText, type DesktopLocale } from './desktop-language'
 import { modelAndEffort, providers } from './sidebar-model-detail'
 import {
@@ -8,7 +8,7 @@ import {
   type ModelFavorite,
 } from './model-favorites'
 import { currentCombo } from './favorite-cycle'
-import { resolveShortcut } from './composer-shortcuts'
+import { modelPickerShortcuts, optionLetter, resolveShortcut } from './composer-shortcuts'
 import { shortcutSequence, shortcutLabel } from './shortcut-sequence'
 
 export type PickerCatalog = ReadonlyMap<ProviderKind, ProviderModel[]>
@@ -226,11 +226,27 @@ export function providerQuery(query: string, provider: ProviderKind) {
   return result.join(' ')
 }
 
+export type ModelCommand = {
+  client: WakuClient
+  taskId: string
+  hint?: string
+  open(): void
+}
+
+export function modelCommandForPrompt(
+  command: ModelCommand | null,
+  prompt: { taskId: string; client: WakuClient | null } | null | undefined,
+) {
+  return command &&
+    command.client.connected &&
+    command.taskId === prompt?.taskId &&
+    command.client === prompt.client
+    ? command
+    : null
+}
+
 export function modelPickerKeys(bytes?: ArrayBuffer) {
-  const forward = resolveShortcut(bytes, 'workspace.toggle_model_picker', '', '', [
-    'secondary',
-    '/',
-  ])
+  const forward = modelPickerShortcuts(bytes)
   const backward = resolveShortcut(bytes, 'workspace.step_model_picker_backward', '', '', [
     'secondary',
     'shift',
@@ -256,7 +272,7 @@ export function modelPickerKeys(bytes?: ArrayBuffer) {
               ctrlKey: event.ctrlKey,
               repeat: event.repeat,
             }
-          : event
+          : optionLetter(event)
       return sequence.match(stroke, event.isComposing, bindings)
     },
   }

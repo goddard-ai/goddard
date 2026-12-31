@@ -2,7 +2,16 @@ import { useDesktopMenuCommand } from './desktop-menu-command'
 import { discoverPickerModels } from './model-discovery'
 import { routingReady } from './auto-route'
 import { supportsRouteEnvironment } from './execution-environment'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  type RefObject,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { VirtualListHandle } from 'one'
 import { Dialog, Input, Popover, Tooltip, VirtualList } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -16,6 +25,7 @@ import { AccessIcon } from './workspace-keyboard-picker'
 import { PickerIcon } from './picker-icon'
 import { zapMark } from './provider-marks'
 import {
+  type ModelCommand,
   filterModels,
   modelLabel,
   modelPickerKeys,
@@ -32,6 +42,8 @@ import keyboard from './workspace-keyboard-picker.style'
 const Jump = createButton(() => styles.jump)
 const Pick = createButton(() => styles.pick)
 const Star = createButton(() => styles.star)
+
+export const ModelCommandHost = createContext<RefObject<ModelCommand | null> | null>(null)
 
 export function ModelPickerControl({
   client,
@@ -53,6 +65,7 @@ export function ModelPickerControl({
   choose: (favorite: ModelFavorite | 'auto') => void
 }) {
   const locale = useContext(DesktopLanguage)
+  const host = useContext(ModelCommandHost)
   const { slots, recent, saveSlots, openJev } = useContext(DesktopFavorites)
   type PickerRow =
     | ModelRow
@@ -225,6 +238,21 @@ export function ModelPickerControl({
     bindings.current = keys
     setProfile({ hint: keys.hint, hints: favoriteKeys(bytes).hints })
   }, [])
+  useLayoutEffect(() => {
+    if (!host || blocked || !client || surface) return
+    const command = {
+      client,
+      taskId: task.id,
+      hint: bindings.current?.hint,
+      open: () => {
+        if (host.current === command && client.connected) open('modal')
+      },
+    }
+    host.current = command
+    return () => {
+      if (host.current === command) host.current = null
+    }
+  }, [host, blocked, client, task.id, surface])
   useLayoutEffect(() => {
     const keys = bindings.current!
     function down(raw: Event) {

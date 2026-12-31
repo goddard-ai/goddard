@@ -31,6 +31,10 @@ export function composerShortcuts(
   return resolveShortcut(bytes, 'workspace.focus_composer', context ?? '', '')
 }
 
+export function modelPickerShortcuts(bytes?: ArrayBuffer, context: '' | 'Terminal' = '') {
+  return resolveShortcut(bytes, 'workspace.toggle_model_picker', context, '', ['secondary', '/'])
+}
+
 export function annotationShortcuts(bytes: ArrayBuffer | undefined, context: AnnotationContext) {
   return resolveShortcut(bytes, 'workspace.add_to_chat', context, 'Transcript || FileEditorPane')
 }

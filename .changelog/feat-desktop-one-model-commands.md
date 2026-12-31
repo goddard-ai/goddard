@@ -1,0 +1,1 @@
+- In One, use Choose Model in the command palette or press Command-/ from a docked terminal to open the active task’s model picker.
