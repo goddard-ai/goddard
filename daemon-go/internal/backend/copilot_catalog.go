@@ -5,11 +5,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
@@ -89,31 +87,8 @@ func copilotRequest(parent context.Context, binary, cwd string, env []string, me
 		defer close(messages)
 		reader := bufio.NewReader(stdout)
 		for {
-			length := -1
-			headerBytes := 0
-			for {
-				rawLine, err := reader.ReadSlice('\n')
-				headerBytes += len(rawLine)
-				if err != nil || headerBytes > 8192 {
-					return
-				}
-				line := strings.TrimSpace(string(rawLine))
-				if line == "" {
-					break
-				}
-				if value, ok := strings.CutPrefix(line, "Content-Length: "); ok {
-					n, err := strconv.Atoi(strings.TrimSpace(value))
-					if err != nil || n < 0 || n > 4*1024*1024 {
-						return
-					}
-					length = n
-				}
-			}
-			if length < 0 {
-				return
-			}
-			raw := make([]byte, length)
-			if _, err := io.ReadFull(reader, raw); err != nil {
+			raw, err := providers.ReadCopilotFrame(reader)
+			if err != nil {
 				return
 			}
 			select {
@@ -128,7 +103,7 @@ func copilotRequest(parent context.Context, binary, cwd string, env []string, me
 		if err != nil {
 			return false
 		}
-		frame := append([]byte(fmt.Sprintf("Content-Length: %d\r\n\r\n", len(body))), body...)
+		frame := providers.CopilotFrame(body)
 		done := make(chan error, 1)
 		go func() { _, err := stdin.Write(frame); done <- err }()
 		select {

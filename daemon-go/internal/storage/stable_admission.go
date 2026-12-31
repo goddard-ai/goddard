@@ -126,16 +126,16 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
 			return nil, errors.New("invalid or mismatched durable Amp thread")
 		}
-	} else if opts.Provider == "claude" && (saved != nil || requested != nil) {
+	} else if oneOf(opts.Provider, "claude", "copilot") && (saved != nil || requested != nil) {
 		var cursor struct {
 			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(saved, &cursor) != nil || (requested != nil && !bytes.Equal(requested, saved)) {
-			return nil, errors.New("Claude resume cursor does not match the task")
+			return nil, errors.New("native resume cursor does not match the task")
 		}
 		resume, err = wireuuid.Normalize(cursor.SessionID)
 		if err != nil || resume != cursor.SessionID {
-			return nil, errors.New("invalid durable Claude resume cursor")
+			return nil, errors.New("invalid durable native resume cursor")
 		}
 	} else if saved != nil || requested != nil {
 		if opts.Provider != "codex" || !opts.PersistentCodex {
@@ -180,7 +180,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if opts.Provider == "amp" && resume != "" {
 			launch["resumeThreadId"] = resume
 		}
-		if opts.Provider == "claude" && resume != "" {
+		if oneOf(opts.Provider, "claude", "copilot") && resume != "" {
 			launch["resumeSessionId"] = resume
 		}
 		if opts.Provider == "droid" {
@@ -191,7 +191,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -252,7 +252,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -267,7 +267,7 @@ func ValidateStableProviderMode(provider, mode string) error {
 			return errors.New("provider requires Full Access")
 		}
 		return nil
-	case "fx", "antigravity", "claude":
+	case "fx", "antigravity", "claude", "copilot":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
 		}

@@ -151,19 +151,19 @@ func (s *LiveSessions) ImportedProviderIDs(provider string) map[string]bool {
 }
 
 // A resumed session keeps its rewind checkpoint. Never rebind a saved
-// Claude task to an unexpected native session.
-func activateClaudeCursor(session map[string]json.RawMessage, effective json.RawMessage) error {
+// task to an unexpected native session.
+func activateNativeCursor(provider string, session map[string]json.RawMessage, effective json.RawMessage) error {
 	var config struct {
 		Options struct {
 			NativeSessionID string `json:"nativeSessionId"`
 		}
 	}
 	if json.Unmarshal(effective, &config) != nil {
-		return errors.New("invalid Claude session configuration")
+		return errors.New("invalid native session configuration")
 	}
 	id, err := wireuuid.Normalize(config.Options.NativeSessionID)
 	if err != nil || id != config.Options.NativeSessionID {
-		return errors.New("invalid Claude session identity")
+		return errors.New("invalid native session identity")
 	}
 	raw := session["provider_cursor"]
 	if saveNonNull(raw) {
@@ -171,14 +171,14 @@ func activateClaudeCursor(session map[string]json.RawMessage, effective json.Raw
 		if !ok {
 			return errors.New("invalid saved provider cursor")
 		}
-		if cursor["provider"] == "claude" {
+		if cursor["provider"] == provider {
 			if cursor["sessionId"] != id {
-				return errors.New("Claude session identity changed")
+				return errors.New("native session identity changed")
 			}
 			return nil
 		}
 	}
-	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "claude", "sessionId": id})
+	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": provider, "sessionId": id})
 	return nil
 }
 

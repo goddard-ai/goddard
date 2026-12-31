@@ -155,6 +155,12 @@ mod unix {
                         ("amp", "amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
                         ("pi", "pi", "WAKU_RUNTIME_PI_BINARY", AcpFactory::pi),
                         (
+                            "copilot",
+                            "copilot",
+                            "WAKU_RUNTIME_COPILOT_BINARY",
+                            AcpFactory::copilot,
+                        ),
+                        (
                             "ohMyPi",
                             "omp",
                             "WAKU_RUNTIME_OHMYPI_BINARY",

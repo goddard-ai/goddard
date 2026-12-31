@@ -51,6 +51,13 @@ impl AcpFactory {
             bridge: None,
         }
     }
+    pub fn copilot(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "copilot",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
     pub fn pi(binary: PathBuf, bridge: PathBuf) -> Self {
         Self {
             provider: "pi",
@@ -332,20 +339,20 @@ impl AdapterFactory for AcpFactory {
             else {
                 return Err(SpawnError("missing bridge permission mode".into()));
             };
-            if self.provider != "claude" && mode != "fullAccess" {
+            if matches!(self.provider, "pi" | "ohMyPi" | "amp") && mode != "fullAccess" {
                 return Err(SpawnError("provider requires Full Access".into()));
             }
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
             let mut session_file = None;
-            let resume = if self.provider == "claude" {
+            let resume = if matches!(self.provider, "claude" | "copilot") {
                 payload
                     .as_object_mut()
                     .and_then(|obj| obj.remove("resumeSessionId"))
                     .map(serde_json::from_value::<Uuid>)
                     .transpose()
-                    .map_err(|_| SpawnError("invalid Claude resume session".into()))?
+                    .map_err(|_| SpawnError("invalid native resume session".into()))?
                     .map(|id| id.to_string())
             } else if self.provider == "amp" {
                 payload
@@ -855,7 +862,7 @@ async fn run_owned(
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
-        "claude" | "amp" | "pi" | "ohMyPi" => {
+        "claude" | "amp" | "pi" | "ohMyPi" | "copilot" => {
             let Some(bridge) = &shared.bridge else {
                 return Err(config_error("missing Go provider bridge"));
             };
@@ -1497,7 +1504,7 @@ async fn connection(
                         (InputFormat::Grok(questions),subject)
                     }
                     method if (method=="cursor/ask_question" && shared.provider=="cursor")
-                        || (method=="goddard/ask_question" && shared.provider=="claude") => {
+                        || (method=="goddard/ask_question" && matches!(shared.provider,"claude"|"copilot")) => {
                         let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
                         if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
                             responder.respond(serde_json::json!({"answers":{}}))?;
@@ -1628,7 +1635,7 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi") {
+                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {

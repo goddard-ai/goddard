@@ -57,6 +57,11 @@ func TestCandidateGooseACP(t *testing.T) {
 
 func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
 func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
+func TestCandidateCopilotACP(t *testing.T) {
+	for _, mode := range []string{"ask", "fullAccess", "autoAcceptEdits", "auto"} {
+		t.Run(mode, func(t *testing.T) { testACP(t, "copilot", mode, false) })
+	}
+}
 func TestCandidatePiACP(t *testing.T) {
 	for _, provider := range []string{"pi", "ohMyPi"} {
 		t.Run(provider, func(t *testing.T) { testACP(t, provider, "fullAccess", false) })
@@ -116,7 +121,7 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" || provider == "amp" || pi {
+	if provider == "claude" || provider == "amp" || pi || provider == "copilot" {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -241,7 +246,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	sequence := 10
 	var permission string
 	var finished, uncertain int
-	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude")
+	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude" && provider != "copilot")
 	var providerError string
 	var tokens, window int
 	var startedRead, failedRead, titled bool
@@ -355,6 +360,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 	}
 	var windowChoice, serviceTier any
+	if provider == "copilot" && mode == "auto" {
+		savedCursor = map[string]string{"provider": "copilot", "sessionId": "40000000-0000-4000-8000-000000000777"}
+	}
 	if provider == "amp" && savedCursor != nil {
 		serviceTier = "fast"
 	}
@@ -373,6 +381,35 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	// Effective runtime configuration changes leave the saved user selection intact.
 	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
 	send(start)
+	if provider == "copilot" {
+		for i, prompt := range []string{"first", "second", "failure"} {
+			permission = ""
+			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
+			if i < 2 {
+				for permission == "" {
+					if finished > i {
+						t.Fatal("Copilot bypassed the user decision")
+					}
+					read()
+				}
+				if i == 0 {
+					send(map[string]any{"type": "respond", "requestId": permission, "optionId": "allow"})
+				} else {
+					send(map[string]any{"type": "respondUserInput", "requestId": permission, "answers": []any{map[string]any{"questionId": "answer", "answers": []string{"fixture"}}}})
+				}
+			}
+			for finished <= i {
+				read()
+			}
+			if i < 2 && (!settlement.Success || tokens != 42 || window != 128000 || (providerError != "" && !strings.HasPrefix(providerError, "runtime prompt uncertain:"))) {
+				t.Fatalf("Copilot turn: %+v %s", settlement, providerError)
+			}
+		}
+		if settlement.Success || providerError != "fixture quota exhausted" {
+			t.Fatalf("missing Copilot error: %q", providerError)
+		}
+		return
+	}
 	if provider == "amp" || pi {
 		for i, prompt := range []string{"first", "second", "failure"} {
 			if pi && i == 1 {

@@ -56,6 +56,8 @@ func readMessages(ctx context.Context, input io.Reader, native bool, events chan
 }
 
 type control struct {
+	rpcID     any
+	method    string
 	request   string
 	questions []any
 }
@@ -66,6 +68,7 @@ type modelChange struct {
 }
 
 type streamSession struct {
+	cop                   *copilotSession
 	pi                    *piSession
 	amp                   *ampSession
 	transcript            claudesession.Transcript
@@ -102,9 +105,16 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 	}
 	defer func() { cancel(); _ = in.Close(); _ = cmd.Wait() }()
 	c.child = json.NewEncoder(in)
+	if c.cop != nil {
+		c.cop.in = in
+	}
 	events := make(chan event, 32)
 	go readMessages(ctx, stdin, false, events)
-	go readMessages(ctx, out, true, events)
+	if c.cop != nil {
+		go readCopilot(ctx, out, events)
+	} else {
+		go readMessages(ctx, out, true, events)
+	}
 	initialized, opened := false, false
 	for {
 		select {
@@ -118,7 +128,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				return e.err
 			}
 			if e.native {
-				if c.pi != nil {
+				if c.cop != nil {
+					err = c.copilotMessage(e.msg)
+				} else if c.pi != nil {
 					err = c.piMessage(e.msg)
 				} else if c.amp != nil {
 					err = c.ampMessage(e.msg)
@@ -130,7 +142,10 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{}, "authMethods": []any{}})
 			} else if initialized && !opened && e.msg["method"] == "session/new" {
 				opened = true
-				if c.pi != nil {
+				if c.cop != nil {
+					c.cop.open = e.msg["id"]
+					err = c.copilotCall("connect", object{"supportedTaskKinds": []string{"agent", "client", "shell"}})
+				} else if c.pi != nil {
 					c.pi.open = e.msg["id"]
 					err = c.nextPiCommand()
 				} else {
@@ -176,6 +191,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		delete(c.pending, id)
+		if c.cop != nil {
+			return c.copilotAnswer(pending, obj(m["result"]))
+		}
 		result := obj(m["result"])
 		if c.interrupted {
 			result = nil
@@ -195,6 +213,9 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_config_option":
+		if c.cop != nil {
+			return errors.New("Copilot configuration requires a new session")
+		}
 		if c.pi != nil {
 			return c.piChange(m["id"], str(params["configId"]), str(params["value"]))
 		}
@@ -221,6 +242,9 @@ func (c *streamSession) host(m object) error {
 		c.streamed.Reset()
 		c.wroteText = false
 		c.lastAssistantModel = ""
+		if c.cop != nil {
+			return c.copilotPrompt(str(obj(blocks[0])["text"]))
+		}
 		if c.pi != nil {
 			return c.piPrompt(str(obj(blocks[0])["text"]))
 		}
@@ -233,6 +257,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		c.interrupted = true
+		if c.cop != nil {
+			return c.copilotCall("session.abort", object{"sessionId": c.session})
+		}
 		if c.pi != nil {
 			return c.child.Encode(object{"type": "abort", "id": "abort-" + c.pi.request})
 		}

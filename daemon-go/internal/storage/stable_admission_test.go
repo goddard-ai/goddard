@@ -147,7 +147,7 @@ func TestStableLaunchClaudeResumeOwnership(t *testing.T) {
 	if _, err := stableLaunchPayload(opts, session, cols); err == nil {
 		t.Fatal("accepted client-only resume")
 	}
-	if err := activateClaudeCursor(session, config); err != nil {
+	if err := activateNativeCursor("claude", session, config); err != nil {
 		t.Fatal(err)
 	}
 	launch, err := stableLaunchPayload(opts, session, cols)
@@ -159,10 +159,10 @@ func TestStableLaunchClaudeResumeOwnership(t *testing.T) {
 	if _, err := stableLaunchPayload(opts, session, cols); err == nil {
 		t.Fatal("accepted stale checkpoint")
 	}
-	if err := activateClaudeCursor(session, config); err != nil || string(session["provider_cursor"]) != string(checkpoint) {
+	if err := activateNativeCursor("claude", session, config); err != nil || string(session["provider_cursor"]) != string(checkpoint) {
 		t.Fatal("lost rewind checkpoint")
 	}
-	if err := activateClaudeCursor(session, json.RawMessage(`{"options":{"nativeSessionId":"41111111-0000-4000-8000-000000000002"}}`)); err == nil {
+	if err := activateNativeCursor("claude", session, json.RawMessage(`{"options":{"nativeSessionId":"41111111-0000-4000-8000-000000000002"}}`)); err == nil {
 		t.Fatal("rebound to a different native session")
 	}
 }

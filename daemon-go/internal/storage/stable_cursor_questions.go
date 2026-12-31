@@ -75,7 +75,7 @@ func projectCursorQuestions(provider, requestID string, raw json.RawMessage) (St
 		}
 		item := stableInputQuestion{ID: id, Header: "Question", Question: text, MultiSelect: q.multiple}
 		item.Options = q.options
-		if provider == "claude" {
+		if provider == "claude" || provider == "copilot" {
 			item.Header = strings.TrimSpace(q.header)
 			if item.Header == "" {
 				item.Header = fmt.Sprintf("Question %d", i+1)
