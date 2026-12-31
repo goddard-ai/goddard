@@ -4304,6 +4304,9 @@ pub enum BossResult {
         live: Vec<crate::boss_chat::Event>,
     },
     ChatRouting { routing: crate::boss_chat::Routing },
+    QaReportCaptureTarget {
+        process_groups: Vec<i32>,
+    },
     QaReports { reports: Vec<crate::qa_reports::QaReport> },
     DuoDelegated {
         request_id: Uuid,

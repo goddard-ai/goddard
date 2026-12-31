@@ -4,6 +4,31 @@ use ts_rs::TS;
 use uuid::Uuid;
 
 pub const QA_REPORT_MAX_DESCRIPTION_BYTES: usize = 16_384;
+pub const QA_REPORT_MAX_MEDIA_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum QaReportMediaKind {
+    Screenshot,
+    Recording,
+}
+
+impl QaReportMediaKind {
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Screenshot => "QA screenshot.png",
+            Self::Recording => "QA recording.gif",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct QaReportMedia {
+    pub kind: QaReportMediaKind,
+    pub attachment: crate::model::MessageAttachment,
+    pub expires_at: u64,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -55,6 +80,16 @@ pub struct QaReport {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub frozen_text: Option<String>,
+    /// Each definitive rejection replaces the verdict claim identity. The
+    /// report ID remains the Boss Chat idempotency key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub rejected_delivery_id: Option<Uuid>,
+    #[serde(default)]
+    pub media: Vec<QaReportMedia>,
     pub repairs: Vec<QaReportRepair>,
 }
 
@@ -69,8 +104,22 @@ impl QaReport {
             revision: 0,
             delivery: QaReportDelivery::Draft,
             frozen_text: None,
+            delivery_id: None,
+            rejected_delivery_id: None,
+            media: Vec::new(),
             repairs: Vec::new(),
         }
+    }
+
+    pub fn attachments(&self) -> Vec<crate::model::MessageAttachment> {
+        self.media
+            .iter()
+            .map(|media| media.attachment.clone())
+            .collect()
+    }
+
+    pub fn dispatch_id(&self) -> Uuid {
+        self.delivery_id.unwrap_or(self.id)
     }
 
     /// Text used for dispatch and for matching an acceptance receipt.
@@ -125,6 +174,20 @@ pub enum QaReportAction {
         description: String,
         include_scenario: bool,
     },
+    CaptureTarget {
+        observation: QaReportObservation,
+    },
+    PutMedia {
+        id: Uuid,
+        revision: u32,
+        kind: QaReportMediaKind,
+        data_base64: String,
+    },
+    DropMedia {
+        id: Uuid,
+        revision: u32,
+        kind: QaReportMediaKind,
+    },
     DiscardDraft {
         id: Uuid,
         revision: u32,
@@ -135,6 +198,10 @@ pub enum QaReportAction {
     },
     Reconcile {
         id: Uuid,
+        /// Fence out a delayed Send request if this revision is still a draft.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        abandon_unsent_revision: Option<u32>,
     },
     /// Supply only after the QA refresh verifies a linked repair in the
     /// candidate history. This records a retest request, never a pass.

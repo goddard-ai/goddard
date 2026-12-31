@@ -713,31 +713,9 @@ impl Waku {
                         if let ReportPaneEvent::Discarded(id) = event {
                             qa.controller.drafts.retain(|_, saved| saved != id);
                         }
-                        let request = qa.controller.view.as_ref().and_then(|view| {
-                            view.snapshot
-                                .attempt
-                                .as_ref()
-                                .filter(|active| active.key.attempt_id == attempt.id)
-                                .map(|active| review::ReviewRequest {
-                                    session_id: view.snapshot.identity.session_id,
-                                    candidate_id: view.snapshot.candidate.id,
-                                    generation: view.snapshot.generation,
-                                    operation_id: Uuid::new_v4(),
-                                    action: ReviewAction::LeaveCheck {
-                                        attempt: active.key.clone(),
-                                    },
-                                })
-                        });
-                        if let Some(request) = request {
-                            this.run_guided_review(
-                                Rpc::Apply(request),
-                                ui::Update::Settled,
-                                window,
-                                cx,
-                            );
-                        } else {
-                            this.republish_guided_review(window, cx);
-                        }
+                        // Closing the composer returns to the same verdict.
+                        // The checklist's Back action owns leaving the check.
+                        this.republish_guided_review(window, cx);
                     }
                     ReportPaneEvent::OpenBossMessage(message) => {
                         let _ = qa.parent.update(cx, |parent, cx| {

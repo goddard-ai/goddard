@@ -12,6 +12,19 @@ use waku_protocol::model::{truncate_chars, unix_time_millis};
 
 use super::{WakuBackend, evaluate_with_feature};
 
+/// Rejection before the acceptance store is invoked. Errors from the store
+/// itself may occur after a write and must remain uncertain.
+#[derive(Debug)]
+pub(super) struct ChatIntakeRejected(&'static str);
+
+impl std::fmt::Display for ChatIntakeRejected {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ChatIntakeRejected {}
+
 const FEATURE: &str = "boss-chat-request-routing";
 const MIN_PROBABILITY: f64 = 0.7;
 const MIN_STATUS_PROBABILITY: f64 = 0.5;
@@ -422,7 +435,7 @@ impl WakuBackend {
             .boss
             .identity_and_session()
             .1
-            .context("Boss Chat is unavailable")?;
+            .ok_or(ChatIntakeRejected("Boss Chat is unavailable"))?;
         let saved = self.boss.accepted_chat_submission(prompt.id).map(|saved| saved.message);
         let state = self.boss.document();
         let registered = state.chat_prompts.iter().find(|row| row.id == prompt.id);
@@ -459,13 +472,13 @@ impl WakuBackend {
         );
         message.id = prompt.id;
         if let Some(saved) = &saved {
-            ensure!(
-                saved.content == message.content
-                    && saved.display_content == message.display_content
-                    && saved.attachments == message.attachments
-                    && saved.atoms == message.atoms,
-                "Boss Chat submission ID already belongs to a different payload"
-            );
+            if saved.content != message.content
+                || saved.display_content != message.display_content
+                || saved.attachments != message.attachments
+                || saved.atoms != message.atoms
+            {
+                return Err(ChatIntakeRejected("Boss Chat submission ID already belongs to a different payload").into());
+            }
         }
         ensure!(
             prompt.routing == Routing::Pending,
