@@ -58,6 +58,7 @@ export function TerminalView({
   historyId,
   retain,
   docked,
+  groupBusy = shell.running,
   escapeDeadline,
   terminalActions,
   focusRequest,
@@ -99,6 +100,7 @@ export function TerminalView({
   resume: boolean
   retain: () => boolean
   docked: boolean
+  groupBusy?: boolean
   escapeDeadline: number
   terminalActions: Map<string, TerminalActions>
   focusRequest: number
@@ -263,10 +265,10 @@ export function TerminalView({
     if (!view || !rendererReady) return
     void view
       .evaluateJavaScript(
-        `window.terminalConfigureEscape?.(${docked && active}, ${running}, ${escapeDeadline}, ${!!owner && docked && active})`,
+        `window.terminalConfigureEscape?.(${docked && active}, ${running}, ${escapeDeadline}, ${!!owner && docked && active}, ${groupBusy})`,
       )
       .catch(() => {})
-  }, [view, rendererReady, docked, active, running, escapeDeadline, owner])
+  }, [view, rendererReady, docked, active, running, escapeDeadline, owner, groupBusy])
 
   useEffect(() => {
     if (!view || !active || !focusPane || finding) return

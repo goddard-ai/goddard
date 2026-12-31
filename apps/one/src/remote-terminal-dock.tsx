@@ -1,3 +1,4 @@
+import { terminalEscapeGroup } from '../terminal/escape'
 import { confirmedClosingPanes, terminalRows } from './terminal-sidebar'
 import { SurfaceStrip } from './surface-chooser'
 import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-panel'
@@ -205,6 +206,7 @@ export function RemoteTerminalDock({
   const [armed, setArmed] = useState({ id: '', deadline: 0 })
   const group = paneGroup([...groups], selected)
   const ids = paneIds(group)
+  const dockEscape = terminalEscapeGroup(panes, ids, armed)
   const frames = paneFrames(zoom || group)
   const split = frames.size > 1
   function hide() {
@@ -259,12 +261,16 @@ export function RemoteTerminalDock({
   })
   useEffect(() => {
     if (!armed.id) return
+    if (!dockEscape.deadline || !visible || (side && !layout?.showSideTerminal)) {
+      setArmed({ id: '', deadline: 0 })
+      return
+    }
     const timer = setTimeout(
       () => setArmed({ id: '', deadline: 0 }),
       Math.max(0, armed.deadline - Date.now()),
     )
     return () => clearTimeout(timer)
-  }, [armed])
+  }, [armed, dockEscape.deadline, visible, side, layout?.showSideTerminal])
   const target = panes.find((item) => item.id === closing?.[0])
   useEffect(() => {
     if (closing && !target) setClosing(null)
@@ -357,7 +363,7 @@ export function RemoteTerminalDock({
                     return
                   event.preventDefault()
                   event.stopPropagation()
-                  if (!item.shell.running || (armed.id === id && armed.deadline > Date.now()))
+                  if (!dockEscape.busy || dockEscape.deadline > Date.now())
                     hide()
                   else setArmed({ id, deadline: Date.now() + 3000 })
                 }}
@@ -368,7 +374,7 @@ export function RemoteTerminalDock({
                     client={git.client}
                     cwd={item.shell.workingDirectory}
                     projects={git.projects}
-                    armed={armed.id === id}
+                    armed={!!dockEscape.deadline}
                     expand={() => expand(id)}
                     dismiss={hide}
                     actions={
@@ -421,7 +427,8 @@ export function RemoteTerminalDock({
                   focusPane={selected === id}
                   active={active}
                   docked={active}
-                  escapeDeadline={armed.id === id ? armed.deadline : 0}
+                  groupBusy={active && dockEscape.busy}
+                  escapeDeadline={active ? dockEscape.deadline : 0}
                   terminalActions={terminalActions}
                   focusRequest={focus}
                   onFocusChange={(value) => {
@@ -434,7 +441,10 @@ export function RemoteTerminalDock({
                     if (!active) return
                     if (action === 'hide') hide()
                     else if (action === 'arm' && deadline) setArmed({ id, deadline })
-                    else if (armed.id === id) setArmed({ id: '', deadline: 0 })
+                    else if (action === 'clear') setArmed(current =>
+                      current.deadline === deadline && ids.includes(current.id)
+                        ? { id: '', deadline: 0 } : current,
+                    )
                   }}
                   onTitle={(title) => {
                     pane.title = pane.customTitle || title.trim() || 'Terminal'

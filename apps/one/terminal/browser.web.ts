@@ -39,7 +39,7 @@ declare global {
     terminalCommandTail?: () => string
     terminalWrite?: (base64: string, local?: boolean) => void
     terminalFocus?: () => void
-    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean) => void
+    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean, groupBusy?: boolean) => void
     terminalReset?: () => void
     terminalWasm: string
     terminalSetFont?: (size: number, family: string) => void
@@ -69,13 +69,13 @@ function scheduleEscapeExpiry(deadline: number) {
     Math.max(0, deadline - Date.now()),
   )
 }
-window.terminalConfigureEscape = (docked, running, deadline, owned) => {
+window.terminalConfigureEscape = (docked, running, deadline, owned, groupBusy = running) => {
   if (dockedTerminal !== docked) shortcuts.reset()
   dockedTerminal = docked
   taskOwned = owned
-  escape.configure(docked, running, deadline)
+  escape.configure(docked, running, deadline, groupBusy)
   scheduleEscapeExpiry(escape.deadline())
-  if (deadline && (!docked || !running)) send({ type: 'escape', action: 'clear', deadline })
+  if (deadline && (!docked || !groupBusy)) send({ type: 'escape', action: 'clear', deadline })
 }
 const container = document.querySelector<HTMLElement>('#terminal')!
 let clearScrollback: (() => void) | undefined
@@ -203,10 +203,15 @@ document.addEventListener(
         send({ type: 'escape', action: 'hide' })
         return
       }
-      if (action === 'arm') {
+      if (action === 'arm' || action === 'arm-only') {
         const deadline = escape.deadline()
         send({ type: 'escape', action: 'arm', deadline })
         scheduleEscapeExpiry(deadline)
+        if (action === 'arm-only') {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          return
+        }
       }
     }
     const font = fontAction(event)

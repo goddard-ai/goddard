@@ -1,3 +1,4 @@
+import { terminalEscapeGroup } from '../terminal/escape'
 import { watchGitShortcutScope } from './git-shortcuts'
 import { removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
@@ -6623,6 +6624,11 @@ function DesktopWorkspace() {
   const sideTerminal = sideTerminalScopes.has(pageScope) && !selectedTerminalId &&
     (remoteSelected ? remoteDockVisible : !standaloneDock && !!frames.size)
   const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !githubPageOpen && !projectFile
+  const dockEscape = terminalEscapeGroup(terminals, visibleIds, terminalEscapeArm)
+  useEffect(() => {
+    if (terminalEscapeArm && (!dockEscape.deadline || selectedTerminalId || (sideTerminal && !showSideTerminal)))
+      setTerminalEscapeArm(null)
+  }, [dockEscape.deadline, terminalEscapeArm, selectedTerminalId, sideTerminal, showSideTerminal])
   const sideWidthLimit = filesWidthLimit(workspaceWidth, sidebarVisible ? sidebarWidth : 0)
   const terminalWidth = Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
   const taskPanelAvailable = !selectedTerminalId && !githubPageOpen && !projectFile &&
@@ -8848,10 +8854,7 @@ function DesktopWorkspace() {
                   event.preventDefault()
                   event.stopPropagation()
                   const now = Date.now()
-                  if (
-                    !terminal.shell.running ||
-                    (terminalEscapeArm?.id === terminal.id && now < terminalEscapeArm.deadline)
-                  )
+                  if (!dockEscape.busy || now < dockEscape.deadline)
                     hideDockedTerminal(terminal)
                   else setTerminalEscapeArm({ id: terminal.id, deadline: now + 3000 })
                 }}
@@ -8863,7 +8866,7 @@ function DesktopWorkspace() {
                     client={client}
                     cwd={terminal.shell.workingDirectory}
                     projects={paneProjects(terminal)}
-                    armed={terminalEscapeArm?.id === terminal.id}
+                    armed={!!dockEscape.deadline}
                     expand={() => toggleTerminalMaximize(terminal)}
                     dismiss={() => selectedTerminalId ? requestCloseTerminal(terminal.id) : hideDockedTerminal(terminal)}
                   />
@@ -8900,11 +8903,11 @@ function DesktopWorkspace() {
                       type="button"
                       aria-label="Close terminal"
                       className={
-                        terminalEscapeArm?.id === terminal.id ? styles.terminalEscapeArmed : undefined
+                        !!dockEscape.deadline ? styles.terminalEscapeArmed : undefined
                       }
                       onClick={() => requestCloseTerminal(terminal.id)}
                     >
-                      {terminalEscapeArm?.id === terminal.id ? (
+                      {!!dockEscape.deadline ? (
                         'Esc'
                       ) : (
                         <svg
@@ -8987,9 +8990,8 @@ function DesktopWorkspace() {
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
                   docked={!selectedTerminalId && terminalIsVisible(terminal)}
-                  escapeDeadline={
-                    terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
-                  }
+                  groupBusy={!selectedTerminalId && terminalIsVisible(terminal) && dockEscape.busy}
+                  escapeDeadline={terminalIsVisible(terminal) && !selectedTerminalId ? dockEscape.deadline : 0}
                   terminalActions={terminalActions.current}
                   focusRequest={terminalFocusRequest}
                   onFocusChange={(focused) => {
@@ -9001,7 +9003,7 @@ function DesktopWorkspace() {
                   onEscape={(action, deadline) => {
                     if (action === 'clear') {
                       setTerminalEscapeArm((current) =>
-                        current?.id === terminal.id && current.deadline === deadline ? null : current,
+                        current && visibleIds.includes(current.id) && current.deadline === deadline ? null : current,
                       )
                       return
                     }

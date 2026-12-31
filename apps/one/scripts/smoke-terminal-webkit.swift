@@ -359,6 +359,13 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         return 'Usage shortcut reached the docked shell.';
                     if (press('l', 'KeyL', {}) || press('l', 'KeyL', {repeat: true}))
                         return 'Focus Composer reached the docked shell.';
+                    const escape = () => press('Escape', 'Escape', {metaKey: false});
+                    window.terminalConfigureEscape(true, false, 0, true, true);
+                    if (escape() || escape()) return 'Escape reached an idle split beside a running program.';
+                    window.terminalConfigureEscape(true, true, 0, true, true);
+                    if (!escape() || escape()) return 'Only the first Escape should reach a busy split.';
+                    window.terminalConfigureEscape(true, true, Date.now() + 3000, true, true);
+                    if (escape()) return 'An Escape confirmed in another pane reached the program.';
                     window.terminalConfigureEscape(false, true, 0, false);
                     if (press('C', 'KeyC', { shiftKey: true }) ||
                         press('∂', 'KeyD', { altKey: true }) ||

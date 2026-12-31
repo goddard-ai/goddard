@@ -1,0 +1,1 @@
+- Escape now checks every pane in a split terminal before hiding the dock. A running program in the focused pane still receives the first press.
