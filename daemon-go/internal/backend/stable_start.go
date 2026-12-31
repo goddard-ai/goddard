@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
@@ -38,11 +39,11 @@ type StableStartConfig struct {
 	PersistentCodex       bool
 	AuthorizeComposer     storage.ComposerAuthority
 	AuthorizeReport       storage.ReportAuthority
-	BossQueueContext      storage.BossQueueContext
+	BossQueueContext      func(context.Context, string, string) (string, func(context.Context, *sql.Conn) error, error)
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// EmployeePrompt renders a provider-only prefix and returns a validator for the dispatch transaction.
-	EmployeePrompt      func(context.Context, string, string, uint64) (string, func(context.Context, *sql.Conn) error, error)
+	EmployeePrompt      func(context.Context, string, string, uint64, boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error)
 	ClassifyInstruction func(context.Context, string) bool
 	CaptureInstruction  func(string, string, string)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
@@ -400,7 +401,11 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	if opts.BossAuthorize != nil || opts.BossCoordinator {
 		route.reports = b.Start.AuthorizeReport
-		route.bossQueueContext = b.Start.BossQueueContext
+		if contextualize := b.Start.BossQueueContext; contextualize != nil {
+			route.bossQueueContext = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, error) {
+				return contextualize(ctx, task, runtime)
+			}
+		}
 	}
 	retireStartup := func() {
 		b.mu.Lock()

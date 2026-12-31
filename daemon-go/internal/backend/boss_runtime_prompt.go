@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -67,7 +68,11 @@ func (b *StableRuntimeBackend) SubmitBossDispatchPrompt(ctx context.Context, tas
 	input := storage.SubmittedPrompt{Message: prompt, SentByTask: &supervisor}
 	delivery := storage.StableSubmission{Input: prompt, BossDispatch: &identity}
 	if b.Start != nil && b.Start.EmployeePrompt != nil {
-		prefix, validate, err := b.Start.EmployeePrompt(ctx, task, supervisor, identity.Generation)
+		launch := boss.EmployeeLaunch{Runtime: runtime, Workspace: route.cwd, Brief: prompt}
+		if agent, ok := route.owner.(interface{ AgentProvisioned() bool }); ok {
+			launch.Provisioned = agent.AgentProvisioned()
+		}
+		prefix, validate, err := b.Start.EmployeePrompt(ctx, task, supervisor, identity.Generation, launch)
 		if err != nil {
 			return result, err
 		}

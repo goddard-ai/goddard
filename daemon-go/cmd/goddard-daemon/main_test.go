@@ -1165,6 +1165,54 @@ func testCandidate(t *testing.T, host string) {
 		if saved := send("20000000-0000-4000-8000-000000000877", previewDesign); !strings.Contains(string(saved), "Reviewed design") || strings.Contains(string(saved), "External change") {
 			t.Fatalf("approved snapshot: %s", saved)
 		}
+		if helper != "" {
+			assigned := send("20000000-0000-4000-8000-000000000881", map[string]any{"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Implement approved design", "project": projectDir, "provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "Implement fixture now", "plan": "design.md", "newOutcome": map[string]string{"outcome": "Deliver reviewed design"},
+			}})
+			var implementation struct{ Result struct{ SessionID string } }
+			if err = json.Unmarshal(assigned, &implementation); err != nil || implementation.Result.SessionID == "" {
+				t.Fatalf("plan assignment: %v %s", err, assigned)
+			}
+			actor := implementation.Result.SessionID
+			waitOutput(actor, "before")
+			var attempt string
+			for attempt == "" {
+				raw, _, err := boss.ReadSnapshot(ctx, db)
+				var roster struct {
+					Employees []struct {
+						SessionID     string
+						PlanReadiness struct {
+							Attempt, Phase string
+							Delivered      bool
+						}
+					}
+				}
+				if err != nil || json.Unmarshal(raw, &roster) != nil {
+					t.Fatal("missing plan delivery", err)
+				}
+				for _, employee := range roster.Employees {
+					if employee.SessionID == actor && employee.PlanReadiness.Delivered && employee.PlanReadiness.Phase == "delivered" {
+						attempt = employee.PlanReadiness.Attempt
+					}
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("unconfirmed plan delivery")
+				case <-ticker.C:
+				}
+			}
+			artifact := filepath.Join(root, "agent", actor, "approved-plans", attempt, "approved-plan.md")
+			if data, err := os.ReadFile(artifact); err != nil || string(data) != "Reviewed design" {
+				t.Fatal("incorrect plan artifact", err)
+			}
+			data, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
+			if err != nil || !strings.Contains(string(data), "Reviewed design") || !strings.Contains(string(data), "Implement fixture now") || strings.Contains(string(data), "External change") {
+				t.Fatal("wrong approved input", err)
+			}
+			if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user'`, actor).Scan(&body); err != nil || strings.Contains(body, "Reviewed design") || !strings.Contains(body, "Implement fixture now") {
+				t.Fatal("incorrect implementation transcript", err)
+			}
+		}
 		paused := send("20000000-0000-4000-8000-000000000050", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "automation", "action": map[string]any{"type": "pause", "automationId": "20000000-0000-4000-8000-000000000099"},

@@ -152,7 +152,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err != nil {
 			return result, err
 		}
-		if binding != nil && (input.AssignmentKind == nil || *input.AssignmentKind != "research") {
+		if binding != nil && (input.AssignmentKind == nil || *input.AssignmentKind != "research") && *input.Provider != "codex" && *input.Provider != "devin" {
 			return result, &boss.PlanBindingError{Kind: "deliveryUnsupported", Detail: "Implementation blocked: this runtime cannot accept the complete approved plan. Choose a supported runtime, then retry."}
 		}
 		if !validOutcome || (input.FinishesOutcome && input.AfterSuccess != nil) {

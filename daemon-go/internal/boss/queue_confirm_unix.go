@@ -41,7 +41,7 @@ func (l *PromptAuthorityLease) ConfirmQueuedLaunch(ctx context.Context, conn *sq
 	marked := false
 	err := queueAttemptTransaction(ctx, conn, func() error {
 		var err error
-		marked, err = l.MarkDispatchingWorkingInTransaction(ctx, conn, session, generation, func(ctx context.Context, conn *sql.Conn, state, employee json.RawMessage) error {
+		marked, err = l.transitionDispatchInTransaction(ctx, conn, session, generation, nil, "dispatching", "working", false, func(ctx context.Context, conn *sql.Conn, state, employee json.RawMessage) error {
 			actual, err := FindChainBinding(state, session)
 			if err != nil {
 				return err
@@ -53,7 +53,7 @@ func (l *PromptAuthorityLease) ConfirmQueuedLaunch(ctx context.Context, conn *sq
 				return errors.New("chain is not starting")
 			}
 			return validate(ctx, conn, state, employee)
-		})
+		}, l.confirmPlanDelivery)
 		return err
 	})
 	if err != nil {

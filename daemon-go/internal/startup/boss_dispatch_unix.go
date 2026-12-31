@@ -117,7 +117,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, lease.Close, nil
 	}
-	runtime.Start.EmployeePrompt = func(ctx context.Context, task, supervisor string, generation uint64) (string, func(context.Context, *sql.Conn) error, error) {
+	runtime.Start.EmployeePrompt = func(ctx context.Context, task, supervisor string, generation uint64, launch boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error) {
 		raw, revision, err := boss.ReadSnapshot(ctx, db)
 		if err != nil {
 			return "", nil, err
@@ -126,7 +126,19 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if err != nil {
 			return "", nil, err
 		}
-		return prefix, func(ctx context.Context, conn *sql.Conn) error {
+		row, err := runtime.Sessions.Get(task)
+		if err != nil {
+			return "", nil, err
+		}
+		var project, provider string
+		if json.Unmarshal(row["project_id"], &project) != nil || json.Unmarshal(row["provider"], &provider) != nil {
+			return "", nil, errors.New("employee project is unavailable")
+		}
+		instructions, delivery, err := boss.PrepareImplementation(owner.Root(), raw, task, project, provider, launch)
+		if err != nil {
+			return "", nil, err
+		}
+		return instructions + prefix, func(ctx context.Context, conn *sql.Conn) error {
 			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
 			if err != nil {
 				return err
@@ -134,7 +146,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if current != revision {
 				return errors.New("Boss roster changed before employee prompt submission")
 			}
-			return nil
+			return delivery.CheckRoute(ctx, conn, launch.Runtime)
 		}, nil
 	}
 	coordinatorContext := func(raw json.RawMessage, task string) (string, error) {
@@ -165,7 +177,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 
 		return overview + boss.DelegationContext + pins + prefix, nil
 	}
-	runtime.Start.BossQueueContext = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, error) {
+	runtime.Start.BossQueueContext = func(ctx context.Context, task, runtimeID string) (string, func(context.Context, *sql.Conn) error, error) {
 		raw, revision, err := boss.ReadSnapshot(ctx, db)
 		if err != nil {
 			return "", nil, err
@@ -175,10 +187,16 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return "", nil, err
 		}
 		var prefix string
+		var delivery *boss.PlanDelivery
 		if roster.SessionID == task || roster.PlanFile(task) != "" {
 			prefix, err = coordinatorContext(raw, task)
 		} else {
 			prefix, err = boss.QueuedEmployeePersonaPrefix(raw, task)
+			if err == nil {
+				var instructions string
+				instructions, delivery, err = boss.ImplementationFollowup(owner.Root(), raw, task)
+				prefix = instructions + prefix
+			}
 		}
 		if err != nil {
 			return "", nil, err
@@ -191,7 +209,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if current != revision {
 				return storage.ErrAgentQueueRetry
 			}
-			return nil
+			return delivery.CheckRoute(ctx, conn, runtimeID)
 		}, nil
 	}
 	runtime.Start.AuthorizeBossPrompt = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, func(), error) {

@@ -26,7 +26,7 @@ import (
 // A stale generation returns false without reconciling instruction pins; that
 // remaining Rust update behavior requires the complete Boss service.
 func (l *PromptAuthorityLease) MarkQueuedDispatchingInTransaction(ctx context.Context, conn *sql.Conn, session string, generation uint64, reservation *string, revival bool, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (bool, error) {
-	return l.transitionDispatchInTransaction(ctx, conn, session, generation, reservation, "queued", "dispatching", revival, validate)
+	return l.transitionDispatchInTransaction(ctx, conn, session, generation, reservation, "queued", "dispatching", revival, validate, nil)
 }
 
 // MarkDispatchingWorkingInTransaction confirms a launched generation while the
@@ -38,10 +38,10 @@ func (l *PromptAuthorityLease) MarkQueuedDispatchingInTransaction(ctx context.Co
 // a runtime, deliver queued prompts, or publish notifications. Like the queued
 // transition, stale results do not yet reconcile instruction pins.
 func (l *PromptAuthorityLease) MarkDispatchingWorkingInTransaction(ctx context.Context, conn *sql.Conn, session string, generation uint64, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (bool, error) {
-	return l.transitionDispatchInTransaction(ctx, conn, session, generation, nil, "dispatching", "working", false, validate)
+	return l.transitionDispatchInTransaction(ctx, conn, session, generation, nil, "dispatching", "working", false, validate, nil)
 }
 
-func (l *PromptAuthorityLease) transitionDispatchInTransaction(ctx context.Context, conn *sql.Conn, session string, generation uint64, reservation *string, from, to string, revival bool, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (bool, error) {
+func (l *PromptAuthorityLease) transitionDispatchInTransaction(ctx context.Context, conn *sql.Conn, session string, generation uint64, reservation *string, from, to string, revival bool, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error, confirm func(context.Context, *sql.Conn, map[string]json.RawMessage, map[string]json.RawMessage) error) (bool, error) {
 	if l == nil || validate == nil {
 		return false, errors.New("Boss dispatch authority is unavailable")
 	}
@@ -170,6 +170,14 @@ func (l *PromptAuthorityLease) transitionDispatchInTransaction(ctx context.Conte
 				}
 				return false, &AssignmentWaitError{Finisher: finisher}
 			}
+		}
+	}
+	if confirm == nil && to == "working" && continuityPresent(employee["planBinding"]) && string(employee["assignmentKind"]) != `"research"` {
+		return false, errors.New("implementation requires confirmed plan delivery")
+	}
+	if confirm != nil {
+		if err = confirm(ctx, conn, state, employee); err != nil {
+			return false, err
 		}
 	}
 	employee["state"], _ = json.Marshal(to)

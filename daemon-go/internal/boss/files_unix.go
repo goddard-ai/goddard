@@ -318,6 +318,10 @@ func (g fileGrant) operate(root, kind, name, content string) (any, error) {
 }
 
 func readBossFile(fd int, base string) (string, error) {
+	return readPrivateText(fd, base, maxBossFileBytes)
+}
+
+func readPrivateText(fd int, base string, limit int64) (string, error) {
 	n, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return "", err
@@ -331,11 +335,11 @@ func readBossFile(fd int, base string) (string, error) {
 	if !info.Mode().IsRegular() {
 		return "", errors.New("expected a regular Boss file")
 	}
-	data, err := io.ReadAll(io.LimitReader(f, maxBossFileBytes+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > maxBossFileBytes {
+	if int64(len(data)) > limit {
 		return "", errors.New("Boss file is too large")
 	}
 	if !utf8.Valid(data) {
@@ -346,6 +350,10 @@ func readBossFile(fd int, base string) (string, error) {
 }
 
 func publishBossFile(fd int, base, content string, replace bool) error {
+	return publishPrivateFile(fd, base, content, replace, 0600)
+}
+
+func publishPrivateFile(fd int, base, content string, replace bool, mode os.FileMode) error {
 	tmp, err := wireuuid.New()
 	if err != nil {
 		return err
@@ -356,6 +364,9 @@ func publishBossFile(fd int, base, content string, replace bool) error {
 	}
 	f := os.NewFile(uintptr(n), tmp)
 	_, err = f.WriteString(content)
+	if err == nil {
+		err = f.Chmod(mode)
+	}
 	if err == nil {
 		err = f.Sync()
 	}
