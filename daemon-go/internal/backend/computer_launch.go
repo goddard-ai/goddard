@@ -11,13 +11,52 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
+type computerResources struct {
+	repl, skill, helper string
+}
+
+// A Linux package puts executables and the driver SDK together in bin/.
+// The macOS helper is installed separately to retain its signed identity.
+func packagedComputerResources(app, platform string) (computerResources, error) {
+	var paths computerResources
+	if !filepath.IsAbs(app) {
+		return paths, errors.New("invalid desktop executable")
+	}
+	bin := filepath.Dir(app)
+	resources := filepath.Join(bin, "resources")
+	switch platform {
+	case "darwin":
+		resources = filepath.Join(filepath.Dir(bin), "Resources")
+		paths.repl = filepath.Join(resources, "goddard_js_repl")
+	case "linux":
+		if filepath.Base(bin) == "bin" {
+			resources = filepath.Join(filepath.Dir(bin), "share", "goddard")
+		}
+		paths.repl = filepath.Join(bin, "goddard_js_repl")
+		paths.helper = filepath.Join(bin, "goddard_computer_use")
+		if info, err := os.Stat(paths.helper); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return paths, errors.New("Cua Driver helper is missing from this Goddard build")
+		}
+		if info, err := os.Stat(filepath.Join(bin, "libcua_driver_sdk.so")); err != nil || !info.Mode().IsRegular() {
+			return paths, errors.New("Cua Driver SDK is missing from this Goddard build")
+		}
+	default:
+		return paths, errors.New("Computer Use requires a supported desktop helper")
+	}
+	paths.skill = filepath.Join(resources, "skills", "goddard-computer-use", "SKILL.md")
+	if info, err := os.Stat(paths.repl); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return paths, errors.New("Computer Use kernel is missing from this Goddard build")
+	}
+	if info, err := os.Stat(paths.skill); err != nil || !info.Mode().IsRegular() {
+		return paths, errors.New("Computer Use skill is missing from this Goddard build")
+	}
+	return paths, nil
+}
+
 // ConfigureComputerUse selects only the packaged helper and REPL. Neither the
 // task's cwd nor its request can name a program to receive desktop access.
 func (cfg *StableStartConfig) ConfigureComputerUse(blobs *storage.BlobStore) {
 	cfg.launchComputer = func(ctx context.Context, cwd string) (*computerKernel, string, error) {
-		if runtime.GOOS != "darwin" {
-			return nil, "", errors.New("Computer Use requires a supported desktop helper")
-		}
 		app := os.Getenv("GODDARD_APP_EXECUTABLE")
 		if app == "" {
 			var err error
@@ -26,34 +65,28 @@ func (cfg *StableStartConfig) ConfigureComputerUse(blobs *storage.BlobStore) {
 				return nil, "", err
 			}
 		}
-		if !filepath.IsAbs(app) {
-			return nil, "", errors.New("invalid desktop executable")
-		}
-		resources := filepath.Join(filepath.Dir(filepath.Dir(app)), "Resources")
-		repl := filepath.Join(resources, "goddard_js_repl")
-		skill := filepath.Join(resources, "skills", "goddard-computer-use", "SKILL.md")
-		if info, err := os.Stat(repl); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return nil, "", errors.New("Computer Use kernel is missing from this Goddard build")
-		}
-		if info, err := os.Stat(skill); err != nil || !info.Mode().IsRegular() {
-			return nil, "", errors.New("Computer Use skill is missing from this Goddard build")
-		}
-		home, err := os.UserHomeDir()
+		paths, err := packagedComputerResources(app, runtime.GOOS)
 		if err != nil {
 			return nil, "", err
 		}
-		helper, err := installComputerHelper(ctx, app, filepath.Join(home, "Library", "Application Support", "Goddard"))
-		if err != nil {
-			return nil, "", err
+		if runtime.GOOS == "darwin" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, "", err
+			}
+			paths.helper, err = installComputerHelper(ctx, app, filepath.Join(home, "Library", "Application Support", "Goddard"))
+			if err != nil {
+				return nil, "", err
+			}
 		}
 		directory, err := os.MkdirTemp("", "goddard-computer-use-")
 		if err != nil {
 			return nil, "", err
 		}
-		kernel := newComputerKernel(cwd, directory, helper, repl)
+		kernel := newComputerKernel(cwd, directory, paths.helper, paths.repl)
 		kernel.blobs = blobs
 		kernel.cleanup = func() { _ = os.RemoveAll(directory) }
-		return kernel, skill, nil
+		return kernel, paths.skill, nil
 	}
 }
 
