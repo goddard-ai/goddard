@@ -175,6 +175,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
+import { invalidateTaskWorkspace } from './workspace-invalidation'
 import { remoteTerminalGitDaemon, terminalGitTarget, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
 import { terminalCardHeight } from './terminal-card'
 import {
@@ -7034,13 +7035,35 @@ function DesktopWorkspace() {
   ambientGitRef.current = ambientGit?.scope ?? null
   const ambientPane = ambientGit?.pane ? terminals.find(item => item.id === ambientGit.pane) : undefined
   const ambientClient = ambientPane?.remote ? terminalHosts.client(ambientPane.remote) : connectedClient
+  const terminalGitWatcher = useRef<{ pane: string; completed: () => void } | null>(null)
   const [terminalGitRoot, setTerminalGitRoot] = useState<TerminalGitRoot | null>(null)
   useEffect(() => {
     if (!ambientGit?.pane || !ambientClient) {
       setTerminalGitRoot(null)
       return
     }
-    return watchTerminalGitRoot(ambientClient, ambientGit.scope, ambientGit.cwd, setTerminalGitRoot)
+    const pane = ambientGit.pane
+    const watcher = watchTerminalGitRoot(ambientClient, ambientGit.scope, ambientGit.cwd, setTerminalGitRoot)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    terminalGitWatcher.current = {
+      pane,
+      completed() {
+        // Let a following shell cwd marker switch watchers before probing the old directory.
+        clearTimeout(timer)
+        timer = setTimeout(() => {
+          void watcher.refresh().then((unchanged) => {
+            if (unchanged) invalidateTaskWorkspace(ambientClient, 'terminal:' + pane)
+          }).catch(() => {
+            // Keep the last display. Mutations independently verify their root.
+          })
+        }, 150)
+      },
+    }
+    return () => {
+      clearTimeout(timer)
+      terminalGitWatcher.current = null
+      watcher.stop()
+    }
   }, [ambientClient, ambientGit?.scope, ambientGit?.cwd, ambientGit?.pane])
   const ambientHost = ambientPane?.remote
   function readAmbientProject() {
@@ -9988,6 +10011,9 @@ function DesktopWorkspace() {
                     }))
                   } : undefined}
                   onShellEvent={(event) => {
+                    if ((event.type === 'end' || event.type === 'command-exit') &&
+                        terminalGitWatcher.current?.pane === terminal.id)
+                      terminalGitWatcher.current.completed()
                     const startedAt = event.type === 'begin' ? Date.now() : undefined
                     setTerminals((current) => {
                       const source = current.find((item) => item.id === terminal.id)
@@ -11094,7 +11120,7 @@ function DesktopWorkspace() {
           daemon={terminalPanel.daemon}
           base={null}
           task={null}
-          terminal={{ pane: ambientGit.pane, verifyRoot: terminalPanel.visit.verifyRoot }}
+          terminal={{ pane: ambientGit.pane, verifyRoot: terminalPanel.visit.verifyRoot, refreshRoot: terminalPanel.visit.refreshRoot }}
           checkoutCurrent={() => terminalPanel.visit.current() && ambientGitRef.current === ambientGit.scope &&
             (ambientHost ? terminalHosts.client(ambientHost) : connectedClientRef.current) === terminalPanel.visit.client &&
             readAmbientProject() === terminalPanel.project && (!terminalPanel.project || ambientOwner.current())}

@@ -1,0 +1,1 @@
+- Refresh the standalone terminal Git panel when commands finish, including when a repository appears or disappears in the same directory.

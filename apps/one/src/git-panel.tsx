@@ -112,7 +112,7 @@ type GitPanelProps = {
   onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
 } | {
   task: null
-  terminal: { pane: string; verifyRoot: () => Promise<boolean> }
+  terminal: { pane: string; verifyRoot: () => Promise<boolean>; refreshRoot: () => Promise<boolean> }
   onResolveConflict?: never
 })
 
@@ -194,6 +194,7 @@ function ReadyGitPanel({
   // Terminal IDs scope panel state only. Daemon task fields stay absent.
   const surfaceId = task ? task.id : `terminal:${terminal.pane}`
   const verifyRoot = terminal?.verifyRoot
+  const refreshRoot = terminal?.refreshRoot
   const overview = commitForCheckout(view, { client, cwd, taskId: surfaceId })
   const treeState = overview && commitDisplay(overview)
   const [baseline, setBaseline] = useState<CommitBaseline | null>(null)
@@ -225,6 +226,14 @@ function ReadyGitPanel({
     if (enabled) setLoading(true)
     setRevision((value) => value + 1)
   }, [reader, enabled])
+  const refreshCheckout = useCallback(() => {
+    if (!refreshRoot) return refreshPanel()
+    void refreshRoot().then((unchanged) => {
+      if (unchanged && mounted.current) refreshPanel()
+    }).catch((cause) => {
+      if (mounted.current) setError(cause instanceof Error ? cause.message : 'Could not refresh Git status.')
+    })
+  }, [refreshRoot, refreshPanel])
   useLayoutEffect(
     () => subscribeWorkspaceInvalidation(client, surfaceId, refreshPanel, cwd),
     [client, surfaceId, refreshPanel, cwd],
@@ -863,7 +872,7 @@ function ReadyGitPanel({
         if (busy.current) return
         setSyncState(readSyncState())
         setPendingCommit(readPendingCommit(commitKey))
-        refreshPanel()
+        refreshCheckout()
       }, 250)
     }
     window.addEventListener('focus', refreshOnFocus)
@@ -873,7 +882,7 @@ function ReadyGitPanel({
       window.removeEventListener('focus', refreshOnFocus)
       document.removeEventListener('visibilitychange', refreshOnFocus)
     }
-  }, [enabled, refreshPanel, commitKey, syncKey])
+  }, [enabled, refreshCheckout, commitKey, syncKey])
 
   async function confirmCommitHistory() {
     if (busy.current || loading || landingBusy || !activeCheckout()) return
@@ -1262,7 +1271,7 @@ function ReadyGitPanel({
             <button
               type="button"
               disabled={loading || pending}
-              onClick={() => setRevision((value) => value + 1)}
+              onClick={refreshCheckout}
             >
               Refresh
             </button>

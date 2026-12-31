@@ -7,6 +7,7 @@ export type TerminalGitRoot = {
   scope: string
   root: string | null
   current: () => boolean
+  refreshRoot: () => Promise<boolean>
   verifyRoot: () => Promise<boolean>
 }
 
@@ -19,35 +20,51 @@ export function watchTerminalGitRoot(
   publish: (value: TerminalGitRoot | null) => void,
 ) {
   let generation = 0
-  function resolved(root: string | null, visit: number) {
-    const current = () => visit === generation && client.connected
-    if (!current()) return
-    // The directory can become a nested repository without a shell cd.
-    // Update future commands, but never retarget an already open dialog.
-    async function verifyRoot() {
-      if (!current()) return false
-      const latest = await inspectGitRoot(client, directory)
-      if (!current()) return false
-      if (latest === root) return root !== null
-      resolved(latest, ++generation)
-      return false
+  let scan = 0
+  let connected = false
+  let active: TerminalGitRoot | null = null
+
+  async function refresh() {
+    if (!connected || !client.connected) return false
+    const request = ++scan
+    let root: string | null
+    try {
+      root = await inspectGitRoot(client, directory)
+    } catch (cause) {
+      if (request !== scan) return false
+      throw cause
     }
-    publish({ client, scope, root, current, verifyRoot })
-  }
-  const stop = client.subscribeConnectionState((state) => {
+    if (request !== scan || !connected || !client.connected) return false
+    // An ordinary command only changes status. Keep the panel and its draft.
+    if (active?.root === root) return true
     const visit = ++generation
+    const current = () => visit === generation && client.connected
+    const refreshRoot = async () => current() && (await refresh()) && current()
+    // Never retarget an action that started before a nested git init.
+    const verifyRoot = async () => (await refreshRoot()) && root !== null
+    active = { client, scope, root, current, refreshRoot, verifyRoot }
+    publish(active)
+    return false
+  }
+
+  const unsubscribe = client.subscribeConnectionState((state) => {
+    generation++
+    scan++
+    connected = state === 'connected'
+    active = null
     publish(null)
-    if (state !== 'connected') return
-    void inspectGitRoot(client, directory)
-      .then((root) => resolved(root, visit))
-      .catch(() => {
-        // A failed lookup cannot authorize operations against another task.
+    if (connected)
+      void refresh().catch(() => {
+        // Retry on the next shell completion. No target is authorized yet.
       })
   })
-  return () => {
+  function stop() {
     generation++
-    stop()
+    scan++
+    connected = false
+    unsubscribe()
   }
+  return { stop, refresh }
 }
 
 // Task panels key Git operations by host and project, including linked

@@ -37,7 +37,7 @@ test('standalone Git waits for its own daemon and rejects late roots across reco
   }
   const client = daemon as unknown as WakuClient
   const results: (TerminalGitRoot | null)[] = []
-  const stop = watchTerminalGitRoot(client, 'pane', '/work/sub', (value) => results.push(value))
+  const { stop } = watchTerminalGitRoot(client, 'pane', '/work/sub', (value) => results.push(value))
   expect(results).toEqual([null])
   expect(requests).toEqual([
     {
@@ -185,7 +185,7 @@ test('a nested repository replacing the terminal checkout invalidates the open r
     },
   } as unknown as WakuClient
   const visits: TerminalGitRoot[] = []
-  const stop = watchTerminalGitRoot(client, 'pane', '/repo/sub', (value) => {
+  const { stop } = watchTerminalGitRoot(client, 'pane', '/repo/sub', (value) => {
     if (value) visits.push(value)
   })
   await Bun.sleep(0)
@@ -198,4 +198,90 @@ test('a nested repository replacing the terminal checkout invalidates the open r
   expect(await original.verifyRoot()).toBe(false)
   stop()
   expect(visits[1]?.current()).toBe(false)
+})
+
+test('shell completion discovers repositories in place and keeps an unchanged review alive', async () => {
+  let root: string | null = null
+  let unavailable = true
+  const client = {
+    connected: true,
+    subscribeConnectionState(listener: (state: string) => void) {
+      listener('connected')
+      return () => {}
+    },
+    async request() {
+      if (unavailable) throw new Error('offline')
+      return {
+        type: 'workspace',
+        result: { type: 'branchMetadata', snapshot: root && { repository: root } },
+      }
+    },
+  } as unknown as WakuClient
+  const visits: TerminalGitRoot[] = []
+  const watcher = watchTerminalGitRoot(client, 'pane', '/work/sub', (value) => {
+    if (value) visits.push(value)
+  })
+  await Bun.sleep(0)
+  expect(visits).toHaveLength(0)
+  unavailable = false
+  expect(await watcher.refresh()).toBe(false)
+  const empty = visits[0]!
+  expect(await empty.refreshRoot()).toBe(true)
+  expect(await empty.verifyRoot()).toBe(false)
+  root = '/work'
+  expect(await watcher.refresh()).toBe(false)
+  expect(empty.current()).toBe(false)
+  const outer = visits[1]!
+  expect(outer.root).toBe('/work')
+  expect(await watcher.refresh()).toBe(true)
+  expect(await outer.verifyRoot()).toBe(true)
+  expect(visits).toHaveLength(2)
+  root = '/work/sub'
+  expect(await outer.refreshRoot()).toBe(false)
+  expect(await outer.verifyRoot()).toBe(false)
+  expect(visits[2]?.root).toBe('/work/sub')
+  root = null
+  expect(await watcher.refresh()).toBe(false)
+  expect(visits[3]?.root).toBeNull()
+  expect(visits[2]?.current()).toBe(false)
+  watcher.stop()
+  expect(await watcher.refresh()).toBe(false)
+})
+
+test('a late shell scan cannot replace a newer checkout or authorize a stale mutation', async () => {
+  const replies: ((root: string) => void)[] = []
+  const client = {
+    connected: true,
+    subscribeConnectionState(listener: (state: string) => void) {
+      listener('connected')
+      return () => {}
+    },
+    request() {
+      return new Promise((resolve) => {
+        replies.push((repository) =>
+          resolve({
+            type: 'workspace',
+            result: { type: 'branchMetadata', snapshot: { repository } },
+          }),
+        )
+      })
+    },
+  } as unknown as WakuClient
+  const visits: TerminalGitRoot[] = []
+  const watcher = watchTerminalGitRoot(client, 'pane', '/work/sub', (value) => {
+    if (value) visits.push(value)
+  })
+  replies[0]!('/work')
+  await Bun.sleep(0)
+  const scan = watcher.refresh()
+  const mutation = visits[0]!.verifyRoot()
+  const latest = watcher.refresh()
+  replies[3]!('/work/sub')
+  expect(await latest).toBe(false)
+  replies[2]!('/work')
+  replies[1]!('/obsolete')
+  expect(await mutation).toBe(false)
+  expect(await scan).toBe(false)
+  expect(visits.map((visit) => visit.root)).toEqual(['/work', '/work/sub'])
+  watcher.stop()
 })
