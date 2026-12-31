@@ -77,7 +77,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 			_ = json.NewDecoder(r.Body).Decode(&p)
 		}
 		if r.URL.Path == "/api/session" {
-			if mode == "auto" || session != "" || p["agent"] != "build" {
+			if mode == "auto" || session != "" || p["agent"] != "code review" {
 				t.Error("unexpected create")
 			}
 			session, _ = p["id"].(string)
@@ -90,6 +90,16 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 		}
 		base := "/api/session/" + session
 		switch r.URL.Path {
+		case "/api/agent":
+			if r.URL.Query().Get("location[directory]") != cwd {
+				t.Error("wrong agent catalog location")
+			}
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "code review", "name": "Review", "mode": "primary", "hidden": false}}})
+		case base + "/agent":
+			if p["agent"] != "code review" {
+				t.Error("incorrect resumed agent")
+			}
+			w.WriteHeader(204)
 		case "/api/session", base:
 			_ = json.NewEncoder(w).Encode(object{"data": object{"id": session, "location": object{"directory": cwd}}})
 		case base + "/model":

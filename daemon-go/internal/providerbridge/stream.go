@@ -67,7 +67,15 @@ type modelChange struct {
 	nativeID, model, effort string
 }
 
+func bridgePreset(args []string) (string, []string) {
+	if len(args) >= 6 && args[4] == "--agent-preset" {
+		return args[5], append(args[:4:4], args[6:]...)
+	}
+	return "", args
+}
+
 type streamSession struct {
+	preset                string
 	muse                  *museSession
 	oc                    *openCodeSession
 	ds                    *deepSeekSession

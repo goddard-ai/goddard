@@ -62,6 +62,7 @@ class Handler(BaseHTTPRequestHandler):
         result = {}
         if method == "session.create":
             assert len(streams) == 2 and p["cwd"] == os.getcwd()
+            assert p.get("agentPreset") == (None if mode == "auto" else "code review")
             session = p["sessionId"]
             if mode == "auto":
                 assert session == "40000000-0000-4000-8000-000000000777"

@@ -230,3 +230,38 @@ func TestStablePiResumeMatchesSavedSession(t *testing.T) {
 		}
 	}
 }
+
+func TestStableLaunchPresetOwnership(t *testing.T) {
+	preset := "review"
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`), "agent_preset": json.RawMessage(`"review"`)}
+	for _, provider := range []string{"openCode", "deepSeek", "copilot", "claude"} {
+		opts := StableAdmissionOptions{Provider: provider, Mode: "ask", CWD: "/tmp", Binary: "/tmp/agent"}
+		cols := SessionColumns{Provider: provider}
+		if _, err := stableLaunchPayload(opts, session, cols); err == nil {
+			t.Fatal("omitted saved preset")
+		}
+		opts.AgentPreset = &preset
+		raw, err := stableLaunchPayload(opts, session, cols)
+		if provider == "claude" {
+			if err == nil {
+				t.Fatal("unsupported agent preset accepted")
+			}
+			continue
+		}
+		if err != nil || !strings.Contains(string(raw), `"agentPreset":"review"`) {
+			t.Fatalf("preset lost: %s %v", raw, err)
+		}
+	}
+}
+
+func TestStableLaunchSurvivingPreset(t *testing.T) {
+	row := StableLink{RuntimeSessionID: "41111111-0000-4000-8000-000000000001"}
+	inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"41111111-0000-4000-8000-000000000001"},"launch":{"runtimeMode":"ask","agentPreset":"review"}}]}`)
+	for _, name := range []string{`"review"`, `"build"`, `null`} {
+		session := map[string]json.RawMessage{"agent_preset": json.RawMessage(name)}
+		err := validateStableLaunchWithPreset(inventory, row, "openCode", "ask", false, session)
+		if (err == nil) != (name == `"review"`) {
+			t.Fatalf("surviving preset %s: %v", name, err)
+		}
+	}
+}

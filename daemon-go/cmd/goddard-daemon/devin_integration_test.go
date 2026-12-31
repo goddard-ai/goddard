@@ -388,7 +388,10 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for read() != id {
 		}
 	}
-	var windowChoice, serviceTier any
+	var windowChoice, serviceTier, preset any
+	if provider == "openCode" || provider == "copilot" || provider == "deepSeek" {
+		preset = "code review"
+	}
 	if provider == "muse" && mode == "auto" {
 		savedCursor = map[string]string{"provider": "muse", "sessionId": "muse-session", "viewCursor": "old"}
 	}
@@ -403,7 +406,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		savedCursor = map[string]string{"provider": "claude", "sessionId": "41111111-0000-4000-8000-000000000001"}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "service_tier": serviceTier, "context_window": windowChoice, "provider": provider, "model": model, "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "agent_preset": preset, "provider_cursor": savedCursor, "service_tier": serviceTier, "context_window": windowChoice, "provider": provider, "model": model, "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
@@ -411,7 +414,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"sessionId": task, "provider": provider, "enabled": false,
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "agentPreset": preset, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
 	if provider == "openCode" && mode == "auto" {
 		start["options"].(map[string]any)["provider"] = "openCode2"
 	}

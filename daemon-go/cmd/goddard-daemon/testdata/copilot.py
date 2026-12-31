@@ -33,6 +33,7 @@ while True:
     if method=="connect":
         send(id=req["id"],result={"ok":True,"protocolVersion":3,"version":"fixture"})
     elif method in ("session.create","session.resume"):
+        assert params["agent"] == "code review"
         if method=="session.resume":
             assert params["sessionId"]==session
         assert params["model"]=="model-a" and params["streaming"] and params["requestPermission"] and params["requestUserInput"]

@@ -212,6 +212,7 @@ struct Bridge {
     mode: String,
     resume: Option<String>,
     resume_detail: Option<String>,
+    preset: Option<String>,
     fast: bool,
 }
 struct Shared {
@@ -366,6 +367,21 @@ impl AdapterFactory for AcpFactory {
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
+            let preset = if matches!(self.provider, "copilot" | "deepSeek" | "openCode") {
+                payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("agentPreset"))
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .filter(|v| !v.trim().is_empty() && !v.contains('\0'))
+                            .map(str::to_owned)
+                            .ok_or_else(|| SpawnError("invalid agent preset".into()))
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
             let mut resume_detail = None;
             let resume = if self.provider == "muse" {
                 if let Some(cursor) = payload
@@ -454,6 +470,7 @@ impl AdapterFactory for AcpFactory {
                 false
             };
             Some(Bridge {
+                preset,
                 resume_detail,
                 fast,
                 executable: executable.clone(),
@@ -932,6 +949,9 @@ async fn run_owned(
                 requested.model.clone().unwrap_or_default(),
                 requested.effort.clone().unwrap_or_default(),
             ]);
+            if let Some(preset) = &bridge.preset {
+                provider_args.extend(["--agent-preset".into(), preset.clone()]);
+            }
             if let Some(id) = &bridge.resume {
                 provider_args.push(id.clone());
             }

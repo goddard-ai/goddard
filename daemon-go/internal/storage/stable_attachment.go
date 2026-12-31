@@ -123,7 +123,7 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 	if err = reconcileStableInventoryState(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details, terminated, evidence...); err != nil {
 		return nil, err
 	}
-	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"]), jsonString(snapshot["service_tier"]) == "fast"); err != nil {
+	if err = validateStableLaunchWithPreset(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"]), jsonString(snapshot["service_tier"]) == "fast", snapshot); err != nil {
 		return nil, err
 	}
 	initialConfirmed := false
@@ -387,6 +387,10 @@ func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row Stable
 // validateStableLaunch refuses to relabel a surviving provider's immutable
 // permission policy. Inventory identity and uniqueness are validated first.
 func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, mode string, fast bool) error {
+	return validateStableLaunchWithPreset(inventory, row, provider, mode, fast, nil)
+}
+
+func validateStableLaunchWithPreset(inventory json.RawMessage, row StableLink, provider, mode string, fast bool, session map[string]json.RawMessage) error {
 	fields, err := strictFields(inventory, "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -411,12 +415,15 @@ func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, m
 		if id != row.RuntimeSessionID {
 			continue
 		}
-		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox", "accessMode", "runtimeMode", "serviceTier")
+		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox", "accessMode", "runtimeMode", "serviceTier", "agentPreset")
 		if err != nil {
 			return errors.New("surviving runtime launch permissions are unavailable")
 		}
 		if oneOf(provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode", "muse") && (ValidateStableProviderMode(provider, mode) != nil || jsonString(launch["runtimeMode"]) != mode) {
 			return errors.New("surviving runtime has different permissions; confirmed stop is required")
+		}
+		if preset := session["agent_preset"]; session != nil && (saveNonNull(preset) != saveNonNull(launch["agentPreset"]) || jsonString(preset) != jsonString(launch["agentPreset"])) {
+			return errors.New("surviving runtime has a different agent preset")
 		}
 		if provider == "amp" && (jsonString(launch["serviceTier"]) == "fast") != fast {
 			return errors.New("surviving Amp runtime has a different service tier")

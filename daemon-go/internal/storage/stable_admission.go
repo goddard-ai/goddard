@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -18,7 +19,7 @@ import (
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
-	Model, ReasoningEffort, ContextWindow, ServiceTier                            *string
+	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset               *string
 	EnsureOpenCode                                                                func(context.Context) error
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
@@ -97,8 +98,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if !validStableTier(opts.Provider, opts.ServiceTier) || !sameOptionalString(savedTier, opts.ServiceTier) {
 		return nil, errors.New("stable runtime service tier is unsupported or does not match the task")
 	}
-	if saveNonNull(session["agent_preset"]) {
-		return nil, errors.New("stable runtime launch feature is not yet supported")
+	var preset *string
+	if saveNonNull(session["agent_preset"]) && json.Unmarshal(session["agent_preset"], &preset) != nil {
+		return nil, errors.New("invalid saved agent preset")
+	}
+	if !sameOptionalString(preset, opts.AgentPreset) || preset != nil && (!oneOf(opts.Provider, "openCode", "deepSeek", "copilot") || strings.TrimSpace(*preset) == "" || strings.ContainsRune(*preset, 0)) {
+		return nil, errors.New("agent preset is unsupported or does not match the task")
 	}
 	saved, err := LaunchCursor(opts.Provider, session["provider_cursor"])
 	if err != nil {
@@ -184,6 +189,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if preset != nil {
+			launch["agentPreset"] = *preset
+		}
 		if oneOf(opts.Provider, "pi", "ohMyPi", "muse") && saved != nil {
 			launch["resumeSession"] = saved
 		}

@@ -25,11 +25,13 @@ type deepSeekSession struct {
 	client     *http.Client
 	cancel     context.CancelFunc
 	mode, port string
+	resume     bool
 	last       float64
 	streamed   map[[2]uint64]bool
 }
 
 func RunDeepSeek(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	preset, args := bridgePreset(args)
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid DeepSeek executable")
 	}
@@ -48,7 +50,7 @@ func RunDeepSeek(ctx context.Context, args []string, stdin io.Reader, stdout io.
 			return errors.New("invalid DeepSeek session")
 		}
 	}
-	c := streamSession{session: id, model: args[2], effort: args[3], out: json.NewEncoder(stdout), pending: map[string]control{}, ds: &deepSeekSession{mode: args[1], last: -1, streamed: map[[2]uint64]bool{}}}
+	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], out: json.NewEncoder(stdout), pending: map[string]control{}, ds: &deepSeekSession{resume: len(args) == 5, mode: args[1], last: -1, streamed: map[[2]uint64]bool{}}}
 	flags := []string{"web", "--host", "127.0.0.1", "--port", "0"}
 	probe, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
@@ -187,7 +189,11 @@ func (c *streamSession) deepSeekOpen() error {
 	if err != nil {
 		return err
 	}
-	created, err := c.deepSeekCall("session.create", object{"cwd": cwd})
+	params := object{"cwd": cwd}
+	if !c.ds.resume && c.preset != "" {
+		params["agentPreset"] = c.preset
+	}
+	created, err := c.deepSeekCall("session.create", params)
 	if err != nil || created["sessionId"] != c.session {
 		return errors.New("DeepSeek session identity was not confirmed")
 	}

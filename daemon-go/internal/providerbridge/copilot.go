@@ -26,6 +26,7 @@ type copilotSession struct {
 }
 
 func RunCopilot(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	preset, args := bridgePreset(args)
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid Copilot executable")
 	}
@@ -34,7 +35,7 @@ func RunCopilot(ctx context.Context, args []string, stdin io.Reader, stdout io.W
 	default:
 		return errors.New("invalid Copilot permission mode")
 	}
-	c := streamSession{cop: &copilotSession{mode: args[1], calls: make(map[int]string)}, pending: make(map[string]control), out: json.NewEncoder(stdout), model: args[2], effort: args[3]}
+	c := streamSession{preset: preset, cop: &copilotSession{mode: args[1], calls: make(map[int]string)}, pending: make(map[string]control), out: json.NewEncoder(stdout), model: args[2], effort: args[3]}
 	if len(args) == 5 {
 		id, err := wireuuid.Normalize(args[4])
 		if err != nil || id != args[4] {
@@ -90,6 +91,9 @@ func (c *streamSession) copilotOpen() error {
 		return err
 	}
 	params := object{"clientName": "Goddard", "workingDirectory": cwd, "streaming": true, "requestPermission": true, "requestUserInput": true, "requestExitPlanMode": true}
+	if c.preset != "" {
+		params["agent"] = c.preset
+	}
 	if c.model != "" {
 		params["model"] = c.model
 	}

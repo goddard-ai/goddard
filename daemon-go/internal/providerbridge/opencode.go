@@ -44,6 +44,7 @@ func newOpenCodeID() (string, error) {
 }
 
 func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	preset, args := bridgePreset(args)
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid OpenCode executable")
 	}
@@ -69,7 +70,7 @@ func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.
 		return errors.New("no verified OpenCode service")
 	}
 	defer client.Close()
-	c := streamSession{session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{client: client, mode: args[1], resume: len(args) == 5}}
+	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{client: client, mode: args[1], resume: len(args) == 5}}
 	// The shared service may publish events before the create request returns.
 	// Wait for server.connected, and never forward other sessions to ACP.
 	events := make(chan event, 32)
@@ -186,11 +187,27 @@ func (c *streamSession) openCodeOpen() error {
 	if c.model != "" && model == nil {
 		return errors.New("invalid OpenCode model")
 	}
+	agent := "build"
+	if c.preset != "" {
+		agent = c.preset
+		if raw, ok := c.oc.client.Request(http.MethodGet, "/api/agent?"+url.Values{"location[directory]": {cwd}}.Encode(), nil, 4<<20); ok {
+			var catalog struct{ Data []json.RawMessage }
+			if presets, valid := providers.ParseOpenCodePresets(raw); valid && json.Unmarshal(raw, &catalog) == nil && len(catalog.Data) > 0 {
+				agent = "build"
+				for _, preset := range presets {
+					if preset.ID == c.preset {
+						agent = c.preset
+						break
+					}
+				}
+			}
+		}
+	}
 	var result object
 	if c.oc.resume {
 		result, err = c.openCodeRequest(http.MethodGet, "/api/session/"+c.session, nil)
 	} else {
-		params := object{"id": c.session, "agent": "build", "location": object{"directory": cwd}}
+		params := object{"id": c.session, "agent": agent, "location": object{"directory": cwd}}
 		if model != nil {
 			params["model"] = model
 		}
@@ -199,6 +216,11 @@ func (c *streamSession) openCodeOpen() error {
 	data := obj(result["data"])
 	if err != nil || data["id"] != c.session || obj(data["location"])["directory"] != cwd {
 		return errors.New("OpenCode workspace or session not confirmed")
+	}
+	if c.oc.resume && c.preset != "" && data["agent"] != agent {
+		if _, err = c.openCodePost("/agent", object{"agent": agent}); err != nil {
+			return err
+		}
 	}
 	if c.oc.resume && model != nil {
 		_, err = c.openCodePost("/model", object{"model": model})

@@ -67,7 +67,7 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 			return opts, errors.New("invalid runtime start options")
 		}
 	}
-	for name, dest := range map[string]**string{"model": &opts.Model, "reasoningEffort": &opts.ReasoningEffort, "serviceTier": &opts.ServiceTier, "contextWindow": &opts.ContextWindow} {
+	for name, dest := range map[string]**string{"model": &opts.Model, "reasoningEffort": &opts.ReasoningEffort, "serviceTier": &opts.ServiceTier, "contextWindow": &opts.ContextWindow, "agentPreset": &opts.AgentPreset} {
 		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			var value string
 			if json.Unmarshal(v, &value) != nil {
@@ -88,8 +88,8 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 		return opts, errors.New("invalid runtime start options")
 	}
 	opts.ComputerUse = *computer
-	if v := bytes.TrimSpace(fields["agentPreset"]); len(v) > 0 && !bytes.Equal(v, []byte("null")) {
-		return opts, errors.New("stable runtime provider presets are not supported")
+	if opts.AgentPreset != nil && opts.Provider != "copilot" && opts.Provider != "deepSeek" && opts.Provider != "openCode" && opts.Provider != "openCode2" {
+		return opts, errors.New("provider does not support agent presets")
 	}
 	if tier := opts.ServiceTier; tier != nil && (opts.Provider != "amp" || (*tier != "fast" && *tier != "default")) {
 		return opts, errors.New("unsupported stable runtime service tier")
