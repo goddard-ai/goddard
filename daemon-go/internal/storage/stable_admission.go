@@ -203,14 +203,22 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	case stableACPProvider(opts.Provider):
 		launch = map[string]any{"cwd": opts.CWD}
 		if opts.MCP.Configured() {
-			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi") || len(opts.MCP.HTTP) > 0 {
+			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi") {
 				return nil, errors.New("unsupported ACP integration delivery")
 			}
 			servers, err := opts.MCP.acpStdio()
 			if err != nil {
 				return nil, err
 			}
-			launch["stdioServers"] = servers
+			if len(servers) > 0 {
+				launch["stdioServers"] = servers
+			}
+			if len(opts.MCP.HTTP) > 0 {
+				if opts.MCP.ProxyToken == "" {
+					return nil, errors.New("ACP HTTP integrations require a proxy credential")
+				}
+				launch["httpMcp"] = map[string]any{"servers": opts.MCP.HTTP, "token": opts.MCP.ProxyToken}
+			}
 		}
 		if preset != nil {
 			launch["agentPreset"] = *preset
@@ -494,6 +502,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if opts.Provider != "codex" && opts.MCP.Configured() && !stream.SupportsCapability("acp-stdio-mcp-v1") {
 		_ = stream.Close()
 		return nil, errors.New("ACP stdio integrations require a newer runtime host")
+	}
+	if opts.Provider != "codex" && len(opts.MCP.HTTP) > 0 && !stream.SupportsCapability("acp-http-mcp-v1") {
+		_ = stream.Close()
+		return nil, errors.New("ACP HTTP integrations require a newer runtime host")
 	}
 	if opts.Subagents != nil && opts.Provider != "codex" && !stream.SupportsCapability("subagent-choices-v1") {
 		_ = stream.Close()

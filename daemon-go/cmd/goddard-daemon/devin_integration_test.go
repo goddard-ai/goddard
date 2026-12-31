@@ -290,9 +290,15 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 			case "devin", "cursor", "droid", "fx", "grok", "kimi":
 				doc["integrations_enabled"] = true
 				doc["mcp_servers"] = []map[string]any{
+					{"id": "remote", "providers": []string{provider}, "transport": "http", "url": "https://example.invalid", "headers": map[string]string{"Authorization": "upstream-only"}},
 					{"id": "probe", "providers": []string{provider}, "transport": "stdio", "command": "/fixture/mcp", "args": []string{"--serve"}, "env": map[string]string{"FIXTURE_TOOL": "stdio-only"}},
 					{"id": "empty", "providers": []string{provider}, "transport": "stdio", "command": "/fixture/empty"},
 					{"id": "other", "providers": []string{"codex"}, "transport": "stdio", "command": "/fixture/other"},
+				}
+				if provider == "cursor" || provider == "devin" {
+					if err := os.WriteFile(filepath.Join(repo, "http-mcp-capable"), nil, 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				if err := os.WriteFile(filepath.Join(repo, "expect-stdio-mcp"), nil, 0600); err != nil {
 					t.Fatal(err)
@@ -551,6 +557,25 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		start["options"].(map[string]any)["provider"] = "openCode2"
 	}
 	send(start)
+	if readonly && (provider == "cursor" || provider == "devin" || provider == "grok") {
+		path := filepath.Join(home, "."+provider, "mcp.json")
+		if provider == "devin" {
+			path = filepath.Join(home, ".config/devin/mcp_config.json")
+		}
+		if provider == "grok" {
+			path = filepath.Join(home, ".grok/config.toml")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || bytes.Contains(data, []byte("goddard_remote")) != (provider == "grok") || bytes.Contains(data, []byte("upstream-only")) || bytes.Contains(data, []byte("goddard_probe")) {
+			t.Fatalf("incorrect %s fallback config: %v", provider, err)
+		}
+		if provider != "grok" {
+			cache, err := os.ReadFile(filepath.Join(root, "integration-http-capable-providers.json"))
+			if err != nil || !bytes.Contains(cache, []byte(provider)) {
+				t.Fatalf("missing %s negotiated capability: %v", provider, err)
+			}
+		}
+	}
 	if provider == "muse" {
 		send(map[string]any{"type": "attachSession"})
 	}

@@ -744,6 +744,7 @@ impl RuntimeHost {
             "agent-steer-ready-v1".into(),
             "subagent-choices-v1".into(),
             "acp-stdio-mcp-v1".into(),
+            "acp-http-mcp-v1".into(),
         ];
         // Earlier controllers check only the response capability. Make the
         // dispatch path available exclusively to controllers opting into

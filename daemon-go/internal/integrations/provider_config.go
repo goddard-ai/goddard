@@ -77,10 +77,14 @@ func SyncJSONProviderConfig(path string, keyPath []string, entries map[string]js
 	if err != nil {
 		return errors.New("invalid provider configuration")
 	}
+	return replaceProviderConfig(path, original, missing, encoded)
+}
+
+func replaceProviderConfig(path string, original []byte, missing bool, encoded []byte) error {
 	if bytes.Equal(original, encoded) {
 		return nil
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create provider config directory: %w", err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".goddard-config-*")

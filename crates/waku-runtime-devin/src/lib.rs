@@ -6,12 +6,13 @@
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
-    CancelNotification, ClientCapabilities, ContentBlock, Implementation, InitializeRequest,
-    LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, NewSessionResponse,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
-    SessionConfigOptionCategory, SessionConfigSelectOptions, SessionNotification,
-    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
+    CancelNotification, ClientCapabilities, ContentBlock, HttpHeader, Implementation,
+    InitializeRequest, LoadSessionRequest, McpServer, McpServerHttp, McpServerStdio,
+    NewSessionRequest, NewSessionResponse, PromptRequest, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+    SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory,
+    SessionConfigSelectOptions, SessionNotification, SetSessionConfigOptionRequest,
+    SetSessionModeRequest, StopReason, TextContent,
 };
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, ConnectionTo, Handled, Responder,
@@ -366,6 +367,49 @@ impl Shared {
     }
 }
 
+fn native_mcp(provider: &str) -> bool {
+    matches!(
+        provider,
+        "cursor" | "devin" | "droid" | "fx" | "grok" | "kimi"
+    )
+}
+
+fn acp_http_servers(value: Value) -> Result<Vec<McpServer>, SpawnError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Proxy {
+        servers: std::collections::BTreeMap<String, String>,
+        token: String,
+    }
+    let invalid = || SpawnError("invalid ACP integration proxy".into());
+    let proxy: Proxy = serde_json::from_value(value).map_err(|_| invalid())?;
+    if proxy.token.is_empty() || proxy.token.chars().any(char::is_control) {
+        return Err(invalid());
+    }
+    let mut result = Vec::new();
+    for (id, url) in proxy.servers {
+        let port = url
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|v| v.strip_suffix(&format!("/mcp/{id}")))
+            .and_then(|s| s.parse::<u16>().ok());
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'-' | b'_'))
+            || !port.is_some_and(|p| p > 0 && url == format!("http://127.0.0.1:{p}/mcp/{id}"))
+        {
+            return Err(invalid());
+        }
+        result.push(McpServer::Http(
+            McpServerHttp::new(format!("goddard_{id}"), url).headers(vec![HttpHeader::new(
+                "Authorization",
+                format!("Bearer {}", proxy.token),
+            )]),
+        ));
+    }
+    Ok(result)
+}
+
 impl AdapterFactory for AcpFactory {
     fn spawn(&self, ctx: SessionContext) -> Result<Box<dyn AdapterHandle>, SpawnError> {
         if ctx.adapter != self.provider {
@@ -577,10 +621,7 @@ impl AdapterFactory for AcpFactory {
         } else {
             None
         };
-        let mcp_servers = if matches!(
-            self.provider,
-            "cursor" | "devin" | "droid" | "fx" | "grok" | "kimi"
-        ) {
+        let mut mcp_servers: Vec<McpServer> = if native_mcp(self.provider) {
             payload
                 .as_object_mut()
                 .and_then(|obj| obj.remove("stdioServers"))
@@ -600,6 +641,13 @@ impl AdapterFactory for AcpFactory {
         } else {
             Vec::new()
         };
+        if native_mcp(self.provider)
+            && let Some(proxy) = payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("httpMcp"))
+        {
+            mcp_servers.extend(acp_http_servers(proxy)?);
+        }
         let launch: Launch = serde_json::from_value(payload)
             .map_err(|_| SpawnError("invalid ACP launch; expected absolute cwd only".into()))?;
         if !self.binary.is_absolute()
@@ -1945,7 +1993,9 @@ async fn connection(
             let initialized = connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let caps = initialized.agent_capabilities;
             let bridge_steer = caps.meta.as_ref().and_then(|m| m.get("goddardUserSteer")).and_then(Value::as_bool)==Some(true);
-            let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session, &shared.mcp_servers).await?;
+            let http_mcp = caps.mcp_capabilities.http;
+            let servers:Vec<_>=shared.mcp_servers.iter().filter(|server|http_mcp || !matches!(server,McpServer::Http(_))).cloned().collect();
+            let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session, &servers).await?;
             if shared.provider=="cursor" && let Some(modes)=session.modes.as_ref()
                 && modes.current_mode_id.to_string().eq_ignore_ascii_case("plan")
                 && let Some(mode)=modes.available_modes.iter().find(|m| matches!(m.id.to_string().to_ascii_lowercase().as_str(),"agent"|"default"))
@@ -1965,7 +2015,10 @@ async fn connection(
                 }
             }
             let config = configure(shared.provider, &connection, &session.session_id, session.config_options.unwrap_or_default(), &requested).await?;
-            let effective = initial_config(shared.provider, &requested, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
+            let mut effective = initial_config(shared.provider, &requested, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
+            if native_mcp(shared.provider) {
+                effective.options["httpMcpSupported"]=Value::Bool(http_mcp);
+            }
             let session_id = session.session_id;
             {
                 let mut state = shared.state.lock().unwrap();

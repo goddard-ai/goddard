@@ -71,13 +71,22 @@ for raw in sys.stdin:
         if cursor:
             assert request["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"]
         caps = {"loadSession": restore}
+        if Path("http-mcp-capable").exists():
+            caps["mcpCapabilities"] = {"http": True}
         if restore and not cursor:
             caps["sessionCapabilities"] = {"resume": {}}
         reply(request, {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": []})
     elif method in ("session/new", "session/resume", "session/load"):
         if Path("expect-stdio-mcp").exists():
             assert "FIXTURE_TOOL" not in os.environ
-            assert request["params"]["mcpServers"] == [
+            servers = list(request["params"]["mcpServers"])
+            if Path("http-mcp-capable").exists():
+                remote = servers.pop()
+                assert remote["type"] == "http" and remote["name"] == "goddard_remote"
+                assert remote["url"].startswith("http://127.0.0.1:") and remote["url"].endswith("/mcp/remote")
+                assert remote["headers"][0]["name"] == "Authorization" and remote["headers"][0]["value"].startswith("Bearer ")
+                assert "upstream-only" not in json.dumps(remote)
+            assert servers == [
                 {"name":"goddard_probe","command":"/fixture/mcp","args":["--serve"],"env":[{"name":"FIXTURE_TOOL","value":"stdio-only"}]},
                 {"name":"goddard_empty","command":"/fixture/empty","args":[],"env":[]},
             ]

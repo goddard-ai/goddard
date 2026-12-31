@@ -99,3 +99,39 @@ func TestACPStdioAssignmentsRequireNegotiatedSupport(t *testing.T) {
 		t.Fatal("stdio capability allowed changing HTTP delivery")
 	}
 }
+
+func TestACPHTTPFallbackTracksRestartsAndDowngrades(t *testing.T) {
+	home := t.TempDir()
+	cache := filepath.Join(t.TempDir(), "integration-http-capable-providers.json")
+	current := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"remote","transport":"http","url":"https://example.invalid","headers":{"Authorization":"upstream-only"},"providers":["cursor"]}]}`)
+	d := &FileDelivery{Home: home, Address: "127.0.0.1:12345", Token: "fixture", Read: func() ([]byte, error) { return current, nil }, ACPStdio: true, HTTP: OpenCapabilities(cache)}
+	if err := d.Validate([]byte(`{}`), current, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.LaunchACP("cursor", true); err == nil {
+		t.Fatal("global server exposed to managed session")
+	}
+	path, _, _ := ProviderJSONTarget(home, "cursor")
+	check := func(wantFile bool) {
+		t.Helper()
+		launch, err := d.LaunchACP("cursor", false)
+		if err != nil || launch.HTTP["remote"] != "http://127.0.0.1:12345/mcp/remote" || launch.ProxyToken != "fixture" {
+			t.Fatal("invalid HTTP launch")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || bytes.Contains(data, []byte("goddard_remote")) != wantFile || bytes.Contains(data, []byte("upstream-only")) {
+			t.Fatal("unexpected HTTP fallback")
+		}
+	}
+	check(true)
+	if err := d.RecordHTTP("cursor", true); err != nil {
+		t.Fatal(err)
+	}
+	d.HTTP = OpenCapabilities(cache)
+	check(false)
+	if err := d.RecordHTTP("cursor", false); err != nil {
+		t.Fatal(err)
+	}
+	d.HTTP = OpenCapabilities(cache)
+	check(true)
+}

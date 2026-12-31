@@ -16,6 +16,8 @@ import (
 // mutations must eventually route through the same owner; this manager does
 // not yet integrate legacy runtimes or desktop event delivery.
 type StableRuntimeManager struct {
+	// Installed before admitting sessions. Must not reenter the manager.
+	RecordHTTPMCP        func(provider string, supported bool)
 	mu                   sync.Mutex
 	live                 *LiveSessions
 	controllers          *runtimeipc.ControllerRegistry
@@ -425,7 +427,19 @@ func (a *ManagedStableAttachment) PollBeforeProviderSwitch(ctx context.Context, 
 	return result, err
 }
 
+type httpMCPObservation struct {
+	provider  string
+	supported bool
+}
+
 func (a *ManagedStableAttachment) afterCommittedPageLocked(ctx context.Context, result StablePageResult) error {
+	if a.manager != nil && a.manager.RecordHTTPMCP != nil {
+		for _, event := range result.Events {
+			if obs := event.httpMCP; obs != nil {
+				a.manager.RecordHTTPMCP(obs.provider, obs.supported)
+			}
+		}
+	}
 	err := a.drainResourceLifecycleLocked(ctx)
 	if len(result.endedTurns) == 0 {
 		return err

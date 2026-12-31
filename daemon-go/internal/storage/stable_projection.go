@@ -933,6 +933,18 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				model = &catalogID
 			}
 			emit("configActivated", map[string]any{"generation": *generation, "revision": *revision, "boundary": boundary, "provider": provider, "model": model, "reasoningEffort": effort}, true)
+			// Keep transport negotiation private to the daemon. It is only actionable
+			// once this activation page has committed.
+			if emitted != nil && *revision == 0 && provider != nil && *provider == columns.Provider && genericACPProvider(*provider) {
+				var config struct {
+					Options struct {
+						Supported *bool `json:"httpMcpSupported"`
+					}
+				}
+				if json.Unmarshal(body["effective"], &config) == nil && config.Options.Supported != nil {
+					(*emitted)[len(*emitted)-1].httpMCP = &httpMCPObservation{*provider, *config.Options.Supported}
+				}
+			}
 		case "requestOpened":
 			if projection != nil {
 				ignored, err := ignoredStableRequest(raw, projection.IgnoredRuntimeTurns)

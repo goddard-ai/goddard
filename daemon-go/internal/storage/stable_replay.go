@@ -20,6 +20,7 @@ type StableAcknowledger interface {
 // If Committed is true, the caller must publish the candidate even if AckErr is
 // non-nil; a later attachment may acknowledge the stored cursor again.
 type StableDriverEvent struct {
+	httpMCP    *httpMCPObservation
 	Kind       string
 	Payload    json.RawMessage
 	Replayable bool

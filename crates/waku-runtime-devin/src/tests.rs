@@ -1649,3 +1649,18 @@ fn devin_child_env_carries_only_the_provisioned_ingress_pairs() {
     drop(handle);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn acp_http_only_forwards_authorization_to_the_named_loopback_endpoint() {
+    let proxy = |url: &str| json!({"servers":{"probe":url},"token":"fixture"});
+    assert!(acp_http_servers(proxy("http://127.0.0.1:1234/mcp/probe")).is_ok());
+    for url in [
+        "https://example.invalid/mcp/probe",
+        "http://127.0.0.1:1234/mcp/other",
+        "http://127.0.0.1:1234@other.invalid/mcp/probe",
+        "http://127.0.0.1:0/mcp/probe",
+        "http://127.0.0.1:1234/../mcp/probe",
+    ] {
+        assert!(acp_http_servers(proxy(url)).is_err());
+    }
+}

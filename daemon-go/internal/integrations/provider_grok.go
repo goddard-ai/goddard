@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -19,6 +18,7 @@ func SyncGrokProviderConfig(path string, entries map[string]json.RawMessage) err
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read provider config: %w", err)
 	}
+	missing := errors.Is(err, os.ErrNotExist)
 	root := map[string]any{}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := toml.Unmarshal(raw, &root); err != nil {
@@ -84,23 +84,5 @@ func SyncGrokProviderConfig(path string, entries map[string]json.RawMessage) err
 	if err != nil {
 		return errors.New("invalid provider configuration")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return fmt.Errorf("create provider config directory: %w", err)
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".goddard-config-*")
-	if err != nil {
-		return fmt.Errorf("create provider config: %w", err)
-	}
-	defer os.Remove(tmp.Name())
-	if _, err = tmp.Write(encoded); err != nil {
-		_ = tmp.Close()
-		return fmt.Errorf("write provider config: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("close provider config: %w", err)
-	}
-	if err = os.Rename(tmp.Name(), path); err != nil {
-		return fmt.Errorf("replace provider config: %w", err)
-	}
-	return nil
+	return replaceProviderConfig(path, raw, missing, encoded)
 }

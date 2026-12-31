@@ -426,6 +426,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			defer proxy.Close()
 			integrationAddress, integrationToken = listener.Addr().String(), token
 			files = &integrations.FileDelivery{ACPStdio: slices.Contains(capabilities.Capabilities, "acp-stdio-mcp-v1"), Home: home, Address: integrationAddress, Token: token, Read: readSettings}
+			if slices.Contains(capabilities.Capabilities, "acp-http-mcp-v1") {
+				files.HTTP = integrations.OpenCapabilities(filepath.Join(state.Owner.Root(), "integration-http-capable-providers.json"))
+			}
 			settings.RefreshIntegrations = func() {
 				files.Refresh(func(provider string) { fmt.Fprintf(stderr, "could not sync %s integration configuration\n", provider) })
 			}
@@ -446,6 +449,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 
 		manager := storage.NewStableRuntimeManager(state.Live, &runtimeipc.ControllerRegistry{})
+		if files != nil {
+			manager.RecordHTTPMCP = func(provider string, supported bool) {
+				if err := files.RecordHTTP(provider, supported); err != nil {
+					fmt.Fprintln(stderr, "could not update ACP HTTP integration capability")
+				}
+			}
+		}
 		if _, err := manager.ClaimDaemonRouteEpoch(runtimeCtx, host.Root, host.Controller, hello); err != nil {
 			return fmt.Errorf("runtime route claim: %w", err)
 		}
@@ -476,10 +486,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return storage.SubagentChoices(raw, provider)
 			},
 			LaunchMCP: func(provider string, managed bool) (storage.MCPLaunch, error) {
+				if files.SupportsStdio(provider) {
+					return files.LaunchACP(provider, managed)
+				}
 				if files.Handles(provider) {
 					return storage.MCPLaunch{}, files.Prepare(provider, managed)
 				}
-				stdio := provider == "codex" && codexStdio || files.SupportsStdio(provider)
+				stdio := provider == "codex" && codexStdio
 				return providerLaunchMCP(home, state.Owner.Root(), provider, stdio, integrationAddress, integrationToken)
 			},
 			OnIngressExit: func(_, _ string, err error) {

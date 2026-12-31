@@ -61,6 +61,10 @@ func ValidateStableRuntimeLaunch(snapshot []byte, provider string) error {
 // StableRuntimeMCPServers selects daemon-owned MCP configuration for the
 // provider launch. Providers and transports that still need delivery fail closed.
 func StableRuntimeMCPServers(snapshot []byte, provider string, stdio bool, proxyAddress, proxyToken string) (storage.MCPLaunch, error) {
+	return selectMCPServers(snapshot, provider, stdio, provider == "codex", proxyAddress, proxyToken)
+}
+
+func selectMCPServers(snapshot []byte, provider string, stdio, httpEnabled bool, proxyAddress, proxyToken string) (storage.MCPLaunch, error) {
 	var selected storage.MCPLaunch
 	var settings *enabledMCPSettings
 	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
@@ -73,7 +77,7 @@ func StableRuntimeMCPServers(snapshot []byte, provider string, stdio bool, proxy
 		return slices.Contains(providers, provider) || (provider == "openCode" && slices.Contains(providers, "openCode2"))
 	}
 	addHTTP := func(id string) error {
-		if provider != "codex" || proxyAddress == "" || proxyToken == "" {
+		if !httpEnabled || proxyAddress == "" || proxyToken == "" {
 			return errors.New("stable runtime integration delivery is not yet supported")
 		}
 		if id == "" || strings.IndexFunc(id, func(r rune) bool {
