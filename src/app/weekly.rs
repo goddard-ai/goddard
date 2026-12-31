@@ -3,6 +3,7 @@ use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
+use waku_protocol::boss::{BossOutcome, OutcomeState};
 
 gpui::actions!(weekly_insights, [DismissWeekly, ActivateWeekly]);
 
@@ -54,6 +55,8 @@ struct History {
     replies: Vec<Reply>,
     #[serde(default)]
     goals: Vec<u64>,
+    #[serde(default)]
+    outcomes: HashMap<Uuid, u64>,
     waiting: HashMap<Uuid, u64>,
     waits: Vec<(Uuid, u64, u64)>,
 }
@@ -66,6 +69,7 @@ impl History {
             enabled: true,
             replies: vec![],
             goals: vec![],
+            outcomes: HashMap::new(),
             waiting: HashMap::new(),
             waits: vec![],
         }
@@ -73,8 +77,35 @@ impl History {
     fn due(&self, now: u64) -> bool {
         self.enabled && now >= self.next
     }
+    fn cutoff(&self, now: u64) -> u64 {
+        self.since.max(now.saturating_sub(16 * 86400))
+    }
+
+    fn observe_outcomes(&mut self, outcomes: &[BossOutcome], now: u64) -> bool {
+        let cutoff = self.cutoff(now);
+        let before = self.outcomes.len();
+        for outcome in outcomes {
+            // Replayed snapshots and reopened outcomes belong to the first completion.
+            let first = outcome
+                .history
+                .iter()
+                .find(|event| event.state == OutcomeState::Completed)
+                .map(|event| event.at)
+                .or_else(|| {
+                    (outcome.state == OutcomeState::Completed)
+                        .then_some(outcome.completed_at)
+                        .flatten()
+                });
+            if let Some(at) = first.filter(|at| (cutoff..=now).contains(at)) {
+                self.outcomes.entry(outcome.id).or_insert(at);
+            }
+        }
+        self.outcomes.len() != before
+    }
+
     fn prune(&mut self, now: u64) {
-        let cutoff = now.saturating_sub(16 * 86400);
+        let cutoff = self.cutoff(now);
+        self.outcomes.retain(|_, end| *end >= cutoff);
         self.goals.retain(|end| *end >= cutoff);
         self.replies.retain(|r| r.end >= cutoff);
         self.waits.retain(|&(_, _, end)| end >= cutoff);
@@ -123,6 +154,7 @@ struct Period {
     task: u64,
     unclassified: u64,
     goals: usize,
+    outcomes: usize,
     wait: u64,
     views: u64,
     delay: u64,
@@ -157,6 +189,11 @@ impl Period {
             p.wait += overlap(start, end);
             waits.entry(id).or_default().push((start, end));
         }
+        p.outcomes = h
+            .outcomes
+            .values()
+            .filter(|end| (from..to).contains(*end))
+            .count();
         p.goals = h
             .goals
             .iter()
@@ -279,6 +316,12 @@ impl Weekly {
             let _ = writer.send(self.history.clone());
         }
     }
+    pub(super) fn observe_outcomes(&mut self, outcomes: &[BossOutcome]) {
+        if self.history.observe_outcomes(outcomes, unix_time()) {
+            self.save();
+        }
+    }
+
     pub(super) fn view(&mut self, id: Uuid) {
         if self.history.viewed(id, unix_time()) {
             self.save();
@@ -604,6 +647,7 @@ impl Waku {
                     )
                     .child(metric(false, "Tasks worked on", |p| p.tasks.len().to_string()))
                     .child(metric(false, "Goals completed", |p| p.goals.to_string()))
+                    .child(metric(false, "Boss outcomes completed", |p| p.outcomes.to_string()))
                     .child(metric(false, "Agent work", |p| duration(p.work)))
                     .child(metric(true, "Boss work", |p| duration(p.boss)))
                     .child(metric(true, "Goal work", |p| duration(p.goal)))
@@ -651,6 +695,48 @@ mod tests {
         h.enabled = false;
         let restored: History = serde_json::from_slice(&serde_json::to_vec(&h).unwrap()).unwrap();
         assert!(!restored.due(123 + 2 * WEEK));
+    }
+
+    #[test]
+    fn weekly_counts_each_boss_outcome_in_its_first_completion_week() {
+        use waku_protocol::boss::{OutcomeTransition, PlanActor};
+        let now = unix_time();
+        let mut h = History::new(now - 2 * WEEK);
+        let mut outcome: BossOutcome = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(), "outcome": "Ship", "createdAt": h.since
+        }))
+        .unwrap();
+        assert!(!h.observe_outcomes(&[outcome.clone()], now));
+        outcome.state = OutcomeState::Completed;
+        outcome.completed_at = Some(now);
+        for (state, at) in [
+            (OutcomeState::Completed, now - WEEK),
+            (OutcomeState::Open, now - 60),
+            (OutcomeState::Completed, now),
+        ] {
+            outcome.history.push(OutcomeTransition {
+                state,
+                at,
+                actor: PlanActor::Boss,
+            });
+        }
+        let mut legacy = outcome.clone();
+        legacy.id = Uuid::new_v4();
+        legacy.history.clear();
+        let snapshot = [outcome, legacy];
+        assert!(h.observe_outcomes(&snapshot, now));
+        let mut restored: History =
+            serde_json::from_value(serde_json::to_value(h).unwrap()).unwrap();
+        assert!(!restored.observe_outcomes(&snapshot, now));
+        let first = date(now) - chrono::Days::new(6);
+        assert_eq!(Period::collect(&restored, first, now).outcomes, 1);
+        assert_eq!(
+            Period::collect(&restored, first - chrono::Days::new(7), now).outcomes,
+            1
+        );
+        restored.prune(now + 17 * 86400);
+        assert!(restored.outcomes.is_empty());
+        assert!(!restored.observe_outcomes(&snapshot, now + 17 * 86400));
     }
 
     #[test]
@@ -721,6 +807,7 @@ mod tests {
         legacy.remove("work");
         legacy.remove("attention");
         saved.as_object_mut().unwrap().remove("goals");
+        saved.as_object_mut().unwrap().remove("outcomes");
         let mut restored: History = serde_json::from_value(saved).unwrap();
         assert!(!restored.viewed(id, now));
         restored.waits.push((id, now - 215, now - 205));

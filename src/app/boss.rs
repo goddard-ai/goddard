@@ -1420,6 +1420,7 @@ impl Waku {
             {
                 finalized_plan_host = Some(key);
             }
+            self.weekly.observe_outcomes(&state.outcomes);
             let queue_rank = boss_queue_ranks(&state);
             let coordinators = outcome_coordinators(&state);
             let request_projects: HashMap<_, _> = state
