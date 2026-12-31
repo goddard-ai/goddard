@@ -12,10 +12,11 @@ import { retireWorkspace } from './workspace-use'
 
 type Assignment = Exclude<SessionWorkspace, { kind: 'newWorktree' }>
 type Repair = { entry: RepoWorktree; restore: false } | { restore: true }
+export type RepairReceipt = { checkout: string; projectPath: string }
 type RecoveryEvent = {
   id: string
   required: boolean
-  repaired?: Assignment
+  repaired?: RepairReceipt
   recreated?: boolean
   handled?: boolean
 }
@@ -30,7 +31,7 @@ export function watchTaskRecovery(client: WakuClient, listener: (event: Recovery
   }
 }
 
-function publish(client: WakuClient, id: string, required: boolean, repaired?: Assignment) {
+function publish(client: WakuClient, id: string, required: boolean, repaired?: RepairReceipt) {
   const event: RecoveryEvent = { id, required, repaired }
   listeners.get(client)?.forEach((listener) => listener(event))
   return event.handled
@@ -68,7 +69,10 @@ async function assignment(client: WakuClient, id: string, repair?: Repair): Prom
 // checkpoint or provider invocation. Never save a stale transcript over it.
 async function confirm(client: WakuClient, prior: AgentSession, workspace: Assignment) {
   const reply = await client.request({ type: 'hydrateSession', sessionId: prior.id })
-  const task = reply.type === 'session' && reply.session
+  return confirmAssignment(prior, workspace, reply.type === 'session' ? reply.session : null)
+}
+
+function confirmAssignment(prior: AgentSession, workspace: Assignment, task?: AgentSession | null) {
   if (
     !task ||
     task.detail_loaded === false ||
@@ -169,16 +173,22 @@ async function repairDuringVisit(
   const check = () => {
     if (!current() || !client.connected) throw new Error('The selected task changed.')
   }
-  let repaired: Assignment | undefined
-  const acquired = await retireWorkspace([task.id], async () => {
+  async function checkProject() {
     check()
     const catalog = await client.request({ type: 'loadTaskState' })
     check()
     if (
       catalog.type !== 'taskState' ||
-      !catalog.projects.some((p) => p.id === task.project_id && p.path === project)
+      !catalog.projects.some(
+        (p) => p.id === task.project_id && p.path === project && p.kind !== 'friends',
+      )
     )
       throw new Error('The task project changed.')
+  }
+  let repaired: RepairReceipt | undefined
+  const acquired = await retireWorkspace([task.id], async () => {
+    await checkProject()
+    check()
     if (!choice.restore) {
       const { entry } = choice
       const rows = await listExistingWorktrees(client, project)
@@ -214,6 +224,9 @@ async function repairDuringVisit(
     let cwd: string
     try {
       workspace = await assignment(client, live.id, choice)
+      // The daemon can spend time recreating a snapshot. A local assignment
+      // carries no path, so re-read its project before constructing context.
+      await checkProject()
       check()
       saved = await confirm(client, live, workspace)
       check()
@@ -249,9 +262,20 @@ async function repairDuringVisit(
         sessions: [{ ...saved, pending_provider_context: context }],
         sessionTails: [],
       })
-      if (reply.type !== 'taskStateSaved' || !reply.sessions.some((entry) => entry.id === saved.id))
-        throw new Error('Missing task acknowledgement.')
-      if (current() && client.connected) repaired = workspace
+      // The daemon may preserve a provider-switch handoff over our edit.
+      // An echoed task ID alone does not confirm the reminder was accepted.
+      if (reply.type !== 'taskStateSaved') throw new Error('Missing task acknowledgement.')
+      const echoed = confirmAssignment(
+        saved,
+        workspace,
+        reply.sessions.find((entry) => entry.id === saved.id),
+      )
+      if (echoed.pending_provider_context !== context) throw new Error('Missing recovery reminder.')
+      if (current() && client.connected)
+        repaired = {
+          checkout: JSON.stringify(echoed.workspace ?? { kind: 'local' }),
+          projectPath: project,
+        }
     } catch {
       throw new RecoveryNoticeError(
         'The checkout was recovered, but the provider may need a reminder to inspect the new working directory.',

@@ -36,6 +36,9 @@ function fixture(workspace: SessionWorkspace | null) {
     live: task,
     saved: workspace,
     manualOnly: false,
+    projectPath: '/repo',
+    moveDuringRepair: false,
+    echo: {} as Partial<AgentSession>,
     submissions: [] as unknown[],
     failSave: false,
     loseReply: false,
@@ -63,7 +66,7 @@ function fixture(workspace: SessionWorkspace | null) {
       }
       switch (command.type) {
         case 'loadTaskState':
-          return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+          return { type: 'taskState', projects: [{ id: 'project', path: state.projectPath }] }
         case 'hydrateSession':
           return { type: 'session', session: state.live }
         case 'workspace':
@@ -73,8 +76,9 @@ function fixture(workspace: SessionWorkspace | null) {
           const checkout = existingCheckoutReply(command)
           if (checkout) return checkout
           if (command.operation.type === 'recoverTaskWorkspace') {
-            if (state.manualOnly && !command.operation.restore)
+            if (state.manualOnly && !command.operation.restore && !command.operation.path)
               return { type: 'workspace', result: { type: 'taskWorkspace', workspace: null } }
+            if (state.moveDuringRepair) state.projectPath = '/moved'
             if (state.saved) state.live = { ...state.live, workspace: state.saved }
             if (state.loseReply) throw new Error('reply lost')
             return { type: 'workspace', result: { type: 'taskWorkspace', workspace } }
@@ -91,8 +95,8 @@ function fixture(workspace: SessionWorkspace | null) {
           return { type: 'ack' }
         case 'saveTaskState':
           if (state.failSave) throw new Error('offline')
-          state.live = command.sessions[0]!
-          return { type: 'taskStateSaved', sessions: command.sessions }
+          state.live = { ...command.sessions[0]!, ...state.echo }
+          return { type: 'taskStateSaved', sessions: [state.live] }
         default:
           throw new Error('Unexpected ' + command.type)
       }
@@ -349,6 +353,64 @@ test('confirmed manual recovery releases only the unchanged follow-up that neede
       ])
       expect(store.queues[f.task.id]).toEqual([])
     }
+    store.setClient(null)
+  }
+})
+
+test('an echoed task ID cannot release a follow-up when the daemon rejected the reminder or changed the assignment', async () => {
+  for (const echo of [
+    { pending_provider_context: 'prior' },
+    { detail_loaded: false },
+    { workspace: { ...original, borrowed: true } },
+    { history_generation: 9 },
+    { status: 'working' as const },
+  ]) {
+    const f = fixture(original)
+    f.state.echo = echo
+    const receipts: unknown[] = []
+    watchTaskRecovery(f.client, (event) => {
+      if (event.repaired) receipts.push(event.repaired)
+    })
+    await expect(f.repair()).rejects.toBeInstanceOf(RecoveryNoticeError)
+    expect(receipts).toEqual([])
+    expect(f.events).toEqual([false])
+    expect(f.operations).toHaveLength(1)
+    expect(f.calls.filter((call) => call === 'saveTaskState')).toHaveLength(1)
+  }
+})
+
+test('local checkout repair keeps the selected project path through queued dispatch', async () => {
+  for (const stage of ['stable', 'repair', 'checkpoint', 'attach']) {
+    const f = fixture({ kind: 'local' })
+    f.state.manualOnly = true
+    f.task.queued_messages = [{ id: 'next', content: 'review', durable: true }]
+    const store = createFollowUpStore(
+      () => {},
+      async () => {
+        if (stage === 'attach') f.state.projectPath = '/moved'
+      },
+      async () => {
+        if (stage === 'checkpoint' && f.state.live.workspace?.kind === 'local')
+          f.state.projectPath = '/moved'
+      },
+    )
+    store.setClient(f.client)
+    await store.refresh(f.task.id)
+    f.state.moveDuringRepair = stage === 'repair'
+    const repair = repairTaskWorkspace(
+      f.client,
+      f.task,
+      '/repo',
+      { entry: main, restore: false },
+      () => true,
+    )
+    if (stage === 'repair') {
+      await expect(repair).rejects.toBeInstanceOf(RecoveryNoticeError)
+      expect(f.calls).not.toContain('saveTaskState')
+    } else await repair
+    await Bun.sleep(0)
+    if (stage === 'checkpoint') expect(f.calls).not.toContain('captureTurnStart')
+    expect(f.state.submissions, stage).toHaveLength(stage === 'stable' ? 1 : 0)
     store.setClient(null)
   }
 })

@@ -1,7 +1,7 @@
 import { reportPromptWarning } from './prompt-warning'
 import { isProjectlessPath } from './projectless'
 import { ensurePromptWorkspace } from './workspace-restoration'
-import { recoverAssignedWorkspace, reportRecreatedWorktree } from './task-workspace-recovery'
+import { recoverAssignedWorkspace, reportRecreatedWorktree, type RepairReceipt } from './task-workspace-recovery'
 import { promptSubmitted } from './prompt-landing'
 import { capturesGitCheckpoints, checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
@@ -225,7 +225,7 @@ async function submitPrompt(
   assertConnection?: () => void,
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
-  explicitDispatch: boolean | 'manual' | 'employee' | { signature: string; checkout: string } = false,
+  explicitDispatch: boolean | 'manual' | 'employee' | (RepairReceipt & { signature: string }) = false,
   continuing: boolean | 'settled' = false,
   rotatedBoss = false,
 ) {
@@ -319,6 +319,9 @@ async function submitPrompt(
       return client.connected
     }, rotatedBoss ? 'boss' : undefined)
   if (!project) throw new Error('The task project is unavailable.')
+  if (typeof explicitDispatch === 'object' &&
+      (project.path !== explicitDispatch.projectPath || project.kind === 'friends'))
+    throw new Error('The recovered project moved. Review the task before sending.')
   if (prepared?.expectedProjectPath !== undefined &&
       (project.path !== prepared.expectedProjectPath || project.kind === 'friends'))
     throw new PreparedTaskChangedError('The project checkout changed before the prompt was sent.')
@@ -438,7 +441,17 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   if (explicitDispatch === 'employee') await checkManagedQueue(client, selected, 'employee')
-  if (typeof explicitDispatch !== 'boolean')
+  if (typeof explicitDispatch === 'object') {
+    assertConnection?.()
+    const [latest, owner] = await Promise.all([
+      loadComposerTarget(client, selected),
+      client.request({ type: 'loadTaskState' }),
+    ])
+    if (owner.type !== 'taskState' || !owner.projects.some(row =>
+      row.id === selected.project_id && row.path === explicitDispatch.projectPath && row.kind !== 'friends',
+    )) throw new Error('The recovered project moved. Review the task before sending.')
+    checkQueuedSend(latest)
+  } else if (typeof explicitDispatch === 'string')
     checkQueuedSend(await loadComposerTarget(client, selected))
   if (rotatedBoss) checkCarriedPrompt(await loadComposerTarget(client, task))
   await recheckRewindHistory(false)

@@ -1,4 +1,4 @@
-import { watchTaskRecovery, WorkspaceRecoveryRequired } from './task-workspace-recovery'
+import { watchTaskRecovery, WorkspaceRecoveryRequired, type RepairReceipt } from './task-workspace-recovery'
 import { isQueueContinuation } from './follow-up-card'
 import { checkManagedQueue } from './managed-chats'
 import { nextContinuation, userStopped } from './continue-turn'
@@ -147,7 +147,7 @@ export function createFollowUpStore(
   const observedTurns = new Map<string, string>()
   const armedContinuations = new Map<string, string>()
   const paused = new Set<string>()
-  const recoveryPauses = new Map<string, { message: string; signature: string; checkout?: string }>()
+  const recoveryPauses = new Map<string, { message: string; signature: string; repaired?: RepairReceipt }>()
   let stopRecovery: (() => void) | undefined
   const explicitCleanup = new Map<string, { messageId: string; turnId: string | undefined }>()
   const steeringTasks = new Map<string, string>()
@@ -309,7 +309,7 @@ export function createFollowUpStore(
     stopRecovery = next ? watchTaskRecovery(next, ({ id, repaired }) => {
       const pause = recoveryPauses.get(id)
       if (!pause || !repaired || !paused.has(pause.message)) return
-      recoveryPauses.set(id, { ...pause, checkout: JSON.stringify(repaired) })
+      recoveryPauses.set(id, { ...pause, repaired })
       void refresh(id)
     }) : undefined
     for (const [id, unsubscribe] of temporarySteers) {
@@ -562,13 +562,13 @@ export function createFollowUpStore(
       const next = cleanup ?? queue[0]
       // Only the visible durable message that failed workspace lookup may
       // resume. A plain catalog refresh or an uncertain repair is insufficient.
-      let recovered: { signature: string; checkout: string } | undefined
-      if (recovery?.checkout && recoveryPauses.get(taskId) === recovery) {
+      let recovered: (RepairReceipt & { signature: string }) | undefined
+      if (recovery?.repaired && recoveryPauses.get(taskId) === recovery) {
         if (!next || next.id !== recovery.message || !paused.has(next.id) ||
             cleanup || task.incognito || task.quarantined || task.planning || task.boss_managed ||
             task.status !== 'idle' || turn?.status !== 'completed' || accepted.has(next.id) ||
             recovery.signature !== recoveryQueueSignature(task, next) ||
-            recovery.checkout !== JSON.stringify(task.workspace ?? { kind: 'local' })) {
+            recovery.repaired.checkout !== JSON.stringify(task.workspace ?? { kind: 'local' })) {
           recoveryPauses.delete(taskId)
           if (next) paused.add(next.id)
           state$.errors[taskId] = next
@@ -576,7 +576,7 @@ export function createFollowUpStore(
             : undefined
           return
         }
-        recovered = { signature: recovery.signature, checkout: recovery.checkout }
+        recovered = { signature: recovery.signature, ...recovery.repaired }
       }
       // The daemon moves the queue but emits no turn settlement on a fresh
       // successor. Arm only user messages seen in that first hydration.
@@ -704,7 +704,7 @@ export function createFollowUpStore(
       onChange()
     } catch (cause) {
       if (request !== generation) return
-      if (recovery?.checkout && recoveryPauses.get(taskId) === recovery)
+      if (recovery?.repaired && recoveryPauses.get(taskId) === recovery)
         recoveryPauses.delete(taskId)
       const first = state$.queues[taskId]?.[0]
       if (first) paused.add(first.id)

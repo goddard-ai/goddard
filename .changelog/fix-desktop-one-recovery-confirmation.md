@@ -1,0 +1,1 @@
+- Keep queued follow-ups paused in One if the project moves or the daemon preserves a different provider handoff during workspace recovery.
