@@ -441,6 +441,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		FileOperation: func(ctx context.Context, caller, kind, name, content string) (any, error) {
+			return gate.FileOperation(ctx, db, caller, kind, name, content, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
+		},
 		SetResourcePolicy: func(ctx context.Context, caller string, raw json.RawMessage) (json.RawMessage, error) {
 			policy, err := gate.SetResourcePolicy(ctx, db, broker, caller, raw, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 			if err == nil {

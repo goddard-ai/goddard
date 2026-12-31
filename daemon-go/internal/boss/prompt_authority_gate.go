@@ -223,6 +223,10 @@ func (l *PromptAuthorityLease) EnsureProjectConfigurationAuthorityInTransaction(
 // EnsureBossAuthorityInTransaction also accepts live employees with an
 // explicit Boss grant. Keep the lease through the authorized effect.
 func (l *PromptAuthorityLease) EnsureBossAuthorityInTransaction(ctx context.Context, conn *sql.Conn, session, denied string) error {
+	return l.ensureBossAuthority(ctx, conn, session, errors.New(denied))
+}
+
+func (l *PromptAuthorityLease) ensureBossAuthority(ctx context.Context, conn *sql.Conn, session string, denied error) error {
 	if err := l.EnsureCoordinatorInTransaction(ctx, conn, session); !errors.Is(err, ErrCoordinatorUnavailable) {
 		return err
 	}
@@ -268,5 +272,5 @@ func (l *PromptAuthorityLease) EnsureBossAuthorityInTransaction(ctx context.Cont
 		}
 		break
 	}
-	return errors.New(denied)
+	return denied
 }

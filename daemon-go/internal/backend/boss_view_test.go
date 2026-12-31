@@ -169,3 +169,32 @@ func TestBossPolicyWireAuthority(t *testing.T) {
 		t.Fatalf("result %s: %v", data, err)
 	}
 }
+
+func TestBossFileWire(t *testing.T) {
+	const caller = "10000000-0000-4000-8000-000000000001"
+	calls := 0
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { return nil },
+		ReadSettings: func() ([]byte, error) { return []byte("{}"), nil },
+		FileOperation: func(_ context.Context, agent, kind, name, content string) (any, error) {
+			calls++
+			if agent != caller || kind != "writeFile" || name != "plans/a" || content != "" {
+				t.Fatal(agent, kind, name, content)
+			}
+			return map[string]string{"type": "saved"}, nil
+		},
+	}
+	send := func(op string) (json.RawMessage, error) {
+		return b.Handle(t.Context(), transport.Request{Command: json.RawMessage(`{"type":"boss","operation":` + op + `}`)}, caller)
+	}
+	for _, bad := range []string{`{"type":"writeFile","path":"plans/a"}`, `{"type":"writeFile","path":"plans/a","content":null}`, `{"type":"readFile","path":"plans/a","content":"bad"}`, `{"type":"listFiles","path":null}`} {
+		if _, err := send(bad); err == nil || calls != 0 {
+			t.Fatal(bad, err)
+		}
+	}
+	raw, err := send(`{"type":"writeFile","path":"plans/a","content":""}`)
+	if err != nil || calls != 1 || !strings.Contains(string(raw), `"type":"saved"`) {
+		t.Fatal(string(raw), err)
+	}
+}

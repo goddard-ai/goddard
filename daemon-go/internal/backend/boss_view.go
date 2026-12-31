@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
 	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 	HandoffSessions   *storage.LiveSessions
 	Roster            func(context.Context, string) (string, error)
@@ -60,6 +61,39 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	switch kind {
+	case "writeFile", "readFile", "listFiles", "createFolder":
+		if b.Enabled == nil || !b.Enabled(ctx) || b.FileOperation == nil {
+			return nil, errors.New("Boss files are unavailable")
+		}
+		names := []string{"type", "path"}
+		if kind == "writeFile" {
+			names = append(names, "content")
+		}
+		op, err := bossOperationFields(fields["operation"], names...)
+		if err != nil {
+			return nil, err
+		}
+		var name, content *string
+		if json.Unmarshal(op["path"], &name) != nil || name == nil {
+			return nil, errors.New("invalid Boss file path")
+		}
+		body := ""
+		if kind == "writeFile" {
+			if json.Unmarshal(op["content"], &content) != nil || content == nil {
+				return nil, errors.New("invalid Boss file content")
+			}
+			body = *content
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		result, err := b.FileOperation(ctx, agent, kind, *name, body)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
 	}
 	if kind == "setResourcePolicy" {
 		if _, err = bossOperationFields(fields["operation"], "type", "expectedRevision", "modelLimits", "host"); err != nil {
