@@ -16,9 +16,9 @@ import (
 
 type planFields = map[string]json.RawMessage
 
-// EditPlanning returns the committed snapshot so callers project precisely the
+// EditRoster returns the committed snapshot so callers project precisely the
 // revision they changed, even if another edit arrives before the reply.
-func (g *PromptAuthorityGate) EditPlanning(ctx context.Context, db *sql.DB, caller string, op planFields, fresh func() (json.RawMessage, error)) (json.RawMessage, error) {
+func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller string, op planFields, fresh func() (json.RawMessage, error)) (json.RawMessage, error) {
 	lease, err := g.TryObserve()
 	if err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func (g *PromptAuthorityGate) EditPlanning(ctx context.Context, db *sql.DB, call
 			return err
 		}
 		expected := &rev
-		if len(raw) == 0 && kind == "createOutcome" && caller == "" && fresh != nil {
+		if len(raw) == 0 && (kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
 			raw, err = fresh()
 			if err != nil {
 				return err
@@ -60,6 +60,8 @@ func (g *PromptAuthorityGate) EditPlanning(ctx context.Context, db *sql.DB, call
 		}
 		now := time.Now().Unix()
 		switch kind {
+		case "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle":
+			err = editIdentity(state, op, kind, caller)
 		case "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 			err = editOutcome(state, op, kind, actor, uint64(now))
 		default:

@@ -5,6 +5,7 @@ package boss
 import (
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -54,7 +55,7 @@ func TestBossPlanEdits(t *testing.T) {
 		if err = json.Unmarshal([]byte(`{"plan":"demo.md",`+body+`}`), &op); err != nil {
 			t.Fatal(err)
 		}
-		result, err := gate.EditPlanning(ctx, db, caller, op, nil)
+		result, err := gate.EditRoster(ctx, db, caller, op, nil)
 		if (err == nil) != success {
 			t.Fatal(body, err)
 		}
@@ -135,7 +136,7 @@ func TestBossOutcomeEdits(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &op); err != nil {
 			t.Fatal(err)
 		}
-		result, err := gate.EditPlanning(ctx, db, "", op, fresh)
+		result, err := gate.EditRoster(ctx, db, "", op, fresh)
 		if (err == nil) != ok {
 			t.Fatal(body, err)
 		}
@@ -257,5 +258,67 @@ func TestBossOutcomeTransitions(t *testing.T) {
 	reopened := check(run(cancelled, `"type":"setOutcomeState","state":"open"`, true))
 	if reopened.Outcomes[0].State != "open" || len(reopened.Outcomes[0].History) != 2 {
 		t.Fatal(reopened)
+	}
+}
+
+func TestBossIdentityEdits(t *testing.T) {
+	ctx := t.Context()
+	owner, err := storage.OpenDataDirectoryOwner(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	db, err := owner.OpenApplicationDatabase(ctx, os.DirFS("../../../db/migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	gate, err := NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const employee = "20000000-0000-4000-8000-000000000001"
+	const original = `{"revision":1,"identity":{"id":"10000000-0000-4000-8000-000000000001","name":"Ada","avatarSeed":"keep"},"counsel":{"identity":{"name":"Robin"}},"employees":[{"sessionId":"` + employee + `","identity":{"name":"Kim","avatarSeed":"change"}}],"retiredEmployees":[{"sessionId":"30000000-0000-4000-8000-000000000001","identity":{"name":"Ren","avatarSeed":"old"}}]}`
+	if _, err := SaveSnapshot(ctx, db, nil, json.RawMessage(original)); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(body string, ok bool) {
+		t.Helper()
+		var op planFields
+		if err := json.Unmarshal([]byte(body), &op); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := gate.EditRoster(ctx, db, "", op, nil); (err == nil) != ok {
+			t.Fatal(body, err)
+		}
+	}
+	for _, name := range []string{" kIm ", "REN", "Robin", " "} {
+		edit(`{"type":"rename","name":"`+name+`"}`, false)
+	}
+	edit(`{"type":"renameEmployee","sessionId":"`+employee+`","name":"ada"}`, false)
+	edit(`{"type":"setAvatarStyle","avatarStyle":"invalid"}`, false)
+	edit(`{"type":"setEmployeeIcon","sessionId":"`+employee+`","icon":"bot"}`, false)
+	edit(`{"type":"setEmployeeIcon","sessionId":"`+employee+`","icon":"brain"}`, true)
+	saved, _, err := ReadSnapshot(ctx, db)
+	if err != nil || !strings.Contains(string(saved), `"icon":"brain"`) {
+		t.Fatal(err, string(saved))
+	}
+	edit(`{"type":"setEmployeeIcon","sessionId":"`+employee+`","icon":null}`, true)
+	edit(`{"type":"rename","name":" Zoe "}`, true)
+	edit(`{"type":"renameEmployee","sessionId":"`+employee+`","name":" Lee "}`, true)
+	edit(`{"type":"regenerateAvatar","sessionId":"`+employee+`"}`, true)
+	edit(`{"type":"setAvatarStyle","avatarStyle":"blobby","sessionId":"`+employee+`"}`, true)
+	raw, _, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(raw)
+	if strings.Count(s, `"avatarStyle":"gaze"`) != 3 || strings.Contains(s, "change") || strings.Contains(s, `"icon"`) {
+		t.Fatal(s)
+	}
+	for _, want := range []string{`"revision":7`, `"name":"Zoe"`, `"name":"Lee"`, `"avatarSeed":"keep"`, `"avatarSeed":"old"`} {
+		if !strings.Contains(s, want) {
+			t.Fatal(s)
+		}
 	}
 }

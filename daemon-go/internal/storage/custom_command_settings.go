@@ -18,6 +18,12 @@ type CustomCommandSetting struct {
 	CreatedByTask  *string `json:"created_by_task,omitempty"`
 }
 
+// ValidEmployeeIcon follows CustomCommandIcon::EMPLOYEE. The bot icon is
+// reserved for user-defined commands.
+func ValidEmployeeIcon(icon string) bool {
+	return icon != "bot" && validCustomCommandIcon(icon)
+}
+
 func validCustomCommandIcon(icon string) bool {
 	switch icon {
 	case "terminal", "command", "zap", "wrench", "gauge", "package", "git_branch", "git_hub", "folder", "file", "search", "globe", "server", "cloud_upload", "download", "bot", "sparkle", "star", "target", "queue", "compose", "chart", "refresh", "archive", "bug", "languages", "database", "circle_check", "beaker", "git_merge", "eye", "pencil", "folder_search", "file_text", "lock", "fork", "brain":

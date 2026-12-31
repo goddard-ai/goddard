@@ -206,7 +206,7 @@ func TestBossPlanEditProjectsCommittedState(t *testing.T) {
 		Enabled:      func(context.Context) bool { return true },
 		Activate:     func(context.Context) error { return nil },
 		ReadSettings: func() ([]byte, error) { return []byte("{}"), nil },
-		EditPlanning: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
+		EditRoster: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
 			calls++
 			if agent != caller || string(op["type"]) != `"updatePlanItems"` || string(op["items"]) != "[]" {
 				t.Fatal(agent, op)
@@ -217,6 +217,27 @@ func TestBossPlanEditProjectsCommittedState(t *testing.T) {
 	req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"updatePlanItems","plan":"demo.md","items":[]}}`)}
 	raw, err := b.Handle(t.Context(), req, caller)
 	if err != nil || calls != 1 || !strings.Contains(string(raw), `"revision":5`) || strings.Contains(string(raw), "private") {
+		t.Fatal(string(raw), err)
+	}
+}
+
+func TestBossAvatarStyleHumanOnly(t *testing.T) {
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { return nil },
+		ReadSettings: func() ([]byte, error) { return []byte("{}"), nil },
+		EditRoster: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
+			if agent != "" || string(op["avatarStyle"]) != `"mascots"` {
+				t.Fatal(agent, op)
+			}
+			return json.RawMessage(`{"revision":7}`), nil
+		},
+	}
+	req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"setAvatarStyle","avatarStyle":"mascots"}}`)}
+	if _, err := b.Handle(t.Context(), req, "agent"); err == nil {
+		t.Fatal("agent changed style")
+	}
+	if raw, err := b.Handle(t.Context(), req, ""); err != nil || !strings.Contains(string(raw), `"revision":7`) {
 		t.Fatal(string(raw), err)
 	}
 }

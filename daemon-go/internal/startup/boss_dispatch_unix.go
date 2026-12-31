@@ -493,8 +493,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			return err
 		},
-		EditPlanning: func(ctx context.Context, caller string, op map[string]json.RawMessage) (json.RawMessage, error) {
-			state, err := gate.EditPlanning(ctx, db, caller, op, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
+		EditRoster: func(ctx context.Context, caller string, op map[string]json.RawMessage) (json.RawMessage, error) {
+			state, err := gate.EditRoster(ctx, db, caller, op, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 			if err != nil {
 				return nil, err
 			}

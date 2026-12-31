@@ -16,7 +16,7 @@ import (
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
 	ReportBlocker     func(context.Context, string, string) error
-	EditPlanning      func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
+	EditRoster        func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
 	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
 	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 	HandoffSessions   *storage.LiveSessions
@@ -87,12 +87,25 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
-	case "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
-		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlanning == nil {
-			return nil, errors.New("Boss planning is unavailable")
+	case "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
+		if b.Enabled == nil || !b.Enabled(ctx) || b.EditRoster == nil {
+			return nil, errors.New("Boss edits are unavailable")
 		}
 		keys := []string{"type", "plan"}
 		switch kind {
+		case "rename":
+			keys = []string{"type", "name"}
+		case "setEmployeeIcon":
+			keys = []string{"type", "sessionId", "icon"}
+		case "renameEmployee":
+			keys = []string{"type", "name", "sessionId"}
+		case "regenerateAvatar":
+			keys = []string{"type", "sessionId"}
+		case "setAvatarStyle":
+			if agent != "" {
+				return nil, errors.New("only a human can select avatar styles")
+			}
+			keys = []string{"type", "sessionId", "avatarStyle"}
 		case "setOutcomeState":
 			keys = []string{"type", "outcome", "state", "evidence"}
 		case "resolveHandoff":
@@ -117,7 +130,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
-		state, err := b.EditPlanning(ctx, agent, op)
+		state, err := b.EditRoster(ctx, agent, op)
 		if err != nil {
 			return nil, err
 		}
