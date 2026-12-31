@@ -2,8 +2,6 @@ name: Windows debug build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [build/windows-debug-dcc8bbebb]
 
 permissions:
   contents: read
@@ -19,7 +17,6 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
-          ref: dcc8bbebb72aa18c0f21cb9384ddbea14933972f
           persist-credentials: false
 
       - name: Install Rust
