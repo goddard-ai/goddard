@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Command } from '@waku/client'
-import { speechGateway, synthesizeSpeech } from './speech-gateway'
+import { generateBriefing, speechGateway, synthesizeSpeech } from './speech-gateway'
 
 const source = {
   request: async (command: Command) => {
@@ -120,4 +120,69 @@ test('cancel while waiting for a host never posts text, and failure drops partia
     synthesizeSpeech(source, gateway, ['a', 'b', 'c'], new AbortController().signal, post),
   ).rejects.toThrow('Speech synthesis failed.')
   expect(sent).toBe(2)
+})
+
+test('manual briefing uses the selected provider for summary and voices only the capped answer', async () => {
+  for (const provider of ['openRouter', 'vercelGateway'] as const) {
+    const calls: string[] = []
+    const words = Array.from({ length: 114 }, (_, i) => 'word' + i)
+    const result = await generateBriefing(
+      source,
+      speechGateway({ voice_briefing_provider: provider })!,
+      ' summary-model ',
+      'instructions',
+      'original reply',
+      new AbortController().signal,
+      async (url, init) => {
+        calls.push(url)
+        const body = JSON.parse(String(init.body))
+        expect(init.redirect).toBe('error')
+        if (calls.length === 1) {
+          expect(body).toEqual({
+            model: 'summary-model',
+            messages: [
+              { role: 'system', content: 'instructions' },
+              { role: 'user', content: 'original reply' },
+            ],
+          })
+          return Response.json({ choices: [{ message: { content: words.join(' \n ') } }] })
+        }
+        expect(body.input ?? body.text).toBe(words.slice(0, 110).join(' '))
+        return provider === 'openRouter' ? new Response('A') : Response.json({ audio: 'QQ==' })
+      },
+    )
+    expect(calls).toEqual(
+      provider === 'openRouter'
+        ? [
+            'https://openrouter.ai/api/v1/chat/completions',
+            'https://openrouter.ai/api/v1/audio/speech',
+          ]
+        : [
+            'https://ai-gateway.vercel.sh/v1/chat/completions',
+            'https://ai-gateway.vercel.sh/v4/ai/speech-model',
+          ],
+    )
+    expect(result?.audio.byteLength).toBe(1)
+  }
+})
+test('an aborted or empty summary cannot start a speech request', async () => {
+  for (const cancel of [true, false]) {
+    const controller = new AbortController()
+    let sent = 0
+    const result = await generateBriefing(
+      source,
+      speechGateway({})!,
+      'model',
+      'instructions',
+      'reply',
+      controller.signal,
+      async () => {
+        sent++
+        if (cancel) controller.abort()
+        return Response.json({ choices: [{ message: { content: cancel ? 'late' : '   ' } }] })
+      },
+    )
+    expect(sent).toBe(1)
+    expect(result).toBeNull()
+  }
 })

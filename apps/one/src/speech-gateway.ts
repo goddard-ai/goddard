@@ -93,17 +93,28 @@ export async function synthesizeSpeech(
   post: Post = fetch,
 ) {
   if (signal.aborted || !parts.length) return []
-  const { provider, model, voice, format } = gateway
+  const { provider } = gateway
   const result = await source.request({ type: 'getInferenceCredential', provider })
   if (signal.aborted) return []
   if (result.type !== 'inferenceCredential' || !result.credential?.trim())
     throw new Error('No configured speech credential.')
+  return synthesizeWithCredential(result.credential, gateway, parts, signal, post)
+}
+
+async function synthesizeWithCredential(
+  credential: string,
+  gateway: SpeechGateway,
+  parts: readonly string[],
+  signal: AbortSignal,
+  post: Post,
+) {
+  const { provider, model, voice, format } = gateway
   const vercel = provider === 'vercelGateway'
   const url = vercel
     ? 'https://ai-gateway.vercel.sh/v4/ai/speech-model'
     : 'https://openrouter.ai/api/v1/audio/speech'
   const headers: Record<string, string> = {
-    authorization: 'Bearer ' + result.credential,
+    authorization: 'Bearer ' + credential,
     'content-type': 'application/json',
   }
   if (vercel) {
@@ -158,4 +169,69 @@ export async function synthesizeSpeech(
     }
   }
   return clips
+}
+
+// The summary and speech calls share one credential from the desktop daemon.
+// The reply is never included in a request to the speech endpoint.
+export async function generateBriefing(
+  source: Pick<WakuClient, 'request'>,
+  gateway: SpeechGateway,
+  model: string,
+  instructions: string,
+  reply: string,
+  signal: AbortSignal,
+  post: Post = fetch,
+) {
+  if (signal.aborted || !model.trim() || !reply) return null
+  const { provider } = gateway
+  const result = await source.request({ type: 'getInferenceCredential', provider })
+  if (signal.aborted) return null
+  if (result.type !== 'inferenceCredential' || !result.credential?.trim()) return null
+  const vercel = provider === 'vercelGateway'
+  const headers: Record<string, string> = {
+    authorization: 'Bearer ' + result.credential,
+    'content-type': 'application/json',
+  }
+  if (vercel) headers['ai-gateway-protocol-version'] = '0.0.1'
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  signal.addEventListener('abort', abort)
+  const timeout = setTimeout(abort, 30000)
+  let transcript: string
+  try {
+    const response = await post(
+      vercel
+        ? 'https://ai-gateway.vercel.sh/v1/chat/completions'
+        : 'https://openrouter.ai/api/v1/chat/completions',
+      {
+        method: 'POST',
+        headers,
+        redirect: 'error',
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: model.trim(),
+          messages: [
+            { role: 'system', content: instructions },
+            { role: 'user', content: reply },
+          ],
+        }),
+      },
+    )
+    if (!response.ok) return null
+    const payload = (await response.json()) as { choices?: { message?: { content?: unknown } }[] }
+    const text = payload?.choices?.[0]?.message?.content
+    if (controller.signal.aborted || typeof text !== 'string' || !text.trim()) return null
+    transcript = text.trim().split(/\s+/).slice(0, 110).join(' ')
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
+  }
+  const [audio] = await synthesizeWithCredential(
+    result.credential,
+    gateway,
+    [transcript],
+    signal,
+    post,
+  )
+  return audio ? { transcript, audio } : null
 }

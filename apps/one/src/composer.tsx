@@ -33,6 +33,7 @@ import { EmployeeWorkspace, type EmployeeCheckout } from './employee-workspace'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
 import type { WorkspacePickerTarget } from './workspace-picker'
+import { BriefingControls } from './briefing-controls'
 import { UsageMeter } from './usage-meter'
 import type { LiveTranscript } from './live-transcript'
 import { SavedDraftControl } from './saved-draft-control'
@@ -1640,6 +1641,7 @@ function EditableComposer({
             />
           )}
           <div className={footer.spacer} />
+          <BriefingControls />
           <UsageMeter
             key={task.id}
             task={task}

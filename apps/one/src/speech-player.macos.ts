@@ -12,6 +12,9 @@ export function playSpeechClip(bytes: ArrayBuffer, volume: number, done: () => v
     }
     timer = setTimeout(check, 100)
     return {
+      remaining() {
+        return player.duration - player.currentTime
+      },
       pause() {
         clearTimeout(timer)
         player.pause()

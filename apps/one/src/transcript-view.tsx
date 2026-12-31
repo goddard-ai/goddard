@@ -38,6 +38,8 @@ import {
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
 import { annotationSelection } from './annotation-offer'
+import { BriefingFooter, useTranscriptBriefings } from './briefing-controls'
+import { briefingReply } from './manual-briefing'
 import { MessageFooter } from './message-footer'
 import footer from './message-footer.style'
 import { MessageMenu } from './message-menu'
@@ -427,6 +429,7 @@ export function TranscriptView({
       savePosition.current(position.current)
     },
   })
+  const briefings = useTranscriptBriefings(client, task.id, sourceRows, hasMoreAfter)
   const toggleTurn = useCallback((id: string, fallback: string) => {
     const { first, y } = scroll.current
     const key = keys[first] ?? fallback
@@ -1048,6 +1051,7 @@ export function TranscriptView({
           responseCopies.has(row.message.id))
         ? replacement ?? responseCopies.get(row.message.id) ?? messageCopyText(row.message)
         : undefined
+      const reply = briefings ? briefingReply(row) : null
       const turnId = row.message.turn_id
       const beginRewind = !rewindEdit && row.message.role === 'user' && turnId &&
         !row.partial && firstUserInTurn.get(turnId) === row.message.id &&
@@ -1200,7 +1204,11 @@ export function TranscriptView({
             )}
             {(copyText !== undefined || beginRewind || fork) && !notice && (
               <MessageFooter message={row.message} completedAt={rewindTurn?.completed_at}>
-                {copyText !== undefined && <CopyMessage content={copyText} />}
+                {briefings && reply ? (
+                  <BriefingFooter controller={briefings.controller} scope={briefings.scope} reply={reply}>
+                    {copyText !== undefined && <CopyMessage content={copyText} />}
+                  </BriefingFooter>
+                ) : copyText !== undefined && <CopyMessage content={copyText} />}
                 {beginRewind && (
                   <Tooltip.Root>
                     <Tooltip.Trigger
@@ -1312,6 +1320,7 @@ export function TranscriptView({
       loadingPayload,
       outputFind,
       outputReveal,
+      briefings,
       responseCopies,
       markerKey,
       markerIndex,

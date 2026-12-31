@@ -325,6 +325,9 @@ import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteS
 import { restoreDisplayPreferences, saveDisplayPreference, type DisplayPreferences, type Language } from './display-preferences'
 import { watchPromptWarnings } from './prompt-warning'
 import { PromptPosition } from './use-prompt-landing'
+import { Briefings } from './briefing-controls'
+import { manualBriefing } from './manual-briefing'
+import { playSpeechClip } from './speech-player.macos'
 import { ResponseSpeed } from './message-footer'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { restoreActionJournal } from './action-journal-storage.macos'
@@ -9080,6 +9083,25 @@ function DesktopWorkspace() {
       }}
     />
   )
+  const briefingSettings = desktopPreferences.voiceBriefing
+  const briefingLocale = desktopPreferences.locale
+  const briefingController = useMemo(() => connectedClient && manualBriefing({
+    client: connectedClient,
+    play: playSpeechClip,
+    error: key => pushNotice(desktopText(briefingLocale, key)),
+  }), [connectedClient, desktopPreferencesOwner, briefingLocale])
+  const briefingTask = panelTaskId && panelClient && !introduction && !githubPageOpen && !projectFile && !showWatch && !rushPage
+    ? panelTaskId : undefined
+  const briefingScope = briefingTask
+    ? JSON.stringify([panelStorageScope, briefingTask, panelTask?.history_generation ?? 0])
+    : ''
+  const briefings = useMemo(() => briefingController && briefingSettings.voice_briefing_enabled
+    ? { controller: briefingController, taskId: briefingTask, client: panelClient ?? null, scope: briefingScope }
+    : null, [briefingController, briefingSettings.voice_briefing_enabled, briefingTask, panelClient, briefingScope])
+  useLayoutEffect(() => {
+    briefingController?.configure(briefingSettings, briefingScope)
+  }, [briefingController, briefingSettings, briefingScope])
+  useLayoutEffect(() => () => briefingController?.reset(), [briefingController])
   // Hidden task panes stay mounted behind other pages and standalone terminals.
   // Only the visible main composer may own the local microphone.
   const activeDictation = canDictate && connectedClient && taskAvailable && !showWatch &&
@@ -9097,6 +9119,7 @@ function DesktopWorkspace() {
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
     <DraftsNavigation.Provider value={viewDrafts}>
     <PromptPosition.Provider value={desktopPreferences}>
+    <Briefings.Provider value={briefings}>
     <ResponseSpeed.Provider value={desktopPreferences.showResponseTokenSpeed}>
     <DesktopFavorites.Provider value={favorites}>
     <ModelShortcutOwner.Provider value={chatTab && !rushPage ? (id, client) => {
@@ -12293,6 +12316,7 @@ function DesktopWorkspace() {
     </ModelShortcutOwner.Provider>
     </DesktopFavorites.Provider>
     </ResponseSpeed.Provider>
+    </Briefings.Provider>
     </PromptPosition.Provider>
     </DraftsNavigation.Provider>
     </DesktopLanguage.Provider>

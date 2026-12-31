@@ -1,0 +1,1 @@
+- One desktop can generate, cancel and replay hosted voice briefings from an assistant reply or the command palette when Voice briefing is enabled.

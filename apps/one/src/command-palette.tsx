@@ -16,6 +16,7 @@ import { GitActionIcon } from './git-action-icon'
 import { abbreviateHomePath } from './home-path'
 import type { SyncProject } from './palette-sync'
 import { WorktreeBrowser, type WorktreeNavigation } from './worktree-browser'
+import { useBriefingCommand } from './briefing-controls'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
@@ -245,6 +246,7 @@ export function CommandPalette({
     paletteCommands?.client === compact?.client ? paletteCommands?.commands : undefined
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
+  const briefing = useBriefingCommand()
   const locale = useContext(DesktopLanguage)
   // Keep the exact host and checkout shown when entering either project list.
   const [backup, setBackup] = useState<SyncProject[]>()
@@ -988,6 +990,18 @@ export function CommandPalette({
           },
           'go to next unseen unread blocked waiting completed finished failed turn task session jump navigate',
         )
+      if (briefing)
+        add(
+          'voice-briefing',
+          desktopText(locale, briefing.pending ? 'command_palette.cancel_voice_briefing' : 'command_palette.generate_voice_briefing'),
+          undefined,
+          0,
+          () => {
+            onClose()
+            void briefing.controller.requestLatest(briefing.id)
+          },
+          'voice briefing summary audio speak headphones last reply turn',
+        )
       if (onMarkAllRead)
         add(
           'mark-all-read',
@@ -1137,6 +1151,7 @@ export function CommandPalette({
     onUnarchive,
     undoArchive,
     onNextUnread,
+    briefing,
     onMarkAllRead,
     onNewTask,
     onNewIncognitoTask,

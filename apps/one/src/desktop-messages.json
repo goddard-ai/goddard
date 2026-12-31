@@ -719,6 +719,16 @@
     "ja": "%{count} 件のタスク",
     "zh-CN": "%{count} 个任务"
   },
+  "command_palette.generate_voice_briefing": {
+    "en": "Generate voice briefing for last turn",
+    "ja": "前のターンの音声ブリーフィングを生成",
+    "zh-CN": "为上一轮生成语音简报"
+  },
+  "command_palette.cancel_voice_briefing": {
+    "en": "Cancel voice briefing generation",
+    "ja": "音声ブリーフィングの生成をキャンセル",
+    "zh-CN": "取消语音简报生成"
+  },
   "command_palette.current": {
     "en": "Current",
     "ja": "現在",
@@ -4874,6 +4884,26 @@
     "ja": "送信",
     "zh-CN": "发送"
   },
+  "session.voice_briefing_generate": {
+    "en": "Generate voice briefing",
+    "ja": "音声ブリーフィングを生成",
+    "zh-CN": "生成语音简报"
+  },
+  "session.voice_briefing_generated": {
+    "en": "Voice briefing generated — replay",
+    "ja": "音声ブリーフィング生成済み — 再生",
+    "zh-CN": "语音简报已生成 — 重播"
+  },
+  "session.voice_briefing_generating": {
+    "en": "Briefing…",
+    "ja": "ブリーフィング生成中…",
+    "zh-CN": "简报生成中…"
+  },
+  "session.voice_briefing_cancel": {
+    "en": "Cancel voice briefing",
+    "ja": "音声ブリーフィングをキャンセル",
+    "zh-CN": "取消语音简报"
+  },
   "time.yesterday_at": {
     "en": "Yesterday %{time}",
     "ja": "昨日 %{time}",
@@ -6153,6 +6183,16 @@
     "en": "Waiting for your answer",
     "ja": "回答を待っています",
     "zh-CN": "等待你的回答"
+  },
+  "errors.voice_briefing": {
+    "en": "The voice briefing could not be generated",
+    "ja": "音声ブリーフィングを生成できませんでした",
+    "zh-CN": "无法生成语音简报"
+  },
+  "errors.voice_briefing_playback": {
+    "en": "The voice briefing was generated, but audio playback could not start",
+    "ja": "音声ブリーフィングは生成されましたが、再生を開始できませんでした",
+    "zh-CN": "语音简报已生成，但无法开始播放"
   },
   "errors.remote_host_path": {
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",

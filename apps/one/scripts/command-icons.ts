@@ -21,6 +21,11 @@ export function appearanceIcons() {
       hourglass: 'hourglass',
       folderClock: 'folder-clock',
       local: 'local',
+      headphones: 'headphones',
+      headphonesGenerated: 'headphones-generated',
+      restartAudio: 'rotate-ccw',
+      pauseAudio: 'pause',
+      skipAudio: 'fast-forward',
       volume: 'volume-2',
       hand: 'hand',
       keyboard: 'keyboard',
@@ -96,7 +101,7 @@ async function inlineIcons(files: Record<string, string>, name: string, types?: 
         /<svg([^>]+)>/,
         (_, attrs: string) =>
           '<svg width={size} height={size} aria-hidden="true" ' +
-          attrs.replace(/\s(width|height|version|xmlns|xmlns:xlink)="[^"]*"/g, '') +
+          attrs.replace(/\s(width|height|version|xmlns|xmlns:xlink)="[^"]*"/g, '').replace(/\s*\n\s*/g, ' ') +
           '>',
       )
       .replace(/(stroke|fill|clip)-([a-z])/g, (_, prefix: string, c: string) => prefix + c.toUpperCase())
