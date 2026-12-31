@@ -29,7 +29,9 @@ impl GuidedShell {
             match check.state {
                 CheckState::Runnable(_) => rows.push(index),
                 CheckState::Deferred(_) => deferred.push(index),
-                CheckState::Blocked(_) | CheckState::NeedsRepair(_) => blocked.push(index),
+                CheckState::Blocked(_)
+                | CheckState::SetupBlocked(_)
+                | CheckState::NeedsRepair(_) => blocked.push(index),
                 CheckState::Passed | CheckState::ProvisionalPass => {
                     *passed += 1;
                     completed.push(index);
@@ -44,7 +46,7 @@ impl GuidedShell {
             let status = match &check.state {
                 CheckState::Runnable(_) => "Ready",
                 CheckState::Deferred(_) => "Deferred",
-                CheckState::Blocked(_) => "Blocked",
+                CheckState::Blocked(_) | CheckState::SetupBlocked(_) => "Blocked",
                 CheckState::NeedsRepair(_) => "Needs repair",
                 CheckState::Passed => "Passed",
                 CheckState::ProvisionalPass => "Passed · Undo available",
@@ -259,6 +261,11 @@ impl GuidedShell {
                     "Make ready".into(),
                     Action::Reopen(check.key.clone()),
                 )),
+                CheckState::SetupBlocked(_) => Some((
+                    "guided-qa-retry-setup",
+                    "Make ready".into(),
+                    Action::Reopen(check.key.clone()),
+                )),
                 CheckState::Blocked(_) | CheckState::ProvisionalPass => None,
             };
             if let Some(reason) = check
@@ -270,6 +277,22 @@ impl GuidedShell {
             }
             if let Some((id, label, action)) = affordance {
                 footer = footer.child(self.action_button(id, &label, true, action, t, cx));
+            }
+            if check.has_draft
+                || (check.has_report && !matches!(check.state, CheckState::NeedsRepair(_)))
+            {
+                footer = footer.child(self.action_button(
+                    "guided-qa-history-report",
+                    if check.has_draft {
+                        "View saved report draft"
+                    } else {
+                        "View report"
+                    },
+                    true,
+                    Action::ViewReport(check.key.clone()),
+                    t,
+                    cx,
+                ));
             }
         }
         if self.passed > 0 {

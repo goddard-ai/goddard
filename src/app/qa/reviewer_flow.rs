@@ -27,13 +27,14 @@ pub(super) struct Check {
     pub group: String,
     pub title: String,
     pub instruction: String,
+    pub has_report: bool,
+    pub has_draft: bool,
     pub state: CheckState,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartKind {
     Start,
-    Resume,
     Restart,
 }
 
@@ -41,7 +42,6 @@ impl StartKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start check",
-            Self::Resume => "Resume check",
             Self::Restart => "Restart check",
         }
     }
@@ -51,6 +51,7 @@ pub(super) enum CheckState {
     Runnable(StartKind),
     Deferred(String),
     Blocked(String),
+    SetupBlocked(String),
     NeedsRepair(String),
     Passed,
     ProvisionalPass,
@@ -66,9 +67,10 @@ impl CheckState {
 
     pub fn unresolved_reason(&self) -> Option<&str> {
         match self {
-            Self::Deferred(reason) | Self::Blocked(reason) | Self::NeedsRepair(reason) => {
-                Some(reason)
-            }
+            Self::Deferred(reason)
+            | Self::Blocked(reason)
+            | Self::SetupBlocked(reason)
+            | Self::NeedsRepair(reason) => Some(reason),
             Self::Runnable(_) => Some("Check still needs review"),
             Self::ProvisionalPass => Some("Pass is awaiting finalization"),
             Self::Passed => None,
@@ -82,6 +84,7 @@ impl CheckState {
 pub(super) struct Promotion {
     pub destination: String,
     pub expected_ready: String,
+    pub proof: String,
 }
 
 pub(super) struct Snapshot {
@@ -98,6 +101,7 @@ pub(super) enum Phase {
     Loading,
     Checklist,
     Preparing(Attempt),
+    ManualSetup(Attempt),
     Guidance(Attempt, String),
     Decide(Attempt),
     PreparationFailed {
@@ -174,7 +178,7 @@ pub(super) fn landing(
     if matches!(update, Update::Deferred) {
         return first_runnable(&next.checks).map_or(Landing::Results, Landing::Select);
     }
-    if !foreground || next.scope.manifest.is_none() {
+    if next.scope.manifest.is_none() {
         return Landing::Snapshot;
     }
     let Some(completed) = completed else {
@@ -194,7 +198,11 @@ pub(super) fn landing(
     ) {
         return Landing::Snapshot;
     }
-    first_runnable(&next.checks).map_or(Landing::Results, Landing::Prepare)
+    match first_runnable(&next.checks) {
+        None => Landing::Results,
+        Some(index) if foreground => Landing::Prepare(index),
+        Some(_) => Landing::Snapshot,
+    }
 }
 
 /// Queue headings follow the first occurrence of a group. Within a group,
@@ -284,6 +292,8 @@ mod tests {
             },
             group: "Projects".into(),
             title: id.into(),
+            has_report: false,
+            has_draft: false,
             instruction: String::new(),
             state,
         }

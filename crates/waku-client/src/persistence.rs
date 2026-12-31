@@ -2041,13 +2041,7 @@ pub fn sanitized_font_family(family: Option<String>) -> Option<String> {
 }
 
 /// Desktop QA window identity, retained when its server is stopped.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct QaSessionRecord {
-    pub session_id: Uuid,
-    pub project_id: Uuid,
-    pub checkout: waku_protocol::workspace::QaCheckout,
-    pub config: waku_protocol::workspace::QaConfig,
-}
+pub use waku_protocol::guided_qa::ReviewCheckout as QaSessionRecord;
 
 /// A client-local frequency counter whose score decays with time.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

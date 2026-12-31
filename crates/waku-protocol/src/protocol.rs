@@ -223,6 +223,11 @@ pub enum WorkspaceInspection {
     rename_all_fields = "camelCase"
 )]
 pub enum Command {
+    #[ts(skip)]
+    GuidedQa {
+        record: crate::guided_qa::ReviewCheckout,
+        action: crate::guided_qa::GuidedQaAction,
+    },
     /// Transcribe one bounded 16 kHz mono PCM clip with the daemon-owned
     /// Whistle engine. Samples are signed 16-bit PCM to keep the wire payload
     /// bounded; the daemon converts them to float for Needle.
@@ -1810,6 +1815,10 @@ pub struct SubprocessLabelSample {
     rename_all_fields = "camelCase"
 )]
 pub enum ResponsePayload {
+    #[ts(skip)]
+    GuidedQa {
+        view: Box<crate::guided_qa::GuidedQaView>,
+    },
     SubmissionAcceptance {
         accepted: bool,
     },

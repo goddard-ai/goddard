@@ -34,6 +34,8 @@ pub struct Candidate {
     pub id: Uuid,
     pub revision: Revision,
     pub manifest_fingerprint: String,
+    #[serde(default)]
+    pub launch_fingerprint: Option<String>,
     pub checkout: PathBuf,
 }
 
@@ -180,6 +182,7 @@ pub enum CheckStatus {
         prerequisites: Vec<String>,
     },
     SetupBlocked {
+        attempt: AttemptKey,
         reason: String,
     },
     ProvisionalPass {
@@ -311,4 +314,71 @@ pub enum ReviewAction {
     Retest {
         check: CheckKey,
     },
+}
+
+/// Saved desktop checkout and the launch configuration selected by the human.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ReviewCheckout {
+    pub session_id: Uuid,
+    pub project_id: Uuid,
+    pub checkout: crate::workspace::QaCheckout,
+    pub config: crate::workspace::QaConfig,
+}
+
+/// Local human-client operations. Target and Git observations are produced by
+/// the daemon and are deliberately absent from this request type.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum GuidedQaAction {
+    Open,
+    Poll,
+    Apply(ReviewRequest),
+    VerifyManual {
+        attempt: AttemptKey,
+        revision: String,
+    },
+    ShowGuidance {
+        attempt: AttemptKey,
+    },
+    Report {
+        attempt: AttemptKey,
+    },
+    Close,
+    End,
+    Refresh,
+    Promote {
+        operation: Uuid,
+        proof: String,
+    },
+    RetryPromotion {
+        operation: Uuid,
+    },
+    RetryCleanup {
+        operation: Uuid,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GuidedQaView {
+    pub snapshot: ReviewSnapshot,
+    pub checkout: crate::workspace::QaCheckout,
+    pub target_url: Option<String>,
+    pub instruction: Option<String>,
+    pub question: Option<String>,
+    pub log_path: Option<PathBuf>,
+    pub manual_ready: bool,
+    pub promotion_proof: Option<String>,
+    pub delivery: Option<GuidedQaDelivery>,
+    pub problem: Option<String>,
+    pub newer_commits: bool,
+    pub newer_commit_count: Option<usize>,
+    pub ended: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct GuidedQaDelivery {
+    pub operation: Uuid,
+    pub verified: bool,
+    pub cleanup_pending: bool,
+    pub problem: Option<String>,
 }

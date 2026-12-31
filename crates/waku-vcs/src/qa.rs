@@ -102,6 +102,14 @@ pub fn defaults(cwd: &Path, preferred: &str) -> anyhow::Result<QaConfig> {
 }
 
 pub fn start(cwd: &Path, branch: &str) -> anyhow::Result<QaCheckout> {
+    start_review(cwd, branch, uuid::Uuid::new_v4())
+}
+
+pub fn start_review(
+    cwd: &Path,
+    branch: &str,
+    session_id: uuid::Uuid,
+) -> anyhow::Result<QaCheckout> {
     ensure!(!branch.trim().is_empty(), "choose a QA branch");
     let _lock = crate::qa_promotion::lock_repository(cwd)?;
     let branch = crate::review::qa_branch_checked(branch)?;
@@ -127,7 +135,6 @@ pub fn start(cwd: &Path, branch: &str) -> anyhow::Result<QaCheckout> {
     );
     crate::qa_checks::replay(cwd, &branch, &base_sha, sha)?;
     let commit = crate::git_panel::commit(cwd, sha)?;
-    let session_id = uuid::Uuid::new_v4();
     let worktree = waku_git::worktree::create(cwd, None, Some(sha), false, &[])?;
     if let Err(error) = crate::qa_promotion::mark_checkout(cwd, &worktree.path, session_id) {
         waku_git::worktree::remove(&worktree.path, false).with_context(|| {
@@ -147,6 +154,35 @@ pub fn start(cwd: &Path, branch: &str) -> anyhow::Result<QaCheckout> {
         qa_branch: branch,
         commit,
         worktree,
+    })
+}
+
+pub use crate::qa_promotion::verify_review_owner;
+
+/// Recreate a disappeared dedicated checkout without changing the tested commit.
+pub fn recreate_review(project: &Path, previous: &QaCheckout) -> anyhow::Result<QaCheckout> {
+    let _lock = crate::qa_promotion::lock_repository(project)?;
+    ensure!(
+        !previous.worktree.path.try_exists()?
+            && previous.original_head.is_none()
+            && previous.original_branch.is_none(),
+        "Inspect the original QA checkout before replacing it"
+    );
+    let session = previous.session_id.context("Missing QA session identity")?;
+    let sha = &previous.commit.sha;
+    let worktree = waku_git::worktree::create(project, None, Some(sha), false, &[])?;
+    if let Err(error) = crate::qa_promotion::mark_checkout(project, &worktree.path, session) {
+        waku_git::worktree::remove(&worktree.path, false).with_context(|| {
+            format!(
+                "Could not register replacement checkout ({error}). Checkout kept at {}",
+                worktree.path.display()
+            )
+        })?;
+        return Err(error);
+    }
+    Ok(QaCheckout {
+        worktree,
+        ..previous.clone()
     })
 }
 

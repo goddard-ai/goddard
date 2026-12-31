@@ -1,0 +1,1 @@
+- QA Sessions prepares one check at a time, saves review progress and linked Boss reports, and promotes the exact tested revision after approval in QA results.

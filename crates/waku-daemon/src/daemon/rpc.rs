@@ -636,6 +636,12 @@ impl Backend for WakuBackend {
             bail!("Send Boss Chat messages through SubmitChatPrompt");
         }
         match request.command {
+            Command::GuidedQa { record, action } => {
+                anyhow::ensure!(agent.is_none(), "Guided QA requires a human client");
+                Ok(ResponsePayload::GuidedQa {
+                    view: Box::new(self.handle_guided_review(record, action, &events)?),
+                })
+            }
             Command::Boss { operation } => Ok(ResponsePayload::Boss {
                 result: self.submit_boss_operation(agent, operation, &events)?,
             }),

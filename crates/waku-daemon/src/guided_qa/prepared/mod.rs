@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
-use waku_client::persistence::QaSessionRecord;
+use waku_protocol::guided_qa::ReviewCheckout;
 use waku_protocol::workspace::QaCheckout;
 use waku_vcs::qa_checks::Check;
 
@@ -107,19 +107,15 @@ pub struct Execution {
     retired: bool,
 }
 
-/// The controller owns this directory, separate from every QA Git checkout.
-pub fn default_storage() -> PathBuf {
-    waku_client::persistence::StateStore::default_path().with_file_name("guided-qa")
-}
-
 impl Execution {
     /// Call on a worker after a durable Start has reserved this attempt ID.
     /// An external endpoint has no managed profile or independently verified
     /// build identity and is blocked at this boundary.
     pub fn start(
-        record: &QaSessionRecord,
+        record: &ReviewCheckout,
         check: &Check,
         attempt: Uuid,
+        target_id: Uuid,
         storage: &Path,
     ) -> Result<Self> {
         ensure!(
@@ -142,7 +138,7 @@ impl Execution {
             check: check.id.clone(),
             check_version: check.version,
             revision: record.checkout.commit.sha.clone(),
-            target: Uuid::new_v4(),
+            target: target_id,
             scenario: check.scenario.clone(),
             scenario_version: 1,
             fixture: Uuid::new_v4(),
@@ -190,33 +186,29 @@ impl Execution {
 
     /// Run on a worker. A listening socket only permits opening the route.
     /// Check readiness still comes from a verified receipt.
-    pub fn wait_open_url(&mut self, timeout: Duration) -> Result<Option<url::Url>> {
-        let Some(url) = self.open_url.clone() else {
+    pub fn try_open_url(&mut self) -> Result<Option<url::Url>> {
+        self.process
+            .as_mut()
+            .context("The QA target is closed")?
+            .check_running()?;
+        let Some(url) = &self.open_url else {
             return Ok(None);
         };
         let port = url
             .port_or_known_default()
             .context("Missing QA target port")?;
-        let start = std::time::Instant::now();
-        loop {
-            self.process
-                .as_mut()
-                .context("The QA target is closed")?
-                .check_running()?;
-            if std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                Duration::from_millis(100),
-            )
-            .is_ok()
-            {
-                return Ok(Some(url));
-            }
-            ensure!(
-                start.elapsed() < timeout,
-                "The managed QA server never became reachable"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        Ok(
+            std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100))
+                .is_ok()
+                .then(|| url.clone()),
+        )
+    }
+
+    pub fn manual_setup_available(&self, connected: bool) -> bool {
+        self.binding.scenario.is_none()
+            && self.manual.is_none()
+            && (self.open_url.is_none() || connected)
     }
 
     /// Nonblocking. Dispatch only while the owning session and attempt match.
@@ -313,7 +305,7 @@ impl Execution {
 
 /// Call on a worker before resume or before removing a managed checkout.
 /// An execution holds the same session lock until the window releases it.
-pub fn reconcile(record: &QaSessionRecord, storage: &Path) -> Result<()> {
+pub fn reconcile(record: &ReviewCheckout, storage: &Path) -> Result<()> {
     waku_vcs::qa::unchanged(&record.checkout.worktree.path, &record.checkout)?;
     Artifacts::reconcile(storage, &record.checkout, record.session_id)
 }

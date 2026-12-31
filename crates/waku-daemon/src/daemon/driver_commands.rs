@@ -249,6 +249,7 @@ pub(super) fn handle_driver_command(
         | Command::SetFriendNickname { .. }
         | Command::GetAutomations
         | Command::Boss { .. }
+        | Command::GuidedQa { .. }
         | Command::EmployeeComposerPrompt { .. }
         | Command::GetDaemonStats
         | Command::UpsertAutomation { .. }

@@ -1,51 +1,18 @@
 # Guided QA target adapter
 
-`src/app/qa/prepared/mod.rs` is a background adapter for the Guided QA window. It
-has no window or daemon callers until the window and durable review state are
-integrated. The existing optional Run button still uses the legacy scenario
-socket and its acknowledgement semantics.
+The daemon runs the target adapter in `crates/waku-daemon/src/guided_qa/prepared/`.
+The desktop requests a start and opens the daemon's loopback URL. Only the
+daemon accepts and validates target readiness. The old scenario socket's
+acknowledgement cannot establish a pass.
 
-## Window and review-state wiring
-
-1. On explicit Start, reserve the attempt ID in review state. Run
-   `prepared::reconcile` before reopening a saved session or starting its first
-   attempt, using `prepared::default_storage()`. Resolve dirty or missing
-   checkouts before invoking the adapter. Call `Execution::start` on a worker.
-   Keep one execution per window and discard it if its session or attempt is
-   no longer current when the worker returns.
-2. For a browser target, use `wait_open_url` on a worker and open the returned
-   route only if the attempt is still current. A shell target is already
-   started. Display the log path and preparation failure when launch fails or
-   the target cannot become ready. Poll `next_event` off the render path.
-   Apply events only to the exact active binding. The request acceptance
-   message on the legacy socket carries no readiness evidence.
-3. Record `ReadyReceipt` in review state. Revalidate the same receipt on a
-   worker before a verdict or Undo restores Decide. Use
-   `verify_manual(observed_revision, isolated_state_visible)` for older
-   free-text checks after an explicit full-revision and setup confirmation.
-   Managed checks with a named scenario require a prepared receipt.
-   External URL-only targets stay blocked because this adapter cannot verify
-   their process or isolate their fixtures.
-4. Show the instruction in QA for `Placement::QaWindow` or a verified manual
-   check. Show guidance renews the overlay after revalidation. Treat
-   `ActionObserved` as an optional route to Decide. The reviewer still
-   determines the verdict. `ReadinessUnavailable` is a preparation failure.
-   `TargetLost` invalidates a live receipt.
-5. Hide guidance at Done and hold the execution during the Undo interval.
-   Retire on expiry, Later, report handoff, pause, refresh or close. Run
-   `retire` on a worker. Drop the execution to release its session lock.
-   Reconcile artifacts before removing the checkout and surface cleanup
-   failures separately from the review outcome. Reopening cannot restore a
-   socket or reuse a historical receipt.
-
-The managed launcher uses the saved install/dev commands and first Open
+The managed launcher uses the saved install and dev commands and first Open
 target. Browser Open targets use `http://127.0.0.1:{port}/path` with the literal
 placeholder. The dev command must bind to `GODDARD_QA_PORT` and stay in the
-foreground. Keep child processes in the inherited process group. This
-launcher currently supports Unix. It sets an independent home, application
-profile, temp and Cargo output directory and clears inherited environment
-variables. Project commands still need to honor these paths and the supplied
-port. They run as the current user.
+foreground. Keep children in the inherited process group. The managed launcher
+currently supports Unix. It sets an independent home, application profile,
+temporary directory and Cargo output directory and clears inherited environment
+variables. Project commands must honor these paths and the supplied port.
+They run as the current user.
 
 ## Target integration
 

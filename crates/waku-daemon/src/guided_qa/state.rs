@@ -188,8 +188,9 @@ impl Record {
                     repair: repair.clone(),
                 };
             }
-            Decision::SetupBlocked { reason, .. } => {
+            Decision::SetupBlocked { attempt, reason } => {
                 return CheckStatus::SetupBlocked {
+                    attempt: attempt.clone(),
                     reason: reason.clone(),
                 };
             }
@@ -698,7 +699,8 @@ impl Record {
             self.candidate.manifest_fingerprint == prepared.candidate.manifest_fingerprint,
             "QA checkout replay changed; refresh the review"
         );
-        if self.candidate.checkout != prepared.candidate.checkout {
+        let checkout_changed = self.candidate.checkout != prepared.candidate.checkout;
+        if checkout_changed {
             ensure!(
                 self.promotion
                     .as_ref()
@@ -709,7 +711,7 @@ impl Record {
             self.candidate.checkout = prepared.candidate.checkout;
         }
         if self.verified_epoch == Some(epoch) {
-            return Ok(false);
+            return Ok(checkout_changed);
         }
         self.verified_epoch = Some(epoch);
         Ok(true)
@@ -733,7 +735,8 @@ impl Record {
         });
         self.retire_active();
         let mut next = entries(prepared.checks);
-        let same_batch = same_batch(&self.candidate.revision, &prepared.candidate.revision);
+        let same_batch = same_batch(&self.candidate.revision, &prepared.candidate.revision)
+            && self.candidate.launch_fingerprint == prepared.candidate.launch_fingerprint;
         let evidence = prepared
             .changed
             .as_ref()

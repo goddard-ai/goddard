@@ -55,6 +55,7 @@ pub(super) struct ReportPane {
     saved: QaReport,
     editor: Entity<TextInput>,
     include_scenario: bool,
+    allow_dispatch: bool,
     busy: bool,
     pending_save: Option<QaReportAction>,
     uncertain: bool,
@@ -77,6 +78,7 @@ impl ReportPane {
         daemon: DaemonSupervisor,
         reviewer_id: Uuid,
         saved: QaReport,
+        allow_dispatch: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -103,6 +105,7 @@ impl ReportPane {
             daemon,
             reviewer_id,
             include_scenario: saved.include_scenario,
+            allow_dispatch,
             saved,
             editor,
             busy: false,
@@ -148,7 +151,8 @@ impl ReportPane {
     }
 
     fn ready_to_send(&self, cx: &App) -> bool {
-        self.can_leave(cx)
+        self.allow_dispatch
+            && self.can_leave(cx)
             && self.saved.revision != 0
             && self.saved.description.chars().any(char::is_alphanumeric)
     }
@@ -379,6 +383,9 @@ impl Render for ReportPane {
                     repair.landed_sha, repair.retest_check_version,
                 )));
             }
+        }
+        if !self.allow_dispatch && self.saved.delivery == QaReportDelivery::Draft {
+            body = body.child("This draft is saved with its original build and attempt.");
         }
         if let Some(status) = status {
             body = body.child(div().text_color(theme.text_secondary).child(status));

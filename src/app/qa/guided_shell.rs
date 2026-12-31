@@ -35,6 +35,7 @@ pub(super) enum Action {
     RetryCleanup,
 }
 
+#[derive(Clone)]
 pub(super) struct Request {
     pub id: Uuid,
     pub scope: ReviewScope,
@@ -204,7 +205,14 @@ impl GuidedShell {
     }
 
     pub fn can_open_target(&self) -> bool {
-        !self.pending && matches!(self.snapshot.phase, Phase::Guidance(..) | Phase::Decide(_))
+        !self.pending
+            && matches!(
+                self.snapshot.phase,
+                Phase::Guidance(..)
+                    | Phase::Decide(_)
+                    | Phase::Preparing(_)
+                    | Phase::ManualSetup(_)
+            )
     }
 
     pub fn revision(&self) -> &str {
@@ -233,7 +241,11 @@ impl GuidedShell {
     }
 
     pub fn open_target(&mut self, cx: &mut Context<Self>) {
-        if let Phase::Guidance(attempt, _) | Phase::Decide(attempt) = &self.snapshot.phase {
+        if let Phase::Guidance(attempt, _)
+        | Phase::Decide(attempt)
+        | Phase::Preparing(attempt)
+        | Phase::ManualSetup(attempt) = &self.snapshot.phase
+        {
             self.request(Action::OpenTarget(attempt.clone()), cx);
         }
     }
@@ -457,6 +469,24 @@ impl Render for GuidedShell {
                 )
                 .into_any_element();
                 "Preparing check"
+            }
+            Phase::ManualSetup(attempt) => {
+                detail = detail
+                    .child(self.attempt_detail(attempt))
+                    .child("Open the isolated target and verify the build and starting state.");
+                footer = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(action(
+                        "guided-qa-verify-manual",
+                        "Verify manual setup",
+                        Action::VerifyManualSetup(attempt.clone()),
+                        cx,
+                    ))
+                    .child(finish_attempt(attempt, cx))
+                    .into_any_element();
+                "Verify setup"
             }
             Phase::Guidance(attempt, guide) => {
                 detail = detail

@@ -16,10 +16,11 @@ pub(super) struct Recipe {
 impl Recipe {
     pub(super) fn from_config(config: &QaConfig) -> Result<Self> {
         let port = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-        let open = super::super::batch::targets(config)
-            .into_iter()
-            .next()
-            .map(|(_, target)| target);
+        let open = config.open_targets.split('|').find_map(|entry| {
+            let (_, target) = entry.split_once('=')?;
+            let target = target.trim();
+            (!target.is_empty()).then(|| target.to_owned())
+        });
         let (url, shell_target) = match open {
             Some(open) if open.starts_with("http://") || open.starts_with("https://") => {
                 let url = url::Url::parse(&open.replace("{port}", &port.to_string()))?;
@@ -94,7 +95,7 @@ impl TargetProcess {
                 "touch \"$GODDARD_QA_INSTALL_READY\" || exit 1\n{}",
                 dev_config.dev_command,
             );
-            let command = waku_client::qa::server_command(&dev_config);
+            let command = waku_protocol::workspace::qa_server_command(&dev_config);
             let log = OpenOptions::new()
                 .create_new(true)
                 .append(true)
@@ -145,7 +146,7 @@ impl TargetProcess {
                     let script = if server.is_none() {
                         let mut config = recipe.config.clone();
                         config.dev_command = script.to_owned();
-                        waku_client::qa::server_command(&config).script
+                        waku_protocol::workspace::qa_server_command(&config).script
                     } else {
                         format!(
                             "while [ ! -f \"$GODDARD_QA_INSTALL_READY\" ]; do sleep 1; done\n{script}"

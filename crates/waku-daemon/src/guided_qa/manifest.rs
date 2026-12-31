@@ -47,6 +47,24 @@ impl PreparedReview {
         &self.candidate
     }
 
+    /// Include the target configuration so a different launch recipe cannot
+    /// inherit eligibility from the previously tested environment.
+    pub fn bind_launch(
+        mut self,
+        config: &waku_protocol::workspace::QaConfig,
+    ) -> anyhow::Result<Self> {
+        let launch = format!("{:x}", Sha256::digest(serde_json::to_vec(config)?));
+        self.candidate.manifest_fingerprint = format!(
+            "{:x}",
+            Sha256::digest(serde_json::to_vec(&(
+                &self.candidate.manifest_fingerprint,
+                &launch,
+            ))?)
+        );
+        self.candidate.launch_fingerprint = Some(launch);
+        Ok(self)
+    }
+
     /// Bridge the existing isolated QA checkout to a Guided QA manifest.
     pub fn from_checkout(
         project: &Path,
@@ -167,12 +185,19 @@ impl PreparedReview {
             CheckDefinition {
                 key,
                 group: check.group,
-                title: meta.title.unwrap_or_else(|| check.text.clone()),
+                title: meta
+                    .title
+                    .or(check.title)
+                    .unwrap_or_else(|| check.text.clone()),
                 expected_outcome: check.text,
                 setup,
                 linked_commits: check.commits,
-                prerequisites: meta.prerequisites,
-                verification_paths: meta.verification_paths,
+                prerequisites: if meta.prerequisites.is_empty() {
+                    check.prerequisites
+                } else {
+                    meta.prerequisites
+                },
+                verification_paths: meta.verification_paths.or(check.verification_paths),
             }
         })
         .collect::<Vec<_>>();
@@ -214,6 +239,7 @@ impl PreparedReview {
                 id: Uuid::new_v4(),
                 revision,
                 manifest_fingerprint,
+                launch_fingerprint: None,
                 checkout,
             },
             checks,

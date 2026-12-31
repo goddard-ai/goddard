@@ -529,6 +529,7 @@ pub struct WakuBackend {
     settings: Arc<DaemonSettingsStore>,
     merge_submit_backups: Arc<crate::merge_submit_backup::MergeSubmitBackups>,
     guided_qa: crate::guided_qa::ReviewStore,
+    guided_qa_targets: guided_review::Targets,
     /// The host sleep assertion held while `DaemonSettings::keep_awake` is
     /// on — released on drop or when the setting flips off.
     wake: Mutex<Option<crate::power::SleepAssertion>>,
@@ -746,6 +747,7 @@ mod driver_commands;
 mod duo;
 mod employee_admission;
 mod events;
+mod guided_review;
 mod idle;
 mod instruction_pins;
 mod lifecycle;
