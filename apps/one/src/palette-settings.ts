@@ -14,7 +14,7 @@ import { sidebarTitles } from './display-preferences'
 import { appearanceTitles } from './appearance-settings'
 
 export type SettingsPage =
-  'general' | 'appearance' | 'providers' | 'commands' | 'terminal' | 'git' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'boss' | 'appearance' | 'providers' | 'commands' | 'terminal' | 'git' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
@@ -43,6 +43,7 @@ type Setting = {
 
 const pages = [
   ['general', 'settings.general', 'settings preferences general local privacy updates'],
+  ['boss', 'settings.boss', 'boss'],
   ['appearance', 'settings.appearance', 'settings preferences appearance theme fonts'],
   ['providers', 'settings.providers', 'settings preferences providers agents models cli'],
   [
@@ -88,6 +89,7 @@ const pages = [
 // Use the same title as the destination's search field. Only include settings
 // backed by a rendered control in One.
 const titles = {
+  boss: ['experiments.boss_title', 'boss.avatar_style', 'experiments.employee_search_window'],
   appearance: Object.values(appearanceTitles),
   general: [
     'settings.default_workspace',
@@ -135,6 +137,7 @@ export function paletteSettings(
       continue
     const group = desktopText(locale, key)
     rows.push({ id: page + '-settings', page, label: group, keywords: page === 'appearance' ? desktopText(locale, 'settings.appearance_keywords')
+      : page === 'boss' ? desktopText(locale, 'settings.boss_keywords')
       : page === 'git' ? keywords + ' ' + desktopText(locale, 'settings.git_keywords')
       : page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
       : page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
@@ -150,7 +153,7 @@ export function paletteSettings(
         keywords: label + ' settings preferences ' + group,
       })
     }
-    if (page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
+    if (page === 'boss' || page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
       for (const field of titles[page]) {
         if (field === appearanceTitles.sidebarDraftPreviewColor && !access.sidebarDrafts) continue
         setting(field, desktopText(locale, field, { modifier: '⌘' }))

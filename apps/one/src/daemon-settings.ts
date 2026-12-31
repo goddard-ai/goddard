@@ -37,8 +37,8 @@ export const switchCards = {
   },
 }
 
-export type DaemonSwitch = keyof typeof switchCards
-const sessionFields = ['subagents_enabled', 'computer_use_experiment_enabled', 'integrations_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
+export type DaemonSwitch = keyof typeof switchCards | 'boss_experiment_enabled' | 'counsel_experiment_enabled'
+const sessionFields = ['subagents_enabled', 'boss_experiment_enabled', 'counsel_experiment_enabled', 'computer_use_experiment_enabled', 'integrations_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
 
 export function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
   const page = 'experiments experimental beta preview unfinished opt in early'
@@ -47,6 +47,14 @@ export function matchesExperiment(query: string, group: string, card: { label: s
 }
 
 export function switchCard(field: DaemonSwitch, locale: DesktopLocale) {
+  if (field === 'boss_experiment_enabled' || field === 'counsel_experiment_enabled') {
+    const name = field === 'boss_experiment_enabled' ? 'boss' : 'counsel'
+    return {
+      label: desktopText(locale, `experiments.${name}_title`),
+      description: desktopText(locale, `experiments.${name}_description`),
+      icon: name === 'boss' ? 'brain' : 'compass',
+    }
+  }
   const card = switchCards[field]
   return field === 'integrations_enabled' ? {
     ...card,

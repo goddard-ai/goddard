@@ -2888,6 +2888,10 @@ function DesktopWorkspace() {
   const remoteCounsel = selectedChatHost?.rows.find(row => row.role === 'counsel')
   const activeRemoteDraft = !selectedTerminalId && remoteDraftFinder && remoteSelected ===
     JSON.stringify([remoteDraftFinder.hostId, 'new', remoteDraftFinder.projectId]) ? remoteDraftFinder : null
+  const settingsChatHost = selectedChatHost ?? (daemonSettings && activeRemoteDraft && remoteWorkspace
+    ? chatHosts.find(host => host.hostId === activeRemoteDraft.hostId &&
+      host.client === activeRemoteDraft.client && ownsChatHost(remoteWorkspace.remotes, host))
+    : undefined)
   const remoteFinderHostId = remoteRow?.target.hostId ?? activeRemoteDraft?.hostId
   const remoteFinderHost = remoteFinderHostId ? remoteWorkspace?.remotes.state.hosts[remoteFinderHostId] : undefined
   const remoteFinderCatalog = remoteFinderHost?.catalog
@@ -10812,6 +10816,11 @@ function DesktopWorkspace() {
       {daemonSettings && workspaceCatalogs.current && (
         <WatchActions.Provider value={{ targets: watching?.targets ?? [], open: openWatch }}>
         <DaemonSettingsPage
+          bossHost={{
+            client: remoteSelected ? settingsChatHost?.client ?? null : connectedClient,
+            style: (remoteSelected ? settingsChatHost?.rows : chatRows)?.find(row => row.role === 'boss')?.identity?.avatarStyle,
+            refresh: (remoteSelected ? settingsChatHost?.chats : chats)?.refresh,
+          }}
           archive={{ sources: archivedSources, working: archive.working, projectName, change: changeArchived }}
           previewTaskId={remoteSelected ? undefined : viewedTask?.id}
           projects={projects}

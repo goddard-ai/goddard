@@ -1539,6 +1539,36 @@
     "ja": "プロジェクトページにレビュータブを追加します。レビュー用ブランチの提案コミットを古い順に表示し、コミットごとの承認、却下とリバート、承認済み範囲のリリースタスクを開始できます。ブランチ名は「設定 → デーモン」で変更でき、初期値は dev です。",
     "zh-CN": "在项目页面新增“审查”标签页，按从旧到新列出审查分支的提议提交，支持逐个批准、拒绝并回退，以及为已批准的范围启动发布任务。分支名可在“设置 → 守护进程”中配置，默认为 dev。"
   },
+  "experiments.boss_title": {
+    "en": "Boss and employees",
+    "ja": "ボスと従業員",
+    "zh-CN": "老板与员工"
+  },
+  "experiments.boss_description": {
+    "en": "Enable the Boss assistant, employee tasks, personas, and plans. Configure sidebar grouping, avatars, and employee chat search in Settings → Boss.",
+    "ja": "ボスアシスタント、従業員タスク、ペルソナ、計画を有効にします。",
+    "zh-CN": "启用老板助手、员工任务、角色设定和计划。"
+  },
+  "experiments.counsel_title": {
+    "en": "Counsel",
+    "ja": "Counsel",
+    "zh-CN": "Counsel"
+  },
+  "experiments.counsel_description": {
+    "en": "A persistent adviser chat that reviews your recent work, proposes recommendations you approve or reject, and relays accepted instructions to Boss. Requires the Boss experiment.",
+    "ja": "最近の作業を確認し、承認または却下できる提案を出す、継続的な相談用チャットです。承認した指示は Boss に送信します。Boss の実験機能が必要です。",
+    "zh-CN": "一个持续可用的顾问聊天，可回顾你最近的工作、提出由你批准或拒绝的建议，并将已批准的指令转达给 Boss。需要启用 Boss 实验功能。"
+  },
+  "experiments.employee_search_window": {
+    "en": "Employee chat search",
+    "ja": "従業員チャット検索",
+    "zh-CN": "员工聊天搜索"
+  },
+  "experiments.employee_search_off": {
+    "en": "Off",
+    "ja": "オフ",
+    "zh-CN": "关闭"
+  },
   "experiments.integrations_title": {
     "en": "MCP integrations",
     "ja": "MCP 連携",
@@ -2563,6 +2593,16 @@
     "en": "Keep tasks together in the sidebar when one agent creates another task.",
     "ja": "エージェントが別のタスクを作成すると、サイドバーで関連するタスクをまとめて表示します。",
     "zh-CN": "当智能体创建另一个任务时，在侧边栏中将相关任务显示在一起。"
+  },
+  "settings.dormant_after_one_day": {
+    "en": "1 day",
+    "ja": "1 日",
+    "zh-CN": "1 天"
+  },
+  "settings.dormant_after_days": {
+    "en": "%{count} days",
+    "ja": "%{count} 日",
+    "zh-CN": "%{count} 天"
   },
   "settings.sync_strategy": {
     "en": "Sync strategy",
@@ -8374,6 +8414,46 @@
     "ja": "新しい顔",
     "zh-CN": "新面孔"
   },
+  "boss.avatar_style": {
+    "en": "Avatar style",
+    "ja": "アバタースタイル",
+    "zh-CN": "头像风格"
+  },
+  "boss.avatar_style_description": {
+    "en": "Choose the style used for the Boss and all employees.",
+    "ja": "ボスとすべての従業員に使用するスタイルを選択します。",
+    "zh-CN": "选择老板和所有员工使用的风格。"
+  },
+  "boss.avatar_style_gaze": {
+    "en": "Avatar style: Gaze",
+    "ja": "アバタースタイル: Gaze",
+    "zh-CN": "头像风格：Gaze"
+  },
+  "boss.avatar_style_dicebear": {
+    "en": "Avatar style: Moods",
+    "ja": "アバタースタイル: Moods",
+    "zh-CN": "头像风格：Moods"
+  },
+  "boss.avatar_style_line_face": {
+    "en": "Avatar style: Line Face",
+    "ja": "アバタースタイル: Line Face",
+    "zh-CN": "头像风格：Line Face"
+  },
+  "boss.avatar_style_agent": {
+    "en": "Avatar style: Agent Avatars",
+    "ja": "アバタースタイル: Agent Avatars",
+    "zh-CN": "头像风格：Agent Avatars"
+  },
+  "boss.avatar_style_avvvatars": {
+    "en": "Avatar style: Avvvatars",
+    "ja": "アバタースタイル: Avvvatars",
+    "zh-CN": "头像风格：Avvvatars"
+  },
+  "boss.avatar_style_mascots": {
+    "en": "Avatar style: Mascots",
+    "ja": "アバタースタイル: Mascots",
+    "zh-CN": "头像风格：Mascots"
+  },
   "boss.plan_finalize": {
     "en": "Finalize plan",
     "ja": "計画を確定",
@@ -8433,6 +8513,21 @@
     "en": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work.",
     "ja": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work.",
     "zh-CN": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work."
+  },
+  "settings.boss": {
+    "en": "Boss",
+    "ja": "Boss",
+    "zh-CN": "Boss"
+  },
+  "settings.boss_keywords": {
+    "en": "boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history",
+    "ja": "Boss 従業員 ペルソナ 計画セッション アバタースタイル サイドバー グループ グループ化 成果 用事 待機 検索 履歴",
+    "zh-CN": "Boss 员工 角色 规划会话 头像样式 侧边栏 分组 成果 杂务 等待 搜索 历史"
+  },
+  "boss.employee_search_description": {
+    "en": "How far back Search employee chats looks, including archived chats. Off hides the command.",
+    "ja": "「従業員のチャットを検索」で、アーカイブ済みを含めて遡る期間です。オフにするとコマンドが非表示になります。",
+    "zh-CN": "“搜索员工聊天”回溯的时间范围，包括已归档的聊天。关闭后隐藏该命令。"
   },
   "terminal.actions": {
     "en": "Terminal actions",

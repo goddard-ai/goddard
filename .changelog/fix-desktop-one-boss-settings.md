@@ -1,0 +1,1 @@
+- Settings in One now lets you enable Boss and employees, choose their avatar style on the selected host, and set the employee chat search window.

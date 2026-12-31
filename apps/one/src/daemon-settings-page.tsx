@@ -1,3 +1,4 @@
+import { bossOptions, bossRows, saveSearchDays, saveBossStyle, type BossEdit } from './boss-settings'
 import { GitSettingsPage, type GitContext } from './git-settings-page'
 import { GuidedReadingSliders } from './guided-reading-sliders'
 import { guidedReading, saveGuidedReading, type Dial } from './guided-reading'
@@ -73,6 +74,7 @@ const warningKey = 'goddard.one.experiments-warning.v1'
 
 type SwitchValues = Record<DaemonSwitch, boolean> & {
   reviewBranch: string
+  employeeSearchDays: number
   coding: CodingValues
   inference: InferenceValues
   jev: JevValues
@@ -83,7 +85,7 @@ type SwitchValues = Record<DaemonSwitch, boolean> & {
 function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: CodingValues['disabled']) => void) {
   const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | 'coding' | 'inference' | null>(null)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'boss' | 'computer' | 'jev' | 'coding' | 'inference' | null>(null)
   const [inferenceRevision, setInferenceRevision] = useState(0)
   const generation = useRef(0)
   const broadcasts = useRef(0)
@@ -116,7 +118,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
       }
     }
   }
-  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit | CodingEdit) {
+  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit | CodingEdit | BossEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
     const revision = broadcasts.current
@@ -127,6 +129,11 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
     try {
       if (typeof field === 'object') {
         if (values?.owner !== client) return
+        if ('employeeSearchDays' in field) {
+          const settings = await saveSearchDays(client, values.employeeSearchDays, field, current)
+          if (current()) publish(settings)
+          return
+        }
         if ('coding' in field) {
           const settings = await saveCodingProvider(client, values.coding, field, current)
           if (current()) publish(settings)
@@ -169,7 +176,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
       if (generation.current === request && typeof field === 'object' && 'draft' in field)
         setFailed('inference')
       else if (current())
-        setFailed(typeof field === 'object' ? ('coding' in field ? 'coding' : 'backend' in field || 'tier' in field || 'promptRule' in field ? 'jev' : 'computer') : field ?? 'load')
+        setFailed(typeof field === 'object' ? ('employeeSearchDays' in field ? 'boss' : 'coding' in field ? 'coding' : 'backend' in field || 'tier' in field || 'promptRule' in field ? 'jev' : 'computer') : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -181,6 +188,9 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
     setValues({
       owner: client,
       reviewBranch: settings.qa_branch,
+      employeeSearchDays: settings.employee_chat_search_days,
+      boss_experiment_enabled: settings.boss_experiment_enabled,
+      counsel_experiment_enabled: settings.counsel_experiment_enabled,
       coding: codingValues(settings),
       inference: inferenceValues(settings),
       jev: jevValues(settings),
@@ -226,7 +236,7 @@ function SettingsSwitch({ switches, field }: {
     <SwitchCard
       label={label}
       description={description}
-      icon={icon}
+      icon={icon === 'brain' || icon === 'compass' ? appearanceIcons[icon](16) : icon}
       enabled={enabled}
       pending={pending}
       toggle={() => void update(field)}
@@ -352,6 +362,7 @@ export function DaemonSettingsPage({
   localFiles,
   openFriendChat,
   catalogs,
+  bossHost,
   client,
   external,
   listener,
@@ -385,6 +396,7 @@ export function DaemonSettingsPage({
   changeRoutingMode(mode: RoutingMode): boolean
   localFiles: boolean
   openFriendChat(id: string): Promise<boolean>
+  bossHost: { client: WakuClient | null; style?: string; refresh?: () => void }
   catalogs: WorkspaceCatalogs
   previewTaskId?: string
   client: WakuClient | null
@@ -393,7 +405,7 @@ export function DaemonSettingsPage({
   exposure: ListenerMode | null
   close(): void
 }) {
-  const [query, setQuery] = useState(initial.page === 'experiments' ? '' : initial.query ?? '')
+  const [query, setQuery] = useState((initial.page === 'experiments' || initial.page === 'boss') ? '' : initial.query ?? '')
   const [history, setHistory] = useState(() => initial.history ?? startSettings(initial.page))
   const page = history.current.page
   useEffect(() => rememberPage(page), [page, rememberPage])
@@ -425,7 +437,7 @@ export function DaemonSettingsPage({
       const saved = localStorage.getItem(warningKey)
       const accepted = experimentsAcknowledged(saved, saved === '1' ? null : readMacDesktopState())
       setAcknowledged(accepted)
-      if (accepted && initial.page === 'experiments' && initial.query) setQuery(initial.query)
+      if (accepted && (initial.page === 'experiments' || initial.page === 'boss') && initial.query) setQuery(initial.query)
     } catch {
       // Unreadable preferences must leave the warning in place.
     }
@@ -438,6 +450,29 @@ export function DaemonSettingsPage({
       // Show the warning again on the next visit.
     }
   }
+  const experimentWarning = (
+    <section className={styles.warning}>
+      <h2 className={styles.warningTitle}>
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth="2"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d="M10.3 3.9 2 18.2A2 2 0 0 0 3.7 21h16.6a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 3v1" />
+        </svg>
+        Experiments can break things
+      </h2>
+      These are unfinished features. They may be buggy, change or disappear without notice, and in the
+      worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.
+      <button type="button" className={styles.confirm} onClick={acceptWarning}>
+        I understand the risks — show experiments
+      </button>
+    </section>
+  )
   const draft = useListenerDraft(listener)
   const builds = debugBuildRows(
     query,
@@ -564,7 +599,23 @@ export function DaemonSettingsPage({
   const gitTitle = desktopText(locale, 'settings.git')
   const gitSearch = (gitTitle + ' ' + desktopText(locale, 'settings.git_keywords')).toLowerCase()
   const showRepository = gitPreferences.worktreeManagement && query.trim().toLowerCase().split(/\s+/).every(term => gitSearch.includes(term))
-  const pages = { git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const bossCards = bossRows(locale, query, acknowledged, switches.values?.boss_experiment_enabled)
+  const [avatarSave, setAvatarSave] = useState<{ owner: WakuClient; failed: boolean } | null>(null)
+  const avatarFailed = avatarSave?.owner === bossHost.client && avatarSave?.failed
+  async function changeAvatar(value: string) {
+    const owner = bossHost.client
+    if (!owner || !bossHost.style || (avatarSave && !avatarSave.failed)) return
+    setAvatarSave({ owner, failed: false })
+    try {
+      await saveBossStyle(owner, value)
+      setAvatarSave(null)
+    } catch {
+      setAvatarSave({ owner, failed: true })
+    } finally {
+      bossHost.refresh?.()
+    }
+  }
+  const pages = { boss: !query.trim() || bossCards.length > 0, git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -572,7 +623,7 @@ export function DaemonSettingsPage({
   const headings = useRef<Record<string, HTMLButtonElement | null>>({})
   const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
-    git: gitTitle, general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
+    boss: desktopText(locale, 'settings.boss'), git: gitTitle, general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: desktopText(locale, 'settings.friends'), computer: desktopText(locale, 'settings.computer_use'),
     archived, integrations: integrationTitle, daemon: desktopText(locale, 'settings.daemon'), experiments: desktopText(locale, 'settings.experiments'),
   }
@@ -623,7 +674,7 @@ export function DaemonSettingsPage({
   const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
   function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
     // A single editor must retain its draft even when its rank changes.
-    const split = item === 'appearance' || item === 'general' || item === 'terminal' || item === 'experiments' || item === 'computer'
+    const split = item === 'boss' || item === 'appearance' || item === 'general' || item === 'terminal' || item === 'experiments' || item === 'computer'
     results.push({ page: item, source, body, key: split ? item + '-' + source : item })
   }
   const gitGroup = desktopText(locale, 'settings.group_git')
@@ -896,6 +947,44 @@ export function DaemonSettingsPage({
         </div>,
       )
     const showAutomations = automationCard && belongs(automationExperiment, 'Sessions & agents')
+    const bossMatches = bossCards.filter(row => belongs(row))
+    if (shows('boss') && (!searching || bossMatches.length)) {
+      const options = bossOptions(locale)
+      add('boss', source, !acknowledged ? experimentWarning : (
+        <div className={styles.daemonCards}>
+          {bossMatches.map(({ id, ...card }) => {
+            if (id === 'enabled')
+              return <SettingsSwitch key={id} switches={switches} field="boss_experiment_enabled" />
+            const avatar = id === 'style'
+            return (
+              <SwitchCard key={id} {...card}
+                icon={avatar ? appearanceIcons.userRound(16) : appearanceIcons.search(16)}
+                retry={avatar
+                  ? avatarFailed ? () => { setAvatarSave(null); bossHost.refresh?.() } : undefined
+                  : switches.failed === 'boss' ? () => void switches.update() : undefined}
+                control={
+                  <select
+                    aria-label={card.label}
+                    className={avatar ? styles.workspaceBase : styles.strategy}
+                    value={avatar ? bossHost.style ?? 'gaze' : String(switches.values?.employeeSearchDays)}
+                    disabled={switches.pending || (avatar && (!bossHost.client || !bossHost.style || (!!avatarSave && !avatarSave.failed)))}
+                    onChange={event => {
+                      const value = event.target.value
+                      if (avatar) void changeAvatar(value)
+                      else void switches.update({ employeeSearchDays: Number(value) })
+                    }}
+                  >
+                    {options[id].map(option => (
+                      <option key={option.value} value={option.value}>{option.label}</option>
+                    ))}
+                  </select>
+                }
+              />
+            )
+          })}
+        </div>
+      ))
+    }
     const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
     const showBranch = branchVisible && belongs(branchCard, 'Git & review')
     const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
@@ -905,29 +994,7 @@ export function DaemonSettingsPage({
         'experiments',
         source,
         <>
-          {!acknowledged && (
-            <section className={styles.warning}>
-              <h2 className={styles.warningTitle}>
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <path d="M10.3 3.9 2 18.2A2 2 0 0 0 3.7 21h16.6a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 3v1" />
-                </svg>
-                Experiments can break things
-              </h2>
-              These are unfinished features. They may be buggy, change or disappear without notice, and in the
-              worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.
-              <button type="button" className={styles.confirm} onClick={acceptWarning}>
-                I understand the risks — show experiments
-              </button>
-            </section>
-          )}
+          {!acknowledged && experimentWarning}
           {acknowledged && (
             <>
               {!query.trim() && (
@@ -1212,6 +1279,7 @@ export function DaemonSettingsPage({
     git: <GitActionIcon name="branch" size={16} />,
     commands: <CommandIcon name="terminal" size={16} />,
     archived: <GitActionIcon name="archive" size={16} />,
+    boss: appearanceIcons.brain(16),
     appearance: appearanceIcons.appearance(16),
     providers: <AccessIcon icon="server" size={16} />,
     terminal: (
