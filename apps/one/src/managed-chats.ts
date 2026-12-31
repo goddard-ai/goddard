@@ -270,6 +270,7 @@ export function managedChats(client: WakuClient | null) {
   const state = proxy<{
     recipients: Record<string, EmployeeRecipient>
     direct: string | null
+    employeeSearchDays: number
     rows: ChatRow[]
     members: Record<string, ManagedMember>
     panels: ReturnType<typeof ref<BossPanels>> | null
@@ -277,6 +278,7 @@ export function managedChats(client: WakuClient | null) {
   }>({
     recipients: {},
     direct: null,
+    employeeSearchDays: 0,
     rows: [],
     members: {},
     panels: null,
@@ -293,6 +295,10 @@ export function managedChats(client: WakuClient | null) {
     if (!client) return
     const owner = client
     let flags: DaemonSettings | undefined
+    function publishFlags(next: DaemonSettings | undefined) {
+      flags = next
+      state.employeeSearchDays = next?.boss_experiment_enabled ? next.employee_chat_search_days ?? 3 : 0
+    }
     let accepted: { id: string; revision: number } | undefined
     let version = 0
     let stopped = false
@@ -310,7 +316,7 @@ export function managedChats(client: WakuClient | null) {
       try {
         const latest = flags ?? (await settings(owner))
         if (stopped || visit !== version) return
-        flags = latest
+        publishFlags(latest)
         let roster = await readRoster(owner, latest)
         if (!roster || stopped || visit !== version) return
         // A delayed document must not bring back a retired Boss session.
@@ -387,7 +393,7 @@ export function managedChats(client: WakuClient | null) {
     }
     const updates = owner.subscribeSettings((next) => {
       version++
-      flags = next
+      publishFlags(next)
       if (!enabled(next, 'counsel')) advice.apply(null)
       if (!enabled(next, 'boss')) {
         accepted = undefined
@@ -418,7 +424,7 @@ export function managedChats(client: WakuClient | null) {
       state.panels = null
       state.goals = null
       state.rows = []
-      flags = undefined
+      publishFlags(undefined)
       if (status === 'connected') void load()
     })
     return () => {

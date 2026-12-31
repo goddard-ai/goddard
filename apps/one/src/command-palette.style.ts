@@ -35,6 +35,7 @@ export default {
     fontSize: 'calc(14px * var(--ui-font-scale, 1))',
   }),
   list: css({ overflow: 'auto', display: 'flex', flexDirection: 'column', padding: '6px' }),
+  employeeJob: css({ display: 'flex', alignItems: 'center', gap: '4px', maxWidth: '180px', color: 'var(--text-secondary)' }),
   removal: css({ display: 'flex', alignItems: 'center', gap: '8px' }),
   row: css({
     display: 'flex',

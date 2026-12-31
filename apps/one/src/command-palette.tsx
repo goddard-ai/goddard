@@ -1,3 +1,7 @@
+import type { AgentHistorySearchHit, BossIdentity } from '@waku/client'
+import { SenderAvatar } from './message-source'
+import { employeeJobIcon } from './boss-goals'
+import { employeeResult, scheduleEmployeeSearch } from './palette-employee-search'
 import { useFileShortcutHints } from './desktop-shortcuts.macos'
 import { backupProjects } from './merge-submit-backup'
 import { BackupPicker } from './merge-submit-backup-picker'
@@ -56,6 +60,7 @@ import { terminalPaletteCommands } from './terminal-palette-commands'
 import styles from './command-palette.style'
 
 type Entry = {
+  employee?: AgentHistorySearchHit
   section?: CommandSection
   commandIcon?: keyof typeof commandIcons
   id: string
@@ -93,6 +98,9 @@ export function CommandPalette({
   onClose,
   onSelectTask,
   onFocusProject,
+  employeeDays,
+  employees,
+  inspectEmployee,
   onUnarchive,
   undoArchive,
   onNextUnread,
@@ -157,6 +165,9 @@ export function CommandPalette({
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
+  employeeDays: number
+  employees: Record<string, { identity: BossIdentity }>
+  inspectEmployee(taskId: string, messageId: string): void
   onUnarchive: (row: PaletteArchive) => void
   undoArchive?: { receipts: readonly AgentSession[]; run: () => void }
   onNextUnread?: () => void
@@ -236,7 +247,7 @@ export function CommandPalette({
   // Keep the exact host and checkout shown when entering either project list.
   const [backup, setBackup] = useState<SyncProject[]>()
   const [removals, setRemovals] = useState<SyncProject[]>([])
-  const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts' | 'issue-project' | 'issue-template'>('main')
+  const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'employees' | 'unarchive' | 'base' | 'recent-prompts' | 'issue-project' | 'issue-template'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
     choices?: BasePickerChoices
@@ -298,8 +309,45 @@ export function CommandPalette({
     anchor?: string
   }>()
   const selection = useRef<{ key: string; id?: string } | null>(null)
-  const [searchError, setSearchError] = useState<string | null>(null)
-  const [searching, setSearching] = useState(false)
+  const [messageError, setSearchError] = useState<string | null>(null)
+  const [messagePending, setSearching] = useState(false)
+  const employeeMode = mode === 'employees'
+  const employeeQuery = employeeMode ? query.trim() : ''
+  const employeeRequest = useMemo(
+    () => employeeMode && client && employeeDays > 0
+      ? { owner: client, days: employeeDays, query: employeeQuery, locale }
+      : null,
+    [employeeMode, client, employeeDays, employeeQuery, locale],
+  )
+  const [employeePage, setEmployeePage] = useState<{
+    request: NonNullable<typeof employeeRequest>
+    hits: AgentHistorySearchHit[]
+    error?: string
+  }>()
+  const page = employeePage && employeePage.request.owner === client && employeePage.request.days === employeeDays
+    ? employeePage : undefined
+  const searching = employeeMode ? page?.request !== employeeRequest : messagePending
+  const searchError = employeeMode
+    ? !searching && page?.error ? desktopText(locale, 'command_palette.employee_search_unavailable') + ' — ' + page.error : null
+    : messageError
+  useEffect(() => {
+    if (!employeeRequest) {
+      setEmployeePage(undefined)
+      if (employeeMode) {
+        setMode('main')
+        setQuery('')
+        setSelected(0)
+        setSelectedId(null)
+      }
+      return
+    }
+    const { owner, query, days, locale } = employeeRequest
+    return scheduleEmployeeSearch(owner, query, days, locale, (hits, error) => {
+      setEmployeePage({ request: employeeRequest, hits, error })
+      setSelected(0)
+      setSelectedId(null)
+    })
+  }, [employeeMode, employeeRequest])
   const parsed = useMemo(() => parseSessionMessageSearch(query), [query])
   const filtersOnly = paletteFiltersOnly(parsed)
   const normalizedNeedle = parsed.text.trim().toLowerCase()
@@ -461,6 +509,16 @@ export function CommandPalette({
         }, [project.name, project.cwd, project.host, 'project remove delete'].join(' '))
       }
       return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency)
+    }
+    if (mode === 'employees') {
+      // Keep the last page while typing. The daemon already ranked these hits.
+      return (page?.hits ?? []).map(hit => ({
+        ...employeeResult(hit, locale),
+        run: () => {
+          onClose()
+          inspectEmployee(hit.taskId, hit.messageId)
+        },
+      }))
     }
     if (mode === 'unarchive') {
       return unarchiveResults(query, titleTasks, allProjects, remoteTasks, projectName).map((row) => ({
@@ -940,6 +998,20 @@ export function CommandPalette({
           onClose()
           item.run()
         }, item.keywords)
+      if (employeeDays > 0 && client) add(
+        'search-employee-chats',
+        desktopText(locale, 'command_palette.search_employee_chats'),
+        undefined,
+        0,
+        () => {
+          setMode('employees')
+          setQuery('')
+          setSelected(0)
+          setSelectedId(null)
+        },
+        'search employee chats history find messages conversations archived recent',
+        undefined, 'bot',
+      )
       add(
         'unarchive',
         desktopText(locale, 'command_palette.unarchive'),
@@ -1052,6 +1124,9 @@ export function CommandPalette({
     onClose,
     onSelectTask,
     onFocusProject,
+    page,
+    employeeDays,
+    inspectEmployee,
     onUnarchive,
     undoArchive,
     onNextUnread,
@@ -1106,6 +1181,7 @@ export function CommandPalette({
         'issue-template': 'command_palette.issue_template_placeholder',
         remove: 'command_palette.remove_project_placeholder',
         focus: 'command_palette.focus_project_placeholder',
+        employees: 'command_palette.employee_search_placeholder',
         unarchive: 'command_palette.unarchive_placeholder',
         'recent-prompts': 'recent_prompts.menu_header',
       } as const)[mode])
@@ -1216,7 +1292,7 @@ export function CommandPalette({
         <div
           id="command-results"
           role="listbox"
-          aria-label={prompt}
+          aria-label={employeeMode ? desktopText(locale, 'command_palette.employee_chats') : prompt}
           className={styles.list}
         >
           {results.map((entry, position) => (
@@ -1237,7 +1313,20 @@ export function CommandPalette({
               }}
               onClick={entry.run}
             >
-              {entry.id === 'go-to-automations' ? (
+              {entry.employee ? (
+                <span className={styles.removal}>
+                  {employees[entry.employee.taskId]?.identity
+                    ? <SenderAvatar identity={employees[entry.employee.taskId].identity} sidebar />
+                    : commandIcons.bot(16)}
+                  {entry.label}
+                  {entry.employee.jobTitle && (
+                    <span className={styles.employeeJob}>
+                      {commandIcons[employeeJobIcon(entry.employee.jobTitle)](12)}
+                      <span className={styles.detail}>{entry.employee.jobTitle}</span>
+                    </span>
+                  )}
+                </span>
+              ) : entry.id === 'go-to-automations' ? (
                 <span className={styles.removal}>{appearanceIcons.automations(14)}{entry.label}</span>
               ) : entry.commandIcon && commandIcons[entry.commandIcon] ? (
                 <span className={styles.removal}>{commandIcons[entry.commandIcon](14)}{entry.label}</span>
@@ -1258,11 +1347,12 @@ export function CommandPalette({
                 </span>
               ) : <span>{entry.label}</span>}
               {entry.detail && <span className={styles.detail}>{entry.detail}</span>}
+              {entry.employee?.excerpt && <span className={styles.detail}>{entry.employee.excerpt}</span>}
             </button>
           ))}
           {searching && (
             <div className={styles.empty} role="status">
-              {desktopText(locale, 'find.searching')}
+              {desktopText(locale, employeeMode ? 'command_palette.searching_employee_chats' : 'find.searching')}
             </div>
           )}
           {searchError && (
@@ -1272,7 +1362,13 @@ export function CommandPalette({
           )}
           {!results.length && !searching && !searchError && (
             <div className={styles.empty}>
-              {mode === 'issue-template' && !templates ? desktopText(locale, 'command_palette.loading_issue_templates')
+              {employeeMode ? (
+                <>
+                  {commandIcons.bot(16)}
+                  <div>{desktopText(locale, 'command_palette.no_employee_chats')}</div>
+                  <div>{desktopText(locale, 'command_palette.no_employee_chats_hint', { days: employeeDays })}</div>
+                </>
+              ) : mode === 'issue-template' && !templates ? desktopText(locale, 'command_palette.loading_issue_templates')
                 : mode === 'issue-project' && !query ? desktopText(locale, 'command_palette.no_issue_projects_hint')
                 : mode === 'base'
                 ? (picker?.error ??

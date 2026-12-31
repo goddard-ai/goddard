@@ -1,0 +1,1 @@
+- Search employee chats from the One command palette, including archived conversations within the window set in Boss settings.

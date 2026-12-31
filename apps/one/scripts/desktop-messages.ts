@@ -1,6 +1,15 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'command_palette.search_employee_chats',
+  'command_palette.employee_chats',
+  'command_palette.employee_search_placeholder',
+  'command_palette.searching_employee_chats',
+  'command_palette.no_employee_chats',
+  'command_palette.no_employee_chats_hint',
+  'command_palette.employee_search_unavailable',
+  'boss.status_expired',
+  'boss.history_source_missing',
   'command_palette.create_draft',
   'command_palette.view_drafts',
   'drafts.title',

@@ -122,17 +122,25 @@ test('managed rows follow both experiment flags without opening chats', async ()
   const stop = chats.observe()
   await Bun.sleep(0)
   expect(chats.state.rows).toEqual([])
+  expect(chats.state.employeeSearchDays).toBe(0)
   expect(f.calls).toEqual([{ type: 'getSettings' }])
   f.flags.boss_experiment_enabled = true
   f.changed()
   await Bun.sleep(0)
   expect(chats.state.rows.map((row) => row.sessionId)).toEqual(['boss', f.task.id])
+  expect(chats.state.employeeSearchDays).toBe(3)
+  f.flags.employee_chat_search_days = 0
+  f.changed()
+  expect(chats.state.employeeSearchDays).toBe(0)
+  f.flags.employee_chat_search_days = 7
   f.flags.counsel_experiment_enabled = false
   f.changed()
   expect(chats.state.rows.map((row) => row.role)).toEqual(['boss'])
   await Bun.sleep(0)
   expect(chats.state.panels?.counselId).toBe(f.task.id)
+  expect(chats.state.employeeSearchDays).toBe(7)
   f.disconnect()
+  expect(chats.state.employeeSearchDays).toBe(0)
   expect(chats.state.rows).toEqual([])
   expect(f.calls.filter((c) => c.type === 'boss').every((c) => c.operation.type === 'view')).toBe(
     true,

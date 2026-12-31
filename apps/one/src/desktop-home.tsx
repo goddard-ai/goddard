@@ -11014,6 +11014,15 @@ function DesktopWorkspace() {
         <GitCommitDialog context={paletteMode} onClose={() => setCommandPaletteOpen(false)} />
       ) : commandPaletteOpen && (
         <CommandPalette
+          employeeDays={localRoster.employeeSearchDays}
+          employees={localRoster.members}
+          inspectEmployee={(taskId, messageId) => {
+            if (!taskState?.sessions.some(task => task.id === taskId)) {
+              pushNotice(desktopText(desktopPreferences.locale, 'boss.history_source_missing'))
+              return
+            }
+            void openTaskVisit(taskId, messageId, undefined, 'inspect')
+          }}
           rush={remoteRow && !projectFile && !githubPageOpen
             ? remoteRushFor(remoteRow.task as AgentSession, remoteRow.target, remoteRow.status)
             : viewedTask && !remoteSelected && !projectFile && !githubPageOpen && !managedIds.has(viewedTask.id)
