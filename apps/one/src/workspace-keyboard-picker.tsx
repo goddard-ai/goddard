@@ -1,3 +1,4 @@
+import { keyboardOptions } from './keyboard-options'
 import { usePickerFavorite } from './picker-favorite'
 import type { TerminalAccess } from './terminal-shortcuts'
 import { useDesktopMenuCommand } from './desktop-menu-command'
@@ -112,7 +113,9 @@ export function KeyboardChoicePicker({
   const favoriteKey = usePickerFavorite(!!cursor && !blocked)
   // A release can reach the document before React has mounted the dialog.
   const current = useRef<ChoiceCursor | null>(null)
+  const menuRef = useRef<ReturnType<typeof keyboardOptions> | null>(null)
   function show(next: ChoiceCursor | null) {
+    if (!next) menuRef.current?.reset()
     if (!next?.armed) terminalPane.current = null
     current.current = next
     setCursor(next)
@@ -136,6 +139,8 @@ export function KeyboardChoicePicker({
   }
   const environmentEnabled = rows.some((row) => row.kind === 'environment')
   useLayoutEffect(() => {
+    const menu = keyboardOptions(desktopShortcutProfile())
+    menuRef.current = menu
     const profile =
       mode !== 'workspace'
         ? effortKeys(desktopShortcutProfile(), mode, environmentEnabled)
@@ -195,10 +200,12 @@ export function KeyboardChoicePicker({
       const e = raw as KeyboardEvent
       const active = current.current
       if (blocked || latest.current.terminalFocused?.() || e.defaultPrevented || e.isComposing) {
+        menu.reset()
         profile.reset()
         return
       }
       if (active && favoriteKey.current?.(e, () => show(null))) {
+        menu.reset()
         profile.reset()
         return
       }
@@ -212,10 +219,13 @@ export function KeyboardChoicePicker({
           '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
         )
       ) {
+        menu.reset()
         profile.reset()
         return
       }
-      if (!match && !['ArrowDown', 'ArrowUp', 'Escape', 'Enter'].includes(e.key)) return
+      const action = !match && active ? menu.match(e, false) : null
+      if (!match && !action) return
+      if (match) menu.reset()
       e.preventDefault()
       e.stopImmediatePropagation()
       if (match === 'prefix') return
@@ -236,9 +246,9 @@ export function KeyboardChoicePicker({
             : openChoices(latest.current.rows, armed, direction),
         )
       } else if (active) {
-        if (e.key === 'Escape') finish()
-        else if (e.key === 'Enter') finish(active.index)
-        else show(stepChoice(active, e.key === 'ArrowDown' ? 1 : -1))
+        if (action === 'dismiss') finish()
+        else if (action === 'confirm') finish(active.index)
+        else if (action === 'next' || action === 'previous') show(stepChoice(active, action === 'next' ? 1 : -1))
       }
     }
     function up(raw: Event) {
@@ -250,6 +260,7 @@ export function KeyboardChoicePicker({
       }
     }
     function blur() {
+      menu.reset()
       profile.reset()
       show(null)
     }

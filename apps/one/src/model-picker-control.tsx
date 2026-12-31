@@ -1,3 +1,4 @@
+import { keyboardOptions } from './keyboard-options'
 import { usePickerFavorite } from './picker-favorite'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { discoverPickerModels } from './model-discovery'
@@ -150,9 +151,10 @@ export function ModelPickerControl({
   }, [all, query, locale, auto, slots, trigger.auto])
   const sections = [...new Set(all.map((row) => row.section))]
   const selected = rows.find((row) => row.selected)
-  const highlight = active ?? (surface === 'modal' && !query ? selected?.key : undefined)
+  const highlight = active ?? (surface === 'modal' ? (query ? rows[0]?.key : selected?.key) : undefined)
   const title = desktopText(locale, 'command_palette.choose_model')
   function open(next: typeof surface) {
+    options.current?.reset()
     drag.current = null
     setPreview(null)
     setQuery('')
@@ -224,7 +226,7 @@ export function ModelPickerControl({
     stepped.current = chord ? row : null
     setActive(row.key)
   }
-  const reveal = active ?? (!query ? selected?.key : undefined)
+  const reveal = highlight ?? (!query ? selected?.key : undefined)
   const index = rows.findIndex((row) => row.key === reveal)
   useLayoutEffect(() => {
     if (!surface || index < 0) return
@@ -233,9 +235,11 @@ export function ModelPickerControl({
     )
     return () => cancelAnimationFrame(frame)
   }, [surface, index])
+  const options = useRef<ReturnType<typeof keyboardOptions> | null>(null)
   const bindings = useRef<ReturnType<typeof modelPickerKeys> | null>(null)
   useLayoutEffect(() => {
     const bytes = desktopShortcutProfile()
+    options.current = keyboardOptions(bytes)
     const keys = modelPickerKeys(bytes)
     bindings.current = keys
     setProfile({ hint: keys.hint, hints: favoriteKeys(bytes).hints })
@@ -257,6 +261,7 @@ export function ModelPickerControl({
   }, [host, blocked, client, task.id, surface])
   useLayoutEffect(() => {
     const keys = bindings.current!
+    const menu = options.current!
     function down(raw: Event) {
       const event = raw as KeyboardEvent
       if (
@@ -264,14 +269,19 @@ export function ModelPickerControl({
         (!surface && terminalFocused?.()) ||
         event.defaultPrevented ||
         event.isComposing
-      )
+      ) {
+        menu.reset()
+        keys.reset()
         return
+      }
       if (surface && favoriteKey.current?.(event, () => open(null))) {
+        menu.reset()
         keys.reset()
         return
       }
       const match = keys.match(event)
       if (match) {
+        menu.reset()
         if (
           !surface &&
           (match === 'backward' ||
@@ -302,6 +312,17 @@ export function ModelPickerControl({
         const i = visible.findIndex((row) => row.favorite === from)
         const target = visible[i + (event.key === 'ArrowUp' ? -1 : 1)]
         if (i >= 0 && target) reorder(from, target.favorite!)
+      } else if (surface === 'modal') {
+        const editing = document.activeElement === input.current
+        const action = menu.match(event, editing, true)
+        if (!action || (action === 'confirm' && !editing)) return
+        if (action === 'dismiss') open(null)
+        else if (action === 'previous' || action === 'backward') move(-1)
+        else if (action === 'next') move(1)
+        else if (action === 'confirm') {
+          const row = rows.find((row) => row.key === highlight) ?? rows[0]
+          if (row) pick(row)
+        }
       } else if (event.key === 'Escape') {
         if (query) search('')
         else open(null)

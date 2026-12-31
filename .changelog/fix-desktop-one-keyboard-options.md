@@ -1,0 +1,1 @@
+- Keyboard pickers now honor custom menu shortcuts. Escape closes the model dialog even while filtering, and Option-Shift-Tab steps back through models.

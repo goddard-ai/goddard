@@ -1,3 +1,4 @@
+import { keyboardOptions } from './keyboard-options'
 import { usePickerFavorite } from './picker-favorite'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
@@ -38,6 +39,8 @@ export function BranchKeyboardPicker(props: Props) {
   const [cursor, setCursor] = useState<BranchCursor | null>(null)
   const current = useRef<BranchCursor | null>(null)
   const [name, setName] = useState<string | null>(null)
+  const branchName = useRef(name)
+  branchName.current = name
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
@@ -46,7 +49,10 @@ export function BranchKeyboardPicker(props: Props) {
   function show(next: BranchCursor | null) {
     current.current = next
     setCursor(next)
-    if (!next) setName(null)
+    if (!next) {
+      branchName.current = null
+      setName(null)
+    }
   }
   function options(query: string, armed: boolean) {
     const { snapshot, selected, mode } = latest.current
@@ -75,7 +81,9 @@ export function BranchKeyboardPicker(props: Props) {
   useLayoutEffect(() => {
     // Keep the command registered while the palette owns the keyboard.
     if (props.blocked && cursor) show(null)
-    const profile = workspaceKeys(desktopShortcutProfile(), 'branch')
+    const bytes = desktopShortcutProfile()
+    const profile = workspaceKeys(bytes, 'branch')
+    const menu = keyboardOptions(bytes)
     const command = { hint: profile.hint, open: () => open(false) }
     if (host) host.current = command
     function down(raw: Event) {
@@ -83,24 +91,26 @@ export function BranchKeyboardPicker(props: Props) {
       const active = current.current
       if (
         props.blocked ||
-        creating ||
         event.defaultPrevented ||
         event.isComposing ||
-        (!active &&
+        (!active && !creating &&
           document.querySelector(
             '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
           ))
       ) {
+        menu.reset()
         profile.reset()
         return
       }
       if (active && favoriteKey.current?.(event, () => show(null))) {
+        menu.reset()
         profile.reset()
         return
       }
-      const match = profile.match(event)
-      if (!match && (!active || !['Escape', 'ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)))
-        return
+      const match = creating ? null : profile.match(event)
+      const action = !match && (active || creating) ? menu.match(event, document.activeElement === input.current) : null
+      if (!match && !action) return
+      if (match) menu.reset()
       event.preventDefault()
       event.stopImmediatePropagation()
       if (match === 'prefix') return
@@ -108,11 +118,16 @@ export function BranchKeyboardPicker(props: Props) {
         const armed = workspaceHold(event)
         if (active) show(stepBranch({ ...active, armed }, 1, true))
         else open(armed)
-      } else if (active) {
-        if (event.key === 'Escape') show(null)
-        else if (event.key === 'Enter') {
-          if (!event.repeat) choose(active.index)
-        } else show(stepBranch(active, event.key === 'ArrowDown' ? 1 : -1))
+      } else if (action === 'dismiss') show(null)
+      else if (action === 'confirm') {
+        if (creating) {
+          const value = branchName.current?.trim()
+          if (!value) return
+          show(null)
+          latest.current.create(value)
+        } else if (active) choose(active.index)
+      } else if (active && (action === 'next' || action === 'previous')) {
+        show(stepBranch(active, action === 'next' ? 1 : -1))
       }
     }
     function up(raw: Event) {
@@ -141,7 +156,7 @@ export function BranchKeyboardPicker(props: Props) {
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
     }
-  }, [host, creating, props.blocked])
+  }, [host, creating, props.blocked, !!cursor])
   const visible = !!cursor
   useLayoutEffect(() => {
     if (visible) input.current?.focus()
@@ -183,14 +198,6 @@ export function BranchKeyboardPicker(props: Props) {
                   onValueChange={setName}
                   placeholder={placeholder}
                   aria-label={placeholder}
-                  onKeyDown={(event) => {
-                    if (event.isComposing || event.key !== 'Enter') return
-                    event.preventDefault()
-                    event.stopPropagation()
-                    if (!name.trim() || event.repeat) return
-                    show(null)
-                    latest.current.create(name.trim())
-                  }}
                 />
               </div>
               {desktopText(locale, 'branches.create_hint')}
