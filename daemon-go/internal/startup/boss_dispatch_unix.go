@@ -479,7 +479,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
 		ReportBlocker: func(ctx context.Context, caller, message string) error {
-			return gate.ReportBlocker(ctx, db, caller, message, runtime.Sessions, runtime.DeliverBossReport)
+			err := gate.ReportBlocker(ctx, db, caller, message, runtime.Sessions, runtime.DeliverBossReport)
+			if err == nil {
+				wake()
+			}
+			return err
 		},
 		EditPlanning: func(ctx context.Context, caller string, op map[string]json.RawMessage) (json.RawMessage, error) {
 			state, err := gate.EditPlanning(ctx, db, caller, op, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
@@ -702,20 +706,40 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		},
 		Reconcile: func(ctx context.Context) error {
-			// A concurrent policy update must not be overwritten by an older snapshot.
-			release, err := gate.TryMutation()
-			if err != nil {
-				return err
-			}
 			raw, err := readState(ctx)
-			if err == nil && len(raw) > 0 {
-				_, err = boss.ReconcileHostResourcePolicy(broker, raw)
-			}
-			release()
 			if err != nil || len(raw) == 0 {
 				return err
 			}
+			var roster struct {
+				SessionID      string
+				ResourcePolicy struct{ Host json.RawMessage }
+			}
+			if err = json.Unmarshal(raw, &roster); err != nil {
+				return err
+			}
+			// Avoid competing with a new summon when there is no broker policy
+			// to apply. Always reread under authority before a broker mutation.
+			if host := roster.ResourcePolicy.Host; len(host) != 0 && string(host) != "null" {
+				release, err := gate.TryMutation()
+				if err != nil {
+					return err
+				}
+				current, err := readState(ctx)
+				if err == nil && len(current) > 0 {
+					_, err = boss.ReconcileHostResourcePolicy(broker, current)
+				}
+				release()
+				if err != nil {
+					return err
+				}
+			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
+			if cfg.ReadSettings != nil && roster.SessionID != "" {
+				if err = runtime.ResumeBossReport(ctx, roster.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {
+					// A missing chat provider must not strand unrelated employee dispatch.
+					fmt.Fprintln(stderr, "Boss report recovery:", err)
+				}
+			}
 			return stopErr
 		},
 		Recovery: func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*storage.StableAdmissionOptions, *boss.ChainWorkspaceEvidence, error) {

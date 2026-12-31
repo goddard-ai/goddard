@@ -218,6 +218,7 @@ type LiveSessionChange struct {
 	fromCold            bool
 	certifyRoute        *StableLink // only a managed owner holding its task route may set this
 	certifyEpoch        uint64
+	bossQueueReceipt    bool // receipt writes Boss state and invalidates all checkpoint routes
 	agentQueueOnly      bool // bounded detail and updated-at write for agent queue admission
 	agentQueueCert      *agentPromptRouteCertification
 	agentPromptSender   *agentPromptSenderEvidence // source metadata used in the provider input
@@ -906,6 +907,15 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		if err = agentQueueCert.queueWritten(ctx, conn); err != nil {
 			return err
 		}
+	}
+	// A managed queue receipt can update the Boss roster, which must
+	// invalidate even a previously clean route. Finish the session write
+	// first and leave that later invalidation intact through commit.
+	if cleanRoute && changes[0].bossQueueReceipt {
+		if err = finishDaemonRouteWrite(ctx, conn, *certifyRoute, changes[0].certifyEpoch, false); err != nil {
+			return err
+		}
+		cleanRoute = false
 	}
 	if beforeCommit != nil {
 		if err = beforeCommit(ctx, conn); err != nil {

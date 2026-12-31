@@ -87,7 +87,7 @@ func testCandidate(t *testing.T, host string) {
             notice('item/completed',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'completed','success':True,'contentItems':[]}})
             request(77,'item/tool/call')`, 1))
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
-            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'blocker received'})
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif text=='oversize':`, 1))
 		if err := os.WriteFile(provider, script, 0700); err != nil {
@@ -714,6 +714,41 @@ func testCandidate(t *testing.T, host string) {
 				"mode": "ask", "model": "fixture", "computerUseEnabled": false,
 			},
 		}
+		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
+			"type": "boss", "operation": map[string]any{
+				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
+				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
+				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
+			},
+		})
+		var bossReply struct{ Result struct{ SessionID string } }
+		if err := json.Unmarshal(summoned, &bossReply); err != nil || bossReply.Result.SessionID == "" {
+			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
+		}
+		waitOutput(bossReply.Result.SessionID, "waiting")
+		helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER")
+		reportBlocker := func(message, output string, want int) {
+			t.Helper()
+			employee := bossReply.Result.SessionID
+			command := exec.CommandContext(ctx, helper, "boss", "report-blocker", "--text", message)
+			command.Dir = projectDir
+			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("scoped report: %v %s", err, output)
+			}
+			waitOutput(firstChat, output)
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND hidden=1 AND sent_by_task=? AND json_extract(report_trigger,'$.kind')='blocker' AND json_extract(report_trigger,'$.eventId')=id`, firstChat, employee).Scan(&count); err != nil || count != want {
+				t.Fatalf("Boss report count %d: %v", count, err)
+			}
+		}
+
+		if helper != "" {
+			reportBlocker("cold-fixture-blocker", "cold blocker received", 1)
+			runtime = "00000000-0000-0000-0000-000000000000"
+			send("20000000-0000-4000-8000-000000000836", map[string]any{"type": "closeSession"}, firstChat)
+			runtime = "20000000-0000-4000-8000-000000000037"
+		}
 		send("20000000-0000-4000-8000-000000000036", startBossChat, firstChat)
 		if os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER") != "" {
 			env, err := os.ReadFile(filepath.Join(bossWorkspace, "provider-environment.json"))
@@ -729,31 +764,8 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss chat provider relaunched on reattach: starts=%q, err=%v", bossStarts, err)
 		}
 
-		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
-			"type": "boss", "operation": map[string]any{
-				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
-				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
-				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
-			},
-		})
-		var bossReply struct{ Result struct{ SessionID string } }
-		if err := json.Unmarshal(summoned, &bossReply); err != nil || bossReply.Result.SessionID == "" {
-			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
-		}
-		waitOutput(bossReply.Result.SessionID, "waiting")
-		if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
-			employee := bossReply.Result.SessionID
-			command := exec.CommandContext(ctx, helper, "boss", "report-blocker", "--text", "fixture-blocker")
-			command.Dir = projectDir
-			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
-			if output, err := command.CombinedOutput(); err != nil {
-				t.Fatalf("scoped report: %v %s", err, output)
-			}
-			waitOutput(firstChat, "blocker received")
-			var count int
-			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND hidden=1 AND sent_by_task=? AND json_extract(report_trigger,'$.kind')='blocker' AND json_extract(report_trigger,'$.eventId')=id`, firstChat, employee).Scan(&count); err != nil || count != 1 {
-				t.Fatalf("Boss report count %d: %v", count, err)
-			}
+		if helper != "" {
+			reportBlocker("fixture-blocker", "blocker received", 2)
 		}
 		send("20000000-0000-4000-8000-000000000033", map[string]any{
 			"type": "boss", "operation": map[string]any{

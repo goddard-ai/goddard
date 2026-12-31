@@ -53,6 +53,16 @@ func TestBossReportQueuePreservesTrigger(t *testing.T) {
 	if err = json.Unmarshal(raw, &snapshot); err != nil {
 		t.Fatal(err)
 	}
+	if !BossReportReady(snapshot) {
+		t.Fatal("idle coordinator did not qualify for report recovery")
+	}
+	for _, turns := range []string{`[{"status":"running"}]`, `[{"status":"interrupted","interruption":"you"}]`} {
+		held := cloneSession(snapshot)
+		held["turns"] = json.RawMessage(turns)
+		if BossReportReady(held) {
+			t.Fatal("held coordinator restarted", turns)
+		}
+	}
 	report, _ := json.Marshal(trigger)
 	source := sender
 	prompt := SubmittedPrompt{MessageID: id, TurnID: "10000000-0000-4000-8000-000000000003", Message: "blocked", SentByTask: &source, Hidden: true, ReportTrigger: report, agentQueue: true}

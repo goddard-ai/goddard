@@ -83,7 +83,7 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 	if !ok {
 		return nil, errors.New("employee controller is unavailable")
 	}
-	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: columns, certifyRoute: &row, certifyEpoch: owner.Grant().Epoch}
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: columns, certifyRoute: &row, certifyEpoch: owner.Grant().Epoch, bossQueueReceipt: client == nil}
 	if err := live.applySessionChanges(ctx, []LiveSessionChange{change}, nil, receipt); err != nil {
 		return nil, err
 	}

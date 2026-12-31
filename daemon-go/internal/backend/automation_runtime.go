@@ -117,6 +117,10 @@ func (b *StableRuntimeBackend) startAutomationRuntime(ctx context.Context, run s
 }
 
 func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, binary string, newTask bool) error {
+	return b.launchSavedRuntime(ctx, task, row, columns, binary, newTask, false)
+}
+
+func (b *StableRuntimeBackend) launchSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, binary string, newTask, bossReport bool) error {
 	var cwd string
 	projects, _ := b.Sessions.CatalogSnapshot()
 	for _, project := range projects {
@@ -129,6 +133,7 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 	if err := b.ensureRuntimeDirectory(ctx, cwd); err != nil {
 		return err
 	}
+	registered := cwd
 	cwd, err := savedRegisteredWorkspace(ctx, row["workspace"], cwd, cwd)
 	if err != nil {
 		return err
@@ -155,6 +160,27 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 	}
 	if err := restoreSavedLaunchOptions(&opts, row); err != nil {
 		return err
+	}
+	if bossReport {
+		// Keep the registered spelling for the coordinator ownership check
+		// and launch, including macOS /var aliases. Boss chat never uses a worktree.
+		var workspace struct{ Kind string }
+		if raw := row["workspace"]; len(raw) != 0 && string(raw) != "null" && (json.Unmarshal(raw, &workspace) != nil || workspace.Kind != "local") {
+			return errors.New("Boss report requires the local coordinator workspace")
+		}
+		opts.CWD = registered
+		check, release, err := b.Start.AuthorizeBossChat(ctx, task, registered)
+		if err != nil {
+			return err
+		}
+		if release != nil {
+			defer release()
+		}
+		if check == nil {
+			return errors.New("Boss report launch requires active coordinator authority")
+		}
+		opts.BossAuthorize = check
+		opts.BossCoordinator = true
 	}
 	_, err = b.startRuntime(ctx, task, runtime, opts, false)
 	return err

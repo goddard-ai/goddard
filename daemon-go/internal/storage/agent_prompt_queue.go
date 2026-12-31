@@ -174,3 +174,61 @@ func HasLocalPrompt(row map[string]json.RawMessage, source, id string) bool {
 	}
 	return false
 }
+
+// BossReportReady only considers the oldest daemon prompt. Never launch for
+// a later report behind a held message, a running turn or an explicit Stop.
+func BossReportReady(row sessionFields) bool {
+	if !metadataBool(row, "boss_managed") || metadataBool(row, "incognito") || metadataBool(row, "quarantined") {
+		return false
+	}
+	var turns []sessionFields
+	if json.Unmarshal(row["turns"], &turns) != nil {
+		return false
+	}
+	if n := len(turns); n > 0 {
+		last := turns[n-1]
+		status := jsonString(last["status"])
+		if status == "running" || status == "interrupted" && jsonString(last["interruption"]) == "you" {
+			return false
+		}
+	}
+	items, err := savedQueue(row)
+	if err != nil {
+		return false
+	}
+	for _, item := range items {
+		entry, ok := decodeQueuedMessage(item.raw)
+		if !ok {
+			return false
+		}
+		if entry["source"] == nil {
+			continue
+		}
+		origin, _ := entry["source"].(map[string]any)
+		agent, _ := origin["agent"].(map[string]any)
+		trigger, _ := entry["report_trigger"].(map[string]any)
+		return entry["hidden"] == true && agent["sentBy"] != nil && trigger["employee"] == agent["sentBy"] && trigger["eventId"] == item.id && trigger["boundary"] == "opening"
+	}
+	return false
+}
+
+// Check the managed chat's queue without cloning a resident transcript.
+// Cold sessions have no queue in memory until the first hydration.
+func (s *LiveSessions) HasBossQueue(ctx context.Context, task string) (bool, error) {
+	s.mu.Lock()
+	row := s.sessions[task]
+	if !metadataBool(row, "boss_managed") || metadataString(row, "status") != "idle" || metadataString(row, "friend_peer_id") != "" || saveNonNull(row["archived_at"]) {
+		s.mu.Unlock()
+		return false, nil
+	}
+	if sessionDetailLoaded(row) {
+		raw := row["queued_messages"]
+		queued := len(raw) > 2 && string(raw) != "null"
+		s.mu.Unlock()
+		return queued, nil
+	}
+	s.mu.Unlock()
+	var queued bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_details WHERE session_id=? AND json_array_length(data,'$.queued_messages')>0)`, task).Scan(&queued)
+	return queued, err
+}

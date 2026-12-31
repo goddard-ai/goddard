@@ -272,3 +272,52 @@ func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report sto
 	}
 	return nil
 }
+
+// ResumeBossReport starts only the active coordinator. Employee launches
+// stay with the scheduler, which owns their broker tickets and workspaces.
+func (b *StableRuntimeBackend) ResumeBossReport(ctx context.Context, task string, resolve func(context.Context, string) (string, error), readSettings func() ([]byte, error)) error {
+	if task == "" || b.Start == nil || b.Start.AuthorizeBossChat == nil || b.Start.AuthorizeReport == nil {
+		return nil
+	}
+	b.mu.Lock()
+	attached := b.routes[task] != nil
+	b.mu.Unlock()
+	if attached {
+		return nil
+	}
+	queued, err := b.Sessions.HasBossQueue(ctx, task)
+	if err != nil || !queued {
+		return err
+	}
+	release, err := b.LockBossTaskLifecycles(ctx, task)
+	if err != nil {
+		return err
+	}
+	defer release()
+	b.mu.Lock()
+	attached = b.routes[task] != nil
+	b.mu.Unlock()
+	if attached {
+		return nil
+	}
+	row, columns, err := b.Sessions.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return err
+	}
+	if !columns.BossManaged || columns.Status != "idle" || columns.ArchivedAt != nil || columns.FriendPeerID != nil || !storage.BossReportReady(row) {
+		return nil
+	}
+	raw, err := readSettings()
+	if err != nil {
+		return err
+	}
+	flags := bossViewSettings{Enabled: true}
+	if err = json.Unmarshal(raw, &flags); err != nil || !flags.Enabled {
+		return err
+	}
+	binary, err := resolve(ctx, columns.Provider)
+	if err != nil {
+		return err
+	}
+	return b.launchSavedRuntime(ctx, task, row, columns, binary, false, true)
+}
