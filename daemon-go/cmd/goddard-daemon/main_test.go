@@ -82,6 +82,7 @@ func testCandidate(t *testing.T, host string) {
 		settings, _ := json.Marshal(map[string]any{
 			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
 			"provider_binary_overrides": map[string]string{"codex": provider, "pi": provider},
+			"disabled_providers":        []string{"antigravity", "amp", "claude", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "goose", "grok", "kimi", "muse", "ohMyPi"},
 		})
 		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 			t.Fatal(err)
@@ -521,7 +522,7 @@ func testCandidate(t *testing.T, host string) {
 					t.Fatalf("prepare child repository: %v %s", err, out)
 				}
 			}
-			checkout := exec.CommandContext(ctx, helper, "create", "--project", repo, "--workspace", "worktree", "--base-branch", "main", "--text", "assistant-answer", "--output", "json")
+			checkout := exec.CommandContext(ctx, helper, "create", "--project", repo, "--model", "auto", "--workspace", "worktree", "--base-branch", "main", "--text", "assistant-answer", "--output", "json")
 			checkout.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + child.ID, "GODDARD_RUNTIME_REQUEST_ID=21000000-0000-4000-8000-000000000012", "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", child.ID, "ingress.json")}
 			out, err = checkout.CombinedOutput()
 			var nested struct {
@@ -532,7 +533,7 @@ func testCandidate(t *testing.T, host string) {
 			}
 			waitOutput(nested.ID, "assistant done")
 			var path string
-			if err := db.QueryRowContext(ctx, `SELECT json_extract(workspace,'$.path') FROM sessions WHERE id=? AND spawn_group_root=? AND json_extract(workspace,'$.kind')='worktree' AND json_extract(workspace,'$.baseBranch')='main'`, nested.ID, task).Scan(&path); err != nil {
+			if err := db.QueryRowContext(ctx, `SELECT json_extract(workspace,'$.path') FROM sessions WHERE id=? AND spawn_group_root=? AND json_extract(workspace,'$.kind')='worktree' AND json_extract(workspace,'$.baseBranch')='main' AND json_extract(task_configuration,'$.route_decision.reason')='eval-unconfigured'`, nested.ID, task).Scan(&path); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := os.Stat(filepath.Join(path, "provider-starts.txt")); err != nil || path == repo {

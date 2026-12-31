@@ -52,6 +52,8 @@ func (b *CandidateSettingsBackend) agentModelOptions(ctx context.Context) (json.
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentModelOptions", "options": options}})
 }
 
+var agentProviderOrder = []string{"antigravity", "amp", "claude", "codex", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "goose", "grok", "kimi", "muse", "ohMyPi", "pi"}
+
 func agentModelHistory(uses []storage.SessionModelUse, disabled []string, auto bool) []storage.SessionModelUse {
 	skip := map[string]bool{}
 	for _, name := range disabled {
@@ -85,7 +87,7 @@ func agentModelHistory(uses []storage.SessionModelUse, disabled []string, auto b
 		options = append(options, r.option)
 	}
 	// Rust breaks ties in ProviderKind declaration order.
-	order := []string{"antigravity", "amp", "claude", "codex", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "goose", "grok", "kimi", "muse", "ohMyPi", "pi"}
+
 	slices.SortFunc(options, func(a, b storage.SessionModelUse) int {
 		an, bn := nativeModelProvider(a.Model) == a.Provider, nativeModelProvider(b.Model) == b.Provider
 		if an != bn {
@@ -94,7 +96,7 @@ func agentModelHistory(uses []storage.SessionModelUse, disabled []string, auto b
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(b.Updated, a.Updated), cmp.Compare(slices.Index(order, a.Provider), slices.Index(order, b.Provider)), cmp.Compare(a.Model, b.Model))
+		return cmp.Or(cmp.Compare(b.Updated, a.Updated), cmp.Compare(slices.Index(agentProviderOrder, a.Provider), slices.Index(agentProviderOrder, b.Provider)), cmp.Compare(a.Model, b.Model))
 	})
 	if auto {
 		options = slices.Insert(options, 0, storage.SessionModelUse{Model: "auto"})

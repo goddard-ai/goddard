@@ -22,7 +22,7 @@ func TestAgentChildSelection(t *testing.T) {
 			t.Fatalf("default handling: %q %q %q %v", mode, model, effort, err)
 		}
 	}
-	for _, extra := range []string{`,"title":"  "`, `,"provider":"unknown"`, `,"model":"auto"`, `,"serviceTier":"fast"`} {
+	for _, extra := range []string{`,"title":"  "`, `,"provider":"unknown"`, `,"model":"auto","provider":"codex"`, `,"serviceTier":"fast"`} {
 		if _, _, _, err := selection(extra); err == nil {
 			t.Errorf("accepted unsupported selection %s", extra)
 		}

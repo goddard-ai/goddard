@@ -96,7 +96,7 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	}
 	child.Model = option(selection.Model, "model")
 	child.Effort = option(selection.ReasoningEffort, "reasoning_effort")
-	if child.Model == "auto" || option(selection.ServiceTier, "service_tier") != "" || option(selection.ContextWindow, "context_window") != "" {
+	if child.Model == "auto" && selection.Provider != nil || option(selection.ServiceTier, "service_tier") != "" || option(selection.ContextWindow, "context_window") != "" {
 		return selection, child, errors.New("unsupported agent task routing, service tier or context window")
 	}
 	child.Parent = parent
@@ -147,17 +147,40 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 	if err != nil {
 		return nil, err
 	}
+	now := uint64(time.Now().Unix())
+	project, register, err := b.resolveTaskProject(selection.Project, now)
+	if err != nil {
+		return nil, err
+	}
+	if child.Model == "auto" {
+		if err := b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
+			return b.Sessions.CheckAgentParent(ctx, sender, lease.AuthorizeLocalParent)
+		}); err != nil {
+			return nil, err
+		}
+		decision, err := b.createAgentTask.settings.routeAgentChild(ctx, project.Path, selection.Prompt)
+		if err != nil {
+			return nil, err
+		}
+		child.Route = &decision
+		if decision.Target.Provider != child.Provider && selection.ReasoningEffort == nil {
+			child.Effort = ""
+		}
+		child.Provider = decision.Target.Provider
+		child.Model = ""
+		if decision.Target.Model != nil {
+			child.Model = *decision.Target.Model
+		}
+		if selection.ReasoningEffort == nil && decision.Target.Effort != nil {
+			child.Effort = *decision.Target.Effort
+		}
+	}
 	if b.Start.ValidateLaunch != nil {
 		if err := b.Start.ValidateLaunch(child.Provider); err != nil {
 			return nil, err
 		}
 	}
 	binary, err := b.ResolveForkBinary(ctx, child.Provider)
-	if err != nil {
-		return nil, err
-	}
-	now := uint64(time.Now().Unix())
-	project, register, err := b.resolveTaskProject(selection.Project, now)
 	if err != nil {
 		return nil, err
 	}

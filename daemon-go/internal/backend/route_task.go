@@ -115,9 +115,6 @@ func (b *CandidateSettingsBackend) routeTask(ctx context.Context, raw json.RawMe
 	if input.Last != nil && !normalizeRouteProvider(&input.Last.Provider) {
 		return nil, errors.New("invalid last route")
 	}
-	var doc struct {
-		Classes json.RawMessage `json:"route_classes"`
-	}
 	var settings []byte
 	if b.Read != nil {
 		var err error
@@ -125,13 +122,24 @@ func (b *CandidateSettingsBackend) routeTask(ctx context.Context, raw json.RawMe
 		if err != nil {
 			return nil, err
 		}
-		if json.Unmarshal(settings, &doc) != nil {
-			return nil, errors.New("invalid route settings")
-		}
+	}
+	d, err := b.decideRoute(ctx, input, settings)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(evalFields{"status": "ok", "payload": evalFields{"type": "routeDecision", "decision": d}})
+}
+
+func (b *CandidateSettingsBackend) decideRoute(ctx context.Context, input routeInput, settings []byte) (storage.RouteDecision, error) {
+	var doc struct {
+		Classes json.RawMessage `json:"route_classes"`
+	}
+	if len(settings) != 0 && json.Unmarshal(settings, &doc) != nil {
+		return storage.RouteDecision{}, errors.New("invalid route settings")
 	}
 	classes, err := storage.DecodeRouteClassSettings(doc.Classes)
 	if err != nil {
-		return nil, err
+		return storage.RouteDecision{}, err
 	}
 	cfg, configErr := b.resolveEvalConfig(ctx, settings, nil)
 	started := time.Now()
@@ -148,7 +156,7 @@ func (b *CandidateSettingsBackend) routeTask(ctx context.Context, raw json.RawMe
 	default:
 		state, err := json.Marshal(evalFields{"task": input.Prompt, "project": input.Project})
 		if err != nil {
-			return nil, err
+			return storage.RouteDecision{}, err
 		}
 		call := evalCall{state: state, questions: routingQuestions(), seconds: defaultEvalSeconds, feature: "route"}
 		record["backend"] = cfg.Provider
@@ -179,5 +187,5 @@ func (b *CandidateSettingsBackend) routeTask(ctx context.Context, raw json.RawMe
 		}
 	}
 	b.logDecision(record)
-	return json.Marshal(evalFields{"status": "ok", "payload": evalFields{"type": "routeDecision", "decision": d}})
+	return d, nil
 }

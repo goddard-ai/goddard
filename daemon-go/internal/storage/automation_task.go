@@ -19,6 +19,7 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 // AgentChild binds the sender posture read during selection to the same
 // durable request and source route when the child is inserted.
 type AgentChild struct {
+	Route                                            *RouteDecision
 	Workspace                                        *string
 	FirstPrompt                                      SubmittedPrompt
 	ID, Provider, Model, Title, Sender, Mode, Effort string
@@ -134,7 +135,11 @@ func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, select
 	if effort != nil {
 		options["reasoningEffort"] = *effort
 	}
-	config, err := json.Marshal(map[string]any{"type": "configuration", "configuration": map[string]any{"provider": provider, "options": options}, "auto_route": false})
+	configuration := map[string]any{"type": "configuration", "configuration": map[string]any{"provider": provider, "options": options}, "auto_route": false}
+	if child != nil && child.Route != nil {
+		configuration["route_decision"] = child.Route
+	}
+	config, err := json.Marshal(configuration)
 	if err != nil {
 		return err
 	}
