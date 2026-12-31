@@ -1,0 +1,1 @@
+- In One, you can confirm an interrupted commit in the Git panel when a sync also needs review. The sync warning stays in place until you resolve it separately.

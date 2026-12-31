@@ -1323,3 +1323,33 @@ test('repeated cleanup of a closed review leaves its replacement subscribed', ()
   replacement.stop()
   expect(f.connections.size).toBe(0)
 })
+
+test('panel can confirm history alongside an unchanged sync without unblocking mutations', async () => {
+  const f = fixture()
+  const baseline = await loadCommitReview(f.context)
+  const key = 'goddard.one.pending-commit:remote'
+  const sync = 'goddard.one.pending-sync:remote'
+  const receipt = 'pending:commit'
+  f.values.set(key, receipt)
+  f.values.set(sync, 'pending:sync')
+  const confirm = (shown: string | null) =>
+    resumePanelCommitReview(f.context, baseline, f.storage, receipt, shown)
+  await expect(confirm(null)).rejects.toThrow('changed')
+  for (const replacement of [null, 'pending:other']) {
+    const confirming = confirm('pending:sync')
+    if (replacement === null) f.values.delete(sync)
+    else f.values.set(sync, replacement)
+    await expect(confirming).rejects.toThrow('changed')
+    expect(f.values.get(key)).toBe(receipt)
+    f.values.set(sync, 'pending:sync')
+  }
+  await confirm('pending:sync')
+  expect(f.values.has(key)).toBeFalse()
+  expect(f.values.get(sync)).toBe('pending:sync')
+  for (const action of ['commit', 'push', 'both'] as const) {
+    await expect(
+      runCommitAction(f.context, baseline, action, 'Blocked', false, f.storage),
+    ).rejects.toThrow('pending Git operations')
+  }
+  expect(f.calls.every(op => op.type.startsWith('inspect'))).toBeTrue()
+})

@@ -871,7 +871,7 @@ function ReadyGitPanel({
       const refreshed = await resumePanelCommitReview({
         client, cwd, base, task, checkout,
         current: () => activeCheckout() && incognito.current === Boolean(task.incognito),
-      }, baseline, localStorage, pendingCommit)
+      }, baseline, localStorage, pendingCommit, syncState)
       if (!activeCheckout()) return
       setBaseline(refreshed)
       setMessage((previous) =>

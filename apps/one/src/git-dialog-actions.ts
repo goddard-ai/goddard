@@ -181,11 +181,15 @@ export async function resumePanelCommitReview(
   baseline: CommitBaseline,
   storage: Storage,
   receipt: string,
+  displayedSync: string | null = null,
 ) {
   const head = baseline.reviewed.head ?? baseline.historyHead
   const { review } = await refreshCommitReview(
     context, { target: baseline.reviewed, head }, storage, receipt,
     async scope => captureCommitBaseline(scope.client, scope.cwd, await panel(scope), true),
+    // The panel can show both receipts. Sync recovery itself requires a clear
+    // commit journal, so allow confirming history without dismissing that sync.
+    displayedSync,
   )
   return review
 }
@@ -196,6 +200,7 @@ async function refreshCommitReview<T extends CommitBaseline>(
   storage: Storage,
   receipt: string,
   load: (context: CommitContext) => Promise<T>,
+  displayedSync: string | null = null,
 ) {
   if (recovery.head === undefined) throw new Error('Refresh the checkout to verify commit history.')
   const { checkout } = context
@@ -203,7 +208,7 @@ async function refreshCommitReview<T extends CommitBaseline>(
     ...context,
     current: () => context.current() &&
       storage.getItem('goddard.one.pending-commit:' + checkout) === receipt &&
-      storage.getItem('goddard.one.pending-sync:' + checkout) === null,
+      storage.getItem('goddard.one.pending-sync:' + checkout) === displayedSync,
   })
   const changed = 'The checkout changed during recovery. Review the latest history before continuing.'
   try {

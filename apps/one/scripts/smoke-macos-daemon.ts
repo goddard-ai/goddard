@@ -597,6 +597,18 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
   if (cleared.message || legacyStorage.length || storage.getItem(key) !== receipt)
     throw new Error('Acknowledging an ownerless commit restored a draft or changed another receipt.')
 
+  const combined = fixtureStorage()
+  const syncKey = 'goddard.one.pending-sync:' + checkout
+  combined.setItem(key, receipt)
+  combined.setItem(syncKey, 'pending:sync')
+  await resumePanelCommitReview(owner, review, combined, receipt, 'pending:sync')
+  if (combined.getItem(key) !== null || combined.getItem(syncKey) !== 'pending:sync')
+    throw new Error('Confirming commit history did not preserve the separate sync receipt.')
+  await rejects(
+    runCommitAction(owner, review, 'commit', 'Blocked during sync recovery', true, combined),
+    /pending Git operations/,
+  )
+
   // Rename only this disposable fixture branch, leaving HEAD and both diffs identical.
   git(cwd, 'branch', '-m', 'renamed-for-recovery')
   try {
