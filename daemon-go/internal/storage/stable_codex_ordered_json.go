@@ -210,18 +210,18 @@ func codexJSONLineSeparators(raw []byte) []byte {
 
 // Keep the first insertion position and the last value for duplicate keys,
 // matching serde_json's preserve_order map behavior.
-type codexOrderedEntry struct {
+type orderedProviderEntry struct {
 	key   string
 	value json.RawMessage
 }
 
-func codexOrderedObjectEntries(raw json.RawMessage) ([]codexOrderedEntry, error) {
+func orderedProviderEntries(raw json.RawMessage) ([]orderedProviderEntry, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('{') {
 		return nil, errors.New("invalid ordered object")
 	}
-	var entries []codexOrderedEntry
+	var entries []orderedProviderEntry
 	positions := map[string]int{}
 	for decoder.More() {
 		token, err = decoder.Token()
@@ -240,7 +240,7 @@ func codexOrderedObjectEntries(raw json.RawMessage) ([]codexOrderedEntry, error)
 			entries[i].value = value
 		} else {
 			positions[key] = len(entries)
-			entries = append(entries, codexOrderedEntry{key, value})
+			entries = append(entries, orderedProviderEntry{key, value})
 		}
 	}
 	if token, err = decoder.Token(); err != nil || token != json.Delim('}') {

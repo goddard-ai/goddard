@@ -349,7 +349,7 @@ func codexMCPFileChangesValue(value any, rawArgs json.RawMessage, depth int) ([]
 			if json.Unmarshal(rawArgs, &rawFields) != nil {
 				return nil, errors.New("mapped Codex MCP file changes require original order")
 			}
-			entries, err := codexOrderedObjectEntries(rawFields[key])
+			entries, err := orderedProviderEntries(rawFields[key])
 			if err != nil {
 				return nil, err
 			}

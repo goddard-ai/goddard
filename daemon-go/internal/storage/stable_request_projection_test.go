@@ -2,7 +2,10 @@ package storage
 
 import (
 	"encoding/json"
+	"os"
+	"os/exec"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -37,10 +40,10 @@ func TestStableDevinRequestProjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	questions := value["questions"].([]any)
-	if len(questions) != 2 || questions[0].(map[string]any)["id"] != "budget" || questions[1].(map[string]any)["question"] != "Label?" {
+	if len(questions) != 2 || questions[1].(map[string]any)["id"] != "budget" || questions[0].(map[string]any)["question"] != "Label?" {
 		t.Fatalf("input payload: %s", got.Payload)
 	}
-	options := questions[0].(map[string]any)["options"].([]any)
+	options := questions[1].(map[string]any)["options"].([]any)
 	if len(options) != 2 || options[0].(map[string]any)["label"] != "1" {
 		t.Fatalf("enum options: %s", got.Payload)
 	}
@@ -138,5 +141,35 @@ func TestStableCodexRequestProjection(t *testing.T) {
 	unknown := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"r","class":"tool","subject":{"method":"item/tool/call","params":{}}}}`)
 	if event, err = ProjectStableRequest("codex", unknown); err != nil || event.Kind != "error" || string(event.Payload) != `"provider tool is waiting for the unqualified product bridge"` {
 		t.Fatalf("unsupported tool request: %+v %v", event, err)
+	}
+}
+
+func TestStableDevinQuestionOrderMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	const subject = `{"requestedSchema":{"properties":{"zone":{"title":"Choose","enum":["west","",1.00,true,null]},"amount":{"description":"Quantity?"},"category":{"type":"string"}}}}`
+	cmd := exec.Command(binary, "devin", "input")
+	cmd.Stdin = strings.NewReader(subject)
+	output, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var events []struct {
+		Kind    string
+		Payload map[string]any
+	}
+	if err = json.Unmarshal(output, &events); err != nil || len(events) != 1 {
+		t.Fatalf("Rust request: %s %v", output, err)
+	}
+	raw := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"input","class":"input","subject":` + subject + `}}`)
+	got, err := ProjectStableRequest("devin", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]any
+	if json.Unmarshal(got.Payload, &payload) != nil || got.Kind != events[0].Kind || !reflect.DeepEqual(payload, events[0].Payload) {
+		t.Fatalf("Go %s, Rust %s", got.Payload, output)
 	}
 }

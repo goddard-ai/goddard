@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -132,17 +131,14 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 		}
 		if schema, exists := subject["requestedSchema"]; exists {
 			var schemaObject map[string]json.RawMessage
-			var properties map[string]json.RawMessage
-			if json.Unmarshal(schema, &schemaObject) == nil && json.Unmarshal(schemaObject["properties"], &properties) == nil && len(properties) > 0 {
-				keys := make([]string, 0, len(properties))
-				for key := range properties {
-					keys = append(keys, key)
-				}
-				sort.Strings(keys)
-				questions := make([]stableInputQuestion, 0, len(keys))
-				for _, key := range keys {
+			_ = json.Unmarshal(schema, &schemaObject)
+			// The order of schema properties is the order of questions in the client.
+			if properties, err := orderedProviderEntries(schemaObject["properties"]); err == nil && len(properties) > 0 {
+				questions := make([]stableInputQuestion, 0, len(properties))
+				for _, property := range properties {
+					key := property.key
 					var field map[string]json.RawMessage
-					_ = json.Unmarshal(properties[key], &field)
+					_ = json.Unmarshal(property.value, &field)
 					header, question := key, key
 					if value, ok := field["title"]; ok {
 						var text string
@@ -164,9 +160,9 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 						if len(value) > 0 && value[0] == '"' {
 							_ = json.Unmarshal(value, &label)
 						} else {
-							compact := new(bytes.Buffer)
-							if json.Compact(compact, value) == nil {
-								label = compact.String()
+							label, err = OrderedProviderJSON(value)
+							if err != nil {
+								return result, err
 							}
 						}
 						if label != "" {
