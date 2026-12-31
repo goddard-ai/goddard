@@ -14,12 +14,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // A kernel belongs to one task runtime. The gate serializes requests on its
 // private pipe. Generation cancellation must never wait behind a pipe write.
 type computerKernel struct {
+	blobs                  *storage.BlobStore
 	cwd, directory, helper string
 	approvals              *computerApprovals
 	command                func() *exec.Cmd
@@ -247,5 +249,5 @@ func (k *computerKernel) call(ctx context.Context, generation <-chan struct{}, c
 		k.disconnect()
 		return nil, result.err
 	}
-	return result.value, nil
+	return k.finish(id, title, args, result.value)
 }
