@@ -875,11 +875,17 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 				t.Fatalf("recovered report retained switch fence: %v", e)
 			}
 		}
-		if !strings.Contains(string(result.Disposition), `"state":"completed"`) || len(sub.Messages) != 1 || (<-sub.Messages).Event.Kind != "steerAccepted" {
+		if !strings.Contains(string(result.Disposition), `"state":"completed"`) || len(sub.Messages) != 1 {
 			t.Fatalf("worker did not publish and complete steer: %s", result.Disposition)
 		}
+		event := (<-sub.Messages).Event
+		var accepted struct{ SubmissionID string }
+		if event.Kind != "steerAccepted" || json.Unmarshal(event.Payload, &accepted) != nil || accepted.SubmissionID == "" {
+			t.Fatal("missing accepted steer identity")
+		}
 		saved, e := live.Get(target)
-		if e != nil || !strings.Contains(string(saved["messages"]), `"content":"host steer"`) || !strings.Contains(string(saved["messages"]), source) {
+		var messages []map[string]json.RawMessage
+		if e != nil || json.Unmarshal(saved["messages"], &messages) != nil || len(messages) != 1 || jsonString(messages[0]["id"]) != accepted.SubmissionID || !strings.Contains(string(saved["messages"]), `"content":"host steer"`) || !strings.Contains(string(saved["messages"]), source) {
 			t.Fatalf("worker transcript: %s %v", saved["messages"], e)
 		}
 		if e = serviceCertifiedIngress(ctx, owner, service, db, route, uint64(time.Now().Unix()), 0, nil, handler); e != nil || len(sub.Messages) != 0 {
@@ -1471,7 +1477,8 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 			t.Fatalf("rejection produced %d events", len(sub.Messages))
 		}
 		event := <-sub.Messages
-		if event.Event.Kind != "steerRejected" || !strings.Contains(string(event.Event.Payload), `"message":"host steer"`) {
+		var rejection struct{ SubmissionID string }
+		if event.Event.Kind != "steerRejected" || json.Unmarshal(event.Event.Payload, &rejection) != nil || rejection.SubmissionID != attempted.Delivery || !strings.Contains(string(event.Event.Payload), `"message":"host steer"`) {
 			t.Fatalf("incorrect rejection event: %+v", event)
 		}
 		if e = owner.WithIngressControl(ctx, func() error {

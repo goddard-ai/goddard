@@ -96,8 +96,10 @@ func (m *StableRuntimeManager) settleManagedAgentSteerUnderControl(ctx context.C
 	return event, err
 }
 
+// Match the stored message ID across controller and daemon replacement.
+// Without this ID a desktop client falls back to its pending composer FIFO.
 func agentSteerAcceptedPayload(intent agentSteerIntent, message string) (json.RawMessage, error) {
-	return json.Marshal(map[string]any{"message": message, "sentByTask": intent.Source, "hidden": false, "reportTrigger": nil, "submissionId": nil})
+	return json.Marshal(map[string]any{"message": message, "sentByTask": intent.Source, "hidden": false, "reportTrigger": nil, "submissionId": intent.Delivery})
 }
 
 func projectAcceptedAgentSteer(columns SessionColumns, snapshot map[string]json.RawMessage, intent agentSteerIntent, message string, now uint64) (SessionColumns, map[string]json.RawMessage, error) {

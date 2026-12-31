@@ -90,7 +90,7 @@ func (m *StableRuntimeManager) reportSettledAgentSteerUnderControl(ctx context.C
 	var payload json.RawMessage
 	if jsonString(receiptFields["state"]) == "rejected" {
 		kind = "steerRejected"
-		payload, err = json.Marshal(map[string]any{"message": jsonString(fields["prompt"]), "submissionId": nil, "reason": jsonString(receiptFields["detail"]), "reasonI18n": nil, "hidden": false})
+		payload, err = json.Marshal(map[string]any{"message": jsonString(fields["prompt"]), "submissionId": intent.Delivery, "reason": jsonString(receiptFields["detail"]), "reasonI18n": nil, "hidden": false})
 	} else {
 		payload, err = agentSteerAcceptedPayload(intent, jsonString(fields["prompt"]))
 	}
