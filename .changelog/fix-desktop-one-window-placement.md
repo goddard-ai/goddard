@@ -1,1 +1,1 @@
-- The macOS preview remembers the main window frame and restores the desktop minimum size. On first launch, it imports saved desktop bounds on the primary display.
+- The macOS preview remembers the main window frame and restores the desktop minimum size. On first launch, it imports saved desktop bounds on the original display when available, falling back to the primary display.

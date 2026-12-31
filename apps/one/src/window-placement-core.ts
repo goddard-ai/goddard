@@ -9,7 +9,7 @@ export function legacyWindowPlacement(state: unknown) {
     !('window_state' in state)
   )
     return null
-  const saved = state.window_state as Frame & { maximized?: boolean }
+  const saved = state.window_state as Frame & { maximized?: boolean; display?: string }
   if (!saved || ![saved.x, saved.y, saved.width, saved.height].every(Number.isFinite)) return null
   return {
     x: saved.x,
@@ -17,6 +17,7 @@ export function legacyWindowPlacement(state: unknown) {
     width: Math.max(980, saved.width),
     height: Math.max(680, saved.height),
     maximized: saved.maximized === true,
+    display: typeof saved.display === 'string' ? saved.display : null,
   }
 }
 
