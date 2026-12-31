@@ -1,4 +1,5 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import { observeRetainedTask } from './task-observer'
 import { readSavedTranscript, type SavedTranscript } from './transcript-data'
 
 export const defaultRecentLimit = 3
@@ -20,17 +21,27 @@ type Visit = {
   active: boolean
   data: SavedTranscript | null
   revision?: string
+  subscription?: { stop(): void; runtime?: string }
+  timer?: ReturnType<typeof setTimeout>
 }
 
 // Only the latest window belongs here. Search and parked landing windows
 // have different anchors and must never satisfy a request for the tail.
-export function createRecentTranscripts(initial = defaultRecentLimit) {
+export function createRecentTranscripts(initial = defaultRecentLimit, refreshDelay = 500) {
   let limit = recentLimit(initial)
   const visits = new Set<Visit>()
   const pending = new Set<Visit>()
   let refreshing = false
 
+  function stopWatching(entry: Visit) {
+    if (entry.timer !== undefined) clearTimeout(entry.timer)
+    entry.timer = undefined
+    entry.subscription?.stop()
+    entry.subscription = undefined
+  }
+
   function drop(visit: Visit) {
+    stopWatching(visit)
     visits.delete(visit)
     pending.delete(visit)
   }
@@ -89,6 +100,47 @@ export function createRecentTranscripts(initial = defaultRecentLimit) {
     }
   }
 
+  function scheduleRefresh(entry: Visit) {
+    if (entry.timer !== undefined || !visits.has(entry) || pending.has(entry)) return
+    entry.timer = setTimeout(() => {
+      entry.timer = undefined
+      if (!visits.has(entry) || !entry.subscription) return
+      pending.add(entry)
+      void refresh()
+    }, refreshDelay)
+  }
+
+  // Treat runtime events as invalidations only. The daemon flushes its
+  // projection for latest-window reads, including events not yet on disk.
+  function watch(entry: Visit, task: TaskSummary) {
+    const runtime = task.runtime_event_cursor?.runtime_id
+    if (!['connecting', 'working', 'waiting', 'background'].includes(task.status)) {
+      stopWatching(entry)
+      return
+    }
+    if (entry.subscription && (!runtime || runtime === entry.subscription.runtime)) return
+    stopWatching(entry)
+    const { client, id } = entry
+    const observer = observeRetainedTask(client, id, () => scheduleRefresh(entry))
+    if (!observer) return
+    const unsubscribe = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') drop(entry)
+    })
+    const subscription = {
+      runtime,
+      stop() {
+        unsubscribe()
+        observer.stop()
+      },
+    }
+    entry.subscription = subscription
+    void observer.ready
+      .catch(() => 'failed')
+      .then((result) => {
+        if (result !== 'attached' && entry.subscription === subscription) stopWatching(entry)
+      })
+  }
+
   function observe(client: WakuClient, tasks: readonly TaskSummary[]) {
     const recent = new Map<string, Visit>()
     for (const entry of visits) {
@@ -104,6 +156,7 @@ export function createRecentTranscripts(initial = defaultRecentLimit) {
         drop(entry)
         continue
       }
+      watch(entry, task)
       const revision = JSON.stringify([
         task.status,
         task.updated_at,
@@ -111,8 +164,9 @@ export function createRecentTranscripts(initial = defaultRecentLimit) {
         task.runtime_event_cursor,
       ])
       if (revision !== entry.revision) {
+        if (entry.subscription && entry.revision !== undefined) scheduleRefresh(entry)
+        else pending.add(entry)
         entry.revision = revision
-        pending.add(entry)
       }
     }
     // Catalogs are complete for this client. Removed tasks must not reappear
@@ -121,7 +175,11 @@ export function createRecentTranscripts(initial = defaultRecentLimit) {
     return refresh()
   }
 
-  return { resize, visit, observe }
+  function clear() {
+    for (const entry of visits) drop(entry)
+  }
+
+  return { resize, visit, observe, clear }
 }
 
 export type RecentTranscripts = ReturnType<typeof createRecentTranscripts>

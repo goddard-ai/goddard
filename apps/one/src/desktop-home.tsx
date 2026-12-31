@@ -1470,6 +1470,7 @@ function DesktopWorkspace() {
   }, [])
 
   const recentTranscripts = useMemo(() => createRecentTranscripts(), [])
+  useEffect(() => recentTranscripts.clear, [recentTranscripts])
   const remoteTranscript = remoteWorkspace?.catalogs.selection.transcript
   useEffect(() => {
     recentTranscripts.resize(desktopPreferences.recentTranscriptLimit)
@@ -1480,7 +1481,7 @@ function DesktopWorkspace() {
   const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
   useEffect(() => {
     if (connectedClient && taskState) recentTranscripts.observe(connectedClient, taskState.sessions)
-  }, [recentTranscripts, connectedClient, taskState])
+  }, [recentTranscripts, connectedClient, taskState, selectedTaskId])
   useEffect(() => {
     const catalogs = remoteWorkspace?.catalogs
     if (!catalogs) return
@@ -1489,7 +1490,7 @@ function DesktopWorkspace() {
       if (client && host.catalog && 'type' in host.catalog && host.catalog.type === 'taskState')
         recentTranscripts.observe(client, host.catalog.sessions)
     }
-  }, [recentTranscripts, remoteWorkspace, allRemoteRows])
+  }, [recentTranscripts, remoteWorkspace, allRemoteRows, remoteSelected])
   useEffect(() => {
     setSidebarNow(Date.now())
   }, [

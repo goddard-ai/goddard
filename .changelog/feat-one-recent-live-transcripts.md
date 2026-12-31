@@ -1,0 +1,1 @@
+- One keeps recent running tasks up to date while you work in another task, including when output streams between sidebar updates.

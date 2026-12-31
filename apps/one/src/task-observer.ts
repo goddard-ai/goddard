@@ -8,14 +8,47 @@ type ObserverOptions = {
   allowUnfiltered?: boolean
 }
 
-const owners = new WeakMap<WakuClient, { stop: () => void }>()
+type Owner = { task: string | null; stop(): void }
+const owners = new WeakMap<WakuClient, Owner>()
+const retained = new WeakMap<WakuClient, Map<string, Owner>>()
 const generations = new WeakMap<WakuClient, number>()
 
 /** Owns one interest. The consumer must reconcile the snapshot and buffered events. */
 export function createTaskObserver(client: WakuClient, options: ObserverOptions) {
-  if (!client.runtimeEventsEnabled)
-    throw new Error('Runtime events must be enabled before observing a task.')
-  owners.get(client)?.stop()
+  return createObserver(client, options)
+}
+
+// SetTaskView generations are fenced per connection and session. Keep a
+// single interactive owner, with independent compact views for other tasks.
+export function observeRetainedTask(client: WakuClient, task: string, changed: () => void) {
+  if (
+    !client.connected ||
+    !client.runtimeEventsEnabled ||
+    !client.taskViewsAvailable ||
+    !client.transcriptWindowsAvailable ||
+    owners.get(client)?.task === task
+  )
+    return
+  const observer = createObserver(
+    client,
+    {
+      onEvent: changed,
+      onError: () => {},
+    },
+    task,
+  )
+  return {
+    stop: observer.stop,
+    ready: observer.select(task),
+  }
+}
+
+function createObserver(client: WakuClient, options: ObserverOptions, background?: string) {
+  if (!client.runtimeEventsEnabled) throw new Error('Runtime events must be enabled before observing a task.')
+  const interests = retained.get(client) ?? new Map<string, Owner>()
+  retained.set(client, interests)
+  if (background) interests.get(background)?.stop()
+  else owners.get(client)?.stop()
   let selection = 0
   // Generation 1 is used by the connection's initial empty interest set.
   const nextGeneration = () => {
@@ -56,7 +89,9 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
     task: string | null,
     replacements = 0,
   ): Promise<'attached' | 'idle' | 'unsupported' | 'superseded'> {
-    if (owners.get(client) !== observer) return 'superseded'
+    if ((background ? interests.get(background) : owners.get(client)) !== observer) return 'superseded'
+    if (task && !background) interests.get(task)?.stop()
+    observer.task = task
     const request = ++selection
     release()
     if (!task) return 'idle'
@@ -110,8 +145,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
         release()
         options.onRuntimeRetired?.()
         if (!current.runtimeId) return 'idle'
-        if (replacements >= 3)
-          throw new Error('The task runtime changed repeatedly. Retry attachment.')
+        if (replacements >= 3) throw new Error('The task runtime changed repeatedly. Retry attachment.')
         return select(task, replacements + 1)
       }
       options.onRuntime?.(entry.runtime, current.supportsUserInputActions, current.supportsSteer)
@@ -124,13 +158,16 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
   }
 
   const observer = {
+    task: null as string | null,
     select,
     stop: () => {
       selection++
       release()
+      if (background && interests.get(background) === observer) interests.delete(background)
       if (owners.get(client) === observer) owners.delete(client)
     },
   }
-  owners.set(client, observer)
+  if (background) interests.set(background, observer)
+  else owners.set(client, observer)
   return observer
 }

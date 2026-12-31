@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { SequencedEvent, WakuClient } from '@waku/client'
-import { createTaskObserver } from './task-observer'
+import { createTaskObserver, observeRetainedTask } from './task-observer'
 
 test('switching tasks fences delayed setup and releases the old interest', async () => {
   const requests: Array<{ command: any; task: string; runtime?: string }> = []
@@ -179,4 +179,52 @@ test('replacing an observer releases its interest and preserves generation order
     [true, 4],
   ])
   second.stop()
+})
+
+test('a retained task cannot displace interactive observation or release its successor', async () => {
+  const views: Array<[string, boolean, number]> = []
+  const listeners = new Map<string, (event: SequencedEvent) => void>()
+  const client = {
+    connected: true, runtimeEventsEnabled: true, taskViewsAvailable: true, transcriptWindowsAvailable: true,
+    subscribe(id: string, _: string, listener: (event: SequencedEvent) => void) {
+      listeners.set(id, listener)
+      return () => listeners.delete(id)
+    },
+    async request(command: any, id: string) {
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime-' + id }
+      expect(command.payloads).toEqual({ kind: 'compact' })
+      views.push([id, command.detail, command.generation])
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const active: string[] = []
+  const foreground = createTaskObserver(client, {
+    onEvent: event => active.push(event.sessionId),
+    onError() {},
+  })
+  await foreground.select('a')
+  expect(observeRetainedTask(client, 'a', () => {})).toBeUndefined()
+  let changes = 0
+  const recent = observeRetainedTask(client, 'b', () => changes++)!
+  expect(await recent.ready).toBe('attached')
+  const stale = listeners.get('b')!
+  stale({sessionId: 'b'} as SequencedEvent)
+  listeners.get('a')!({sessionId: 'a'} as SequencedEvent)
+  expect(changes).toBe(1)
+  expect(active).toEqual(['a'])
+  await foreground.select('b')
+  recent.stop()
+  stale({sessionId: 'b'} as SequencedEvent)
+  listeners.get('b')!({sessionId: 'b'} as SequencedEvent)
+  expect(changes).toBe(1)
+  expect(active).toEqual(['a', 'b'])
+  expect(views).toEqual([['a', true, 2], ['b', true, 3], ['b', false, 4], ['a', false, 5], ['b', true, 6]])
+  foreground.stop()
+})
+
+test('retained observation requires compact filtered events and a live connection', () => {
+  const capabilities = { connected: true, runtimeEventsEnabled: true, taskViewsAvailable: true, transcriptWindowsAvailable: true }
+  for (const field of Object.keys(capabilities)) {
+    expect(observeRetainedTask({ ...capabilities, [field]: false } as unknown as WakuClient, 'b', () => {})).toBeUndefined()
+  }
 })

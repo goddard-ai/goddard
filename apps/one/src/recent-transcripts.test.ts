@@ -126,3 +126,108 @@ test('a missing or archived task loses its cached window without affecting anoth
   await store.open(b.client, 'same')
   expect(b.requests.at(-1)?.knownRevision).toBeUndefined()
 })
+
+async function runningVisit() {
+  const recent = createRecentTranscripts(2, 0)
+  const store = createTranscriptStore()
+  store.retain(recent)
+  const views: boolean[] = []
+  const revisions: Array<number | undefined> = []
+  let emit: (() => void) | undefined
+  let close: ((state: string) => void) | undefined
+  let resolveRead!: () => void
+  const refreshed = new Promise<void>((resolve) => {
+    resolveRead = resolve
+  })
+  const client = {
+    connected: true,
+    runtimeEventsEnabled: true,
+    taskViewsAvailable: true,
+    transcriptWindowsAvailable: true,
+    subscribeConnectionState(fn: (state: string) => void) {
+      close = fn
+      fn('connected')
+      return () => {
+        close = undefined
+      }
+    },
+    subscribe(_id: string, _runtime: string, fn: (event: unknown) => void) {
+      emit = () => fn({ sessionId: 'a', event: { kind: 'textDelta' } })
+      return () => {
+        emit = undefined
+      }
+    },
+    async request(command: any) {
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      if (command.type === 'setTaskView') {
+        views.push(command.detail)
+        return { type: 'ack' }
+      }
+      if (command.type !== 'readTranscriptWindow') throw new Error('Unexpected command')
+      revisions.push(command.request.knownRevision)
+      if (revisions.length === 3) resolveRead()
+      return result('a', revisions.length)
+    },
+  } as unknown as WakuClient
+  const task = { id: 'a', status: 'working' as const, updated_at: 1 }
+  await store.open(client, 'a')
+  store.clear()
+  await recent.observe(client, [task])
+  return {
+    recent,
+    store,
+    client,
+    task,
+    views,
+    revisions,
+    refreshed,
+    emit: () => emit!(),
+    disconnect: () => close!('disconnected'),
+    subscribed: () => !!emit || !!close,
+  }
+}
+
+test('running visits coalesce background deltas without catalog changes and stop on eviction', async () => {
+  const { recent, store, client, task, views, revisions, refreshed, emit, subscribed } = await runningVisit()
+  expect(views).toEqual([true])
+  for (let i = 0; i < 30; i++) emit()
+  await refreshed
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(revisions).toEqual([undefined, 1, 2])
+  emit()
+  await store.open(client, 'a')
+  expect(revisions.at(-1)).toBe(3)
+  expect(views).toEqual([true, false])
+  expect(subscribed()).toBe(false)
+  store.clear()
+  await recent.observe(client, [task])
+  emit()
+  recent.resize(0)
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(revisions).toHaveLength(5)
+  expect(views).toEqual([true, false, true, false])
+  expect(subscribed()).toBe(false)
+})
+
+test('settlement releases the live view, reads the final window and cancels the queued refresh', async () => {
+  const { recent, store, client, task, views, revisions, emit, subscribed } = await runningVisit()
+  emit()
+  await recent.observe(client, [{ ...task, status: 'idle' }])
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(subscribed()).toBe(false)
+  expect(views).toEqual([true, false])
+  expect(revisions).toEqual([undefined, 1, 2])
+  await store.open(client, task.id)
+  expect(revisions.at(-1)).toBe(3)
+})
+
+test('disconnect cancels pending updates and drops the previous connection’s cached data', async () => {
+  const { store, client, task, revisions, emit, disconnect, subscribed } = await runningVisit()
+  emit()
+  disconnect()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(subscribed()).toBe(false)
+  expect(revisions).toEqual([undefined, 1])
+  await store.open(client, task.id)
+  expect(revisions.at(-1)).toBeUndefined()
+})
