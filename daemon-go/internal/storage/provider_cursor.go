@@ -54,6 +54,23 @@ func decodeProviderCursor(raw []byte) (map[string]any, bool) {
 	return value, true
 }
 
+// LaunchCursor validates the original tagged cursor before dropping a
+// previous provider's resume state. Old saves can retain that state across
+// a provider switch. Never pass it to the new provider or rewrite history.
+func LaunchCursor(provider string, raw json.RawMessage) (json.RawMessage, error) {
+	if !saveNonNull(raw) {
+		return nil, nil
+	}
+	cursor, ok := decodeProviderCursor(raw)
+	if !ok {
+		return nil, errors.New("daemon received an invalid provider cursor")
+	}
+	if cursor["provider"] != provider {
+		return nil, nil
+	}
+	return json.Marshal(cursor)
+}
+
 func decodeSuspendedProvider(raw []byte) (map[string]any, bool) {
 	fields, err := strictFields(raw, "provider", "cursor", "boundary")
 	if err != nil {

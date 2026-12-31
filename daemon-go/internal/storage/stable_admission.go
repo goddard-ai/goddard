@@ -81,22 +81,29 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("stable runtime launch feature is not yet supported")
 		}
 	}
+	saved, err := LaunchCursor(opts.Provider, session["provider_cursor"])
+	if err != nil {
+		return nil, err
+	}
+	requested, err := LaunchCursor(opts.Provider, opts.ResumeCursor)
+	if err != nil {
+		return nil, err
+	}
 	var resume string
-	if saveNonNull(session["provider_cursor"]) || saveNonNull(opts.ResumeCursor) {
+	if saved != nil || requested != nil {
 		if opts.Provider != "codex" || !opts.PersistentCodex {
-			return nil, errors.New("stable runtime launch feature is not yet supported")
+			return nil, errors.New("the stable runtime cannot resume a legacy provider session")
 		}
-		var cursor struct{ Provider, ThreadID string }
-		if json.Unmarshal(session["provider_cursor"], &cursor) != nil || cursor.Provider != "codex" || cursor.ThreadID == "" {
+		var cursor struct {
+			ThreadID string `json:"threadId"`
+		}
+		if json.Unmarshal(saved, &cursor) != nil || cursor.ThreadID == "" {
 			return nil, errors.New("invalid durable Codex resume cursor")
 		}
-		if saveNonNull(opts.ResumeCursor) {
-			var requested struct{ Provider, ThreadID string }
-			if json.Unmarshal(opts.ResumeCursor, &requested) != nil || requested != cursor {
-				return nil, errors.New("runtime resume cursor does not match the task")
-			}
-		}
 		resume = cursor.ThreadID
+		if requested != nil && (json.Unmarshal(requested, &cursor) != nil || cursor.ThreadID != resume) {
+			return nil, errors.New("runtime resume cursor does not match the task")
+		}
 	}
 	if saveNonNull(session["pending_provider_context"]) {
 		_, hasContext, err := pendingPromptContext(session)

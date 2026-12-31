@@ -95,11 +95,12 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 			return opts, errors.New("stable runtime service tier/context window options are not supported")
 		}
 	}
-	if v := bytes.TrimSpace(fields["providerCursor"]); len(v) != 0 && !bytes.Equal(v, []byte("null")) {
-		if opts.Provider != "codex" {
-			return opts, errors.New("the stable runtime cannot resume a legacy provider session")
-		}
-		opts.ResumeCursor = fields["providerCursor"]
+	opts.ResumeCursor, err = storage.LaunchCursor(opts.Provider, fields["providerCursor"])
+	if err != nil {
+		return opts, err
+	}
+	if opts.ResumeCursor != nil && opts.Provider != "codex" {
+		return opts, errors.New("the stable runtime cannot resume a legacy provider session")
 	}
 	opts.ValidateConfiguration = true
 	return opts, nil

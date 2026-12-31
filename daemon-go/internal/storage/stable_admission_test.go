@@ -64,3 +64,30 @@ func TestPersistentCodexLaunchUsesDurableCursor(t *testing.T) {
 		t.Fatal("resume attempted with an adapter that lacks persistent threads")
 	}
 }
+
+func TestLaunchIgnoresOnlyValidForeignProviderCursors(t *testing.T) {
+	old := json.RawMessage(`{"provider":"claude","sessionId":"previous"}`)
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`), "provider_cursor": old}
+	opts := StableAdmissionOptions{Provider: "codex", PersistentCodex: true, Mode: "ask", CWD: "/tmp/project", Binary: "/tmp/codex", ResumeCursor: old}
+	columns := SessionColumns{Provider: "codex"}
+	launch, err := stableLaunchPayload(opts, session, columns)
+	if err != nil || strings.Contains(string(launch), "resumeThreadId") || string(session["provider_cursor"]) != string(old) {
+		t.Fatalf("foreign cursor launch %s: %v", launch, err)
+	}
+	opts.ResumeCursor = json.RawMessage(`{"provider":"codex","threadId":"substituted"}`)
+	if _, err = stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("client supplied a thread without matching durable state")
+	}
+	session["provider_cursor"] = json.RawMessage(`{"provider":"codex","threadId":"durable","THREADID":"ignored"}`)
+	opts.ResumeCursor = old
+	launch, err = stableLaunchPayload(opts, session, columns)
+	if err != nil || !strings.Contains(string(launch), `"resumeThreadId":"durable"`) {
+		t.Fatalf("lost durable thread %s: %v", launch, err)
+	}
+	for _, invalid := range []string{`{"provider":"claude"}`, `{"provider":"codex","threadId":"other","threadId":"durable"}`, `{"provider":"unknown","sessionId":"x"}`} {
+		opts.ResumeCursor = json.RawMessage(invalid)
+		if _, err = stableLaunchPayload(opts, session, columns); err == nil {
+			t.Errorf("accepted malformed cursor %s", invalid)
+		}
+	}
+}
