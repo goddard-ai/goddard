@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -21,7 +22,7 @@ var ErrAgentQueueRetry = errors.New("agent prompt queue changed before dispatch"
 // means delivery requires reconciliation. The lifecycle gate revalidates
 // eligibility and queue identity before the write.
 func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt)) (bool, error) {
-	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil)
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil, nil)
 }
 
 // ComposerAuthority verifies that a persisted human receipt still matches the
@@ -32,10 +33,21 @@ func (a *ManagedStableAttachment) DrainComposerQueueOnce(ctx context.Context, no
 	if authorize == nil {
 		return false, errors.New("employee prompt authority is unavailable")
 	}
-	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, authorize)
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, authorize, nil)
 }
 
-func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority) (bool, error) {
+// ReportAuthority checks the managed recipient under the same transaction
+// as the transcript and submission intent. The lease pins rotation state.
+type ReportAuthority func(ctx context.Context, task string) (check func(context.Context, *sql.Conn) error, release func(), err error)
+
+func (a *ManagedStableAttachment) DrainBossQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), composer ComposerAuthority, report ReportAuthority) (bool, error) {
+	if report == nil {
+		return false, errors.New("Boss report authority is unavailable")
+	}
+	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, composer, report)
+}
+
+func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority, report ReportAuthority) (bool, error) {
 	if a == nil || ctx == nil || newID == nil || notify == nil {
 		return false, errors.New("agent queue drain is unavailable")
 	}
@@ -74,9 +86,21 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		if sender, ok := agent["sentBy"].(string); ok {
 			prompt.SentByTask = &sender
 		}
+		if report != nil && value["report_trigger"] != nil {
+			prompt.Hidden, _ = value["hidden"].(bool)
+			prompt.ReportTrigger, err = json.Marshal(value["report_trigger"])
+			if err != nil {
+				return false, err
+			}
+		}
 		break
 	}
-	if prompt.MessageID == "" || (authorize != nil && prompt.SentByTask != nil) {
+	if prompt.MessageID == "" {
+		return false, nil
+	}
+	// Ordinary managed input needs its own human receipt. The report path
+	// must never authorize unrelated agent messages on a managed task.
+	if len(prompt.ReportTrigger) == 0 && (authorize != nil || report != nil) && (prompt.SentByTask != nil || authorize == nil) {
 		return false, nil
 	}
 	delivery := StableSubmission{MessageID: prompt.MessageID}
@@ -100,7 +124,20 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		committed = true
 		notify(prompt)
 	}
-	if authorize == nil {
+	if len(prompt.ReportTrigger) > 0 {
+		check, release, e := report(ctx, a.taskID)
+		if e != nil {
+			return false, e
+		}
+		if release != nil {
+			defer release()
+		}
+		if check == nil {
+			return false, errors.New("Boss report authority is unavailable")
+		}
+		prompt.agentQueue = true
+		_, err = a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, publish, nil, check)
+	} else if authorize == nil {
 		_, err = a.submitAgentQueuedPrompt(ctx, prompt, delivery, "", nowSeconds, nowMillis, publish)
 	} else {
 		check := func(ctx context.Context, conn *sql.Conn) error {
@@ -133,7 +170,7 @@ func validateAgentQueueSubmission(prompt SubmittedPrompt, queue, turns []map[str
 	if active != "" {
 		return errAgentPromptNotReady
 	}
-	if prompt.Hidden || prompt.Presentation != nil || len(prompt.Attachments) != 0 || len(prompt.ReportTrigger) != 0 || len(prompt.ReferenceContext) != 0 {
+	if prompt.Presentation != nil || len(prompt.Attachments) != 0 || len(prompt.ReferenceContext) != 0 {
 		return invalid
 	}
 	if len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "interrupted" && jsonString(turns[len(turns)-1]["interruption"]) == "you" {
@@ -161,9 +198,19 @@ func validateAgentQueueSubmission(prompt SubmittedPrompt, queue, turns []map[str
 		return ErrAgentQueueRetry
 	}
 	// Other queued variants require their own projection and transport logic.
-	for _, field := range []string{"configuration", "display_content", "attachments", "atoms", "hidden", "report_trigger", "outcome_reminder", "durable"} {
+	for _, field := range []string{"configuration", "display_content", "attachments", "atoms", "outcome_reminder", "durable"} {
 		if _, exists := first[field]; exists {
 			return invalid
+		}
+	}
+	if prompt.Hidden || len(prompt.ReportTrigger) != 0 || first["hidden"] != nil || first["report_trigger"] != nil {
+		trigger, ok := first["report_trigger"].(map[string]any)
+		if !ok || !prompt.Hidden || first["hidden"] != true || prompt.SentByTask == nil || trigger["employee"] != *prompt.SentByTask || trigger["eventId"] != prompt.MessageID || trigger["boundary"] != "opening" {
+			return invalid
+		}
+		raw, err := json.Marshal(trigger)
+		if err != nil || !bytes.Equal(raw, prompt.ReportTrigger) {
+			return ErrAgentQueueRetry
 		}
 	}
 	source, ok := first["source"].(map[string]any)

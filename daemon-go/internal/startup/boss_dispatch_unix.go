@@ -146,6 +146,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}, release, nil
 	}
 	runtime.Start.AuthorizeComposer = boss.AuthorizeLiveComposer
+	runtime.Start.AuthorizeReport = gate.AuthorizeReport
 	runtime.Start.AuthorizeBossChat = func(ctx context.Context, task, cwd string) (func(context.Context, *sql.Conn) error, func(), error) {
 		validate, release, err := authorizeBossChat(ctx, task)
 		if err != nil || validate == nil {

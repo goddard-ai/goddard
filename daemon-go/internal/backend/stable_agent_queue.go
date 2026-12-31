@@ -198,7 +198,7 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 	}
 	var notifyErr error
 	notify := func(prompt storage.SubmittedPrompt) {
-		payload, e := json.Marshal(map[string]any{"message": prompt.Message, "turnId": prompt.TurnID, "messageId": prompt.MessageID, "sentByTask": prompt.SentByTask, "hidden": prompt.Hidden, "reportTrigger": nil, "referenceContext": nil})
+		payload, e := json.Marshal(map[string]any{"message": prompt.Message, "turnId": prompt.TurnID, "messageId": prompt.MessageID, "sentByTask": prompt.SentByTask, "hidden": prompt.Hidden, "reportTrigger": prompt.ReportTrigger, "referenceContext": prompt.ReferenceContext})
 		if e != nil {
 			notifyErr = e
 			return
@@ -217,7 +217,13 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: queuePayload}, true)
 	}
 	var err error
-	if expected.composer != nil {
+	if expected.reports != nil {
+		owner, ok := expected.owner.(*storage.ManagedStableAttachment)
+		if !ok {
+			return errors.New("Boss report queue owner is unavailable")
+		}
+		_, err = owner.DrainBossQueueOnce(ctx, seconds, millis, newID, notify, expected.composer, expected.reports)
+	} else if expected.composer != nil {
 		owner, ok := expected.owner.(employeeComposerOwner)
 		if !ok {
 			return errors.New("employee queue owner is unavailable")

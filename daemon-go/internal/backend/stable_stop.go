@@ -32,6 +32,7 @@ type stableStopRoute struct {
 	pump         *runtimeEventPump
 	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
 	composer     storage.ComposerAuthority
+	reports      storage.ReportAuthority
 	localQueue   bool
 	queueReady   bool // guarded by route.mu; route activation completed
 	// Recovery requires restored requests and initial replay to have completed.

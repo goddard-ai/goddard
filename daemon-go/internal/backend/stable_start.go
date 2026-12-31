@@ -36,6 +36,7 @@ type StableStartConfig struct {
 	LaunchMCP             func(provider string, managed bool) (storage.MCPLaunch, error)
 	PersistentCodex       bool
 	AuthorizeComposer     storage.ComposerAuthority
+	AuthorizeReport       storage.ReportAuthority
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
@@ -368,6 +369,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	if opts.BossAuthorize != nil && !opts.BossCoordinator {
 		route.composer = b.Start.AuthorizeComposer
+	}
+	if opts.BossAuthorize != nil || opts.BossCoordinator {
+		route.reports = b.Start.AuthorizeReport
 	}
 	retireStartup := func() {
 		b.mu.Lock()
