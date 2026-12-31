@@ -24,7 +24,7 @@ export function useTaskArchive(
     recordSweep(task: AgentSession): void
     finishBatch(): void
   },
-  finish: (saved: AgentSession[], undo: boolean, remote: boolean, sweep: boolean, count: number) => void,
+  finish: (saved: AgentSession[], undo: boolean, remote: RemoteArchive | undefined, sweep: boolean, count: number) => void,
 ) {
   const batch = useMemo(() => createArchiveBatch(), [client])
   const owner = useRef<typeof batch | null>(batch)
@@ -133,7 +133,7 @@ export function useTaskArchive(
         }
         setWorking(false)
         setFailure([...new Set(failures)].join(' '))
-        completed.current(saved, undo, !!remote, !!sweepDays, batch.receipts.length)
+        completed.current(saved, undo, remote, !!sweepDays, batch.receipts.length)
         if (!remote) cleanup.finishBatch()
       }
     }

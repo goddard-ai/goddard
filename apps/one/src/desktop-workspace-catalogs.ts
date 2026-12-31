@@ -15,6 +15,7 @@ import { createRemoteForks } from './remote-forks'
 import { createRemoteFollowUps } from './remote-follow-ups'
 import { createRemoteTaskSelection, type DraftWorktree } from './remote-task-selection'
 import { sidebarTaskVisible } from './sidebar-tasks'
+import type { RemoteHistoryLocation } from './desktop-navigation-history'
 import { createDaemonRouting } from './daemon-routing'
 import type { createRemoteDaemons } from './remote-daemons'
 
@@ -192,6 +193,15 @@ export function createDesktopWorkspaceCatalogs(
             task,
           }))
       })
+    },
+    remoteHistoryTarget({ hostId, identity, id, inspection }: RemoteHistoryLocation): RemoteTaskTarget | null {
+      const catalog = remotes.state.hosts[hostId]?.catalog
+      if (!catalog || !('type' in catalog) || remotes.identityFor(hostId) !== identity) return null
+      const projectId = inspection?.projectId ?? catalog.sessions.find(task => task.id === id)?.project_id
+      if (!projectId) return null
+      const target: RemoteTaskTarget = { hostId, identity, sessionId: id, projectId }
+      if (inspection) target.inspection = { at: inspection.at, revision: inspection.revision }
+      return selectedTask(target) ? target : null
     },
     remoteTaskDirectory(target: RemoteTaskTarget) {
       const row = currentTask(target)

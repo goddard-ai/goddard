@@ -1,0 +1,1 @@
+- In One, Back and Forward can revisit a remote archived transcript without restoring it. Archiving a task clears earlier visits to that task on its host.

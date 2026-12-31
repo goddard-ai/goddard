@@ -4688,6 +4688,7 @@ function DesktopWorkspace() {
     () => followUps$,
     queueArchiveCleanup,
     (saved, undo, remote, sweep, count) => {
+      if (!undo && !sweep && saved.length) taskHistory.removeTasks(saved.map(task => task.id), remote)
       if (remote) {
         if (saved.length && !sweep && !undo) showTaskToast(count, 'archived')
         return
@@ -4773,6 +4774,7 @@ function DesktopWorkspace() {
       }, task)
       if (!source.current()) return
       archive.forgetRemoved(task, identity ?? undefined)
+      taskHistory.removeTasks([task.id], host && identity ? { hostId: host, identity } : undefined)
       if (host) {
         if (source.selected() === task.id) remoteWorkspace?.catalogs.selection.clear()
       } else {
@@ -7904,7 +7906,11 @@ function DesktopWorkspace() {
     else if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
     else if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
     else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
-      entry = { kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity }
+      entry = {
+        kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity,
+        inspection: inspection && historyRemoteTask === historyRemoteId
+          ? { projectId: inspection.projectId, ...inspection.receipt } : undefined,
+      }
     } else if (historyLocalTask) {
       entry = { kind: 'task', id: historyLocalTask }
     }
@@ -7928,19 +7934,13 @@ function DesktopWorkspace() {
   }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
     browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox,
     selectedTerminalId, historyLocalTask,
-    navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, taskState])
+    navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
 
   function historyTarget(entry: DesktopLocation) {
     if (entry.kind === 'inbox') return desktopPreferences.githubInbox
     if (entry.kind === 'projects')
       return restoreProjectsTarget(entry, desktopPreferences.projectsPage, browserProjects)
-    if (entry.kind === 'remote') {
-      const catalogs = remoteWorkspace?.catalogs
-      if (!catalogs || catalogs.identityFor(entry.hostId) !== entry.identity) return
-      return catalogs.remoteSidebarTasks().find((row) =>
-        row.target.hostId === entry.hostId && row.target.sessionId === entry.id,
-      )
-    }
+    if (entry.kind === 'remote') return remoteWorkspace?.catalogs.remoteHistoryTarget(entry)
     if (entry.kind === 'terminal')
       return terminals.find((item) => item.id === entry.id && (!item.owner || item.detached))
     return taskState?.sessions.find((task) => task.id === entry.id && (sidebarTaskVisible(task) || managedIds.has(task.id)))
@@ -7964,12 +7964,10 @@ function DesktopWorkspace() {
       return
     }
     if (entry.kind === 'remote') {
-      const row = remoteWorkspace?.catalogs.remoteSidebarTasks().find((item) =>
-        item.target.hostId === entry.hostId && item.target.identity === entry.identity && item.target.sessionId === entry.id,
-      )
-      if (row) {
+      const target = remoteWorkspace?.catalogs.remoteHistoryTarget(entry)
+      if (target) {
         setFocusedProjectId(null)
-        void openRemoteTask(row.target).then((opened) => {
+        void openRemoteTask(target).then((opened) => {
           if (!opened) taskHistory.cancel(entry)
           refreshHistory((revision) => revision + 1)
         })

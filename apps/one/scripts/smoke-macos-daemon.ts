@@ -66,6 +66,7 @@ import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from 
 import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
+import { createDesktopNavigationHistory } from '../src/desktop-navigation-history'
 import { remoteTaskVisit } from '../src/remote-palette'
 import { sidebarDormancyTargets } from '../src/sidebar-selection'
 import { sidebarTaskDormant } from '../src/sidebar-tasks'
@@ -3440,6 +3441,32 @@ async function checkRemoteArchiveBatch(client: WakuClient, project: Project, add
     if (landing.data?.kind !== 'window' || landing.data.window.sessionId !== source.id ||
         !landing.data.window.entries.some(entry => entry.data.kind === 'message' && entry.data.message.id === message))
       throw new Error('Inspection could not navigate to a saved message.')
+    const history = createDesktopNavigationHistory()
+    function recordInspection() {
+      const { inspection, state } = catalogs.selection
+      if (!inspection || !state.sessionId || !state.hostId) throw new Error('Missing remote inspection.')
+      history.visit({
+        kind: 'remote', id: state.sessionId, hostId: state.hostId, identity: inspection.identity,
+        inspection: { projectId: inspection.projectId, ...inspection.receipt },
+      })
+    }
+    recordInspection()
+    if (!await catalogs.selection.select(remoteTaskVisit(host.id, identity, pending[1]!, 'inspect')))
+      throw new Error('Could not inspect a second archived task.')
+    recordInspection()
+    for (const direction of [-1, 1] as const) {
+      const entry = history.begin(direction, item => item.kind === 'remote' && !!catalogs.remoteHistoryTarget(item))
+      const target = entry?.kind === 'remote' ? catalogs.remoteHistoryTarget(entry) : null
+      if (!target?.inspection || !await catalogs.selection.select(target))
+        throw new Error('History failed to revisit the archived transcript.')
+      const until = Date.now() + 5000
+      while (transcript.loading && Date.now() < until) await Bun.sleep(25)
+      if (live.taskId || transcript.data?.kind !== 'window' ||
+          transcript.data.window.sessionId !== ids[direction === -1 ? 0 : 1])
+        throw new Error('History activated a runtime or opened the wrong transcript.')
+      recordInspection()
+    }
+    console.log('Back and Forward revisited both remote archived transcripts.')
     const inspected = await client.request({ type: 'loadTaskState' })
     const unchanged = inspected.type === 'taskState' && inspected.sessions.find(row => row.id === source.id)
     if (!unchanged || unchanged.archived_at !== source.archived_at ||

@@ -121,7 +121,9 @@ export function createRemoteTaskSelection(
   return {
     state: readonly(state),
     get inspection() {
-      return selected?.inspection ? { identity: selected.identity, client } : null
+      return selected?.inspection
+        ? { identity: selected.identity, client, receipt: selected.inspection, projectId: selected.projectId }
+        : null
     },
     transcript,
     landingTranscript,

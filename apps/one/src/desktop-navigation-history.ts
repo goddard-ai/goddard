@@ -12,11 +12,19 @@ export function restoreProjectsTarget(entry: ProjectsLocation, enabled: boolean,
     project.remote?.identity === entry.identity)
 }
 
+export type RemoteHistoryLocation = {
+  kind: 'remote'
+  id: string
+  hostId: string
+  identity: object
+  inspection?: { projectId: string; at: number; revision: number }
+}
+
 export type DesktopLocation =
   | ProjectsLocation
   | { kind: 'inbox' }
   | { kind: 'task' | 'terminal'; id: string }
-  | { kind: 'remote'; id: string; hostId: string; identity: object }
+  | RemoteHistoryLocation
 
 export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocation) {
   if (first.kind === 'inbox' || second.kind === 'inbox') return first.kind === second.kind
@@ -24,7 +32,10 @@ export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocat
     (first.kind !== 'projects' || (second.kind === 'projects' &&
       first.path === second.path && first.identity === second.identity)) &&
     (first.kind !== 'remote' || (second.kind === 'remote' &&
-      first.hostId === second.hostId && first.identity === second.identity))
+      first.hostId === second.hostId && first.identity === second.identity &&
+      first.inspection?.projectId === second.inspection?.projectId &&
+      first.inspection?.at === second.inspection?.at &&
+      first.inspection?.revision === second.inspection?.revision))
 }
 
 type PersistedTaskHistory = { back: string[]; forward: string[] }
@@ -85,6 +96,24 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
   }
 
   return {
+    // Archiving removes prior visits even if the task is later restored.
+    // A pending hop may point past one of the removed entries.
+    removeTasks(ids: readonly string[], owner?: { hostId: string; identity: object }) {
+      const removed = new Set(ids)
+      const keep = (entry: DesktopLocation) => {
+        if (entry.kind === 'task') return !!owner || !removed.has(entry.id)
+        return entry.kind !== 'remote' || entry.identity !== owner?.identity ||
+          entry.hostId !== owner.hostId || !removed.has(entry.id)
+      }
+      if (pending) {
+        const stack = pending.direction === -1 ? back : forward
+        if (!keep(pending.entry)) pending = null
+        else pending.index = stack.slice(0, pending.index).filter(keep).length
+      }
+      back = back.filter(keep)
+      forward = forward.filter(keep)
+      if (current && !keep(current)) current = null
+    },
     // Rotation changes the address of a conversation, not its place in
     // history. Preserve both stacks, including an outstanding remote hop.
     rotateBoss(from: DesktopLocation, to: string) {

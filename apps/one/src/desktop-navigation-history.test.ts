@@ -134,3 +134,51 @@ test('disabled Inbox is skipped when restoring a remote task from Projects', () 
   history.visit(remote)
   expect(history.begin(1, available)?.kind).toBe('projects')
 })
+
+test('archive prunes only the matching owner and keeps an in-flight hop at its new index', () => {
+  const history = createDesktopNavigationHistory()
+  const east = { kind: 'remote', hostId: 'east', identity: {}, id: 'same' } as const
+  const west = { ...east, hostId: 'west', identity: {} }
+  const local = task('same')
+  const terminal = { kind: 'terminal', id: 'same' } as const
+  for (const entry of [local, east, west, terminal]) history.visit(entry)
+  expect(history.begin(-1, available)).toBe(west)
+  history.removeTasks(['same'], east)
+  history.visit(west)
+  expect(history.begin(-1, available)).toBe(local)
+  history.visit(local)
+  history.removeTasks(['same'], west)
+  expect(history.begin(1, available)).toBe(terminal)
+  history.visit(terminal)
+  expect(history.begin(-1, available)).toBe(local)
+  history.removeTasks(['same'])
+  expect(history.canMove(-1, available)).toBe(false)
+  history.visit(task('next'))
+  expect(history.begin(-1, available)).toBe(terminal)
+})
+
+test('archiving the current task cannot put it back on the stack during handoff', () => {
+  const history = createDesktopNavigationHistory()
+  history.visit(task('older'))
+  history.visit(task('archived'))
+  history.removeTasks(['archived'])
+  history.visit(task('destination'))
+  expect(history.begin(-1, available)).toEqual(task('older'))
+})
+
+test('an archived inspection stays distinct from a normal visit or later archive of the same remote task', () => {
+  const history = createDesktopNavigationHistory()
+  const active = { kind: 'remote', hostId: 'east', identity: {}, id: 'same' } as const
+  const inspection = { projectId: 'repo', at: 100, revision: 4 }
+  const archived = { ...active, inspection }
+  const newer = { ...active, inspection: { ...inspection, revision: 6 } }
+  history.visit(active)
+  history.visit(archived)
+  history.visit(newer)
+  expect(history.begin(-1, available)).toEqual(archived)
+  history.visit({ ...archived, inspection: { ...inspection } })
+  expect(history.begin(-1, available)).toEqual(active)
+  history.visit(active)
+  expect(history.begin(1, available)).toEqual(archived)
+  expect(history.snapshot(available)).toEqual({ back: [], forward: [] })
+})
