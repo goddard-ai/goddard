@@ -5,6 +5,7 @@ import { gitControlShortcut, useGitReviewShortcuts, useGitModalKeys } from './us
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
 import { SurfaceActions, SurfaceStrip } from './surface-chooser'
+import type { TerminalGitDraft } from './terminal-git'
 import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
@@ -112,7 +113,12 @@ type GitPanelProps = {
   onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
 } | {
   task: null
-  terminal: { pane: string; verifyRoot: () => Promise<boolean>; refreshRoot: () => Promise<boolean> }
+  terminal: {
+    pane: string
+    draft: TerminalGitDraft
+    verifyRoot: () => Promise<boolean>
+    refreshRoot: () => Promise<boolean>
+  }
   onResolveConflict?: never
 })
 
@@ -368,7 +374,12 @@ function ReadyGitPanel({
     [surfaceId, task?.incognito, pendingCommit],
   )
   // A user edit (including clearing the input) always wins over receipt text.
-  const [draft, setMessage] = useState<string | typeof commitIntent>(null)
+  const [draft, setMessage] = useState<string | typeof commitIntent>(
+    () => uncertain ? null : terminal?.draft.message ?? null,
+  )
+  useLayoutEffect(() => {
+    if (terminal) terminal.draft.message = typeof draft === 'string' ? draft : ''
+  }, [terminal?.draft, draft])
   const message = typeof draft === 'string'
     ? draft
     : recoverCommitDraft(
@@ -468,8 +479,8 @@ function ReadyGitPanel({
     setFileTarget(target)
   }
   const commitReviews = useMemo<{ current: readonly ReviewedPatch[] }>(
-    () => ({ current: [] }),
-    [client, checkout, surfaceId, task?.incognito],
+    () => terminal?.draft.reviews ?? { current: [] },
+    [client, checkout, surfaceId, task?.incognito, terminal?.draft],
   )
   useLayoutEffect(
     () => registerCommitReviews({ client, checkout, task }, commitReviews),
@@ -767,6 +778,8 @@ function ReadyGitPanel({
           task?.id,
           reviewed.branch,
         )
+        // From dispatch onward only the receipt can authorize recovery.
+        if (terminal) terminal.draft.message = ''
       } catch {
         const existing = readPendingCommit(commitKey)
         setPendingCommit(existing)

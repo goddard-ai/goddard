@@ -176,7 +176,7 @@ import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, 
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
-import { remoteTerminalGitDaemon, terminalGitTarget, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
+import { createTerminalGitDraft, remoteTerminalGitDaemon, terminalGitTarget, watchTerminalGitRoot, type TerminalGitDraft, type TerminalGitRoot } from './terminal-git'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
@@ -7089,8 +7089,17 @@ function DesktopWorkspace() {
     terminalGitRoot.scope === ambientGit.scope && terminalGitRoot.current() &&
     ambientProject !== null && (!ambientProject || (ambientOwner.state === 'ready' && ambientOwner.current()))
   const standaloneGit = ambientHost ? standaloneScope(ambientHost) : daemonIdentity
+  const terminalDraft = useMemo(createTerminalGitDraft, [
+    selectedTerminalId, ambientGit?.pane, ambientClient, standaloneGit, taskPanel, desktopPreferences.gitPanel,
+  ])
+  useEffect(() => {
+    if (!selectedTerminalId || taskPanel !== 'git') return
+    return ambientClient?.subscribeConnectionState(state => {
+      if (state !== 'connected') terminalDraft.clear()
+    })
+  }, [selectedTerminalId, taskPanel, ambientClient, terminalDraft])
   const [terminalPanelTarget, setTerminalPanelTarget] = useState<{
-    visit: TerminalGitRoot; project?: string; daemon: string; cwd: string
+    visit: TerminalGitRoot; project?: string; daemon: string; cwd: string; draft: TerminalGitDraft
   } | null>(null)
   useEffect(() => {
     if (!terminalGitAvailable || taskPanel !== 'git' || !terminalGitRoot || !ambientGit?.pane ||
@@ -7104,13 +7113,14 @@ function DesktopWorkspace() {
         ? terminalGitTarget(localStorage, standaloneGit, ambientGit.cwd, terminalGitRoot.root, ambientProject)
         : { daemon: standaloneGit, cwd: ambientGit.cwd }
       if (!target) throw new Error()
-      setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject })
+      const draft = terminalDraft.resolve(target, terminalGitRoot.root)
+      setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject, draft })
     } catch {
       setTerminalPanelTarget(null)
       setMode(null)
       setWorkspaceError('Another Git operation needs attention.')
     }
-  }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit])
+  }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit, terminalDraft])
   const terminalPanel = terminalGitAvailable && taskPanel === 'git' && terminalPanelTarget &&
     terminalPanelTarget.visit === terminalGitRoot && terminalPanelTarget.project === ambientProject
     ? terminalPanelTarget : null
@@ -11120,7 +11130,12 @@ function DesktopWorkspace() {
           daemon={terminalPanel.daemon}
           base={null}
           task={null}
-          terminal={{ pane: ambientGit.pane, verifyRoot: terminalPanel.visit.verifyRoot, refreshRoot: terminalPanel.visit.refreshRoot }}
+          terminal={{
+            pane: ambientGit.pane,
+            draft: terminalPanel.draft,
+            verifyRoot: terminalPanel.visit.verifyRoot,
+            refreshRoot: terminalPanel.visit.refreshRoot,
+          }}
           checkoutCurrent={() => terminalPanel.visit.current() && ambientGitRef.current === ambientGit.scope &&
             (ambientHost ? terminalHosts.client(ambientHost) : connectedClientRef.current) === terminalPanel.visit.client &&
             readAmbientProject() === terminalPanel.project && (!terminalPanel.project || ambientOwner.current())}

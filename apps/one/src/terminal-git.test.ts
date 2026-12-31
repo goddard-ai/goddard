@@ -3,6 +3,7 @@ import type { WakuClient } from '@waku/client'
 import { beginGitOperation, registerGitPanel } from './git-operation'
 import { remoteGitTarget } from './remote-git'
 import {
+  createTerminalGitDraft,
   remoteTerminalGitDaemon,
   terminalGitTarget,
   terminalGitDirectory,
@@ -284,4 +285,32 @@ test('a late shell scan cannot replace a newer checkout or authorize a stale mut
   expect(await scan).toBe(false)
   expect(visits.map((visit) => visit.root)).toEqual(['/work', '/work/sub'])
   watcher.stop()
+})
+
+test('terminal drafts follow the resolved checkout across cd but never cross journal owners', () => {
+  const panel = createTerminalGitDraft()
+  const storage = { getItem: () => null }
+  const first = terminalGitTarget(storage, 'host', '/repo/a', '/repo', 'project')!
+  const second = terminalGitTarget(storage, 'host', '/repo/b', '/repo', 'project')!
+  const draft = panel.resolve(first, '/repo')
+  draft.message = 'subject\n\nbody'
+  expect(panel.resolve(second, '/repo')).toBe(draft)
+  expect(panel.resolve(second, '/repo').message).toBe('subject\n\nbody')
+  expect(createTerminalGitDraft().resolve(first, '/repo').message).toBe('')
+  for (const [target, root] of [
+    [{ ...first, daemon: 'other' }, '/repo'],
+    [{ ...first, cwd: '/repo/a' }, '/repo'],
+    [first, null],
+    [first, '/repo/a'],
+  ] as const) {
+    const prior = panel.resolve(first, '/repo')
+    prior.message = 'private'
+    const changed = panel.resolve(target, root)
+    expect(changed.message).toBe('')
+    expect(changed.reviews).not.toBe(prior.reviews)
+    expect(panel.resolve(first, '/repo').message).toBe('')
+  }
+  panel.resolve(first, '/repo').message = 'before disconnect'
+  panel.clear()
+  expect(panel.resolve(first, '/repo').message).toBe('')
 })

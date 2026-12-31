@@ -1,3 +1,4 @@
+import { createTerminalGitDraft } from './terminal-git'
 import { watchCommitReview } from './git-commit-visit'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { mountedCommitReviews, registerCommitReviews } from './git-reviewed-patch'
@@ -1383,14 +1384,21 @@ test('standalone Git accepts typed messages without borrowing a task for generat
 test('standalone panel reviews protect palette commits without leaking to a task', async () => {
   const f = fixture()
   const context = { ...f.context, task: null, base: null }
-  const owner = { current: [panelPatch('staged', 'stale')] }
+  const panel = createTerminalGitDraft()
+  const target = { daemon: 'local', cwd: context.cwd }
+  const first = panel.resolve(target, context.cwd)
+  first.message = 'typed'
+  first.reviews.current = [panelPatch('staged', 'stale')]
+  const unmount = registerCommitReviews(context, first.reviews)
+  unmount()
+  const { reviews: owner, message } = panel.resolve(target, context.cwd)
   const remove = registerCommitReviews(context, owner)
   try {
     expect(mountedCommitReviews(context)).toBe(owner)
     expect(mountedCommitReviews({ ...context, task: { id: 'task' } })).toBeUndefined()
     const review = await loadCommitReview(context)
     await expect(
-      runCommitAction(context, review, 'commit', 'typed', false, f.storage),
+      runCommitAction(context, review, 'commit', message, false, f.storage),
     ).rejects.toThrow('since review')
     expect(f.calls.some((op) => op.type === 'commit')).toBe(false)
     expect(f.values.size).toBe(0)

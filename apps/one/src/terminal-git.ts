@@ -1,6 +1,28 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import type { ReviewedPatch } from './git-reviewed-patch'
 import { inspectGitRoot } from './git-file-content'
 import { gitPanelFor, pendingGitOperation } from './git-operation'
+
+export type TerminalGitDraft = {
+  message: string
+  reviews: { current: readonly ReviewedPatch[] }
+}
+
+// One open panel in one pane. A cd temporarily unmounts Git while the
+// daemon resolves the directory. Never carry text or reviews to a new root.
+export function createTerminalGitDraft() {
+  let saved: { key: string; draft: TerminalGitDraft } | null = null
+  return {
+    resolve(target: { daemon: string; cwd: string }, root: string | null) {
+      const key = JSON.stringify([target.daemon, target.cwd, root])
+      if (saved?.key !== key) saved = { key, draft: { message: '', reviews: { current: [] } } }
+      return saved.draft
+    },
+    clear() {
+      saved = null
+    },
+  }
+}
 
 export type TerminalGitRoot = {
   client: WakuClient

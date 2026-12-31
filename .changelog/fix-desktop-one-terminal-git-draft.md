@@ -1,0 +1,1 @@
+- Keep the standalone terminal Git draft and review when changing directories within the same checkout in One.
