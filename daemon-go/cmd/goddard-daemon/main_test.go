@@ -1073,6 +1073,33 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal("model notice", restarts, notice, err)
 		}
 		send("20000000-0000-4000-8000-000000000890", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"}}})
+		// Let the employee finish a turn before changing its grants. This
+		// retires the host without scheduling an interruption continuation.
+		employeeControl := func(id string, action map[string]any) {
+			t.Helper()
+			send("20000000-0000-4000-8000-000000000"+id, map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": action}})
+		}
+		employeeControl("891", map[string]any{"type": "prompt", "prompt": "assistant-answer"})
+		idleDeadline := time.Now().Add(12 * time.Second)
+		for {
+			var ready int
+			if err = db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN messages m ON m.session_id=s.id JOIN boss_records r ON json_extract(r.data,'$.sessionId')=s.id WHERE s.id=? AND s.status='idle' AND m.role='assistant' AND m.content='assistant done' AND r.collection='employees' AND r.lifecycle='working'`, bossReply.Result.SessionID).Scan(&ready); err != nil {
+				t.Fatal(err)
+			}
+			if ready == 1 {
+				break
+			}
+			if time.Now().After(idleDeadline) {
+				t.Fatal("employee did not settle after revival")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		employeeControl("892", map[string]any{"type": "setPermissions", "permissions": map[string]any{"integrationIds": []string{"fixture-only"}}})
+		employeeControl("893", map[string]any{"type": "prompt", "prompt": "cancel"})
+		if next := waitGeneration(generation + 3); next != generation+4 {
+			t.Fatal("unexpected cold prompt generation", next)
+		}
+		employeeControl("894", map[string]any{"type": "stop"})
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},

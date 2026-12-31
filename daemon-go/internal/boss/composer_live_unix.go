@@ -103,7 +103,7 @@ func (l *PromptAuthorityLease) AcceptLiveComposer(ctx context.Context, conn *sql
 }
 
 func (l *PromptAuthorityLease) AcceptEmployeePrompt(ctx context.Context, conn *sql.Conn, task string, input ControlPrompt) error {
-	id, prompt, delivery := input.ID, input.Prompt, input.Delivery
+	delivery := input.Delivery
 	row, err := readLiveComposer(ctx, conn, task)
 	if err != nil {
 		return err
@@ -119,6 +119,11 @@ func (l *PromptAuthorityLease) AcceptEmployeePrompt(ctx context.Context, conn *s
 			return err
 		}
 	}
+	return l.saveEmployeeReceipt(ctx, conn, row, input)
+}
+
+func (l *PromptAuthorityLease) saveEmployeeReceipt(ctx context.Context, conn *sql.Conn, row *liveComposerTicket, input ControlPrompt) error {
+	id, prompt, delivery := input.ID, input.Prompt, input.Delivery
 	prior, err := findComposerReceipt(row.receipts, id)
 	if err != nil {
 		return err

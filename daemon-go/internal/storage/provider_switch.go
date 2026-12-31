@@ -31,6 +31,7 @@ type ProviderSwitch struct {
 func PrepareProviderSwitch(snapshot map[string]json.RawMessage, columns SessionColumns, request ProviderSwitch) (LiveSessionChange, error) {
 	return prepareProviderSwitch(snapshot, columns, request, false)
 }
+
 func prepareProviderSwitch(snapshot sessionFields, columns SessionColumns, request ProviderSwitch, employee bool) (LiveSessionChange, error) {
 	fail := func(message string) (LiveSessionChange, error) { return LiveSessionChange{}, errors.New(message) }
 	if !sessionDetailLoaded(snapshot) {
@@ -207,19 +208,10 @@ func (s *LiveSessions) CommitProviderSwitch(ctx context.Context, change LiveSess
 	}
 	return s.commitProviderSwitch(ctx, id, change, nil)
 }
+
 func (s *LiveSessions) commitProviderSwitch(ctx context.Context, id string, change LiveSessionChange, commit func(context.Context, *sql.Conn) error) error {
 	return s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
-		link, err := LoadStableLink(ctx, conn, id)
-		if err != nil {
-			return err
-		}
-		if link != nil {
-			return errors.New("the provider runtime did not confirm it stopped")
-		}
-		if err = ensureNoPendingSwitchStop(ctx, conn, id); err != nil {
-			return err
-		}
-		if err = ensureSwitchCanRetireIntents(ctx, conn, id, nil); err != nil {
+		if err := RequireRetiredRuntime(ctx, conn, id); err != nil {
 			return err
 		}
 		if commit != nil {
@@ -227,4 +219,20 @@ func (s *LiveSessions) commitProviderSwitch(ctx context.Context, id string, chan
 		}
 		return nil
 	})
+}
+
+// RequireRetiredRuntime checks for a surviving link or unfinished provider
+// work inside the transaction that transfers a task to another runtime.
+func RequireRetiredRuntime(ctx context.Context, conn *sql.Conn, id string) error {
+	link, err := LoadStableLink(ctx, conn, id)
+	if err != nil {
+		return err
+	}
+	if link != nil {
+		return errors.New("the provider runtime did not confirm it stopped")
+	}
+	if err = ensureNoPendingSwitchStop(ctx, conn, id); err != nil {
+		return err
+	}
+	return ensureSwitchCanRetireIntents(ctx, conn, id, nil)
 }

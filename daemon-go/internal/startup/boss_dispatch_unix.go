@@ -496,6 +496,10 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			stale, err = lease.QueueControlPrompt(ctx, conn, task, input)
 			queued = err == nil
 		}
+		if errors.Is(err, boss.ErrComposerLive) && !runtime.HasEmployeeRoute(task) {
+			stale, err = lease.QueueDetachedEmployee(ctx, conn, task, input, composer)
+			queued = err == nil
+		}
 		closeErr := conn.Close()
 		if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
 			var live storage.EmployeeInput

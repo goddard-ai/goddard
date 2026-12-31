@@ -377,3 +377,11 @@ func (b *StableRuntimeBackend) LaunchPlanningSession(ctx context.Context, task s
 		b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
 	}, check)
 }
+
+// HasEmployeeRoute is called under the task lifecycle. A busy or recovering
+// route must keep its existing queue even when it cannot accept a prompt yet.
+func (b *StableRuntimeBackend) HasEmployeeRoute(task string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.routes[task] != nil
+}

@@ -53,7 +53,22 @@ func (l *PromptAuthorityLease) ConfirmQueuedLaunch(ctx context.Context, conn *sq
 				return errors.New("chain is not starting")
 			}
 			return validate(ctx, conn, state, employee)
-		}, l.confirmPlanDelivery)
+		}, func(ctx context.Context, conn *sql.Conn, state, employee planFields) error {
+			if err := l.confirmPlanDelivery(ctx, conn, state, employee); err != nil {
+				return err
+			}
+			// The transcript now owns this generation's accepted input. A
+			// subsequent revival must not resend the prior launch envelope.
+			ticket, err := continuityObject(employee["ticket"])
+			if err != nil {
+				return err
+			}
+			ticket["prompt"] = json.RawMessage(`""`)
+			delete(ticket, "pendingPrompts")
+			delete(ticket, "transferredPromptIds")
+			employee["ticket"], err = json.Marshal(ticket)
+			return err
+		})
 		return err
 	})
 	if err != nil {

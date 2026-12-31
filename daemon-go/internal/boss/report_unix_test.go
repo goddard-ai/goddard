@@ -16,6 +16,10 @@ import (
 
 func reportRoster(t *testing.T) (*PromptAuthorityGate, *sql.DB, string, string, string) {
 	t.Helper()
+	return reportRosterWithHistory(t, false)
+}
+
+func reportRosterWithHistory(t *testing.T, started bool) (*PromptAuthorityGate, *sql.DB, string, string, string) {
 	root, ctx := t.TempDir(), t.Context()
 	owner, err := storage.OpenDataDirectoryOwner(root, nil)
 	if err != nil {
@@ -49,6 +53,10 @@ func reportRoster(t *testing.T) (*PromptAuthorityGate, *sql.DB, string, string, 
 			t.Fatal(err)
 		}
 		delete(row, "detail_loaded")
+		if started && id == employee {
+			row["messages"] = []any{map[string]any{"id": "30000000-0000-4000-8000-000000000003", "role": "user", "content": "first", "created_at": 1, "streaming": false}}
+			row["queued_messages"] = []any{map[string]any{"id": "30000000-0000-4000-8000-000000000004", "content": "parked", "created_at": 2, "source": map[string]any{"agent": map[string]string{"sentBy": coordinator}}}}
+		}
 		raw, _ := json.Marshal(row)
 		var fields map[string]json.RawMessage
 		if err = json.Unmarshal(raw, &fields); err != nil {
