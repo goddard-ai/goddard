@@ -96,13 +96,16 @@ export function createFollowUpStore(
   onChange: () => void,
   observe: (task: AgentSession, client: WakuClient) => Promise<void>,
   beforeDispatch: (taskId: string) => Promise<void>,
-  daemonIdentity = 'local',
+  daemonIdentity: string | { hostId: string; scope(): string | null } = 'local',
   checkMutation: (taskId: string) => void = () => {},
   queueSaveJournal?: QueueSaveJournal,
 ) {
   const reviewTitle = createTitleReviewer()
-  const previewIndex = createSteerPreviewIndex(daemonIdentity)
-  const deliveryLedger = createSteerDeliveryLedger(daemonIdentity)
+  // A remote queue exists before its transport identity resolves. Open both
+  // indexes together, before attaching the first client or scanning any tasks.
+  let boundScope: string | undefined
+  let previewIndex: ReturnType<typeof createSteerPreviewIndex>
+  let deliveryLedger: ReturnType<typeof createSteerDeliveryLedger>
   const annotationDrafts = new Map<
     string,
     { taskId: string; fingerprint: string; draft: AnnotationSubmission['draft'] }
@@ -283,6 +286,17 @@ export function createFollowUpStore(
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
+    if (next) {
+      const scope = typeof daemonIdentity === 'string' ? daemonIdentity : daemonIdentity.scope()
+      if (!scope || (boundScope !== undefined && boundScope !== scope))
+        throw new Error('The follow-up recovery scope is unavailable or changed.')
+      if (boundScope === undefined) {
+        const legacy = typeof daemonIdentity === 'string' ? undefined : JSON.stringify(['remote', daemonIdentity.hostId])
+        previewIndex = createSteerPreviewIndex(scope)
+        deliveryLedger = createSteerDeliveryLedger(scope, legacy)
+        boundScope = scope
+      }
+    }
     forgetPredictions(client)
     forgetStatus(client)
     client = next
@@ -435,7 +449,7 @@ export function createFollowUpStore(
       const queuedIds = new Set(queue.map((entry) => entry.id))
       const messageIds = new Set(task.messages.map((message) => message.id))
       let uncertain = false
-      for (const id of deliveryLedger.ids(taskId)) {
+      for (const id of deliveryLedger.ids(taskId, queuedIds)) {
         if (!queuedIds.has(id) && messageIds.has(id)) {
           stopWatchingSteer(id)
           deliveryLedger.remove(taskId, id)

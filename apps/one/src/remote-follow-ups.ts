@@ -21,6 +21,7 @@ export function createRemoteFollowUps(
     const checkpoints = createCheckpointCoordinator()
     const current = () =>
       remotes.identityFor(hostId) === identity ? remotes.clientFor(hostId) : null
+    let recoveryScope: string | null = null
     const queue = createFollowUpStore(
       () => {
         if (current()) void remotes.connect(hostId).catch(() => {})
@@ -32,11 +33,10 @@ export function createRemoteFollowUps(
           await selection.live.open(client, task)
       },
       checkpoints.ensure,
-      JSON.stringify(['remote', hostId]),
+      { hostId, scope: () => recoveryScope },
       undefined,
       recovery.journal,
     )
-    let recoveryScope: string | null = null
     let scopeLoading: Promise<void> | undefined
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined
     function retryRecovery() {

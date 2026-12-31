@@ -1,0 +1,1 @@
+- Editing a remote connection keeps pending steer previews and delivery warnings tied to their original destination.

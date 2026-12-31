@@ -2,6 +2,7 @@ import { equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { sessionAcceptsImmediateSteer, type AgentSession, type WakuClient } from '@waku/client'
+import { createSteerDeliveryLedger } from '../src/steer-delivery-ledger'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
@@ -68,8 +69,10 @@ export async function checkStoppedQueue(
   equal(saved.type, 'taskStateSaved')
   const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
-  const scope = reconnect ? JSON.stringify(['remote', 'ssh']) : 'local'
-  const queue = createFollowUpStore(() => {}, async () => {}, async () => {}, scope)
+  const scope = JSON.stringify(['remote', 'fixture-transport'])
+  const identity = reconnect ? { hostId: 'ssh', scope: () => scope } : 'local'
+  const openQueue = () => createFollowUpStore(() => {}, async () => {}, async () => {}, identity)
+  let queue = openQueue()
   // Lose the reply after the daemon accepts the exact request. The
   // next operation runs on a real replacement SSH connection.
   async function dispatch(kind: 'promptWithConfiguration' | 'steer', send: () => Promise<void>) {
@@ -93,7 +96,13 @@ export async function checkStoppedQueue(
     await rejects(send, kind === 'steer' ? /delivery could not be confirmed/ : PromptDeliveryUncertainError)
     ok(dropped)
     queue.setClient(null)
+    if (kind === 'steer') {
+      ok(createSteerDeliveryLedger(scope).has(task.id, steer.id))
+      equal(createSteerDeliveryLedger(JSON.stringify(['remote', 'ssh'])).has(task.id, steer.id), false)
+    }
     client = await reconnect()
+    // Rebuild the queue so only the persisted transport-scoped receipt survives.
+    queue = openQueue()
     queue.setClient(client)
     await queue.refresh(task.id)
   }
@@ -126,6 +135,7 @@ export async function checkStoppedQueue(
         equal(queue.errors[task.id], undefined)
         equal(queue.queues[task.id]?.length, 1)
         equal(queue.queues[task.id]?.[0]?.id, first.id)
+        if (reconnect) equal(createSteerDeliveryLedger(scope).ids(task.id).size, 0)
         break
       }
       if (Date.now() > deadline) throw new Error('The selected legacy follow-up did not finish.')

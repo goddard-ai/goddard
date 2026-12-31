@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { AgentSession, QueuedMessage, ResponsePayload, WakuClient } from '@waku/client'
+import { createFollowUpStore } from './follow-up-store'
+import { createSteerDeliveryLedger } from './steer-delivery-ledger'
+import { createSteerPreviewIndex } from './steer-preview-index'
+import { newTask } from './new-task'
 import { createRemoteDaemons } from './remote-daemons'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { remoteComposerActions } from './remote-composer'
@@ -616,4 +620,110 @@ test('remote queue does not dispatch while its recovery scope is being resolved'
     catalogs.dispose()
     await remotes.stop()
   }
+})
+
+test('steer previews and delivery warnings stay on the original transport after a host edit', async () => {
+  const task = {
+    ...newTask('project'),
+    status: 'working',
+    turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+  } as AgentSession
+  let saved: QueuedMessage | undefined
+  let attempts = 0
+  const remotes = createRemoteDaemons(async () => ({
+    client: {
+      connected: true,
+      subscribe: () => () => {},
+      async request(command: { type: string; message?: QueuedMessage }) {
+        if (command.type === 'hydrateSession')
+          return { type: 'session', session: { ...task, queued_messages: saved ? [saved] : [] } }
+        if (command.type === 'setDesktopQueuedPrompt') saved = command.message
+        if (command.type === 'attachSession')
+          return { type: 'sessionRuntime', runtimeId: 'runtime', supportsSteer: true }
+        if (command.type === 'steer') {
+          attempts++
+          throw new Error('lost acknowledgement')
+        }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient,
+    load: async () => ({ type: 'taskState', sessions: [task], projects: [] }) as Extract<ResponsePayload, { type: 'taskState' }>,
+    close() {},
+    subscribe: () => () => {},
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const open = async (destination: string) => {
+    remotes.setHosts([{ id: 'host', name: 'Remote', transport: { kind: 'ssh', destination } }])
+    await remotes.connect('host')
+    const identity = remotes.identityFor('host')!
+    const queue = await catalogs.followUps.watchReady('host', identity, task.id)
+    await Bun.sleep(0)
+    return queue!
+  }
+  try {
+    const original = await open('original.example')
+    const id = await original.enqueueSteer(task, 'review the patch')
+    await Bun.sleep(0)
+    const scope = await remotes.terminalScopeFor('host', remotes.identityFor('host')!)
+    const key = JSON.stringify(['remote', scope])
+    expect(createSteerDeliveryLedger(key).has(task.id, id)).toBe(true)
+    expect(createSteerPreviewIndex(key).ids(task.id).has(id)).toBe(true)
+    // A restored copy can have identical task and message IDs at both destinations.
+    const replacement = await open('replacement.example')
+    expect(replacement.queues[task.id]?.[0]?.id).toBe(id)
+    expect(replacement.errors[task.id]).toBeUndefined()
+    expect(replacement.previews[task.id]).toEqual([])
+    const reopened = await open('original.example')
+    expect(reopened.errors[task.id]).toContain('could not be confirmed')
+    expect(reopened.previews[task.id]?.[0]?.id).toBe(id)
+    expect(attempts).toBe(1)
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
+})
+
+test('legacy host receipts prevent replay only for matching queued prompts and stay read-only', () => {
+  const host = JSON.stringify(['remote', 'host'])
+  const legacy = createSteerDeliveryLedger(host)
+  legacy.add('task', 'first')
+  legacy.add('task', 'absent')
+  const ledger = createSteerDeliveryLedger(JSON.stringify(['remote', 'transport']), host)
+  expect([...ledger.ids('task', new Set(['first', 'other']))]).toEqual(['first'])
+  expect(ledger.has('task', 'first')).toBe(true)
+  expect(ledger.has('other', 'first')).toBe(false)
+  expect(ledger.has('task', 'other')).toBe(false)
+  ledger.remove('task', 'first')
+  expect([...createSteerDeliveryLedger(host).ids('task')]).toEqual(['first', 'absent'])
+})
+
+test('an older host receipt still prevents automatic dispatch of its exact queued prompt', async () => {
+  const task = {
+    ...newTask('project'),
+    status: 'idle',
+    turns: [{ id: 'turn', status: 'completed' }],
+    queued_messages: [{ id: 'prompt', content: 'check first', durable: true, created_at: 1 }],
+  } as AgentSession
+  const prior = JSON.stringify(['remote', 'host'])
+  createSteerDeliveryLedger(prior).add(task.id, 'prompt')
+  let scope: string | null = null
+  let dispatches = 0
+  const queue = createFollowUpStore(
+    () => {}, async () => {}, async () => { dispatches++ },
+    { hostId: 'host', scope: () => scope },
+  )
+  const client = {
+    connected: true,
+    request: async () => ({ type: 'session', session: task }),
+  } as unknown as WakuClient
+  expect(() => queue.setClient(client)).toThrow('scope')
+  scope = JSON.stringify(['remote', 'original'])
+  queue.setClient(client)
+  await queue.refresh(task.id)
+  expect(dispatches).toBe(0)
+  expect(queue.errors[task.id]).toContain('could not be confirmed')
+  queue.setClient(null)
+  scope = JSON.stringify(['remote', 'replacement'])
+  expect(() => queue.setClient(client)).toThrow('scope')
+  expect(queue.allowsComposerSend(task.id, client)).toBe(false)
 })
