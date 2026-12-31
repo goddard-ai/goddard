@@ -72,10 +72,11 @@ func (b *StableRuntimeBackend) SubmitBossDispatchPrompt(ctx context.Context, tas
 		if agent, ok := route.owner.(interface{ AgentProvisioned() bool }); ok {
 			launch.Provisioned = agent.AgentProvisioned()
 		}
-		prefix, validate, err := b.Start.EmployeePrompt(ctx, task, supervisor, identity.Generation, launch)
+		prefix, validate, err := b.Start.EmployeePrompt(ctx, task, supervisor, identity.Generation, &launch)
 		if err != nil {
 			return result, err
 		}
+		route.observePlan = launch.ObservePlan
 		delivery.Input = prefix + prompt
 		ticket := authorize
 		authorize = func(ctx context.Context, conn *sql.Conn) error {

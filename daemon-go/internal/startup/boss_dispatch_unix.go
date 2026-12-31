@@ -117,7 +117,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, lease.Close, nil
 	}
-	runtime.Start.EmployeePrompt = func(ctx context.Context, task, supervisor string, generation uint64, launch boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error) {
+	var blockers boss.PlanBlockers
+	runtime.Start.EmployeePrompt = func(ctx context.Context, task, supervisor string, generation uint64, launch *boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error) {
 		raw, revision, err := boss.ReadSnapshot(ctx, db)
 		if err != nil {
 			return "", nil, err
@@ -134,10 +135,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if json.Unmarshal(row["project_id"], &project) != nil || json.Unmarshal(row["provider"], &provider) != nil {
 			return "", nil, errors.New("employee project is unavailable")
 		}
-		instructions, delivery, err := boss.PrepareImplementation(owner.Root(), raw, task, project, provider, launch)
+		instructions, delivery, err := boss.PrepareImplementation(owner.Root(), raw, task, project, provider, *launch)
 		if err != nil {
 			return "", nil, err
 		}
+		launch.ObservePlan = blockers.Observer(delivery)
 		return instructions + prefix, func(ctx context.Context, conn *sql.Conn) error {
 			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
 			if err != nil {
@@ -948,7 +950,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				}}, nil, nil
 		},
 		Finish: func(ctx context.Context) error {
-			return deliverBossAssistantAnswers(ctx, db, runtime, gate, broker)
+			return errors.Join(blockers.Flush(ctx, db, gate), deliverBossAssistantAnswers(ctx, db, runtime, gate, broker))
 		},
 		NextCheck: func(context.Context) time.Duration { return time.Second },
 		Report:    func(err error) { fmt.Fprintln(stderr, "Boss scheduler:", err) },

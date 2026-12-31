@@ -43,7 +43,7 @@ type StableStartConfig struct {
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// EmployeePrompt renders a provider-only prefix and returns a validator for the dispatch transaction.
-	EmployeePrompt      func(context.Context, string, string, uint64, boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error)
+	EmployeePrompt      func(context.Context, string, string, uint64, *boss.EmployeeLaunch) (string, func(context.Context, *sql.Conn) error, error)
 	ClassifyInstruction func(context.Context, string) bool
 	CaptureInstruction  func(string, string, string)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.

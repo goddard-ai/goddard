@@ -183,7 +183,7 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 	if !current || expected.pump == nil || expected.pump.ctx == nil || expected.pump.ctx.Err() != nil || expected.pump.stopped.Load() {
 		return errors.New("agent queue runtime was replaced")
 	}
-	if !expected.queueReady {
+	if !expected.queueReady || expected.planBlocked {
 		return nil
 	}
 	newID := b.NewID

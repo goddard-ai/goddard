@@ -70,6 +70,10 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 	}
 	result, err := poller.PollAndNotify(ctx, 0, seconds, millis, newID, func(events []storage.StableDriverEvent) {
 		for _, event := range events {
+			if route.observePlan != nil && route.observePlan(event.Kind, event.Payload) {
+				route.planBlocked = true
+				route.observePlan = nil
+			}
 			if event.Kind == "turnFinished" && route.index != nil {
 				route.index.refresh(b.Start.Context, false)
 			}

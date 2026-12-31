@@ -34,6 +34,8 @@ type stableStopRoute struct {
 	composer         storage.ComposerAuthority
 	reports          storage.ReportAuthority
 	bossQueueContext storage.BossQueueContext
+	observePlan      func(string, json.RawMessage) bool
+	planBlocked      bool
 	localQueue       bool
 	queueReady       bool // guarded by route.mu; route activation completed
 	// Recovery requires restored requests and initial replay to have completed.

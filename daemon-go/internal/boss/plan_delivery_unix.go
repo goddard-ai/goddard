@@ -45,13 +45,13 @@ type planRecord struct {
 }
 
 type deliveryReadiness struct {
-	Binding      PlanBinding `json:"binding"`
-	Attempt      string      `json:"attempt"`
-	Runtime      string      `json:"runtimeGeneration"`
-	Phase        string      `json:"phase"`
-	Delivered    bool        `json:"delivered"`
-	Acknowledged bool        `json:"acknowledged"`
-	Failure      *string     `json:"failure"`
+	Binding      PlanBinding       `json:"binding"`
+	Attempt      string            `json:"attempt"`
+	Runtime      string            `json:"runtimeGeneration"`
+	Phase        string            `json:"phase"`
+	Delivered    bool              `json:"delivered"`
+	Acknowledged bool              `json:"acknowledged"`
+	Failure      *PlanBindingError `json:"failure"`
 }
 
 func (d *PlanDelivery) deliveredReadiness() deliveryReadiness {

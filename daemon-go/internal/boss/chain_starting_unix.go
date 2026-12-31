@@ -466,7 +466,7 @@ func (l *PromptAuthorityLease) observeChainExecutionInTransaction(ctx context.Co
 	if err = reconcileInstructionPins(state, chainUnixTime()); err != nil {
 		return result, err
 	}
-	if err = saveChainObservation(ctx, l, conn, state, revision); err != nil {
+	if err = saveRosterObservation(ctx, l, conn, state, revision); err != nil {
 		return result, err
 	}
 	result.Changed = true
@@ -479,14 +479,14 @@ func reconcileChainNoop(ctx context.Context, l *PromptAuthorityLease, conn *sql.
 		return result, err
 	}
 	if !bytes.Equal(previous, state["instructionPins"]) {
-		if err := saveChainObservation(ctx, l, conn, state, revision); err != nil {
+		if err := saveRosterObservation(ctx, l, conn, state, revision); err != nil {
 			return result, err
 		}
 		result.Changed = true
 	}
 	return result, nil
 }
-func saveChainObservation(ctx context.Context, l *PromptAuthorityLease, conn *sql.Conn, state map[string]json.RawMessage, revision int64) error {
+func saveRosterObservation(ctx context.Context, l *PromptAuthorityLease, conn *sql.Conn, state map[string]json.RawMessage, revision int64) error {
 	value, err := continuityRequired[uint64](state, "revision")
 	if err != nil {
 		return err
