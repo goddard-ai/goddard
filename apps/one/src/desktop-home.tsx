@@ -8429,9 +8429,6 @@ function DesktopWorkspace() {
   }
   const employeeRoute = routeForEmployee(panelTask, managedVisit)
   const employeeTab = bossChat && activeTab?.kind === 'employee' ? activeTab : undefined
-  const activeEmployeeVisit = useRef<string | undefined>(undefined)
-  activeEmployeeVisit.current = employeeTab?.visit
-  const currentPanelEmployee = () => !!employeeTab && activeEmployeeVisit.current === employeeTab.visit && managedVisit()
   const bossLifecycle = member?.rotation && panelClient && rotationLog && (
     <BossLifecycle
       key={JSON.stringify([pageScope, member.rotation.generation, member.rotation.rotationId, member.rotation.phase, member.rotation.since])}
@@ -8457,6 +8454,12 @@ function DesktopWorkspace() {
   }, [bossChat, panelScope, employeeCatalog])
   const employeeSessions = (employeeCatalog ?? []) as AgentSession[]
   const employeeTask = employeeTab ? employeeSessions.find(session => session.id === employeeTab.taskId) : undefined
+  const employeeVisit = employeeTab && employeeTask
+    ? JSON.stringify([employeeTab.visit, !!employeeTask.incognito, employeeTask.archived_at ?? null])
+    : undefined
+  const activeEmployeeVisit = useRef<string | undefined>(undefined)
+  activeEmployeeVisit.current = employeeVisit
+  const currentPanelEmployee = () => !!employeeVisit && activeEmployeeVisit.current === employeeVisit && managedVisit()
   async function visitPanelTask(id: string | null, messageId?: string) {
     if (!id || !currentPanelEmployee()) return false
     if (!remoteSelected) return (await openTaskVisit(id, messageId, undefined, 'inspect')) === true
@@ -10436,7 +10439,7 @@ function DesktopWorkspace() {
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
       {employeeTab && panelClient && (!remoteSelected || selectedChatHost) && (
-        <EmployeeChatPanel key={employeeTab.visit} tab={employeeTab} client={panelClient}
+        <EmployeeChatPanel key={employeeVisit ?? employeeTab.visit} tab={employeeTab} client={panelClient}
           task={employeeTask} route={routeForEmployee(employeeTask, currentPanelEmployee, true)}
           answers={selectedChatHost ? remoteWorkspace!.catalogs.selection.answersFor(selectedChatHost.identity) : inputDrafts.current}
           watchQueue={id => selectedChatHost

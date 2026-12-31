@@ -205,7 +205,7 @@ export function AnnotationOffer({
       } else if (match === 'focus') {
         update(event)
         if (e.defaultPrevented) return
-        if (root.closest('dialog, [role="dialog"]')) {
+        if (root.closest('dialog, [role="dialog"], [data-employee-chat-panel]')) {
           e.preventDefault()
           e.stopPropagation()
           focusOwner.current()

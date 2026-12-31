@@ -1,0 +1,1 @@
+- Annotate transcript passages in One’s employee chat panel and keep the comment with the employee draft.

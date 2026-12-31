@@ -22,6 +22,7 @@ import type { LiveTranscript } from './live-transcript'
 import type { SavedTranscript } from './transcript-data'
 import { TranscriptView } from './transcript-view'
 import { transcriptLanding } from './transcript-landing'
+import { TranscriptAnnotationOffer } from './annotation-offer'
 import { Composer } from './composer'
 import type { EmployeeRoute } from './employee-route'
 import { employeeLanding, saveEmployeePosition, type EmployeeTab } from './employee-panel'
@@ -128,6 +129,8 @@ export function EmployeeChatPanel({
         ? (transcript.data as SavedTranscript | null)
         : null
   const employeeRows = useEmployeePreviews(client, id, live?.session)
+  const body = useRef<HTMLDivElement>(null)
+  const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [focus, setFocus] = useState(1)
   const [queue, setQueue] = useState<RemoteQueue | null>(null)
   const [, changed] = useState(0)
@@ -165,7 +168,7 @@ export function EmployeeChatPanel({
       {!task ? (
         <div role="status">{desktopText(locale, 'right_panel.side_chat_unavailable')}</div>
       ) : (
-        <div className={styles.body}>
+        <div ref={body} className={styles.body}>
           {archived && (
             <div className={styles.notice}>{desktopText(locale, 'session.archived_chip')}</div>
           )}
@@ -284,6 +287,17 @@ export function EmployeeChatPanel({
               }}
             />
           )}
+          {route && (
+            <TranscriptAnnotationOffer
+              owner={body}
+              store={composer.store}
+              task={task}
+              current={current}
+              focus={() => setFocus((n) => n + 1)}
+              fail={setAnnotationError}
+            />
+          )}
+          {annotationError && <div role="alert">{annotationError}</div>}
           {route && (
             <Composer
               {...composer}

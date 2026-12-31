@@ -1,3 +1,4 @@
+import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { employeePreviews } from './employee-preview'
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
@@ -137,7 +138,12 @@ function fixture() {
     lose() {
       lost = true
     },
-    send: (steer = false, text = 'review', recover?: (id: string) => void) =>
+    send: (
+      steer = false,
+      text = 'review',
+      recover?: (id: string) => void,
+      annotations?: AnnotationSubmission,
+    ) =>
       sendEmployeePrompt(
         client,
         route,
@@ -145,7 +151,7 @@ function fixture() {
         text,
         [],
         steer,
-        undefined,
+        annotations,
         drafts.recordDirectPrompt,
         recover,
       ),
@@ -441,4 +447,41 @@ test('a stopped employee follow-up survives hydration until explicit send, edit 
     expect(f.employee.queued_messages).toEqual([])
     expect(f.sends).toHaveLength(action === 'send' ? 2 : 1)
   }
+})
+
+test('employee transcript annotations preserve the quote and destination for direct, Boss and queued delivery', async () => {
+  const submission = prepareAnnotationSubmission(
+    [
+      {
+        id: 1,
+        message_id: '00000000-0000-0000-0000-000000000009',
+        spans: [{ row: 'row', index: 0, start: 0, end: 5, text: 'café first', block_break: false }],
+        comment: 'Explain this',
+      },
+    ],
+    'review',
+  )
+  expect(submission.providerPrefix).toContain('> café')
+  const direct = fixture()
+  direct.route.choose(true)
+  await direct.send(false, 'review', undefined, submission)
+  expect(direct.sends[0]).toMatchObject({
+    type: 'employeeComposerPrompt',
+    viewedEmployeeId: 'worker',
+    prompt: submission.providerPrefix + 'review',
+  })
+  const prompt = submission.providerPrefix + 'review [session "Rhea" (task_id: worker)]'
+  const boss = fixture()
+  await boss.send(false, 'review', undefined, submission)
+  expect(boss.sends[0]).toMatchObject({
+    type: 'promptWithConfiguration',
+    prompt,
+    presentation: { displayContent: submission.bubble },
+  })
+  const busy = fixture()
+  busy.boss.status = 'working'
+  await busy.send(false, 'review', undefined, submission)
+  expect(busy.boss.queued_messages).toMatchObject([
+    { content: prompt, display_content: submission.bubble },
+  ])
 })
