@@ -3139,6 +3139,11 @@
     "ja": "アーカイブを準備中…",
     "zh-CN": "正在准备归档…"
   },
+  "session.archived_chip": {
+    "en": "Archived",
+    "ja": "アーカイブ済み",
+    "zh-CN": "已归档"
+  },
   "session.sweep": {
     "en": "Move to Dormant",
     "ja": "休眠に移動",

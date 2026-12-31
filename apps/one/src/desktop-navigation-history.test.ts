@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
+import type { AgentSession } from '@waku/client'
+import { localInspectionFor, matchesInspection, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 
 const task = (id: string): DesktopLocation => ({ kind: 'task', id })
 const available = () => true
@@ -181,4 +182,33 @@ test('an archived inspection stays distinct from a normal visit or later archive
   history.visit(active)
   expect(history.begin(1, available)).toEqual(archived)
   expect(history.snapshot(available)).toEqual({ back: [], forward: [] })
+})
+
+test('local inspections match only the exact archived task and project', () => {
+  const row = { id: 'same', project_id: 'repo', archived_at: 10, metadata_revision: 7 } as AgentSession
+  const receipt = localInspectionFor(row)!
+  expect(matchesInspection(row, receipt)).toBe(true)
+  for (const changed of [
+    { id: 'other' }, { project_id: 'other' }, { archived_at: null }, { archived_at: 11 },
+    { metadata_revision: 9 }, { friend_peer_id: 'friend' }, { side_chat_of: 'parent' },
+  ]) expect(matchesInspection({ ...row, ...changed }, receipt)).toBe(false)
+  expect(localInspectionFor({ ...row, archived_at: null })).toBeUndefined()
+  expect(localInspectionFor({ ...row, side_chat_of: 'parent' })).toBeUndefined()
+  expect(localInspectionFor({ ...row, friend_peer_id: 'friend' })).toBeUndefined()
+})
+
+test('local source inspections support Back and Forward without becoming persisted task visits', () => {
+  const history = createDesktopNavigationHistory()
+  const source = {
+    kind: 'task', id: 'source', inspection: { id: 'source', projectId: 'repo', at: 12, revision: 4 },
+  } as const
+  history.visit(task('first'))
+  history.visit(source)
+  history.visit(task('latest'))
+  expect(history.snapshot(available)).toEqual({ back: ['first'], forward: [] })
+  expect(history.begin(-1, available)).toEqual(source)
+  history.visit(source)
+  expect(history.begin(1, available)).toEqual(task('latest'))
+  history.visit(task('latest'))
+  expect(history.begin(-1, entry => entry !== source)).toEqual(task('first'))
 })

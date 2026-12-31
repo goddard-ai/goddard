@@ -1,3 +1,4 @@
+import type { AgentSession } from '@waku/client'
 import type { GithubProject } from './github-project-owner'
 
 type ProjectsLocation = { kind: 'projects'; id: string; path: string; identity?: object }
@@ -12,30 +13,46 @@ export function restoreProjectsTarget(entry: ProjectsLocation, enabled: boolean,
     project.remote?.identity === entry.identity)
 }
 
+type ArchivedVisit = { projectId: string; at: number; revision: number }
+export type LocalInspection = ArchivedVisit & { id: string }
+
+export function localInspectionFor(task: AgentSession): LocalInspection | undefined {
+  if (task.archived_at == null || task.side_chat_of || task.friend_peer_id) return
+  return { id: task.id, projectId: task.project_id, at: task.archived_at, revision: task.metadata_revision ?? 0 }
+}
+
+export function matchesInspection(task: AgentSession, receipt: LocalInspection) {
+  return task.id === receipt.id && task.project_id === receipt.projectId && task.archived_at === receipt.at &&
+    (task.metadata_revision ?? 0) === receipt.revision && !task.side_chat_of && !task.friend_peer_id
+}
+
 export type RemoteHistoryLocation = {
   kind: 'remote'
   id: string
   hostId: string
   identity: object
-  inspection?: { projectId: string; at: number; revision: number }
+  inspection?: ArchivedVisit
 }
 
 export type DesktopLocation =
   | ProjectsLocation
   | { kind: 'inbox' }
-  | { kind: 'task' | 'terminal'; id: string }
+  | { kind: 'terminal'; id: string }
+  | { kind: 'task'; id: string; inspection?: LocalInspection }
   | RemoteHistoryLocation
 
 export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocation) {
   if (first.kind === 'inbox' || second.kind === 'inbox') return first.kind === second.kind
-  return first.kind === second.kind && first.id === second.id &&
-    (first.kind !== 'projects' || (second.kind === 'projects' &&
-      first.path === second.path && first.identity === second.identity)) &&
-    (first.kind !== 'remote' || (second.kind === 'remote' &&
-      first.hostId === second.hostId && first.identity === second.identity &&
-      first.inspection?.projectId === second.inspection?.projectId &&
-      first.inspection?.at === second.inspection?.at &&
-      first.inspection?.revision === second.inspection?.revision))
+  if (first.kind !== second.kind || first.id !== second.id) return false
+  if (first.kind === 'projects' || second.kind === 'projects')
+    return first.kind === 'projects' && second.kind === 'projects' &&
+      first.path === second.path && first.identity === second.identity
+  if (first.kind === 'terminal' || second.kind === 'terminal') return true
+  if (first.kind === 'remote' && second.kind === 'remote' &&
+      (first.hostId !== second.hostId || first.identity !== second.identity)) return false
+  return first.inspection?.projectId === second.inspection?.projectId &&
+    first.inspection?.at === second.inspection?.at &&
+    first.inspection?.revision === second.inspection?.revision
 }
 
 type PersistedTaskHistory = { back: string[]; forward: string[] }
@@ -137,7 +154,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     },
     snapshot(includeTask: (id: string) => boolean): PersistedTaskHistory {
       const taskIds = (stack: DesktopLocation[]) =>
-        stack.flatMap((entry) => entry.kind === 'task' && includeTask(entry.id) ? [entry.id] : [])
+        stack.flatMap((entry) => entry.kind === 'task' && !entry.inspection && includeTask(entry.id) ? [entry.id] : [])
       return { back: taskIds(back), forward: taskIds(forward) }
     },
     visit(entry: DesktopLocation) {

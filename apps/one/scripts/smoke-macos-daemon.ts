@@ -66,7 +66,7 @@ import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from 
 import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
-import { createDesktopNavigationHistory } from '../src/desktop-navigation-history'
+import { createDesktopNavigationHistory, localInspectionFor, matchesInspection } from '../src/desktop-navigation-history'
 import { remoteTaskVisit } from '../src/remote-palette'
 import { sidebarDormancyTargets } from '../src/sidebar-selection'
 import { sidebarTaskDormant } from '../src/sidebar-tasks'
@@ -3522,11 +3522,27 @@ async function checkArchivedSettings(client: WakuClient, project: Project) {
   const { hits } = await searchArchive(rows, 'needle')
   if (!row || hits.get(row.key)?.message_id !== messageId)
     throw new Error('Archive search did not recover the saved transcript.')
+  const inspection = localInspectionFor(row.task)
+  if (!inspection) throw new Error('No archived local source receipt.')
+  const store = createTranscriptStore()
+  try {
+    await store.open(client, inspection.id, messageId)
+    const saved = store.data
+    if (saved?.kind !== 'window' || saved.window.sessionId !== inspection.id ||
+        !saved.window.entries.some(entry => entry.data.kind === 'message' && entry.data.message.id === messageId) ||
+        !(await catalog()).some(task => matchesInspection(task, inspection)))
+      throw new Error('Local archive inspection lost the requested message or changed the receipt.')
+  } finally {
+    store.clear()
+  }
   const restored = await undoTaskArchive(context, row.task)
+  if (matchesInspection(restored, inspection)) throw new Error('The old inspection survived restore.')
   await rejects(removeArchivedTask(context, row.task), /changed elsewhere/)
   const archived = await archiveTask(context, restored)
   if (!archived) throw new Error('Could not archive the recovered settings task.')
   const current = await catalog()
+  if (current.some(task => matchesInspection(task, inspection))) throw new Error('An inspection followed a later archive.')
+  console.log('Local archive inspection preserved its message and expired after restore.')
   const sources = () => [{ ...row.source, tasks: current }]
   await rejects(resolvePaletteArchive(row, sources), /changed/)
   const [choice] = unarchiveResults('Fixture', current, [project], new Map())

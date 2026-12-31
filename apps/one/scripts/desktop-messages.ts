@@ -157,6 +157,7 @@ const keys = [
   'dormant.confirm_description_busy',
   'dormant.confirm_description_busy_worktree',
   'session.archive_preparing',
+  'session.archived_chip',
   'session.archived',
   'session.archived_many',
   'session.unarchived_many',

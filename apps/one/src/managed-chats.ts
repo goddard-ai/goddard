@@ -230,12 +230,20 @@ export function mergeChat(sessions: AgentSession[], chat: AgentSession) {
   })
 }
 
-// A task catalog can arrive before the Boss document. Only infer a swap
-// for an archived chat with a single live sibling in the private project.
 type ChatTask = Pick<
   AgentSession,
   'id' | 'project_id' | 'boss_managed' | 'planning' | 'archived_at'
 >
+
+// The durable employee stamp outlives its roster entry. Retired Boss chats
+// use the private identity project and must not be labelled as employees.
+export function archivedEmployee(task: ChatTask, bossProjectId: string | undefined) {
+  return !!bossProjectId && task.archived_at != null && !!task.boss_managed &&
+    !task.planning && task.project_id !== bossProjectId
+}
+
+// A task catalog can arrive before the Boss document. Only infer a swap
+// for an archived chat with a single live sibling in the private project.
 export function bossLinkTarget<T extends ChatTask>(
   task: T,
   sessions: readonly T[],

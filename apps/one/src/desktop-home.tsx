@@ -92,7 +92,8 @@ import { restoreDesktopWindow } from './app-close'
 import { queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
-import { projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
+import { ArchivedEmployeeBadge } from './archived-employee-badge'
+import { localInspectionFor, matchesInspection, type LocalInspection, projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
 import { readGitTop, writeGitTop } from './git-panel-height'
 import { fileEditorLayout, filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
@@ -715,6 +716,18 @@ function DesktopWorkspace() {
   }, [terminalCloseQueue, connectedClient])
   useEffect(() => () => terminalCloseQueue.dispose(), [terminalCloseQueue])
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
+  // An archived source is a transcript visit. Never lend it the selected
+  // runtime, workspace, queue or composer, even during a catalog refresh.
+  const [localInspection, setLocalInspection] = useState<LocalInspection>()
+  const catalogTask = selectedTaskId ? taskState?.sessions.find(task => task.id === selectedTaskId) : undefined
+  const inspectedTask = localInspection && catalogTask && matchesInspection(catalogTask, localInspection)
+    ? catalogTask : undefined
+  const activeTaskId = localInspection || catalogTask?.archived_at != null ? null : selectedTaskId
+  useEffect(() => {
+    if (!localInspection || inspectedTask || !taskState) return
+    setLocalInspection(undefined)
+    setSelectedTask(id => id === localInspection.id ? null : id)
+  }, [localInspection, inspectedTask, taskState])
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
   const selectedTerminalRef = useRef(selectedTerminalId)
   selectedTerminalRef.current = selectedTerminalId
@@ -738,7 +751,7 @@ function DesktopWorkspace() {
     >
   >({})
   const [rewindPending, setRewindPending] = useState<PendingRewind | null>(null)
-  const replacement = useRewindReplacement(connectedClient, rewindFlow, selectedTaskId, rewindPending)
+  const replacement = useRewindReplacement(connectedClient, rewindFlow, activeTaskId, rewindPending)
   const rewindPreparing = useRef(new Set<string>())
   const rewindRunning = useRef(new Set<string>())
   useEffect(() => {
@@ -751,17 +764,17 @@ function DesktopWorkspace() {
     }
   }, [])
   useEffect(() => {
-    if (!rewindFlow || !selectedTaskId) {
+    if (!rewindFlow || !activeTaskId) {
       setRewindPending(null)
       return
     }
     try {
-      setRewindPending(rewindFlow.pending(selectedTaskId))
+      setRewindPending(rewindFlow.pending(activeTaskId))
     } catch {
       setRewindPending(null)
       setWorkspaceError('The saved rewind state is invalid; inspect the task before continuing.')
     }
-  }, [rewindFlow, selectedTaskId])
+  }, [rewindFlow, activeTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const terminalLayoutReadOnly = useRef(false)
@@ -825,7 +838,8 @@ function DesktopWorkspace() {
       terminalHomeGeneration.current++
     }
   }, [])
-  function setSelectedTaskId(id: string | null) {
+  function setSelectedTaskId(id: string | null, inspection?: LocalInspection) {
+    setLocalInspection(inspection)
     setGithubPage(null)
     workspaceCatalogs.current?.selection.clear()
     terminalHomeGeneration.current++
@@ -1327,8 +1341,8 @@ function DesktopWorkspace() {
   const unseen = useSnapshot(unseen$)
   const followUps = useSnapshot(followUps$)
   const transcriptCheckpoint = useTranscriptCheckpoint(
-    checkpoints, selectedTaskId,
-    selectedTaskId ? followUps.queues[selectedTaskId] as readonly QueuedMessage[] | undefined : undefined,
+    checkpoints, activeTaskId,
+    activeTaskId ? followUps.queues[activeTaskId] as readonly QueuedMessage[] | undefined : undefined,
   )
 
   useEffect(() => {
@@ -1558,9 +1572,9 @@ function DesktopWorkspace() {
   useEffect(() => refreshRemoteSoundView.current?.(), [selectedTerminalId])
 
   useEffect(() => {
-    if (connectedClient && selectedTaskId && draftTask?.id !== selectedTaskId)
-      void followUps$.refresh(selectedTaskId)
-  }, [connectedClient, selectedTaskId, followUps$, draftTask?.id])
+    if (connectedClient && activeTaskId && draftTask?.id !== activeTaskId)
+      void followUps$.refresh(activeTaskId)
+  }, [connectedClient, activeTaskId, followUps$, draftTask?.id])
 
   useEffect(() => {
     if (!connectedClient || !taskState) return
@@ -2806,7 +2820,10 @@ function DesktopWorkspace() {
   const selectedTask =
     draftTask?.id === selectedTaskId
       ? draftTask
-      : taskState?.sessions.find((task) => task.id === selectedTaskId)
+      : activeTaskId ? catalogTask : undefined
+  const transcriptTask = inspectedTask ?? selectedTask
+  const transcriptTaskRef = useRef(transcriptTask)
+  transcriptTaskRef.current = transcriptTask
   const forkRecovery = useForkRecovery(
     daemonScope ? JSON.stringify([terminalCloseScope, daemonScope]) : null,
     selectedTask?.id ?? null,
@@ -2834,7 +2851,9 @@ function DesktopWorkspace() {
   const inspection = remoteSelected && !selectedTerminalId
     ? remoteWorkspace?.catalogs.selection.inspection : null
   const transcriptClient = inspection ? inspection.client : findClient
-  const findKey = inspection ? remoteSelected : findTask ? remoteSelected ?? `local:${findTask.id}` : null
+  const findKey = inspection ? remoteSelected
+    : inspectedTask && !selectedTerminalId ? `inspection:${inspectedTask.id}`
+    : findTask ? remoteSelected ?? `local:${findTask.id}` : null
   const transcriptFindOwner = useMemo(
     () => findKey && transcriptClient ? { task: findKey, client: transcriptClient } : null,
     [findKey, transcriptClient, findTask?.incognito, remoteRow?.target.identity, inspection?.identity],
@@ -3545,8 +3564,8 @@ function DesktopWorkspace() {
     }
     void live$.open(connectedClient, task)
     return () => live$.clear()
-  }, [connectedClient, selectedTaskId, selectedTask?.status, phase, live$, draftTask?.id])
-  const activeLive = live.taskId === selectedTaskId ? (live.live as LiveTranscript | null) : null
+  }, [connectedClient, activeTaskId, selectedTask?.status, phase, live$, draftTask?.id])
+  const activeLive = activeTaskId && live.taskId === activeTaskId ? (live.live as LiveTranscript | null) : null
   useEffect(() => {
     if (activeLive) followUps$.observeLive(activeLive.session)
   }, [activeLive, followUps$])
@@ -3570,13 +3589,13 @@ function DesktopWorkspace() {
       }
     : savedPosition
 
-  const employeeRows = useEmployeePreviews(connectedClient, selectedTaskId, activeLive?.session)
+  const employeeRows = useEmployeePreviews(connectedClient, activeTaskId, activeLive?.session)
   const steers = (
-    selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
+    activeTaskId ? (followUps.previews[activeTaskId] ?? []) : []
   ) as readonly QueuedMessage[]
   const steerPreviews = employeeRows && !activeLanding ? [...steers, ...employeeRows] : steers
   const queuedPreviewIds = new Set(
-    (selectedTaskId ? (followUps.queues[selectedTaskId] ?? []) : [])
+    (activeTaskId ? (followUps.queues[activeTaskId] ?? []) : [])
       .filter((message) => steerPreviews.some((preview) => preview.id === message.id))
       .map((message) => message.id),
   )
@@ -4150,11 +4169,13 @@ function DesktopWorkspace() {
     const selected = requested && taskState && mode === 'visit' && !messageId
       ? bossLinkTarget(requested, taskState.sessions, chats) : requested
     if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
+    const inspection = mode === 'inspect' || selected.boss_managed ? localInspectionFor(selected) : undefined
+    if (selected.archived_at != null && (selected.friend_peer_id || selected.side_chat_of)) return
     const version = ++navigationVersion.current
     const current = () => !signal?.aborted && navigationVersion.current === version &&
       connectedClientRef.current === client
     const id = selected.id
-    if (mode === 'visit' && selected.archived_at != null && !selected.boss_managed && !selected.friend_peer_id && !selected.side_chat_of) {
+    if (selected.archived_at != null && !inspection) {
       try {
         const restored = await undoTaskArchive(
           {
@@ -4190,7 +4211,7 @@ function DesktopWorkspace() {
     if (!current()) return
     if (focusedProjectId !== selected.project_id) setFocusedProjectId(null)
     setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
-    setSelectedTaskId(id)
+    setSelectedTaskId(id, inspection)
     return true
   }
 
@@ -7911,6 +7932,8 @@ function DesktopWorkspace() {
         inspection: inspection && historyRemoteTask === historyRemoteId
           ? { projectId: inspection.projectId, ...inspection.receipt } : undefined,
       }
+    } else if (inspectedTask && localInspection) {
+      entry = { kind: 'task', id: inspectedTask.id, inspection: localInspection }
     } else if (historyLocalTask) {
       entry = { kind: 'task', id: historyLocalTask }
     }
@@ -7933,7 +7956,7 @@ function DesktopWorkspace() {
     refreshHistory((revision) => revision + 1)
   }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
     browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox,
-    selectedTerminalId, historyLocalTask,
+    selectedTerminalId, historyLocalTask, localInspection,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
 
   function historyTarget(entry: DesktopLocation) {
@@ -7943,7 +7966,9 @@ function DesktopWorkspace() {
     if (entry.kind === 'remote') return remoteWorkspace?.catalogs.remoteHistoryTarget(entry)
     if (entry.kind === 'terminal')
       return terminals.find((item) => item.id === entry.id && (!item.owner || item.detached))
-    return taskState?.sessions.find((task) => task.id === entry.id && (sidebarTaskVisible(task) || managedIds.has(task.id)))
+    return taskState?.sessions.find(task => task.id === entry.id && (entry.inspection
+      ? matchesInspection(task, entry.inspection)
+      : task.archived_at == null && (sidebarTaskVisible(task) || managedIds.has(task.id))))
   }
 
   function moveHistory(direction: -1 | 1) {
@@ -7976,7 +8001,7 @@ function DesktopWorkspace() {
       }
     } else if (entry.kind === 'task') {
       navigationVersion.current++
-      setSelectedTaskId(entry.id)
+      setSelectedTaskId(entry.id, entry.inspection)
       return
     } else {
       const terminal = terminals.find((item) => item.id === entry.id)
@@ -8159,7 +8184,7 @@ function DesktopWorkspace() {
     />
   )
   const showTranscript =
-    selectedTask &&
+    transcriptTask &&
     transcript.taskId === selectedTaskId &&
     transcript.targetMessage === (activeLanding?.messageId ?? null) &&
     !openingParked &&
@@ -8803,6 +8828,7 @@ function DesktopWorkspace() {
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
             managedHeader={managedHeader}
+            bossProjectId={historyChatHost?.rows.find(row => row.role === 'boss')?.identity?.id}
             bossLifecycle={bossLifecycle}
             bossNotices={rotationLog}
             chatIntro={chatIntro}
@@ -8852,11 +8878,13 @@ function DesktopWorkspace() {
           />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
-          {selectedTask && ((!remoteSelected && managedHeader) || (
+          {transcriptTask && ((!remoteSelected && managedHeader) || (
             <span className={styles.taskTitle}>
-              {taskTitle(selectedTask.title, selectedTask.auto_title)}
+              {taskTitle(transcriptTask.title, transcriptTask.auto_title)}
             </span>
           ))}
+          {inspectedTask && <ArchivedEmployeeBadge task={inspectedTask}
+            bossProjectId={chatRows.find(row => row.role === 'boss')?.identity?.id} />}
           {gitCwd && connectedClient && selectedTask && !selectedTask.boss_managed &&
             !selectedTerminalId && !remoteSelected && !githubPageOpen && !projectFile && (
               <TaskChangeButton client={connectedClient} task={selectedTask} cwd={gitCwd} onReview={openTaskReview} />
@@ -9250,12 +9278,12 @@ function DesktopWorkspace() {
             />
           )}
         </TranscriptTop>
-        {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
+        {transcriptFindOpen && !remoteSelected && transcriptTask && connectedClient && (
           <TranscriptFind
             key={transcriptFind.revision}
             initialQuery={transcriptFind.initialQuery}
             client={connectedClient}
-            taskId={selectedTask.id}
+            taskId={transcriptTask.id}
             liveChange={activeLive}
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             loadedWindow={visibleTranscript?.kind === 'window' ? visibleTranscript.window : null}
@@ -9265,14 +9293,14 @@ function DesktopWorkspace() {
             onOutputFind={setOutputFind}
             onFind={(match) => {
               if (match.live) {
-                if (activeLive?.session.id !== selectedTask.id) return
+                if (activeLive?.session.id !== transcriptTask.id) return
                 setSearchLanding(null)
-                setLiveFindLanding({ taskId: selectedTask.id, key: crypto.randomUUID(), ...match.live })
+                setLiveFindLanding({ taskId: transcriptTask.id, key: crypto.randomUUID(), ...match.live })
                 return
               }
               setLiveFindLanding(null)
               setSearchLanding({
-                taskId: selectedTask.id,
+                taskId: transcriptTask.id,
                 messageId: match.entryId,
                 match,
                 key: crypto.randomUUID(),
@@ -9282,44 +9310,44 @@ function DesktopWorkspace() {
         )}
         {showTranscript ? (
           <TranscriptView
-            greeting={() => (
+            greeting={inspectedTask ? undefined : () => (
               <NewTaskGreeting
                 saved
                 client={connectedClient}
-                task={selectedTask}
+                task={transcriptTask}
                 store={drafts$}
-                label={projectName(selectedTask.project_id)}
-                projectless={projectlessProjects.some(project => project.id === selectedTask.project_id)}
+                label={projectName(transcriptTask.project_id)}
+                projectless={projectlessProjects.some(project => project.id === transcriptTask.project_id)}
                 blocked={!connectedClient.connected || movingWorktree}
-                current={() => selectedTaskRef.current === selectedTask &&
+                current={() => selectedTaskRef.current === transcriptTask &&
                   connectedClientRef.current === connectedClient && connectedClient.connected}
                 restoreFocus={() => setComposerFocus(current => ({
-                  taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+                  taskId: transcriptTask.id, sequence: (current?.sequence ?? 0) + 1,
                 }))}
                 onError={message => { if (message) pushNotice(message) }}
               />
             )}
             turnNavigation={!remoteSelected && !selectedTerminalId ? { owner: pageScope, handle: turnHandle } : undefined}
             onTurnPage={messageId => {
-              if (selectedTaskRef.current?.id !== selectedTask.id || connectedClientRef.current !== connectedClient) return
+              if (transcriptTaskRef.current?.id !== transcriptTask.id || connectedClientRef.current !== connectedClient) return
               setLiveFindLanding(null)
-              setSearchLanding({ taskId: selectedTask.id, messageId, key: crypto.randomUUID() })
+              setSearchLanding({ taskId: transcriptTask.id, messageId, key: crypto.randomUUID() })
             }}
-            onTurnTail={activeLanding ? () => returnToLatest(selectedTask.id) : undefined}
+            onTurnTail={activeLanding ? () => returnToLatest(transcriptTask.id) : undefined}
             backgroundWork={live.taskId === selectedTaskId ? live.work : null}
             onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
-            onReviewTurn={openTaskReview}
+            onReviewTurn={inspectedTask ? undefined : openTaskReview}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
-            counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)
+            counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === transcriptTask.id)
               ? {
                   advice: chats.advice,
                   prompt: localPrompt,
                   openBoss: () => void visitManagedChat('boss'),
                   inspectSource: (id) => {
-                    if (selectedTaskRef.current?.id !== selectedTask.id) return
+                    if (transcriptTaskRef.current?.id !== transcriptTask.id) return
                     if (!taskState?.sessions.some(task => task.id === id)) {
                       setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
                       return
@@ -9332,7 +9360,7 @@ function DesktopWorkspace() {
             reportTasks={taskState?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (connectedClientRef.current !== connectedClient ||
-                  selectedTaskRef.current?.id !== selectedTask.id) return
+                  transcriptTaskRef.current?.id !== transcriptTask.id) return
               const link = transcriptTaskLink(target)
               if (link) {
                 void openDesktopTaskLink(link).catch(() => {
@@ -9342,81 +9370,81 @@ function DesktopWorkspace() {
               }
               followTranscriptLink(target, resolvedReference)
             }}
-            onRunCodeBlock={daemonConfig.kind === 'unconfigured'
-              ? (command, code, message) => void runTranscriptBlock(selectedTask, connectedClient, command, code, message)
+            onRunCodeBlock={!inspectedTask && daemonConfig.kind === 'unconfigured'
+              ? (command, code, message) => void runTranscriptBlock(transcriptTask, connectedClient, command, code, message)
               : undefined}
-            task={selectedTask}
-            forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
-            forkNotice={[forkNotices[selectedTask.id], replacement.error].filter(Boolean).join(' ') || undefined}
+            task={transcriptTask}
+            forking={forkingTaskIds.has(transcriptTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
+            forkNotice={[forkNotices[transcriptTask.id], replacement.error].filter(Boolean).join(' ') || undefined}
             forkRecoveryPending={!!forkRecovery.pending}
             forkRecoveryError={forkRecovery.error}
-            forkRecoveryBusy={forkingTaskIds.has(selectedTask.id)}
-            forkRecoveryChecking={checkingForkIds.has(selectedTask.id)}
+            forkRecoveryBusy={forkingTaskIds.has(transcriptTask.id)}
+            forkRecoveryChecking={checkingForkIds.has(transcriptTask.id)}
             onCheckForkRecovery={connectedClient.responseForkReceiptsAvailable
-              ? () => void checkTaskFork(selectedTask)
+              ? () => void checkTaskFork(transcriptTask)
               : undefined}
             onClearForkRecovery={() => {
               try {
                 if (forkRecovery.pending) forkRecovery.clear(forkRecovery.pending)
                 setForkNotices((current) => {
                   const next = { ...current }
-                  delete next[selectedTask.id]
+                  delete next[transcriptTask.id]
                   return next
                 })
               } catch {
                 setWorkspaceError('Could not clear fork recovery. Check local storage and retry.')
               }
             }}
-            onFork={(turnCount, turnId, historyGeneration) =>
-              void forkTaskResponse(selectedTask, turnCount, turnId, historyGeneration)
+            onFork={inspectedTask ? undefined : (turnCount, turnId, historyGeneration) =>
+              void forkTaskResponse(transcriptTask, turnCount, turnId, historyGeneration)
             }
-            rewindEdit={rewindEdits[selectedTask.id]}
-            rewindPending={rewindPending?.target.taskId === selectedTask.id ? rewindPending : null}
+            rewindEdit={inspectedTask ? undefined : rewindEdits[transcriptTask.id]}
+            rewindPending={!inspectedTask && rewindPending?.target.taskId === transcriptTask.id ? rewindPending : null}
             rewindReplacementRecorded={replacement.recorded}
-            onComposeMessage={(text) => {
+            onComposeMessage={inspectedTask ? undefined : (text) => {
               if (connectedClientRef.current !== connectedClient ||
-                selectedTaskRef.current?.id !== selectedTask.id ||
-                !!selectedTaskRef.current.incognito !== !!selectedTask.incognito) return
-              drafts$.edit(selectedTask, text)
-              void drafts$.save(selectedTask).catch(() => {})
+                selectedTaskRef.current?.id !== transcriptTask.id ||
+                !!selectedTaskRef.current.incognito !== !!transcriptTask.incognito) return
+              drafts$.edit(transcriptTask, text)
+              void drafts$.save(transcriptTask).catch(() => {})
               setComposerFocus((current) => ({
-                taskId: selectedTask.id,
+                taskId: transcriptTask.id,
                 sequence: (current?.sequence ?? 0) + 1,
               }))
             }}
             onBeginRewind={(target) => void beginRewind(target)}
             onChangeRewind={(text) =>
               setRewindEdits((current) => {
-                const edit = current[selectedTask.id]
-                return edit ? { ...current, [selectedTask.id]: { ...edit, text } } : current
+                const edit = current[transcriptTask.id]
+                return edit ? { ...current, [transcriptTask.id]: { ...edit, text } } : current
               })
             }
             onCancelRewind={() => {
               setRewindEdits((current) => {
                 const next = { ...current }
-                delete next[selectedTask.id]
+                delete next[transcriptTask.id]
                 return next
               })
               setComposerFocus((current) => ({
-                taskId: selectedTask.id,
+                taskId: transcriptTask.id,
                 sequence: (current?.sequence ?? 0) + 1,
               }))
             }}
-            onSubmitRewind={() => void submitRewind(selectedTask.id)}
+            onSubmitRewind={() => void submitRewind(transcriptTask.id)}
             onRestoreRewind={() => {
               void (async () => {
                 try {
-                  if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== selectedTask.id || rewindRunning.current.has(selectedTask.id))
+                  if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== transcriptTask.id || rewindRunning.current.has(transcriptTask.id))
                     throw new Error('Wait for the rewind to finish before restoring the edit.')
-                  const saved = await rewindFlow.restore(selectedTask.id, rewindPending, (pending) =>
-                    restoreRewindDraft(drafts$, selectedTask, pending),
+                  const saved = await rewindFlow.restore(transcriptTask.id, rewindPending, (pending) =>
+                    restoreRewindDraft(drafts$, transcriptTask, pending),
                   )
                   setForkNotices((current) => ({
                     ...current,
-                    [selectedTask.id]: rewindDraftNotice(saved),
+                    [transcriptTask.id]: rewindDraftNotice(saved),
                   }))
                   setComposerFocus((current) => ({
-                    taskId: selectedTask.id,
+                    taskId: transcriptTask.id,
                     sequence: (current?.sequence ?? 0) + 1,
                   }))
                 } catch (cause) {
@@ -9427,18 +9455,18 @@ function DesktopWorkspace() {
               })()
             }}
             onClearRewind={() => {
-              if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== selectedTask.id) return
+              if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== transcriptTask.id) return
               try {
-                rewindFlow.clearAfterInspection(selectedTask.id, rewindPending)
-                unfenceRemoteRewind(followUps$, selectedTask.id)
+                rewindFlow.clearAfterInspection(transcriptTask.id, rewindPending)
+                unfenceRemoteRewind(followUps$, transcriptTask.id)
                 setRewindPending(null)
                 setRewindEdits((current) => {
                   const next = { ...current }
-                  delete next[selectedTask.id]
+                  delete next[transcriptTask.id]
                   return next
                 })
                 refreshWorkspace.current?.()
-                refreshAfterRewind(connectedClient, selectedTask.id)
+                refreshAfterRewind(connectedClient, transcriptTask.id)
               } catch (cause) {
                 setWorkspaceError(
                   cause instanceof Error ? cause.message : 'Could not clear rewind state.',
@@ -9448,7 +9476,7 @@ function DesktopWorkspace() {
             landingDaemon={daemonIdentity}
             landingCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
             landingCurrent={() => connectedClientRef.current === connectedClient &&
-              selectedTaskRef.current?.id === selectedTask.id}
+              selectedTaskRef.current?.id === transcriptTask.id}
             workspacePath={gitCwd}
             key={`${selectedTaskId}:${activeLanding?.key ?? 'latest'}`}
             data={
@@ -9458,13 +9486,13 @@ function DesktopWorkspace() {
             }
             live={visibleLive ?? undefined}
             outputFind={outputFind}
-            liveFindLanding={liveFindLanding?.taskId === selectedTask.id ? liveFindLanding : null}
+            liveFindLanding={liveFindLanding?.taskId === transcriptTask.id ? liveFindLanding : null}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             revealMessageRow={explicitLanding && !landingActivityId ? landingRowKey : undefined}
             steerPreviews={steerPreviews}
             removablePreviews={queuedPreviewIds}
-            onRemovePreview={(id) => followUps$.remove(selectedTask.id, id)}
+            onRemovePreview={(id) => followUps$.remove(transcriptTask.id, id)}
             initialPosition={
               activeLanding
                 ? {
@@ -9481,13 +9509,13 @@ function DesktopWorkspace() {
             }
             onSavePosition={(position) => {
               if (explicitLanding || positionEpoch.current !== reopenLatest) return
-              saveDesktopTranscriptPosition(selectedTask.id, position)
+              saveDesktopTranscriptPosition(transcriptTask.id, position)
             }}
             refreshing={transcript.loading}
             loadingEarlier={visibleLive ? live.loadingEarlier : transcript.loadingEarlier}
-            error={activeLanding ? transcript.error : (live.error ?? transcript.error)}
+            error={activeLanding || inspectedTask ? transcript.error : (live.error ?? transcript.error)}
             onRetry={() => {
-              if (!activeLanding && live.error) void live$.open(connectedClient, selectedTask)
+              if (!inspectedTask && !activeLanding && live.error) void live$.open(connectedClient, transcriptTask)
               else void transcript$.retry(connectedClient)
             }}
             onEarlier={() => {
@@ -9579,7 +9607,7 @@ function DesktopWorkspace() {
                   </button>
                 )}
               </>
-            ) : selectedTask ? (
+            ) : transcriptTask ? (
               transcript.taskId === selectedTaskId && transcript.error ? (
                 <>
                   <div className="empty-title">The task could not be loaded</div>
@@ -9598,8 +9626,8 @@ function DesktopWorkspace() {
                 </>
               ) : (
                 <TaskLoadingMark
-                  key={selectedTask.id}
-                  started={transcript.taskId === selectedTask.id ? transcript.loadingSince : null}
+                  key={transcriptTask.id}
+                  started={transcript.taskId === transcriptTask.id ? transcript.loadingSince : null}
                 />
               )
             ) : !focusedProject && connectedClient ? (

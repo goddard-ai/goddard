@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { snapshot } from 'onyxia/valtio'
 import type { Command, DaemonSettings, WakuClient } from '@waku/client'
 import {
+  archivedEmployee,
   managedChats,
   bossLinkTarget,
   managedProject,
@@ -463,4 +464,14 @@ test('a Counsel workspace and a late Boss lookup cannot supply a file search roo
   })
   expect(await restoreBossFiles(f.client, f.task, 'home', () => active)).toBe(false)
   expect(bossFiles(f.client, 'home', 'scope')).toBeUndefined()
+})
+
+test('the archived employee badge survives roster retirement but excludes Boss chats and plans', () => {
+  const employee = { ...newTask('repo'), archived_at: 1, boss_managed: true }
+  expect(archivedEmployee(employee, 'boss')).toBe(true)
+  expect(archivedEmployee(employee, undefined)).toBe(false)
+  expect(archivedEmployee({ ...employee, archived_at: null }, 'boss')).toBe(false)
+  expect(archivedEmployee({ ...employee, boss_managed: false }, 'boss')).toBe(false)
+  expect(archivedEmployee({ ...employee, project_id: 'boss' }, 'boss')).toBe(false)
+  expect(archivedEmployee({ ...employee, planning: {} as NonNullable<typeof employee.planning> }, 'boss')).toBe(false)
 })

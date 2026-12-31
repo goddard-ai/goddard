@@ -12,6 +12,7 @@ import type { TaskReviewRequest } from './workspace-review-data'
 import { One } from 'one'
 import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { transcriptTaskLink } from './transcript-task-link'
+import { ArchivedEmployeeBadge } from './archived-employee-badge'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
 import { isProjectlessPath } from './projectless'
@@ -88,6 +89,7 @@ export function RemoteTranscript({
   openCounsel,
   clearChat,
   managedHeader,
+  bossProjectId,
   employeeRoute,
   bossLifecycle,
   bossNotices,
@@ -126,6 +128,7 @@ export function RemoteTranscript({
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   managedHeader?: React.ReactNode
+  bossProjectId?: string
   employeeRoute?: React.ComponentProps<typeof Composer>['employeeRoute']
   bossLifecycle?: React.ReactNode
   bossNotices?: React.ComponentProps<typeof TranscriptView>['bossNotices']
@@ -445,6 +448,7 @@ export function RemoteTranscript({
             {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
           </span>
         )}
+        {inspecting && <ArchivedEmployeeBadge task={task} bossProjectId={bossProjectId} />}
         {git && !task.boss_managed && (
           <TaskChangeButton client={git.client} task={git.task} cwd={git.target.cwd}
             onReview={request => { if (git.current()) onReview(request) }} />

@@ -1,0 +1,1 @@
+- In One, inspecting an archived local source task opens its saved transcript for reading and search without attaching a runtime or offering checkout actions.
