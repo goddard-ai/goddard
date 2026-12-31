@@ -427,7 +427,7 @@ func TestCloseSessionFencesStaleRuntime(t *testing.T) {
 				t.Fatalf("matching close did not detach the runtime: %v", err)
 			}
 			attached, err := b.handleAttachSession(req, "")
-			if err != nil || string(attached) != string(attachResult(nil)) {
+			if err != nil || string(attached) != string(attachResult(nil, false)) {
 				t.Fatalf("attach after close: %s, %v", attached, err)
 			}
 		})

@@ -24,6 +24,9 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 	if kind == "respondUserInput" {
 		names = append(names, "answers")
 	}
+	if kind == "clarifyUserInput" {
+		names = append(names, "content")
+	}
 	fields, err := exactObject(request.Command, names...)
 	if err != nil {
 		return nil, err
@@ -82,6 +85,10 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 				return nil, errors.New("agent rename request is no longer pending")
 			}
 			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
+	} else if kind == "clarifyUserInput" {
+		if !route.userInputActions || json.Unmarshal(fields["content"], &option) != nil || option == nil {
+			return nil, errors.New("invalid or unsupported user input clarification")
 		}
 	} else if kind == "respondUserInput" {
 		var rows []json.RawMessage

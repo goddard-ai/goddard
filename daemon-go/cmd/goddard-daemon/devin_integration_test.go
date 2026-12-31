@@ -317,8 +317,12 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		var msg struct {
 			Type, RequestID string
 			Outcome         struct {
-				Status string
-				Error  struct{ Message string }
+				Status  string
+				Payload struct {
+					Type                     string
+					SupportsUserInputActions bool
+				}
+				Error struct{ Message string }
 			}
 			Event struct {
 				Kind    string
@@ -331,6 +335,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		if msg.Type == "response" {
 			if msg.Outcome.Status != "ok" {
 				t.Fatalf("request %d: %s", sequence, msg.Outcome.Error.Message)
+			}
+			if (msg.Outcome.Payload.Type == "started" || msg.Outcome.Payload.Type == "sessionRuntime") && msg.Outcome.Payload.SupportsUserInputActions != (provider == "muse") {
+				t.Fatalf("input action capability on %s: %+v", provider, msg.Outcome.Payload)
 			}
 			return msg.RequestID
 		}
@@ -454,6 +461,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		start["options"].(map[string]any)["provider"] = "openCode2"
 	}
 	send(start)
+	if provider == "muse" {
+		send(map[string]any{"type": "attachSession"})
+	}
 	if provider == "copilot" || provider == "deepSeek" || provider == "openCode" || provider == "muse" {
 		nextModel := "model-b"
 		if provider == "openCode" {
@@ -475,6 +485,10 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 				}
 				if i == 0 {
 					send(map[string]any{"type": "respond", "requestId": permission, "optionId": "allow"})
+				} else if provider == "muse" && mode == "auto" {
+					send(map[string]any{"type": "clarifyUserInput", "requestId": permission, "content": strings.Repeat("é", 501)})
+				} else if provider == "muse" && mode == "autoAcceptEdits" {
+					send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 				} else {
 					send(map[string]any{"type": "respondUserInput", "requestId": permission, "answers": []any{map[string]any{"questionId": "answer", "answers": []string{"fixture"}}}})
 				}

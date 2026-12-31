@@ -26,7 +26,7 @@ func (b *StableRuntimeBackend) handleAttachSession(request transport.Request, ag
 		route := b.routes[task]
 		b.mu.Unlock()
 		if route == nil {
-			return attachResult(nil), nil
+			return attachResult(nil, false), nil
 		}
 		route.mu.Lock()
 		b.mu.Lock()
@@ -36,14 +36,13 @@ func (b *StableRuntimeBackend) handleAttachSession(request transport.Request, ag
 			route.mu.Unlock()
 			continue
 		}
-		runtime := route.runtime
+		runtime, actions := route.runtime, route.userInputActions
 		route.mu.Unlock()
-		return attachResult(&runtime), nil
+		return attachResult(&runtime, actions), nil
 	}
 }
 
-func attachResult(runtime *string) json.RawMessage {
-	// The qualified stable adapters do not support either capability.
-	raw, _ := json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "sessionRuntime", "runtimeId": runtime, "supportsSteer": false, "supportsUserInputActions": false}})
+func attachResult(runtime *string, actions bool) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "sessionRuntime", "runtimeId": runtime, "supportsSteer": false, "supportsUserInputActions": actions}})
 	return raw
 }

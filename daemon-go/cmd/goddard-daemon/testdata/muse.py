@@ -92,7 +92,15 @@ for line in sys.stdin:
     elif method == "approval/decide":
         assert 90 in acks and p["requirementId"] == "required" and p["approvalId"] == "review" and p["choiceId"] == "allow"
         finish()
+    elif method == "userInput/clarify":
+        assert mode == "auto" and 91 in acks and p["userInputId"] == "label"
+        assert p["clarification"] == dict(format="text", content="é" * 500)
+        finish()
+    elif method == "userInput/cancel":
+        assert mode == "autoAcceptEdits" and 91 in acks and p["userInputId"] == "label"
+        finish()
     elif method == "userInput/answer":
+        assert mode in ("ask", "fullAccess")
         assert 91 in acks and p["userInputId"] == "label" and p["answers"] == [dict(questionId="answer", selectedLabel="fixture")]
         finish()
     else:

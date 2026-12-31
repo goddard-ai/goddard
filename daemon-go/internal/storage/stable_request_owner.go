@@ -180,6 +180,13 @@ var (
 	ErrAnswerRejected  = errors.New("runtime answer was rejected")
 )
 
+// SupportsMuseInputActions checks the actual live host on reattachment.
+func (a *ManagedStableAttachment) SupportsMuseInputActions() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return !a.closed && a.stream != nil && a.stream.SupportsCapability("muse-input-actions-v1")
+}
+
 // ResolvePendingRequest confirms the host's original pending request before
 // sending one answer. A missing or invalid receipt stops this attachment until the
 // next reconciliation, so a lost reply cannot silently trigger a resend.
@@ -266,6 +273,12 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 			return errors.New("runtime request is not user input")
 		}
 		resolution, err = StableInputResolution(provider, presentation.InputSchema, answers)
+	case "clarifyUserInput":
+		if provider != "muse" || presentation.Kind != "userInputRequested" || !a.stream.SupportsCapability("muse-input-actions-v1") {
+			return errors.New("runtime request does not support clarification")
+		}
+		content := []rune(option)
+		resolution, err = json.Marshal(map[string]string{"action": "clarify", "content": string(content[:min(len(content), 500)])})
 	case "cancelUserInput":
 		if presentation.Kind != "userInputRequested" {
 			return errors.New("runtime request is not user input")

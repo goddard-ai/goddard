@@ -34,6 +34,9 @@ type stableStopRoute struct {
 	queueReady   bool // guarded by route.mu; route activation completed
 	// Recovery requires restored requests and initial replay to have completed.
 	recoveryReady bool
+
+	// Set at binding from the admitted provider and authenticated host.
+	userInputActions bool
 }
 
 // StableRuntimeBackend connects prompt and cancel commands to explicitly bound
@@ -317,7 +320,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	control := false
 	switch kind {
-	case "applyOptions", "cancel", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "cancelUserInput":
+	case "applyOptions", "cancel", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
 	case "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "runComputerTool", "rejectComputerTool", "rollback", "fork":
 		control = true
 	default:
@@ -409,7 +412,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		return result, err
 	}
-	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
+	if kind == "respond" || kind == "respondUserInput" || kind == "clarifyUserInput" || kind == "cancelUserInput" {
 		request.SessionID = task
 		return b.handleStableResponse(ctx, route, request, kind)
 	}

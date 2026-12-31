@@ -1074,6 +1074,7 @@ async fn run_owned(
 enum InputFormat {
     Form(Value),
     Cursor(Vec<Value>),
+    Muse(Vec<Value>),
     Grok(Vec<Value>),
 }
 
@@ -1082,6 +1083,7 @@ impl InputFormat {
         match self {
             Self::Grok(_) => serde_json::json!({"outcome":"cancelled"}),
             Self::Cursor(_) => serde_json::json!({"answers":{}}),
+            Self::Muse(_) => serde_json::json!({"action":"cancel"}),
             Self::Form(_) => serde_json::json!({"action":"cancel"}),
         }
     }
@@ -1124,7 +1126,13 @@ impl InputFormat {
                 }
                 Some(response)
             }
-            Self::Cursor(questions) => {
+            Self::Muse(_) if value.get("action").and_then(Value::as_str) == Some("clarify") => {
+                let text = value.get("content")?.as_str()?;
+                Some(
+                    serde_json::json!({"clarification":text.chars().take(500).collect::<String>()}),
+                )
+            }
+            Self::Muse(questions) | Self::Cursor(questions) => {
                 if value == &serde_json::json!({"action":"cancel"}) {
                     return Some(self.cancel());
                 }
@@ -1722,7 +1730,8 @@ async fn connection(
                             return Ok(Handled::Yes);
                         }
                         let subject=serde_json::json!({"cursorQuestions":questions});
-                        (InputFormat::Cursor(questions),subject)
+                        let format=if shared.provider=="muse" {InputFormat::Muse(questions)} else {InputFormat::Cursor(questions)};
+                        (format,subject)
                     }
                     "elicitation/create" => {
                         let schema=params.get("requestedSchema");

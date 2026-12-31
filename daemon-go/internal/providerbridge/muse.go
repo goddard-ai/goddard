@@ -487,6 +487,9 @@ func (c *streamSession) museAnswer(item control, result object) error {
 		}
 		return errors.New("invalid Muse approval choice")
 	}
+	if text, ok := result["clarification"].(string); ok {
+		return c.museCall("userInput/clarify", object{"userInputId": item.request, "clarification": object{"format": "text", "content": text}})
+	}
 	submitted := obj(result["answers"])
 	if submitted == nil {
 		return c.museCall("userInput/cancel", object{"userInputId": item.request})

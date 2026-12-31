@@ -299,6 +299,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
+	route.userInputActions = opts.Provider == "muse" && owner.SupportsMuseInputActions()
 	route.localQueue = cfg.LocalAgent != nil && opts.BossAuthorize == nil && !opts.BossCoordinator
 	if b.Maps != nil && provisioned && !opts.BossCoordinator {
 		b.bindIndex(cfg.Context, route, opts.CWD)
@@ -360,7 +361,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	route.mu.Unlock()
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
-	return json.RawMessage(`{"status":"ok","payload":{"type":"started","supportsSteer":false,"supportsUserInputActions":false}}`), nil
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "started", "supportsSteer": false, "supportsUserInputActions": route.userInputActions}})
 }
 
 type stoppedRecoveryOwner interface {
