@@ -42,7 +42,7 @@ func TestPlanningSupervisorAdmission(t *testing.T) {
 	}
 	planner := roster.Planning[0].SessionID
 	projects, _ := runtime.Sessions.CatalogSnapshot()
-	summon := BossSummon(state.DB, runtime, gate, func() {}, func(s string) (string, error) { return s, nil })
+	summon := BossSummon(state.DB, runtime, gate, nil, func() {}, func(s string) (string, error) { return s, nil })
 	provider, model, purpose := "codex", "fixture", "helping"
 	req := backend.BossSummonRequest{Provider: &provider, Model: &model, Purpose: &purpose, Project: projects[0].Path, JobTitle: "Research", WorkGoal: "assistant", Prompt: "Check the design"}
 	if _, err = summon.Submit(ctx, planner, req); err == nil || !strings.Contains(err.Error(), "only Boss") {

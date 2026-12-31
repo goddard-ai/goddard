@@ -58,14 +58,26 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 	wakes := 0
 	runtime := &backend.StableRuntimeBackend{Sessions: live}
 	wake := func() { wakes++ }
-	service := startup.BossSummon(db, runtime, gate, wake, func(path string) (string, error) { return fixtureBossPath(root, path) })
+	broker, err := resourcebroker.New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := startup.BossSummon(db, runtime, gate, broker, wake, func(path string) (string, error) { return fixtureBossPath(root, path) })
 	path, _ := json.Marshal(project)
-	command := `{"type":"boss","operation":{"type":"summon","jobTitle":"Work","prompt":"Proceed","project":` + string(path) + `,"workGoal":"actor","provider":"codex","model":"fixture","outcomeId":"` + outcome + `","requestId":"` + requestID + `"}}`
+	command := `{"type":"boss","operation":{"type":"summon","jobTitle":"Work","prompt":"Proceed","resources":{"native_builds":1},"project":` + string(path) + `,"workGoal":"actor","provider":"codex","model":"fixture","outcomeId":"` + outcome + `","requestId":"` + requestID + `"}}`
 	req := transport.Request{Command: json.RawMessage(command)}
+	for _, invalid := range []string{`{"native_builds":2}`, `{"exclusive":["linux:vm"]}`, `{"desktopInput":1}`, `{"native_builds":null}`, `{"exclusive":[null]}`} {
+		req.Command = json.RawMessage(strings.Replace(command, `{"native_builds":1}`, invalid, 1))
+		if _, err = service.Handle(ctx, req, ""); err == nil || wakes != 0 {
+			t.Fatal("invalid resources queued", invalid, err)
+		}
+	}
+	req.Command = json.RawMessage(command)
 	initial, err := service.Handle(ctx, req, "")
 	if err != nil || wakes != 1 || !strings.Contains(string(initial), `"queuePosition":1`) {
 		t.Fatalf("summon=%s wakes=%d err=%v", initial, wakes, err)
 	}
+	req.Command = json.RawMessage(strings.Replace(command, `{"native_builds":1}`, `{"exclusive":[],"native_builds":1,"desktop_input":0,"resident_devices":0}`, 1))
 	replay, err := service.Handle(ctx, req, "")
 	if err != nil || wakes != 1 || string(replay) != string(initial) {
 		t.Fatalf("summon replay=%s wakes=%d err=%v", replay, wakes, err)
@@ -86,6 +98,14 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 		t.Fatalf("new outcome and finishing assignment unavailable: %s %v", state, err)
 	}
 
+	var roster struct {
+		Employees []struct {
+			Ticket struct{ Resources resourcebroker.ResourceSet }
+		}
+	}
+	if json.Unmarshal(state, &roster) != nil || len(roster.Employees) != 2 || roster.Employees[0].Ticket.Resources.NativeBuilds != 1 {
+		t.Fatal("ticket lost resource request")
+	}
 	var response struct {
 		Payload struct {
 			Result backend.BossSummonResult
@@ -119,10 +139,6 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 		t.Fatalf("repeat changed persisted queue: %d -> %d, err=%v", revision, repeatedRevision, err)
 	}
 
-	broker, err := resourcebroker.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
 	control.Stop = func(ctx context.Context, _, task string) error {
 		lease, err := gate.TryObserve()
 		if err != nil {

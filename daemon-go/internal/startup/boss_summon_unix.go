@@ -41,15 +41,14 @@ type bossSummonState struct {
 
 // BossSummon admits explicitly configured local Boss assignments through
 // the shared transaction and verifies their project using daemon policy.
-func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
+func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
 	var mu sync.Mutex
 	return &backend.BossSummonBackend{Enabled: func(context.Context) bool { return true }, Submit: func(ctx context.Context, caller string, input backend.BossSummonRequest) (backend.BossSummonResult, error) {
 		var result backend.BossSummonResult
 		assistant := input.WorkGoal == "assistant"
 		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			!storage.StableProviderSupported(*input.Provider) || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
-			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil ||
-			!summonNull(input.Resources) {
+			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil {
 			return result, errors.New("Boss summon requires a local assignment and an explicit model")
 		}
 		if assistant {
@@ -93,6 +92,17 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 				}
 			}
 		}
+		resources := resourcebroker.ResourceSet{Exclusive: []string{}}
+		if !summonNull(input.Resources) {
+			resources, err = resourcebroker.DecodeResourceSet(input.Resources)
+			if err != nil {
+				return result, err
+			}
+			input.Resources, err = json.Marshal(resources)
+			if err != nil {
+				return result, err
+			}
+		}
 		fingerprint, legacyFingerprint, err := backend.BossSummonFingerprints(input)
 		if err != nil {
 			return result, err
@@ -113,6 +123,9 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 					return BossSummonView(raw, old.SessionID)
 				}
 			}
+		}
+		if err = broker.ValidateAdmission(resources); err != nil {
+			return result, err
 		}
 		projectPath, err := validatePath(input.Project)
 		if err != nil {
@@ -270,7 +283,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if input.RequestID != nil {
 			employee["requestId"], employee["requestFingerprint"] = *input.RequestID, fingerprint
 		}
-		ticket := map[string]any{"generation": 1, "provider": *input.Provider, "model": *input.Model, "project": projectPath, "prompt": input.Prompt, "allowBurst": input.AllowBurst}
+		ticket := map[string]any{"resources": resources, "generation": 1, "provider": *input.Provider, "model": *input.Model, "project": projectPath, "prompt": input.Prompt, "allowBurst": input.AllowBurst}
 		if assistant {
 			conn, err := db.Conn(ctx)
 			if err != nil {

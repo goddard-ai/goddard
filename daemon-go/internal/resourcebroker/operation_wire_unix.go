@@ -89,3 +89,30 @@ func DecodeOperation(raw []byte) (Operation, error) {
 	}
 	return result, nil
 }
+
+// DecodeResourceSet fills Rust's serde defaults before request fingerprinting.
+// Preserve the caller's ordering here. Admission normalizes its own copy.
+func DecodeResourceSet(raw json.RawMessage) (ResourceSet, error) {
+	set := ResourceSet{Exclusive: []string{}}
+	if _, err := object(raw, resourceSetSchema, true); err != nil {
+		return ResourceSet{}, err
+	}
+	if err := json.Unmarshal(raw, &set); err != nil {
+		return ResourceSet{}, err
+	}
+	return set, nil
+}
+
+// ValidateAdmission checks policy without observing devices or reserving
+// capacity. The scheduler still checks the current policy at dispatch.
+func (b *Broker) ValidateAdmission(set ResourceSet) error {
+	if emptyResources(set) {
+		return nil
+	}
+	policy, err := b.Policy()
+	if err != nil {
+		return err
+	}
+	_, err = validateResources(set, policy, true)
+	return err
+}
