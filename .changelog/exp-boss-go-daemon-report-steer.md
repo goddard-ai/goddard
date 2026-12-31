@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, a delegated employee’s blocker can reach its supervisor during an active turn when the provider supports steering.

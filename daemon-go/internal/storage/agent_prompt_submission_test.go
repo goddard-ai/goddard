@@ -115,7 +115,7 @@ func TestBossReportWaitsForSenderTranscript(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, kind := range []string{"blocker", "finished", "planFinalized"} {
-			ready, err := reportSenderSettled(ctx, f.reader, transcriptTask, kind)
+			ready, err := ReportSenderSettled(ctx, f.reader, transcriptTask, kind)
 			if err != nil || ready != (status != "running" || kind == "planFinalized") {
 				t.Fatal(status, kind, ready, err)
 			}

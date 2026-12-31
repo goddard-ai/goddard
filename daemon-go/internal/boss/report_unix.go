@@ -18,7 +18,7 @@ import (
 
 // AuthorizeReport pins rotation state through the submission transaction.
 // Reports survive the sender's retirement. Only the recipient must be live.
-func (g *PromptAuthorityGate) AuthorizeReport(ctx context.Context, task string) (func(context.Context, *sql.Conn) error, func(), error) {
+func (g *PromptAuthorityGate) AuthorizeReport(ctx context.Context, task string, prompt storage.SubmittedPrompt) (*storage.ReportAuthorization, func(), error) {
 	lease, err := g.TryObserve()
 	if errors.Is(err, ErrPromptAuthorityBusy) {
 		return nil, nil, storage.ErrAgentQueueRetry
@@ -26,7 +26,7 @@ func (g *PromptAuthorityGate) AuthorizeReport(ctx context.Context, task string) 
 	if err != nil {
 		return nil, nil, err
 	}
-	check := func(ctx context.Context, conn *sql.Conn) error {
+	check := func(ctx context.Context, conn *sql.Conn, opening bool) error {
 		role, _, err := ReadPromptRolesInTransaction(ctx, conn, task, task)
 		if err != nil {
 			return err
@@ -70,9 +70,40 @@ func (g *PromptAuthorityGate) AuthorizeReport(ctx context.Context, task string) 
 		if active != "working" {
 			return ErrCoordinatorUnavailable
 		}
+		if !opening {
+			return nil
+		}
+		// A durable steer attempt must not also open a new turn.
+		ticket, err := continuityObject(employee["ticket"])
+		if err != nil {
+			return err
+		}
+		receipts, err := continuityArray(ticket, "composerReceipts")
+		if err != nil {
+			return err
+		}
+		prior, _, err := findComposerReceipt(receipts, prompt.MessageID)
+		if err != nil {
+			return err
+		}
+		if prior != nil && !prior.Rejected {
+			return storage.ErrReportSteerPending
+		}
 		return nil
 	}
-	return check, lease.Close, nil
+	permission := &storage.ReportAuthorization{}
+	permission.Check = func(ctx context.Context, conn *sql.Conn) error {
+		return check(ctx, conn, true)
+	}
+	permission.Steer = func(ctx context.Context, conn *sql.Conn, delivery storage.EmployeeSteerDelivery) error {
+		return queueAttemptTransaction(ctx, conn, func() error {
+			if err := check(ctx, conn, false); err != nil {
+				return err
+			}
+			return lease.recordReportSteer(ctx, conn, task, prompt, delivery)
+		})
+	}
+	return permission, lease.Close, nil
 }
 
 // ReportBlocker writes the employee flag in the same transaction as the
@@ -318,4 +349,48 @@ func EmployeeAgentAuthority(ctx context.Context, db *sql.DB, task string) (func(
 	return func(ctx context.Context) context.Context {
 		return context.WithValue(ctx, employeeAssignmentKey{}, *expected)
 	}, nil
+}
+
+// The triggering queue entry, rather than a live sender grant, authorizes
+// a report. The sender can retire between enqueue and delivery.
+func (l *PromptAuthorityLease) recordReportSteer(ctx context.Context, conn *sql.Conn, task string, prompt storage.SubmittedPrompt, delivery storage.EmployeeSteerDelivery) error {
+	var trigger struct{ Kind, Employee, EventID, Boundary string }
+	if !prompt.Hidden || prompt.SentByTask == nil || delivery.Transport == "" || delivery.Turn == "" || delivery.Accepted && delivery.Rejected ||
+		json.Unmarshal(prompt.ReportTrigger, &trigger) != nil || trigger.Employee != *prompt.SentByTask ||
+		trigger.EventID != prompt.MessageID || trigger.Boundary != "opening" {
+		return errors.New("invalid employee report steer")
+	}
+	row, err := readLiveComposer(ctx, conn, task)
+	if err != nil {
+		return err
+	}
+	if row == nil {
+		return storage.ErrAgentQueueRetry
+	}
+	prior, index, err := findComposerReceipt(row.receipts, prompt.MessageID)
+	if err != nil {
+		return err
+	}
+	intent := composerReceipt{SubmissionID: prompt.MessageID, Sender: *prompt.SentByTask, Control: true, Prompt: prompt.Message, Delivery: "steer", SteerTurn: delivery.Turn, Transport: delivery.Transport, Report: string(prompt.ReportTrigger)}
+	if delivery.Accepted || delivery.Rejected {
+		if prior == nil || *prior != intent {
+			return errors.New("employee report steer changed")
+		}
+		intent.Accepted, intent.Rejected = delivery.Accepted, delivery.Rejected
+		row.receipts[index], _ = json.Marshal(intent)
+	} else {
+		if prior != nil {
+			return storage.ErrReportSteerPending
+		}
+		ready, err := storage.ReportSenderSettled(ctx, conn, *prompt.SentByTask, trigger.Kind)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			return storage.ErrAgentQueueRetry
+		}
+		raw, _ := json.Marshal(intent)
+		row.receipts = append(row.receipts, raw)
+	}
+	return l.writeComposerReceipts(ctx, conn, row)
 }

@@ -197,3 +197,50 @@ func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestReportSteerIntentPreventsDuplicateOpening(t *testing.T) {
+	ctx := t.Context()
+	gate, db, _, id, _ := reportRoster(t)
+	other := "20000000-0000-4000-8000-000000000012"
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for index, reportID := range []string{"20000000-0000-4000-8000-000000000016", "20000000-0000-4000-8000-000000000017"} {
+		trigger, _ := json.Marshal(map[string]string{"eventId": reportID, "employee": other, "kind": "blocker", "boundary": "opening", "employeeName": "Actor", "jobTitle": "Build"})
+		prompt := storage.SubmittedPrompt{Message: "blocked", MessageID: reportID, SentByTask: &other, Hidden: true, ReportTrigger: trigger}
+		permission, release, err := gate.AuthorizeReport(ctx, id, prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		delivery := storage.EmployeeSteerDelivery{Turn: "turn", Transport: "sender envelope"}
+		if err := permission.Steer(ctx, conn, delivery); err != nil {
+			t.Fatal(err)
+		}
+		release()
+		// Reacquire from persisted state just as a fresh drain would.
+		permission, release, err = gate.AuthorizeReport(ctx, id, prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if err := permission.Steer(ctx, conn, delivery); !errors.Is(err, storage.ErrReportSteerPending) {
+			t.Fatal("repeated steer", err)
+		}
+		if err := permission.Check(ctx, conn); !errors.Is(err, storage.ErrReportSteerPending) {
+			t.Fatal("opened uncertain report", err)
+		}
+		delivery.Accepted = index == 0
+		delivery.Rejected = index == 1
+		if err := permission.Steer(ctx, conn, delivery); err != nil {
+			t.Fatal(err)
+		}
+		if err := permission.Check(ctx, conn); (delivery.Rejected && err != nil) || (delivery.Accepted && !errors.Is(err, storage.ErrReportSteerPending)) {
+			t.Fatal("incorrect report fallback", err)
+		}
+		release()
+	}
+
+}

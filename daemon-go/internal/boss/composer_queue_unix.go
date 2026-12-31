@@ -15,6 +15,8 @@ import (
 )
 
 type composerReceipt struct {
+	Report       string `json:"report,omitempty"`
+	Rejected     bool   `json:"rejected,omitempty"`
 	Control      bool   `json:"control,omitempty"`
 	SteerTurn    string `json:"steerTurn,omitempty"`
 	Transport    string `json:"transport,omitempty"`

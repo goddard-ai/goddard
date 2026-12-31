@@ -13,6 +13,8 @@ import (
 // sender from the receipt committed before delivery, including after a
 // crash between provider acceptance and the second receipt write.
 type employeeSteer struct {
+	Report                                         string
+	Rejected                                       bool
 	Control                                        bool
 	Prompt, Transport, Sender, SteerTurn, Delivery string
 }
@@ -36,7 +38,7 @@ func loadEmployeeSteer(ctx context.Context, conn *sql.Conn, task, id, turn, mess
 }
 
 func (r employeeSteer) validate(task, turn, message string) error {
-	if r.Delivery != "steer" && r.Delivery != "interrupt" || r.Prompt == "" {
+	if r.Rejected || r.Delivery != "steer" && r.Delivery != "interrupt" || r.Prompt == "" {
 		return errors.New("invalid employee steer receipt")
 	}
 	// Earlier human composer receipts did not store the turn.

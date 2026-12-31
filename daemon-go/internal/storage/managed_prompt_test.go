@@ -218,7 +218,7 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 		ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
 		committed, err := managed.DrainBossQueueOnce(ctx, 5, 5000, func() (string, error) { id := ids[0]; ids = ids[1:]; return id, nil }, func(SubmittedPrompt) { t.Fatal("stale persona notified") },
 			func(context.Context, *sql.Conn, string, string, string, *string) (bool, error) { return true, nil },
-			func(context.Context, string) (func(context.Context, *sql.Conn) error, func(), error) {
+			func(context.Context, string, SubmittedPrompt) (*ReportAuthorization, func(), error) {
 				t.Fatal("composer used report authority")
 				return nil, nil, nil
 			},

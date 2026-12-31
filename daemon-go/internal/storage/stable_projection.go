@@ -324,7 +324,8 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				return columns, nil, errors.New("invalid user steer acceptance")
 			}
 			var submission, sender *string
-			if !*hidden {
+			var report map[string]any
+			if !*hidden || columns.BossManaged {
 				submission = &id
 				if columns.BossManaged {
 					if projection.employeeSteer == nil {
@@ -333,6 +334,17 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					receipt, err := projection.employeeSteer(id, projection.RuntimeTurnProducts[turn], *text)
 					if err != nil {
 						return columns, nil, err
+					}
+					if *hidden != (receipt.Report != "") {
+						return columns, nil, errors.New("employee steer visibility changed")
+					}
+					if *hidden {
+						trigger, ok := decodeReportTrigger([]byte(receipt.Report))
+						if !ok || !receipt.Control || trigger["eventId"] != id || trigger["employee"] != receipt.Sender || trigger["boundary"] != "opening" {
+							return columns, nil, errors.New("employee steer trigger changed")
+						}
+						trigger["boundary"] = "steer"
+						report = trigger
 					}
 					text = &receipt.Prompt
 					if receipt.Control {
@@ -344,7 +356,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				candidate["messages"], _ = json.Marshal(messages)
 				candidate["turns"], _ = json.Marshal(turns)
-				columns, candidate, err = projectAcceptedUserSteer(columns, candidate, id, *text, projection.RuntimeTurnProducts[turn], sender, nowSeconds, nowMillis)
+				columns, candidate, err = projectAcceptedUserSteer(columns, candidate, id, *text, projection.RuntimeTurnProducts[turn], sender, report, nowSeconds, nowMillis)
 				if err != nil {
 					return columns, nil, err
 				}
@@ -352,7 +364,14 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					return columns, nil, err
 				}
 			}
-			emit("steerAccepted", map[string]any{"submissionId": submission, "message": *text, "sentByTask": sender, "hidden": *hidden, "reportTrigger": nil}, true)
+			emit("steerAccepted", map[string]any{"submissionId": submission, "message": *text, "sentByTask": sender, "hidden": *hidden, "reportTrigger": report}, true)
+			if report != nil {
+				queue, err := agentQueueEntries(candidate)
+				if err != nil {
+					return columns, nil, err
+				}
+				emit("queuedMessagesChanged", map[string]any{"messages": queue}, true)
+			}
 			continue
 		}
 		sessionScopedACP := false

@@ -38,7 +38,15 @@ func (a *ManagedStableAttachment) DrainComposerQueueOnce(ctx context.Context, no
 
 // ReportAuthority checks the managed recipient under the same transaction
 // as the transcript and submission intent. The lease pins rotation state.
-type ReportAuthority func(ctx context.Context, task string) (check func(context.Context, *sql.Conn) error, release func(), err error)
+type ReportAuthority func(ctx context.Context, task string, prompt SubmittedPrompt) (*ReportAuthorization, func(), error)
+
+type ReportAuthorization struct {
+	Check func(context.Context, *sql.Conn) error
+	Steer ComposerSteerReceipt
+}
+
+// An earlier provider attempt owns the mirrored queue entry until replay.
+var ErrReportSteerPending = errors.New("employee report is awaiting steer confirmation")
 
 // BossQueueContext captures provider-only instructions and a revision check
 // that runs in the transaction consuming the queue entry.
@@ -134,26 +142,39 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 	var check func(context.Context, *sql.Conn) error
 	if len(prompt.ReportTrigger) > 0 {
 		var release func()
-		check, release, err = report(ctx, a.taskID)
+		var permission *ReportAuthorization
+		permission, release, err = report(ctx, a.taskID, prompt)
 		if err != nil {
 			return false, err
 		}
 		if release != nil {
 			defer release()
 		}
-		if check == nil {
+		if permission == nil || permission.Check == nil {
 			return false, errors.New("Boss report authority is unavailable")
 		}
 		if prompt.SentByTask == nil {
 			return false, errors.New("employee report has no sender")
 		}
 		prompt.yieldToUser = authorize == nil && !metadataPresent(snapshot, "planning") && reportKind != "planFinalized"
-		authorizeReport := check
+		if authorize != nil && permission.Steer != nil && oneOf(reportKind, "blocker", "interrupted", "planFinalized") {
+			handled, err := a.submitUserSteer(ctx, prompt, permission.Steer)
+			if errors.Is(err, ErrReportSteerPending) {
+				return false, nil
+			}
+			if errors.Is(err, ErrSessionWriteConflict) {
+				return false, ErrAgentQueueRetry
+			}
+			if handled || err != nil {
+				return false, err
+			}
+		}
+		authorizeReport := permission.Check
 		check = func(ctx context.Context, conn *sql.Conn) error {
 			if err := authorizeReport(ctx, conn); err != nil {
 				return err
 			}
-			settled, err := reportSenderSettled(ctx, conn, *prompt.SentByTask, reportKind)
+			settled, err := ReportSenderSettled(ctx, conn, *prompt.SentByTask, reportKind)
 			if err != nil {
 				return err
 			}
@@ -194,7 +215,7 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		prompt.agentQueue = true
 		_, err = a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, nowSeconds, nowMillis, publish, nil, check)
 	}
-	if !committed && errors.Is(err, errAgentPromptNotReady) {
+	if !committed && (errors.Is(err, errAgentPromptNotReady) || errors.Is(err, ErrReportSteerPending)) {
 		return false, nil
 	}
 	if !committed && (errors.Is(err, ErrAgentQueueRetry) || errors.Is(err, ErrSessionWriteConflict)) {

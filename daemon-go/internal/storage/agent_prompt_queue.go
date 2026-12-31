@@ -22,6 +22,10 @@ func (s *LiveSessions) AgentQueuedMessages(task string) ([]json.RawMessage, erro
 	if snapshot == nil || !sessionDetailLoaded(snapshot) {
 		return nil, errors.New("agent prompt queue is unavailable")
 	}
+	return agentQueueEntries(snapshot)
+}
+
+func agentQueueEntries(snapshot sessionFields) ([]json.RawMessage, error) {
 	items, err := savedQueue(snapshot)
 	if err != nil {
 		return nil, err
@@ -239,12 +243,12 @@ func (s *LiveSessions) BossReportReady(ctx context.Context, row sessionFields) (
 		return false, err
 	}
 	defer conn.Close()
-	return reportSenderSettled(ctx, conn, sender, kind)
+	return ReportSenderSettled(ctx, conn, sender, kind)
 }
 
 // The supervisor must be able to read the complete employee transcript.
 // Finalized plans hand off immediately, even during the author's turn.
-func reportSenderSettled(ctx context.Context, conn *sql.Conn, sender, kind string) (bool, error) {
+func ReportSenderSettled(ctx context.Context, conn *sql.Conn, sender, kind string) (bool, error) {
 	if kind == "planFinalized" {
 		return true, nil
 	}

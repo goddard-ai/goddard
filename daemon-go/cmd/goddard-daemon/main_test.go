@@ -92,6 +92,9 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+        elif text.endswith('supervisor followup'):
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'followup complete'})
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif text=='oversize':`, 1))
 		script = []byte(strings.Replace(string(script), "elif text=='abandon':", "elif text in ('abandon', 'Always preserve fixture notes until review'):", 1))
 		if err := os.WriteFile(provider, script, 0700); err != nil {
@@ -857,13 +860,13 @@ func testCandidate(t *testing.T, host string) {
 			}
 		}
 		helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER")
-		employeeCommand := func(args ...string) ([]byte, error) {
-			employee := bossReply.Result.SessionID
+		runEmployee := func(employee string, args ...string) ([]byte, error) {
 			command := exec.CommandContext(ctx, helper, args...)
 			command.Dir = projectDir
 			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
 			return command.CombinedOutput()
 		}
+		employeeCommand := func(args ...string) ([]byte, error) { return runEmployee(bossReply.Result.SessionID, args...) }
 		reportBlocker := func(message, output string, want int) {
 			t.Helper()
 			employee := bossReply.Result.SessionID
@@ -1020,6 +1023,40 @@ func testCandidate(t *testing.T, host string) {
 			var sender string
 			if err = db.QueryRowContext(ctx, `SELECT json_extract(q.value,'$.source.agent.sentBy') FROM session_details d, json_each(d.data,'$.queued_messages') q WHERE d.session_id=? AND json_extract(q.value,'$.content')='supervisor followup'`, child.ID).Scan(&sender); err != nil || sender != bossReply.Result.SessionID {
 				t.Fatal("missing supervisor attribution", err)
+			}
+			if out, err := runEmployee(child.ID, "boss", "report-blocker", "--text", "delegated blocker"); err != nil {
+				t.Fatalf("delegated blocker: %v %s", err, out)
+			}
+			send("20000000-0000-4000-8000-000000000918", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "steer", "prompt": "finish reporting"}}})
+			// The queued follow-up can start before the supervisor checks the
+			// report. Let it settle too, so either ordering permits delivery.
+			waitOutput(child.ID, "followup complete")
+			for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(30 * time.Millisecond) {
+				var count int
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages m JOIN session_details d ON d.session_id=m.session_id
+					WHERE m.session_id=? AND m.sent_by_task=? AND m.hidden=1 AND m.content LIKE '%delegated blocker'
+					AND json_extract(m.report_trigger,'$.boundary')='steer' AND json_extract(m.report_trigger,'$.eventId')=m.id
+					AND m.turn_id=json_extract(d.data,'$.turns[#-1].id') AND json_extract(d.data,'$.turns[#-1].status')='running'
+					AND NOT EXISTS(SELECT 1 FROM json_each(d.data,'$.queued_messages') q WHERE json_extract(q.value,'$.id')=m.id)`, bossReply.Result.SessionID, child.ID).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					for _, task := range []string{child.ID, bossReply.Result.SessionID} {
+						var status string
+						var queue, receipts, reports int
+						if err := db.QueryRowContext(ctx, `SELECT json_extract(d.data,'$.turns[#-1].status'),coalesce(json_array_length(d.data,'$.queued_messages'),0),
+	(SELECT count(*) FROM boss_records r,json_each(r.data,'$.ticket.composerReceipts') j WHERE json_extract(r.data,'$.sessionId')=d.session_id AND json_extract(j.value,'$.report') IS NOT NULL),
+	(SELECT count(*) FROM messages m WHERE m.session_id=d.session_id AND m.report_trigger IS NOT NULL)
+	FROM session_details d WHERE d.session_id=?`, task).Scan(&status, &queue, &receipts, &reports); err != nil {
+							t.Fatal(err)
+						}
+						t.Logf("child=%t status=%s queue=%d receipts=%d reports=%d", task == child.ID, status, queue, receipts, reports)
+					}
+					t.Fatal("delegated blocker did not join open supervisor turn")
+				}
 			}
 			send("20000000-0000-4000-8000-000000000885", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "stop"}}})
 			if checkout != "" {

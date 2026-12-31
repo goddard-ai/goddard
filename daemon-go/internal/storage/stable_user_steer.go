@@ -25,13 +25,14 @@ func (a *ManagedStableAttachment) SupportsUserSteer(provider string) bool {
 // An ambiguous response is never reported as a rejection: the host may
 // still publish the original acceptance on its ordered event stream.
 func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery, prompt string, hidden bool) (bool, error) {
-	return a.submitUserSteer(ctx, delivery, prompt, hidden, "", nil)
+	return a.submitUserSteer(ctx, SubmittedPrompt{MessageID: delivery, Message: prompt, Hidden: hidden}, nil)
 }
 
 type EmployeeSteerDelivery struct {
 	Turn      string
 	Transport string // provider envelope, empty for an unwrapped human prompt
 	Accepted  bool
+	Rejected  bool
 }
 
 type ComposerSteerReceipt func(context.Context, *sql.Conn, EmployeeSteerDelivery) error
@@ -40,10 +41,15 @@ func (a *ManagedStableAttachment) SubmitComposerSteer(ctx context.Context, deliv
 	if receipt == nil {
 		return false, errors.New("employee steer authority is missing")
 	}
-	return a.submitUserSteer(ctx, delivery, prompt, false, sender, receipt)
+	return a.submitUserSteer(ctx, SubmittedPrompt{MessageID: delivery, Message: prompt, SentByTask: &sender}, receipt)
 }
 
-func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery, prompt string, hidden bool, sender string, composer ComposerSteerReceipt) (bool, error) {
+func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, input SubmittedPrompt, composer ComposerSteerReceipt) (bool, error) {
+	delivery, prompt, hidden := input.MessageID, input.Message, input.Hidden
+	sender := ""
+	if input.SentByTask != nil {
+		sender = *input.SentByTask
+	}
 	id, err := wireuuid.Normalize(delivery)
 	if err != nil || id != delivery || id == "00000000-0000-0000-0000-000000000000" {
 		return false, errors.New("invalid steer identity")
@@ -92,7 +98,17 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 	if json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["status"]) != "running" || jsonString(turns[len(turns)-1]["id"]) != product {
 		return false, nil
 	}
-	if composer != nil {
+	if composer != nil && hidden {
+		// Recheck the exact head, sender, content and trigger after taking
+		// the live write lock. An open turn is expected for this delivery.
+		var queue []sessionFields
+		if json.Unmarshal(snapshot["queued_messages"], &queue) != nil {
+			return false, ErrAgentQueueRetry
+		}
+		if err := validateAgentQueueSubmission(input, queue, nil, ""); err != nil {
+			return false, err
+		}
+	} else if composer != nil {
 		queue, err := savedQueue(snapshot)
 		if err != nil {
 			return false, err
@@ -165,6 +181,10 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 	if err == nil && receipt.CommandID == id {
 		switch steerDeliveryState(receipt.Disposition) {
 		case "rejected":
+			if hidden && composer != nil {
+				steer.Rejected = true
+				return false, composer(context.WithoutCancel(ctx), conn, steer)
+			}
 			if composer != nil {
 				// Intent is durable. Never enqueue the same interrupt again.
 				return false, errors.New("the provider rejected the employee steer")
@@ -177,6 +197,9 @@ func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery,
 			}
 			return true, nil
 		}
+	}
+	if composer != nil && hidden {
+		return false, ErrReportSteerPending
 	}
 	return false, errors.New("steer acceptance is uncertain; awaiting provider confirmation")
 }

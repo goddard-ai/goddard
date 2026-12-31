@@ -24,7 +24,7 @@ func (s *LiveSessions) RecordAcceptedUserSteer(ctx context.Context, task, submis
 	if !sessionDetailLoaded(snapshot) {
 		return false, errors.New("task detail is unavailable")
 	}
-	columns, candidate, err := projectAcceptedUserSteer(columns, snapshot, id, message, "", nil, now, millis)
+	columns, candidate, err := projectAcceptedUserSteer(columns, snapshot, id, message, "", nil, nil, now, millis)
 	if err != nil || candidate == nil {
 		return false, err
 	}
@@ -36,7 +36,7 @@ func (s *LiveSessions) RecordAcceptedUserSteer(ctx context.Context, task, submis
 
 // Replay uses the product turn originally bound to the native delivery.
 // A late confirmation must never be assigned to a newer running turn.
-func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id, message, boundTurn string, sender *string, now, millis uint64) (SessionColumns, sessionFields, error) {
+func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id, message, boundTurn string, sender *string, report map[string]any, now, millis uint64) (SessionColumns, sessionFields, error) {
 	var turns, messages []map[string]json.RawMessage
 	if json.Unmarshal(snapshot["turns"], &turns) != nil || json.Unmarshal(snapshot["messages"], &messages) != nil {
 		return columns, nil, errors.New("invalid task transcript")
@@ -106,6 +106,10 @@ func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id
 		if sender != nil {
 			target["sent_by_task"], _ = json.Marshal(*sender)
 		}
+		if report != nil {
+			target["hidden"] = json.RawMessage("true")
+			target["report_trigger"], _ = json.Marshal(report)
+		}
 		target["role"], _ = json.Marshal("user")
 		target["content"], _ = json.Marshal(message)
 		target["turn_id"], _ = json.Marshal(turn)
@@ -124,8 +128,11 @@ func projectAcceptedUserSteer(columns SessionColumns, snapshot sessionFields, id
 			return columns, nil, err
 		}
 		columns.UpdatedAt = now
-		columns.LastReplyAt = &now
 		candidate["updated_at"], _ = json.Marshal(now)
+		if report != nil {
+			return columns, candidate, nil
+		}
+		columns.LastReplyAt = &now
 		candidate["last_reply_at"], _ = json.Marshal(now)
 		var activity *taskWorkActivity
 		if saveNonNull(snapshot["work_activity"]) {
