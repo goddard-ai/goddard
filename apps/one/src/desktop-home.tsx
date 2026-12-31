@@ -9017,6 +9017,10 @@ function DesktopWorkspace() {
       }}
     />
   )
+  // Hidden task panes stay mounted behind other pages and standalone terminals.
+  // Only the visible main composer may own the local microphone.
+  const activeDictation = canDictate && connectedClient && taskAvailable && !showWatch &&
+    !rushPage && !projectFile && !introduction ? dictation : undefined
   const showTranscript =
     transcriptTask &&
     transcript.taskId === selectedTaskId &&
@@ -9747,6 +9751,7 @@ function DesktopWorkspace() {
             onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
+            dictation={activeDictation}
             composerKeys={composerKeys}
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
@@ -10643,7 +10648,7 @@ function DesktopWorkspace() {
           >
           <Composer
             promptHandle={localPrompt}
-            dictation={canDictate && connectedClient ? dictation : undefined}
+            dictation={remoteSelected ? undefined : activeDictation}
             composerKeys={composerKeys}
             onFirstPromptResolved={openStartedTask}
             onSubmittedPrompt={recordLocalPrompt}

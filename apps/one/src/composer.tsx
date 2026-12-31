@@ -154,6 +154,7 @@ function EditableComposer({
   focusRequest,
   promptHandle,
   dictation,
+  dictationRemote,
   composerKeys,
   onFirstPromptResolved,
   onSubmittedPrompt,
@@ -213,6 +214,7 @@ function EditableComposer({
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
   dictation?: ComposerDictation
+  dictationRemote?: { identity: object; current(): boolean }
   composerKeys?: ReturnType<typeof import('./composer-type-focus').composerRouting>
   onFirstPromptResolved?: (taskId: string) => void
   onSubmittedPrompt?: (draft: ComposerDraft) => void
@@ -312,10 +314,20 @@ function EditableComposer({
     !transitioning &&
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline')
   const showDictation = dictation && promptHandle && editable && !sending && !sendBlocked && !uncertain
+  const remoteVisit = useRef(dictationRemote)
+  useLayoutEffect(() => { remoteVisit.current = dictationRemote }, [dictationRemote])
+  const remoteIdentity = dictationRemote?.identity
   useLayoutEffect(() => {
     if (!showDictation) return
-    return dictation.bind(visitKey, text => promptHandle.current?.insert(text) ?? false)
-  }, [dictation, showDictation, visitKey, promptHandle])
+    return dictation.bind(
+      visitKey,
+      text => promptHandle.current?.insert(text) ?? false,
+      remoteIdentity && {
+        identity: remoteIdentity,
+        capture: () => remoteVisit.current?.current ?? (() => false),
+      },
+    )
+  }, [dictation, showDictation, visitKey, promptHandle, remoteIdentity, client])
   useLayoutEffect(() => {
     if (!promptHandle) return
     const handle: ComposerPromptHandle = {

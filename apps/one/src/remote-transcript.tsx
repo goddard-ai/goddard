@@ -107,6 +107,7 @@ export function RemoteTranscript({
   togglePanel,
   focusComposer,
   promptHandle,
+  dictation,
   composerKeys,
   onSubmittedPrompt,
   compact,
@@ -157,6 +158,7 @@ export function RemoteTranscript({
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
   promptHandle?: React.RefObject<ComposerPromptHandle | null>
+  dictation?: React.ComponentProps<typeof Composer>['dictation']
   composerKeys?: React.ComponentProps<typeof Composer>['composerKeys']
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   body: React.RefObject<HTMLDivElement | null>
@@ -408,6 +410,7 @@ export function RemoteTranscript({
       <RemoteDraftComposer
         workspacePreferences={workspacePreferences}
         promptHandle={promptHandle}
+        dictation={client?.connected && !offline && !connecting ? dictation : undefined}
         composerKeys={composerKeys}
         onSubmittedPrompt={onSubmittedPrompt}
         openPastedTextPanel={openPastedTextPanel}
@@ -831,6 +834,8 @@ export function RemoteTranscript({
             ? turnId => queue.steerOldest(sessionId, visibleIds, turnId)
             : undefined}
           promptHandle={promptHandle}
+          dictation={client?.connected && !offline && !connecting && !inspecting ? dictation : undefined}
+          dictationRemote={{ identity, current }}
           composerKeys={composerKeys}
           onSubmittedPrompt={onSubmittedPrompt}
           capturePasteAdvance={capturePasteAdvance}

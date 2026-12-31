@@ -1,0 +1,1 @@
+- Dictate into a remote task or new remote draft in the One Mac preview. With Composer dictation enabled, your Mac transcribes the recording locally and only the text enters the remote draft.

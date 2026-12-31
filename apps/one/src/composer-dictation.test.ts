@@ -39,7 +39,7 @@ function fixture(
       return true
     })
   }
-  return { ...dictation, events, bind, leave: bind('a') }
+  return { ...dictation, events, bind, bindRemote: dictation.bind, leave: bind('a') }
 }
 
 test('long dictation publishes once, only after every clip succeeds on retry', async () => {
@@ -209,4 +209,95 @@ test('replacing the desktop daemon invalidates pending model and transcription r
   model.resolve(ready)
   expect(await download).toBe(false)
   expect(d.state.downloaded).toBe(false)
+})
+
+test('remote recordings stay local and retry only on the original host identity', async () => {
+  const commands: string[] = []
+  const d = fixture(async (command) => {
+    commands.push(command.type)
+    return command.type === 'transcribe' ? heard('done') : ready
+  })
+  d.leave()
+  const original = {}
+  function remote(identity: object) {
+    return d.bindRemote(
+      'same',
+      (text) => {
+        d.events.push(identity === original ? text : 'wrong host')
+        return true
+      },
+      { identity, capture: () => () => true },
+    )
+  }
+  const leave = remote(original)
+  await d.toggle()
+  const leaveReplacement = remote({})
+  leave()
+  expect(d.events).toEqual(['start', 'stop'])
+  await d.toggle()
+  expect(d.state.error).toContain('original chat')
+  leaveReplacement()
+  const leaveLocal = d.bind('same')
+  await d.toggle()
+  leaveLocal()
+  expect(commands).toEqual(['getWhistleStatus'])
+  remote(original)
+  await d.toggle()
+  expect(commands).toEqual(['getWhistleStatus', 'transcribe'])
+  expect(d.events).toEqual(['start', 'stop', 'done'])
+})
+
+test('a stale remote visit cannot start the microphone or insert a late clip before unmount', async () => {
+  let revision = 0
+  const visit = {
+    identity: {},
+    capture() {
+      const initial = revision
+      return () => initial === revision
+    },
+  }
+  const response = Promise.withResolvers<ResponsePayload>()
+  let requests = 0
+  const d = fixture(
+    async (command) => {
+      if (command.type !== 'transcribe') return ready
+      requests++
+      return response.promise
+    },
+    new Int16Array(16_000 * 28 + 1),
+  )
+  d.leave()
+  d.bindRemote(
+    'remote draft',
+    (text) => {
+      d.events.push(text)
+      return true
+    },
+    visit,
+  )
+  const preparing = d.toggle()
+  revision++
+  await preparing
+  expect(d.events).toEqual([])
+  await d.toggle()
+  const finishing = d.toggle()
+  revision++
+  response.resolve(heard('partial'))
+  await finishing
+  expect(requests).toBe(1)
+  expect(d.state.error).toContain('original chat')
+  expect(d.events).toEqual(['start', 'stop'])
+  await d.toggle()
+  expect(d.events).toEqual(['start', 'stop', 'partial partial'])
+})
+
+test('stop releases capture even before a desktop disconnect reaches the UI', async () => {
+  const d = fixture(async () => ready)
+  const desktop = { connected: true, request: async () => ready }
+  d.connect(desktop, 'en')
+  await d.toggle()
+  desktop.connected = false
+  await d.toggle()
+  expect(d.events).toEqual(['start', 'stop'])
+  expect(d.state.phase).toBe('error')
 })

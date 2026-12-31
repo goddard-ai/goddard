@@ -12,6 +12,11 @@ export type DictationMicrophone = {
   start(): DictationCapture
 }
 
+type RemoteVisit = {
+  identity: object
+  capture(): () => boolean
+}
+
 type Desktop = Pick<WakuClient, 'connected' | 'request'>
 type Phase = 'idle' | 'preparing' | 'recording' | 'transcribing' | 'error'
 
@@ -27,8 +32,9 @@ export function createComposerDictation(microphone: DictationMicrophone) {
   })
   let client: Desktop | null = null
   let locale: DesktopLocale = 'en'
-  let owner: string | undefined
-  let target: { id: string; insert(text: string): boolean } | undefined
+  let owner: { id: string; identity?: object } | undefined
+  let target: { id: string; insert(text: string): boolean; remote?: RemoteVisit } | undefined
+  let recordingVisit: (() => boolean) | undefined
   let capture: DictationCapture | undefined
   let audio: Int16Array | undefined
   let generation = 0
@@ -45,6 +51,7 @@ export function createComposerDictation(microphone: DictationMicrophone) {
     capture = undefined
     audio = undefined
     owner = undefined
+    recordingVisit = undefined
     state.phase = 'idle'
     state.error = ''
     active?.cancel()
@@ -95,10 +102,18 @@ export function createComposerDictation(microphone: DictationMicrophone) {
     fail(desktopText(locale, 'composer.dictation_return_to_retry'))
   }
 
-  async function transcribe() {
+  async function transcribe(current?: () => boolean) {
     const pcm = audio
     const desktop = client
-    if (!pcm || !desktop?.connected || !target || owner !== target.id) return parked()
+    if (
+      !pcm ||
+      !desktop?.connected ||
+      !target ||
+      owner?.id !== target.id ||
+      owner.identity !== target.remote?.identity ||
+      (current && !current())
+    )
+      return parked()
     const visit = ++generation
     state.phase = 'transcribing'
     const parts: string[] = []
@@ -111,6 +126,7 @@ export function createComposerDictation(microphone: DictationMicrophone) {
           pcm: Array.from(pcm.subarray(i, i + samples)),
         })
         if (visit !== generation) return
+        if (current && !current()) return parked()
         if (result.type !== 'transcription')
           throw new Error(desktopText(locale, 'composer.dictation_unexpected_response'))
         if (result.text.trim()) parts.push(result.text.trim())
@@ -119,7 +135,13 @@ export function createComposerDictation(microphone: DictationMicrophone) {
         audio = undefined
         return fail(desktopText(locale, 'composer.dictation_not_recognized'))
       }
-      if (!target || target.id !== owner || !target.insert(parts.join(' '))) return parked()
+      if (
+        !target ||
+        target.id !== owner.id ||
+        target.remote?.identity !== owner.identity ||
+        !target.insert(parts.join(' '))
+      )
+        return parked()
       reset()
     } catch (error) {
       if (visit === generation)
@@ -130,6 +152,7 @@ export function createComposerDictation(microphone: DictationMicrophone) {
   }
 
   function finish() {
+    recordingVisit = undefined
     const active = capture
     capture = undefined
     try {
@@ -145,20 +168,32 @@ export function createComposerDictation(microphone: DictationMicrophone) {
     return true
   }
 
-  function bind(id: string, insert: (text: string) => boolean) {
-    const binding = { id, insert }
+  function unbind() {
+    target = undefined
+    generation++
+    if (capture) finish()
+    if (audio) parked()
+    else reset()
+  }
+
+  function bind(id: string, insert: (text: string) => boolean, remote?: RemoteVisit) {
+    // The incoming pane can mount before the previous pane finishes cleanup.
+    if (target) unbind()
+    const binding = { id, insert, remote }
     target = binding
     return () => {
-      if (target !== binding) return
-      target = undefined
-      generation++
-      if (capture) finish()
-      if (audio) parked()
-      else reset()
+      if (target === binding) unbind()
     }
   }
 
   async function toggle() {
+    // Stop immediately even if the desktop connection dropped before React
+    // could unmount the control.
+    if (capture) {
+      const current = recordingVisit
+      if (finish()) return transcribe(current)
+      return
+    }
     const desktop = client
     if (
       !target ||
@@ -167,30 +202,35 @@ export function createComposerDictation(microphone: DictationMicrophone) {
       state.phase === 'transcribing'
     )
       return
-    if (capture && !finish()) return
-    if (audio) return transcribe()
-    if (state.downloading) return
-    owner = target.id
+    // Capture the selection generation at activation. A fresh render can point
+    // at a different visit with the same host name, task ID and checkout.
+    const current = target.remote?.capture()
+    if (audio) return transcribe(current)
+    if (state.downloading || (current && !current())) return
+    owner = { id: target.id, identity: target.remote?.identity }
     const visit = ++generation
     state.phase = 'preparing'
     state.error = ''
     try {
       const status = await desktop.request({ type: 'getWhistleStatus' })
       if (visit !== generation) return
+      if (current && !current()) return reset()
       if (status.type !== 'whistleStatus' || !status.available)
         return fail(desktopText(locale, 'settings.composer_dictation_unavailable'))
       state.downloaded = status.downloaded
       if (!status.downloaded) {
         const ready = await download()
         if (visit !== generation) return
+        if (current && !current()) return reset()
         if (!ready) return fail(state.downloadError)
       }
       const granted = await microphone.authorize()
       if (visit !== generation) return
       if (!granted) return fail(desktopText(locale, 'composer.dictation_mic_denied'))
-      if (!desktop.connected) return reset()
+      if (!desktop.connected || (current && !current())) return reset()
       try {
         capture = microphone.start()
+        recordingVisit = current
       } catch {
         return fail(desktopText(locale, 'composer.dictation_capture_failed'))
       }

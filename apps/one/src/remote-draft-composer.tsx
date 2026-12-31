@@ -57,6 +57,7 @@ export function RemoteDraftComposer({
   onLand,
   onFinderDraft,
   promptHandle,
+  dictation,
   composerKeys,
   onSubmittedPrompt,
   openPastedTextPanel,
@@ -74,6 +75,7 @@ export function RemoteDraftComposer({
   directory: DraftDirectory
   client: WakuClient | null
   promptHandle?: React.ComponentProps<typeof Composer>['promptHandle']
+  dictation?: React.ComponentProps<typeof Composer>['dictation']
   composerKeys?: React.ComponentProps<typeof Composer>['composerKeys']
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   focus?: number
@@ -253,6 +255,8 @@ export function RemoteDraftComposer({
         >
         <Composer
           promptHandle={promptHandle}
+          dictation={dictation}
+          dictationRemote={{ identity, current }}
           composerKeys={composerKeys}
           onSubmittedPrompt={onSubmittedPrompt}
           task={draft}
