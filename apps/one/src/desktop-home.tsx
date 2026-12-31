@@ -614,6 +614,7 @@ function DesktopWorkspace() {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     recentTranscriptLimit: defaultRecentLimit,
+    voiceInputDeviceUid: '',
     sidebarDayStartHour: 4,
     employeeChatsInBossPanel: true,
     sidebarEmployeeGroups: true,
@@ -730,6 +731,9 @@ function DesktopWorkspace() {
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const [dictation] = useState(() => createComposerDictation(dictationMicrophone))
+  useEffect(() => {
+    dictation.setInputDevice(desktopPreferences.voiceInputDeviceUid)
+  }, [dictation, desktopPreferences.voiceInputDeviceUid])
   const localDictation = daemonConfig.kind === 'unconfigured' && desktopPreferences.dictationExperiment
   const canDictate = localDictation && desktopPreferences.dictationEnabled
   useLayoutEffect(() => {

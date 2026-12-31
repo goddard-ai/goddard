@@ -1,0 +1,1 @@
+- One desktop now remembers your selected dictation microphone and shows when it is unavailable.

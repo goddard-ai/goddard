@@ -20,6 +20,7 @@ export function appearanceIcons() {
       appearance: 'appearance',
       hourglass: 'hourglass',
       folderClock: 'folder-clock',
+      local: 'local',
       hand: 'hand',
       keyboard: 'keyboard',
       type: 'type',

@@ -23,6 +23,8 @@ test('settings pages and search results respect opt-ins and daemon ownership', (
     id: 'archived-settings', label: 'Archived chats', keywords: expect.stringContaining('unarchive'),
   })
   expect(hidden.some((row) => ['friends', 'computer', 'integrations', 'commands'].includes(row.page))).toBe(false)
+  expect(hidden.some(row => row.label === 'Local by default')).toBe(true)
+  expect(hidden.some(row => row.label === 'Microphone')).toBe(true)
   expect(hidden.some((row) => row.label === 'Expose managed daemon')).toBe(true)
   expect(hidden.some((row) => row.label === 'External daemon')).toBe(false)
 
@@ -38,6 +40,8 @@ test('settings pages and search results respect opt-ins and daemon ownership', (
     },
     true,
   )
+  expect(external.some(row => row.label === 'Local by default')).toBe(false)
+  expect(external.some(row => row.label === 'Microphone')).toBe(true)
   expect(external.some((row) => row.label === 'Expose managed daemon')).toBe(false)
   expect(external.some((row) => row.label === 'External daemon')).toBe(true)
   expect(external.some((row) => row.page === 'integrations')).toBe(true)

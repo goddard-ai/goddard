@@ -6,7 +6,17 @@ import styles from './appearance-menu.style'
 import menu from './desktop-home.style'
 import type { sidebarSettings } from './display-preferences'
 
-type Row = ReturnType<typeof appearanceRows>[number] | ReturnType<typeof sidebarSettings>[number]
+type MicrophoneRow = {
+  field: 'voiceInputDeviceUid'
+  label: string
+  options: { value: string; label: string }[]
+  formatValue: () => string
+}
+
+type Row =
+  | MicrophoneRow
+  | ReturnType<typeof appearanceRows>[number]
+  | ReturnType<typeof sidebarSettings>[number]
 export function AppearanceMenu({
   row,
   value,
@@ -27,7 +37,8 @@ export function AppearanceMenu({
     },
     [slot],
   )
-  const selected = options.find((o) => o.value === value)?.label ??
+  const selected =
+    options.find((o) => o.value === value)?.label ??
     ('formatValue' in row ? row.formatValue?.(value) : undefined)
   return (
     <Menu.Root
@@ -47,7 +58,11 @@ export function AppearanceMenu({
           field === 'compactOnSend'
         }
         data-count={field === 'recentTranscriptLimit'}
-        data-day={field === 'sidebarDayStartHour' || field === 'dormantAfterDays'}
+        data-day={
+          field === 'voiceInputDeviceUid' ||
+          field === 'sidebarDayStartHour' ||
+          field === 'dormantAfterDays'
+        }
       >
         {selected}
         <svg

@@ -51,6 +51,7 @@ export function readMacDesktopPreferences(): {
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
   recentTranscriptLimit: number
+  voiceInputDeviceUid: string
   sidebarDayStartHour: number
   employeeChatsInBossPanel: boolean
   sidebarEmployeeGroups: boolean
@@ -116,6 +117,7 @@ export function readMacDesktopPreferences(): {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     recentTranscriptLimit: defaultRecentLimit,
+    voiceInputDeviceUid: '',
     sidebarDayStartHour: 4,
     employeeChatsInBossPanel: true,
     sidebarEmployeeGroups: true,
@@ -221,6 +223,7 @@ export function readMacDesktopPreferences(): {
       github_activity_enabled?: unknown
       dormant_after_days?: unknown
       recent_transcript_limit?: unknown
+      voice_input_device_uid?: unknown
       sidebar_day_start_hour?: unknown
     }
     const delay = value.task_read_delay_seconds
@@ -331,6 +334,8 @@ export function readMacDesktopPreferences(): {
             ? value.dormant_after_days
             : defaults.dormantAfterDays,
       recentTranscriptLimit: recentLimit(value.recent_transcript_limit),
+      voiceInputDeviceUid:
+        typeof value.voice_input_device_uid === 'string' ? value.voice_input_device_uid : '',
       sidebarDayStartHour:
         typeof value.sidebar_day_start_hour === 'number' &&
         Number.isInteger(value.sidebar_day_start_hour)

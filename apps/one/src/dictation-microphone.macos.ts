@@ -1,4 +1,10 @@
-import { AVCaptureDevice } from 'one/macos/AVFoundation'
+import { DispatchQueue } from 'one/macos/Dispatch'
+import {
+  AVCaptureDevice,
+  AVCaptureDeviceInput,
+  AVCaptureSession,
+  AVCaptureAudioDataOutput,
+} from 'one/macos/AVFoundation'
 import {
   AVAudioRecorder,
   AVFormatIDKey,
@@ -19,16 +25,10 @@ export const dictationMicrophone: DictationMicrophone = {
       ? AVCaptureDevice.requestAccess('audio')
       : status === 'authorized'
   },
-  start() {
+  start(uid) {
+    if (uid) return recordDevice(uid)
     const path = NSTemporaryDirectory() + '/goddard-' + crypto.randomUUID() + '.wav'
-    const recorder = AVAudioRecorder.initUrlSettings(NSURL.fileURLWithPath(path), {
-      [AVFormatIDKey]: 0x6c70636d, // kAudioFormatLinearPCM
-      [AVSampleRateKey]: 16000,
-      [AVNumberOfChannelsKey]: 1,
-      [AVLinearPCMBitDepthKey]: 16,
-      [AVLinearPCMIsBigEndianKey]: false,
-      [AVLinearPCMIsFloatKey]: false,
-    })
+    const recorder = AVAudioRecorder.initUrlSettings(NSURL.fileURLWithPath(path), pcmSettings())
     let reader: FileHandle | null = null
     try {
       if (!recorder.record()) throw new Error('Could not start microphone capture.')
@@ -63,4 +63,78 @@ export const dictationMicrophone: DictationMicrophone = {
       throw error
     }
   },
+}
+
+function pcmSettings() {
+  return {
+    [AVFormatIDKey]: 0x6c70636d, // kAudioFormatLinearPCM
+    [AVSampleRateKey]: 16000,
+    [AVNumberOfChannelsKey]: 1,
+    [AVLinearPCMBitDepthKey]: 16,
+    [AVLinearPCMIsBigEndianKey]: false,
+    [AVLinearPCMIsFloatKey]: false,
+  }
+}
+
+// AVAudioRecorder follows the system route. An explicit input must never
+// fall back to that route when its device disappears.
+function recordDevice(uid: string) {
+  const device = AVCaptureDevice.devicesFor('audio').find(
+    (d) => d.uniqueID === uid && d.isConnected,
+  )
+  if (!device || device.isSuspended) throw new Error('Microphone unavailable')
+  const session = AVCaptureSession.init()
+  const input = AVCaptureDeviceInput.init(device)
+  if (!session.canAddInput(input)) throw new Error('Cannot attach microphone')
+  session.addInput(input)
+  const output = AVCaptureAudioDataOutput.init()
+  if (!session.canAddOutput(output)) throw new Error('Cannot attach recording output')
+  session.addOutput(output)
+  output.audioSettings = pcmSettings()
+
+  const chunks: Int16Array[] = []
+  let active = true
+  const delegate = {
+    captureOutputDidOutputFrom(
+      _output: unknown,
+      buffer: import('one/macos/CoreMedia').CMSampleBuffer,
+    ) {
+      if (!active) return
+      const data = buffer.dataBuffer
+      if (!data || data.isEmpty) return
+      // Copy the bytes before AVFoundation recycles the sample buffer.
+      data.withUnsafeMutableBytes(0, (bytes) => {
+        if (active) chunks.push(new Int16Array(bytes.slice(0)))
+      })
+    },
+  }
+  output.setSampleBufferDelegate(delegate, DispatchQueue.init('ai.goddard.dictation'))
+  function stop() {
+    active = false
+    output.setSampleBufferDelegate(null, null)
+    session.stopRunning()
+  }
+  try {
+    session.startRunning()
+    if (!session.isRunning) throw new Error('Cannot start microphone')
+  } catch (error) {
+    stop()
+    throw error
+  }
+  return {
+    cancel() {
+      stop()
+      chunks.length = 0
+    },
+    finish() {
+      stop()
+      const samples = new Int16Array(chunks.reduce((total, chunk) => total + chunk.length, 0))
+      let offset = 0
+      for (const chunk of chunks) {
+        samples.set(chunk, offset)
+        offset += chunk.length
+      }
+      return samples
+    },
+  }
 }

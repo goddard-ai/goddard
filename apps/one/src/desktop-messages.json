@@ -1049,6 +1049,11 @@
     "ja": "通知",
     "zh-CN": "通知"
   },
+  "settings.group_voice": {
+    "en": "Voice",
+    "ja": "音声",
+    "zh-CN": "语音"
+  },
   "settings.group_transcript": {
     "en": "Transcript",
     "ja": "トランスクリプト",
@@ -3199,6 +3204,26 @@
     "ja": "バックグラウンドのタスクが承認や質問への回答を待って停止したときにシステム通知を送信します",
     "zh-CN": "当后台任务因等待你的批准或回答而暂停时发送系统通知"
   },
+  "settings.microphone": {
+    "en": "Microphone",
+    "ja": "マイク",
+    "zh-CN": "麦克风"
+  },
+  "settings.microphone_description": {
+    "en": "Input device for dictation and voice consent — parks when unplugged instead of swapping mics",
+    "ja": "音声入力と音声確認に使う入力デバイス — 取り外されると別のマイクへ切り替えず待機します",
+    "zh-CN": "听写和语音确认使用的输入设备 — 拔出时会暂停，而不会悄悄切换到其他麦克风"
+  },
+  "settings.microphone_system_default": {
+    "en": "System Default",
+    "ja": "システムデフォルト",
+    "zh-CN": "系统默认"
+  },
+  "settings.microphone_device_missing": {
+    "en": "Unavailable device",
+    "ja": "デバイスが見つかりません",
+    "zh-CN": "设备不可用"
+  },
   "settings.completion_sound_starred": {
     "en": "Distinct sound for starred projects",
     "ja": "スター付きプロジェクト専用サウンド",
@@ -3313,6 +3338,16 @@
     "en": "Reopen recent tasks faster and keep their running transcripts updated. Includes the current task; 0 disables recent-task retention. Higher values use more memory.",
     "ja": "最近のタスクをすばやく開き、進行中の会話履歴を最新の状態に保ちます。現在のタスクも含まれます。0 にすると最近のタスクを保持しません。値を大きくするとメモリ使用量が増えます。",
     "zh-CN": "更快地重新打开最近的任务，并让这些任务的会话记录保持更新。包括当前任务。设为 0 将关闭保留功能。数值越大，占用的内存越多。"
+  },
+  "settings.local_by_default": {
+    "en": "Local by default",
+    "ja": "デフォルトでローカルに保存",
+    "zh-CN": "默认存储在本地"
+  },
+  "settings.local_by_default_description": {
+    "en": "Projects, conversations, and settings are stored on this computer",
+    "ja": "プロジェクト、会話、設定はこのコンピュータに保存されます",
+    "zh-CN": "项目、对话和设置均存储在这台电脑上"
   },
   "providers.coding_agents": {
     "en": "Coding agents",

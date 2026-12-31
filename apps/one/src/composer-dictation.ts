@@ -9,7 +9,7 @@ export type DictationCapture = {
 
 export type DictationMicrophone = {
   authorize(): Promise<boolean>
-  start(): DictationCapture
+  start(uid: string): DictationCapture
 }
 
 type RemoteVisit = {
@@ -55,6 +55,13 @@ export function createComposerDictation(microphone: DictationMicrophone) {
     state.phase = 'idle'
     state.error = ''
     active?.cancel()
+  }
+
+  let inputUid = ''
+  function setInputDevice(uid: string) {
+    if (uid === inputUid) return
+    inputUid = uid
+    if (capture || state.phase === 'preparing') reset()
   }
 
   function connect(next: Desktop | null, language: DesktopLocale) {
@@ -229,7 +236,7 @@ export function createComposerDictation(microphone: DictationMicrophone) {
       if (!granted) return fail(desktopText(locale, 'composer.dictation_mic_denied'))
       if (!desktop.connected || (current && !current())) return reset()
       try {
-        capture = microphone.start()
+        capture = microphone.start(inputUid)
         recordingVisit = current
       } catch {
         return fail(desktopText(locale, 'composer.dictation_capture_failed'))
@@ -245,7 +252,7 @@ export function createComposerDictation(microphone: DictationMicrophone) {
     }
   }
 
-  return { state, connect, bind, toggle, download, reset }
+  return { state, setInputDevice, connect, bind, toggle, download, reset }
 }
 
 export type ComposerDictation = ReturnType<typeof createComposerDictation>

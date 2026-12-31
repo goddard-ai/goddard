@@ -25,6 +25,7 @@ export type DisplayPreferences = {
   sidebarEmployeeGroups: boolean
   sidebarGroupRelatedTasks: boolean
   recentTranscriptLimit: number
+  voiceInputDeviceUid: string
   sidebarDayStartHour: number
 }
 export function languagePreference(value: unknown): Language {
@@ -68,6 +69,8 @@ function edit(field: keyof DisplayPreferences, value: string): Partial<DisplayPr
     case 'recentTranscriptLimit':
       if (/^(0|[1-9][0-9]?|100)$/.test(value)) return { recentTranscriptLimit: Number(value) }
       break
+    case 'voiceInputDeviceUid':
+      return { voiceInputDeviceUid: value }
     case 'sidebarDayStartHour':
       if (/^[0-6]$/.test(value)) return { sidebarDayStartHour: Number(value) }
       break
@@ -101,6 +104,7 @@ export function restoreDisplayPreferences(
     sidebarEmployeeGroups: base.sidebarEmployeeGroups,
     sidebarGroupRelatedTasks: base.sidebarGroupRelatedTasks,
     recentTranscriptLimit: base.recentTranscriptLimit,
+    voiceInputDeviceUid: base.voiceInputDeviceUid,
     sidebarDayStartHour: base.sidebarDayStartHour,
   }
   for (const field of Object.keys(next) as (keyof DisplayPreferences)[]) {

@@ -94,6 +94,7 @@ const titles = {
   boss: ['experiments.boss_title', 'boss.avatar_style', 'boss.employee_chats_in_panel', 'boss.employee_groups', 'experiments.employee_search_window'],
   appearance: Object.values(appearanceTitles),
   general: [
+    'settings.local_by_default',
     'settings.default_workspace',
     ...Object.values(sidebarTitles),
     'settings.composer_dictation',
@@ -107,6 +108,7 @@ const titles = {
     'settings.waiting_input_notification',
     'settings.completion_sound',
     'settings.new_worktree_sync_default_branch',
+    'settings.microphone',
   ],
   terminal: [
     'settings.terminal_font_size',
@@ -160,6 +162,7 @@ export function paletteSettings(
     if (page === 'boss' || page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
       for (const field of titles[page]) {
         if (page === 'boss' && field !== 'experiments.boss_title' && !access.boss) continue
+        if (field === 'settings.local_by_default' && access.external) continue
         if (field === 'settings.composer_dictation' && (access.external || !access.dictationExperiment)) continue
         if (field === appearanceTitles.sidebarDraftPreviewColor && !access.sidebarDrafts) continue
         setting(field, desktopText(locale, field, { modifier: '⌘' }))

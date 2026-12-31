@@ -34,6 +34,7 @@ const base: DisplayPreferences = {
   sidebarEmployeeGroups: true,
   sidebarGroupRelatedTasks: true,
   recentTranscriptLimit: 3,
+  voiceInputDeviceUid: '',
   sidebarDayStartHour: 4,
 }
 function fixture() {
@@ -301,4 +302,15 @@ test('three-finger navigation is opt-in per profile and can be disabled again', 
   expect(read('b').threeFingerSwipeNavigation).toBe(false)
   save('threeFingerSwipeNavigation', 'false')
   expect(read().threeFingerSwipeNavigation).toBe(false)
+})
+
+test('microphone UIDs are profile scoped and an explicit default overrides imported hardware', () => {
+  const { save, read, values } = fixture()
+  save('voiceInputDeviceUid', 'USB:01')
+  expect(read().voiceInputDeviceUid).toBe('USB:01')
+  expect(read('b').voiceInputDeviceUid).toBe('')
+  save('voiceInputDeviceUid', '')
+  const imported = { ...base, voiceInputDeviceUid: 'USB:02' }
+  const storage = { getItem: (key: string) => values.get(key) ?? null }
+  expect(restoreDisplayPreferences('a', imported, 'en', storage).voiceInputDeviceUid).toBe('')
 })

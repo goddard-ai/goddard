@@ -27,6 +27,7 @@ import { commandIcons } from './command-icons'
 import { fontFamilies, saveFamily } from './font-families'
 import { FontPicker } from './font-picker.macos'
 import { markdownPreview, setMarkdownPreview } from './markdown-preview-preference'
+import { MicrophoneMenu } from './microphone-menu.macos'
 import { AppearanceMenu } from './appearance-menu'
 import { appearanceIcons } from './appearance-icons'
 import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
@@ -588,6 +589,21 @@ export function DaemonSettingsPage({
     return edit ? () => applyWorkspace(edit) : undefined
   }
   const gitVisible = !!workspace.base || !!workspace.sync || generalCards.length > 0
+  const voiceGroup = desktopText(locale, 'settings.group_voice')
+  function generalCard(label: string, description: string, group = '') {
+    const search = [desktopText(locale, 'settings.general'), group, label, description].join(' ').toLowerCase()
+    return query.trim().toLowerCase().split(/\s+/).every(term => search.includes(term))
+      ? { label, description } : null
+  }
+  const localCard = !external && generalCard(
+    desktopText(locale, 'settings.local_by_default'),
+    desktopText(locale, 'settings.local_by_default_description'),
+  )
+  const micCard = generalCard(
+    desktopText(locale, 'settings.microphone'),
+    desktopText(locale, 'settings.microphone_description'),
+    voiceGroup,
+  )
   const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
   const terminal = useSnapshot(terminalPreferences)
   const fonts = useSnapshot(desktopFonts)
@@ -673,7 +689,7 @@ export function DaemonSettingsPage({
       bossHost.refresh?.()
     }
   }
-  const pages = { boss: !query.trim() || bossCards.length > 0, git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!dictationMatch || !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { boss: !query.trim() || bossCards.length > 0, git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!localCard || !!micCard || !!dictationMatch || !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -771,6 +787,8 @@ export function DaemonSettingsPage({
     if (!searching && source !== 'setting') break
     const belongs = (row: { label: string; description?: string }, group?: string) =>
       settingSource(terms, row, group) === source
+    const showLocal = localCard && belongs(localCard)
+    const showMic = micCard && belongs(micCard, voiceGroup)
     const showDictation = dictationMatch && belongs(dictationCard, sessions)
     const sidebarCards = sidebarRows.filter(row => belongs(row, sessions))
     const mode = workspace.mode && belongs(workspace.mode, sessions) ? workspace.mode : null
@@ -781,11 +799,14 @@ export function DaemonSettingsPage({
       .map((group) => group.filter((row) => belongs(row, notificationGroup)))
       .filter((group) => group.length)
     const hasGit = !!base || !!sync || gitRows.length > 0
-    if (shows('general') && (showDictation || mode || sidebarCards.length || hasGit || cards.length))
+    if (shows('general') && (showLocal || showMic || showDictation || mode || sidebarCards.length || hasGit || cards.length))
       add(
         'general',
         source,
         <>
+          {showLocal && localCard && (
+            <SwitchCard {...localCard} icon={appearanceIcons.local(16)} control={false} />
+          )}
           {(showDictation || mode || sidebarCards.length > 0) && (
             <section className={styles.group}>
               <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_sessions')}</h2>
@@ -916,6 +937,23 @@ export function DaemonSettingsPage({
               preferences={notificationPreferences}
               change={changeNotificationPreference}
             />
+          )}
+          {showMic && micCard && (
+            <section className={styles.group}>
+              <h2 className={styles.groupTitle}>{voiceGroup}</h2>
+              <SwitchCard
+                {...micCard}
+                icon={<MicrophoneIcon size={16} />}
+                retry={appearanceError?.field === 'voiceInputDeviceUid'
+                  ? () => changeAppearance('voiceInputDeviceUid', appearanceError.value) : undefined}
+                error={desktopText(locale, 'common.retry')}
+                control={<MicrophoneMenu
+                  locale={locale}
+                  value={displayPreferences.voiceInputDeviceUid}
+                  change={value => changeAppearance('voiceInputDeviceUid', value)}
+                />}
+              />
+            </section>
           )}
         </>,
       )

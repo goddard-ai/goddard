@@ -19,8 +19,8 @@ function fixture(
   const events: string[] = []
   const dictation = createComposerDictation({
     authorize,
-    start() {
-      events.push('start')
+    start(uid) {
+      events.push(uid ? 'start:' + uid : 'start')
       return {
         finish() {
           events.push('stop')
@@ -300,4 +300,51 @@ test('stop releases capture even before a desktop disconnect reaches the UI', as
   await d.toggle()
   expect(d.events).toEqual(['start', 'stop'])
   expect(d.state.phase).toBe('error')
+})
+
+test('changing the pinned input stops capture and applies the new device on next start', async () => {
+  const d = fixture(async () => ready)
+  d.setInputDevice('usb')
+  await d.toggle()
+  d.setInputDevice('usb')
+  expect(d.state.phase).toBe('recording')
+  d.setInputDevice('')
+  expect(d.state.phase).toBe('idle')
+  await d.toggle()
+  expect(d.events).toEqual(['start:usb', 'cancel', 'start'])
+  d.reset()
+})
+
+test('switching devices while requesting permission invalidates the pending start', async () => {
+  const permission = Promise.withResolvers<boolean>()
+  const waiting = Promise.withResolvers<void>()
+  const d = fixture(async () => ready, undefined, () => {
+    waiting.resolve()
+    return permission.promise
+  })
+  const pending = d.toggle()
+  await waiting.promise
+  d.setInputDevice('usb')
+  permission.resolve(true)
+  await pending
+  expect(d.state.phase).toBe('idle')
+  expect(d.events).toEqual([])
+})
+
+test('an unavailable pinned microphone never retries with the default device', async () => {
+  const attempts: string[] = []
+  const d = createComposerDictation({
+    authorize: async () => true,
+    start(uid) {
+      attempts.push(uid)
+      throw new Error('Microphone unavailable')
+    },
+  })
+  d.connect({ connected: true, request: async () => ready }, 'en')
+  d.bind('a', () => true)
+  d.setInputDevice('usb')
+  await d.toggle()
+  expect(d.state.phase).toBe('error')
+  await d.toggle()
+  expect(attempts).toEqual(['usb', 'usb'])
 })
