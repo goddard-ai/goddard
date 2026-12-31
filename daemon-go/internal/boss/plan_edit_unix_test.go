@@ -322,3 +322,85 @@ func TestBossIdentityEdits(t *testing.T) {
 		}
 	}
 }
+
+func TestCounselIdentity(t *testing.T) {
+	state, err := continuityObject(json.RawMessage(`{"identity":{"name":"Atlas"},"employees":[{"identity":{"name":"Eve"}}],"retiredEmployees":[{"identity":{"name":"Remy"}}],"counsel":{"recommendations":[{"title":"Keep"}],"revision":8}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{" atlas ", "EVE", "remy", " "} {
+		if err := editCounselIdentity(state, json.RawMessage(`{"type":"rename","name":"`+name+`"}`), ""); err == nil {
+			t.Fatal(name)
+		}
+	}
+	rename := json.RawMessage(`{"type":"rename","name":"  Nova  "}`)
+	if err = editCounselIdentity(state, rename, "agent"); err == nil {
+		t.Fatal("agent rename")
+	}
+	if err = editCounselIdentity(state, rename, ""); err != nil {
+		t.Fatal(err)
+	}
+	var first, second struct {
+		Identity        EmployeeIdentity
+		Revision        uint64
+		Recommendations []struct{ Title string }
+	}
+	if err = json.Unmarshal(state["counsel"], &first); err != nil {
+		t.Fatal(err)
+	}
+	if first.Identity.ID == "" || first.Identity.AvatarSeed != first.Identity.ID || first.Identity.Name != "Nova" || first.Revision != 9 {
+		t.Fatal(first)
+	}
+	if err = editCounselIdentity(state, json.RawMessage(`{"type":"regenerateAvatar"}`), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(state["counsel"], &second); err != nil {
+		t.Fatal(err)
+	}
+	if second.Identity.ID != first.Identity.ID || second.Identity.Name != "Nova" || second.Identity.AvatarSeed == first.Identity.AvatarSeed || second.Revision != 10 || len(second.Recommendations) != 1 || second.Recommendations[0].Title != "Keep" {
+		t.Fatal(second)
+	}
+}
+
+func TestCounselRosterCommit(t *testing.T) {
+	ctx := t.Context()
+	owner, err := storage.OpenDataDirectoryOwner(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	db, err := owner.OpenApplicationDatabase(ctx, os.DirFS("../../../db/migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	gate, err := NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := func() (json.RawMessage, error) {
+		return json.RawMessage(`{"revision":0,"identity":{"name":"Atlas"},"employees":[],"retiredEmployees":[]}`), nil
+	}
+	op := planFields{"type": json.RawMessage(`"counsel"`), "action": json.RawMessage(`{"type":"rename","name":"Robin"}`)}
+	if _, err = gate.EditRoster(ctx, db, "", op, fresh); err != nil {
+		t.Fatal(err)
+	}
+	op["action"] = json.RawMessage(`{"type":"rename","name":"Atlas"}`)
+	if _, err = gate.EditRoster(ctx, db, "", op, fresh); err == nil {
+		t.Fatal("collision succeeded")
+	}
+	raw, _, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Revision int
+		Counsel  struct {
+			Identity EmployeeIdentity
+			Revision int
+		}
+	}
+	if err = json.Unmarshal(raw, &doc); err != nil || doc.Revision != 1 || doc.Counsel.Revision != 1 || doc.Counsel.Identity.Name != "Robin" {
+		t.Fatalf("committed roster: %+v %v", doc, err)
+	}
+}

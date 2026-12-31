@@ -75,6 +75,8 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "counsel":
+		return b.handleCounsel(ctx, agent, fields["operation"])
 	case "publishDeliverable", "dismissDeliverable", "pinDeliverable", "sweepDeliverable", "archiveDeliverable", "markDeliverableViewed":
 		if b.Deliverable == nil {
 			return nil, errors.New("Boss deliverables are unavailable")
@@ -567,6 +569,7 @@ func (b *BossViewBackend) forward(ctx context.Context, request transport.Request
 }
 
 type bossViewSettings struct {
+	Counsel bool   `json:"counsel_experiment_enabled"`
 	Enabled bool   `json:"boss_experiment_enabled"`
 	QA      string `json:"qa_branch"`
 }

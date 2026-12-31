@@ -47,7 +47,7 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 			return err
 		}
 		expected := &rev
-		if len(raw) == 0 && (kind == "markGoalsViewed" || kind == "upsertPersona" || kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
+		if len(raw) == 0 && (kind == "counsel" || kind == "markGoalsViewed" || kind == "upsertPersona" || kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
 			raw, err = fresh()
 			if err != nil {
 				return err
@@ -61,6 +61,8 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 		now := time.Now().Unix()
 		var publish func() error
 		switch kind {
+		case "counsel":
+			err = editCounselIdentity(state, op["action"], caller)
 		case "markGoalsViewed":
 			state["goalsViewedAt"], err = json.Marshal(now)
 		case "markEmployeeViewed", "setEmployeeAttention":

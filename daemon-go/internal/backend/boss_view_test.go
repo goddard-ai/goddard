@@ -252,3 +252,57 @@ func TestBossPlanApprovalHumanOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCounselStateScope(t *testing.T) {
+	const id = "20000000-0000-4000-8000-000000000001"
+	enabled := false
+	fenced := false
+	writes := 0
+	snapshot := json.RawMessage(`{"private":"never","counsel":{"sessionId":"` + id + `","revision":3}}`)
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { return nil },
+		ReadSettings: func() ([]byte, error) { return json.Marshal(map[string]bool{"counsel_experiment_enabled": enabled}) },
+		FenceCaller:  func(context.Context, string) error { fenced = true; return nil },
+		Snapshot:     func(context.Context) (json.RawMessage, error) { return snapshot, nil },
+		EditRoster: func(_ context.Context, caller string, _ map[string]json.RawMessage) (json.RawMessage, error) {
+			if caller != "" {
+				t.Fatal("agent changed Counsel identity")
+			}
+			writes++
+			return snapshot, nil
+		},
+	}
+	call := func(caller, action string, ok bool) {
+		t.Helper()
+		req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"counsel","action":` + action + `}}`)}
+		raw, err := b.Handle(t.Context(), req, caller)
+		if (err == nil) != ok {
+			t.Fatalf("%s: %v", action, err)
+		}
+		if ok && (strings.Contains(string(raw), "never") || !strings.Contains(string(raw), `"type":"counsel"`) || !strings.Contains(string(raw), `"revision":3`)) {
+			t.Fatal(string(raw))
+		}
+	}
+	const view = `{"type":"view"}`
+	call("", view, false)
+	enabled = true
+	call("", view, true)
+	call(id, view, true)
+	if !fenced {
+		t.Fatal("scoped read escaped retirement fence")
+	}
+	call("30000000-0000-4000-8000-000000000002", view, false)
+	call(id, `{"type":"rename","name":"New"}`, false)
+	call("", `{"type":"regenerateAvatar","extra":1}`, false)
+	call("", `{"type":"regenerateAvatar"}`, true)
+	call("", `{"type":"rename","name":"New"}`, true)
+	snapshot = nil
+	empty, err := b.Handle(t.Context(), transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"counsel","action":{"type":"view"}}}`)}, "")
+	if err != nil || !strings.Contains(string(empty), `"revision":0`) || !strings.Contains(string(empty), `"recommendations":[]`) {
+		t.Fatalf("new roster: %s %v", empty, err)
+	}
+	if writes != 2 {
+		t.Fatalf("edits: %d", writes)
+	}
+}
