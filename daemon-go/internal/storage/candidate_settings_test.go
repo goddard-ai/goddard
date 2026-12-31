@@ -37,6 +37,7 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 	if string(fields["integrations_proxy_token"]) != `"test-token"` || string(fields["future_setting"]) != "42" || string(fields[ComposerDraftsSetting]) != "true" {
 		t.Fatal("settings write failed to preserve the original document")
 	}
+	request["subagents_enabled"] = json.RawMessage(`true`)
 	request["keep_awake"] = json.RawMessage(`true`)
 	request["disabled_providers"] = json.RawMessage(`["amp"]`)
 	request["provider_binary_overrides"] = json.RawMessage(`{"codex":"/fixture/codex"}`)
@@ -56,7 +57,7 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 		if err := json.Unmarshal(raw, &result); err != nil {
 			t.Fatal(err)
 		}
-		for _, key := range []string{"keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
+		for _, key := range []string{"subagents_enabled", "keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
 			var compact bytes.Buffer
 			if json.Compact(&compact, result[key]) != nil || compact.String() != string(request[key]) {
 				t.Fatal("setting not persisted", key)
