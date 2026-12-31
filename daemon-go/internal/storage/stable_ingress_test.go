@@ -249,3 +249,41 @@ func TestAgentAskAdmissionAndReceiptAreAtomic(t *testing.T) {
 		t.Fatalf("failed admission retained receipt: %d %v", count, err)
 	}
 }
+
+func TestDeferredComputerUseDoesNotReplayActions(t *testing.T) {
+	ctx := t.Context()
+	db, conn := sqliteConn(t, filepath.Join(t.TempDir(), "app.db"))
+	if _, err := ApplyMigrations(ctx, conn, repositoryMigrations(t)); err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeipc.SessionRef{SessionID: "10000000-0000-4000-8000-000000000002", Generation: 1}
+	request := runtimeipc.ForwardedRequest{RequestID: "10000000-0000-4000-8000-000000000003", Session: session, GrantID: "10000000-0000-4000-8000-000000000004", Class: "cli", Subject: json.RawMessage(`{"type":"agentComputerUse","code":"fixture"}`), DeadlineMS: 12345}
+	calls := 0
+	execute := func(context.Context, runtimeipc.ForwardedRequest) json.RawMessage {
+		calls++
+		return json.RawMessage(`{"outcome":"completed","result":{"type":"agentComputerUseResult","result":1}}`)
+	}
+	host := []string{"host", "10000000-0000-4000-8000-000000000005", "7"}
+	reserve := func() (bool, json.RawMessage) {
+		return reserveStableIngress(ctx, db, liveTestID, session, request, 1, execute, host...)
+	}
+	if !isDeferredComputerUse(request) {
+		t.Fatal("synchronous computer request")
+	}
+	if claimed, out := reserve(); !claimed {
+		t.Fatalf("admission %s", out)
+	}
+	if claimed, out := reserve(); claimed || string(out) != string(stableIngressPending) {
+		t.Fatalf("duplicate %s", out)
+	}
+	request.DeferredExecution = true
+	request.DeferredOwnerEpoch = 7
+	result := completeStableIngress(ctx, db, liveTestID, session, request, execute)
+	if claimed, out := reserve(); claimed || string(out) != string(result) || !strings.Contains(string(out), "agentComputerUseResult") || calls != 1 {
+		t.Fatalf("replay %s (%d calls)", out, calls)
+	}
+	request.Subject = json.RawMessage(`{"type":"agentComputerUseReset"}`)
+	if claimed, out := reserve(); claimed || !strings.Contains(string(out), "does not match") {
+		t.Fatalf("changed command %s", out)
+	}
+}

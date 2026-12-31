@@ -377,6 +377,20 @@ func isDeferredAgentAsk(request runtimeipc.ForwardedRequest) bool {
 	return json.Unmarshal(request.Subject, &command) == nil && command.Type == "agentAsk"
 }
 
+// Computer Use can wait on desktop approval. Leave the controller free
+// to accept the response and resets. Never take over an uncertain action.
+func isDeferredComputerUse(request runtimeipc.ForwardedRequest) bool {
+	var command struct{ Type string }
+	if json.Unmarshal(request.Subject, &command) != nil {
+		return false
+	}
+	switch command.Type {
+	case "agentComputerUse", "agentComputerUseRun", "agentComputerUseReset":
+		return true
+	}
+	return false
+}
+
 // Archive waits for a desktop response just like rename. An interrupted
 // archive retains its pending receipt and must never be executed again.
 func isDeferredAgentArchive(request runtimeipc.ForwardedRequest) bool {
@@ -485,7 +499,7 @@ func serviceCertifiedIngress(ctx context.Context, controller *runtimeipc.SharedC
 			if controller.DeferredIngressActive(request.RequestID) {
 				return nil
 			}
-			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request) || isDeferredAgentCreate(request)) {
+			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request) || isDeferredAgentCreate(request) || isDeferredComputerUse(request)) {
 				return startDeferredAgentIngress(ctx, controller, service, db, route.legacy(), now, epoch, request, deferred)
 			}
 			if len(promptHandlers) == 1 && promptHandlers[0] != nil && isAgentPromptIngress(request) {
