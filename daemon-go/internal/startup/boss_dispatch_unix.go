@@ -157,6 +157,21 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return validate, release, nil
 	}
 	if helper != "" {
+		runtime.Start.EmployeeComputer = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) error, error) {
+			raw, _, err := boss.ReadSnapshot(ctx, db)
+			if err != nil || len(raw) == 0 {
+				return nil, nil, err
+			}
+			check, err := boss.EmployeeComputerAuthority(db, raw, task)
+			if err != nil || check == nil {
+				return nil, nil, err
+			}
+			return &storage.StableAgentLaunch{
+				HelperPath: helper, DescriptorDir: filepath.Join(owner.Root(), "boss", "agent-ingress", task),
+				DeveloperInstructions:     "Use the scoped goddard-agent computer CLI for granted Computer Use tasks.",
+				AllowExistingWithoutAgent: true,
+			}, check, nil
+		}
 		runtime.Start.AgentLaunch = func(ctx context.Context, task string) (*storage.StableAgentLaunch, error) {
 			raw, _, err := boss.ReadSnapshot(ctx, db)
 			if err != nil {

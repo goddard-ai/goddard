@@ -21,6 +21,7 @@ import (
 // A kernel belongs to one task runtime. The gate serializes requests on its
 // private pipe. Generation cancellation must never wait behind a pipe write.
 type computerKernel struct {
+	authorize              func(context.Context) error
 	cleanup                func()
 	blobs                  *storage.BlobStore
 	cwd, directory, helper string
@@ -200,6 +201,12 @@ func (k *computerKernel) invoke(ctx context.Context, generation <-chan struct{},
 	if err := check(); err != nil {
 		return nil, err
 	}
+	if k.authorize != nil {
+		if err := k.authorize(ctx); err != nil {
+			k.disconnect()
+			return nil, errComputerUnavailable
+		}
+	}
 	if _, err := os.Lstat(filepath.Join(k.directory, "computer-use-disabled")); !os.IsNotExist(err) {
 		return nil, errors.New("computer use is disabled")
 	}
@@ -250,10 +257,27 @@ func (k *computerKernel) invoke(ctx context.Context, generation <-chan struct{},
 		done <- reply{v, e}
 	}(k.conn)
 	var result reply
-	select {
-	case result = <-done:
-	case <-ctx.Done():
-	case <-generation:
+	// A single script may perform multiple operations. Stop an in-flight
+	// employee call if the controlling assignment disappears mid-script.
+	var recheck <-chan time.Time
+	if k.authorize != nil {
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		recheck = ticker.C
+	}
+wait:
+	for {
+		select {
+		case result = <-done:
+		case <-ctx.Done():
+		case <-generation:
+		case <-recheck:
+			if k.authorize(ctx) == nil {
+				continue wait
+			}
+			result.err = errComputerUnavailable
+		}
+		break
 	}
 	if err := check(); err != nil {
 		result.err = err

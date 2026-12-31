@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 type computerResources struct {
@@ -90,13 +91,13 @@ func (cfg *StableStartConfig) ConfigureComputerUse(blobs *storage.BlobStore) {
 	}
 }
 
-func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string, opts *storage.StableAdmissionOptions) (*computerKernel, error) {
+func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string, opts *storage.StableAdmissionOptions, grant func(context.Context) error) (*computerKernel, error) {
 	if !opts.ComputerUse {
 		return nil, nil
 	}
 	// Computer Use runs in this daemon and is never delegated to the provider host.
 	opts.ComputerUse = false
-	if opts.Sandbox || opts.Ephemeral || opts.BossAuthorize != nil || opts.BossCoordinator || b.Sessions == nil {
+	if opts.Sandbox || opts.Ephemeral || opts.BossCoordinator || (opts.BossAuthorize != nil) != (grant != nil) || b.Sessions == nil {
 		return nil, nil
 	}
 	session, err := b.Sessions.Get(task)
@@ -107,7 +108,15 @@ func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string,
 	if raw := session["environment"]; raw != nil && (json.Unmarshal(raw, &environment) != nil || environment != "local") {
 		return nil, nil
 	}
-	for _, field := range []string{"boss_managed", "quarantined", "sandboxed", "incognito"} {
+	if (string(session["boss_managed"]) == "true") != (grant != nil) {
+		return nil, nil
+	}
+	if grant != nil {
+		if err := grant(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for _, field := range []string{"quarantined", "sandboxed", "incognito"} {
 		if raw := session[field]; raw != nil && string(raw) != "false" {
 			return nil, nil
 		}
@@ -122,10 +131,40 @@ func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string,
 	if err != nil {
 		return nil, err
 	}
+	kernel.authorize = grant
 	if opts.AgentLaunch != nil && opts.Provider == "codex" {
 		launch := *opts.AgentLaunch
 		launch.DeveloperInstructions += "\n\nFor a bounded browser task with an explicit URL and goal, use `goddard-agent computer run`; it uses a new isolated browser profile and returns structured completion status. For direct CUA work, use `goddard-agent computer js` (or the session-specific launcher supplied in the Goddard instructions) and read the Goddard Computer Use skill at " + skill + " before the first call. JavaScript bindings persist per task. Returned image paths must be opened with your image-reading tool."
 		opts.AgentLaunch = &launch
 	}
 	return kernel, nil
+}
+
+// The desktop grant is independent of ordinary agent tools. Never turn a
+// computer-only employee launch into an unrestricted agent CLI surface.
+type employeeComputerIngress struct {
+	backend       transport.RequestBackend
+	task, runtime string
+	authorize     func(context.Context) error
+}
+
+func (e employeeComputerIngress) Handle(ctx context.Context, req transport.Request, agent string) (json.RawMessage, error) {
+	denied := errors.New("employee computer access is unavailable")
+	if !req.StableIngress || !req.DeferredIngress || agent != e.task || req.SessionID != e.task || req.RuntimeID != e.runtime || e.authorize == nil {
+		return nil, denied
+	}
+	fields, err := commandFields(req.Command, false)
+	var kind string
+	if err != nil || json.Unmarshal(fields["type"], &kind) != nil {
+		return nil, denied
+	}
+	switch kind {
+	case "agentComputerUse", "agentComputerUseReset", "agentComputerUseRun":
+	default:
+		return nil, denied
+	}
+	if err = e.authorize(ctx); err != nil {
+		return nil, denied
+	}
+	return e.backend.Handle(ctx, req, agent)
 }

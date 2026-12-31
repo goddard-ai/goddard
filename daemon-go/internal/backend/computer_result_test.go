@@ -22,7 +22,7 @@ func TestComputerResultActivity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Unsubscribe(sub)
-	k := &computerKernel{approvals: &computerApprovals{hub, fixtureID, fixtureProject}, blobs: storage.NewBlobStore(t.TempDir())}
+	k := &computerKernel{approvals: &computerApprovals{hub: hub, task: fixtureID, runtime: fixtureProject}, blobs: storage.NewBlobStore(t.TempDir())}
 	raw := json.RawMessage(`{"content":[{"type":"text","text":"failed\nsecond line"},{"type":"image","data":"dGV4dC1vbmx5LWZpeHR1cmU="}],"isError":true,"sequence":9007199254740993}`)
 	title := "Fixture"
 	result, err := k.finish(fixtureID, &title, map[string]any{"code": strings.Repeat("é", 9000)}, raw)

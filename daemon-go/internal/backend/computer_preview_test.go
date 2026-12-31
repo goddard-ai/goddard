@@ -22,7 +22,7 @@ func TestComputerPreviewRevision(t *testing.T) {
 	}
 	defer hub.Unsubscribe(sub)
 	dir := t.TempDir()
-	a := computerApprovals{hub, fixtureID, fixtureProject}
+	a := computerApprovals{hub: hub, task: fixtureID, runtime: fixtureProject}
 	// Opaque text sentinel, matching the Rust helper's wire tests.
 	const payload = `{"target":{"windowId":8589934593,"bundleId":"","appName":"Fixture","windowTitle":"","width":100,"height":80},"imageUrl":"data:image/png;base64,dGV4dA=="}`
 	path := filepath.Join(dir, "preview-8589934593.json")

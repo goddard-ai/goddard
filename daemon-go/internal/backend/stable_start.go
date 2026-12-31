@@ -20,6 +20,7 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
+	EmployeeComputer      func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) error, error)
 	launchComputer        func(context.Context, string) (*computerKernel, string, error)
 	LaunchSubagents       func(string) (subagents.Choices, error)
 	ComputerUseExperiment func() (bool, error)
@@ -264,7 +265,27 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	if busy {
 		return nil, errors.New("daemon session already has a runtime")
 	}
-	if cfg.LocalAgent != nil && opts.BossAuthorize == nil {
+	employee := opts.BossAuthorize != nil && !opts.BossCoordinator
+	var computerGrant func(context.Context) error
+	if employee && cfg.EmployeeComputer != nil && cfg.SavedComputerUse != nil {
+		enabled, err := cfg.SavedComputerUse()
+		if err != nil {
+			return nil, err
+		}
+		if enabled {
+			launch, authorize, err := cfg.EmployeeComputer(ctx, task)
+			if err != nil {
+				return nil, err
+			}
+			if launch != nil && authorize != nil {
+				if cfg.IngressBackend == nil || cfg.OnIngressExit == nil {
+					return nil, errors.New("employee computer use requires supervised ingress")
+				}
+				opts.AgentLaunch, opts.Agent, opts.ComputerUse = launch, true, true
+				computerGrant = authorize
+			}
+		}
+	} else if cfg.LocalAgent != nil && opts.BossAuthorize == nil {
 		opts.AgentLaunch = cfg.LocalAgent(task)
 		opts.Agent = opts.AgentLaunch != nil
 	} else if cfg.AgentLaunch != nil {
@@ -279,7 +300,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 			opts.Agent, opts.AgentLaunch = true, launch
 		}
 	}
-	computer, computerErr := b.prepareComputer(ctx, task, &opts)
+	computer, computerErr := b.prepareComputer(ctx, task, &opts, computerGrant)
 	defer func() {
 		if computer != nil {
 			computer.close()
@@ -353,12 +374,16 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		return nil, errors.New("runtime is live but event supervision requires reconciliation: " + err.Error())
 	}
 	if cfg.IngressBackend != nil {
+		ingressBackend := cfg.IngressBackend
+		if employee && cfg.EmployeeComputer != nil {
+			ingressBackend = employeeComputerIngress{backend: ingressBackend, task: task, runtime: runtime, authorize: computerGrant}
+		}
 		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 			if forwarded.DeferredExecution {
-				return transport.ExecuteDeferredAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
+				return transport.ExecuteDeferredAgentIngress(ctx, ingressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
 			}
-			return transport.ExecuteAgentIngress(ctx, cfg.IngressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
-		}, cfg.CertifyAgentRead)
+			return transport.ExecuteAgentIngress(ctx, ingressBackend, task, runtime, forwarded.RequestID, forwarded.Subject)
+		}, cfg.CertifyAgentRead && !employee)
 		if err != nil {
 			retireStartup()
 			return nil, errors.New("runtime is live but ingress supervision requires reconciliation: " + err.Error())

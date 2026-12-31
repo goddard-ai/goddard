@@ -89,7 +89,7 @@ func TestComputerSavedLaunchRequiresOptIn(t *testing.T) {
 		}
 		original := &storage.StableAgentLaunch{DeveloperInstructions: "existing"}
 		opts := storage.StableAdmissionOptions{Provider: "codex", CWD: "fixture-cwd", ComputerUse: enabled, AgentLaunch: original}
-		k, err := runtime.prepareComputer(t.Context(), fixtureID, &opts)
+		k, err := runtime.prepareComputer(t.Context(), fixtureID, &opts, nil)
 		if err != nil || (k != nil) != tc.enabled || opts.ComputerUse || original.DeveloperInstructions != "existing" {
 			t.Fatalf("unexpected launch %v", err)
 		}
@@ -99,7 +99,7 @@ func TestComputerSavedLaunchRequiresOptIn(t *testing.T) {
 	}
 	for _, opts := range []storage.StableAdmissionOptions{{Sandbox: true}, {Ephemeral: true}, {BossCoordinator: true}} {
 		opts.ComputerUse = true
-		if k, err := runtime.prepareComputer(t.Context(), fixtureID, &opts); err != nil || k != nil {
+		if k, err := runtime.prepareComputer(t.Context(), fixtureID, &opts, nil); err != nil || k != nil {
 			t.Fatal("unauthorized launch")
 		}
 	}

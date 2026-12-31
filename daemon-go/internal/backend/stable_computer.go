@@ -206,7 +206,7 @@ func (b *StableRuntimeBackend) computerFor(ctx context.Context, request transpor
 
 // Called under the startup route lock before the runtime accepts requests.
 func (b *StableRuntimeBackend) bindComputer(ctx context.Context, task string, route *stableStopRoute, k *computerKernel) {
-	k.approvals = &computerApprovals{hub: b.Hub, task: task, runtime: route.runtime}
+	k.approvals = &computerApprovals{hub: b.Hub, task: task, runtime: route.runtime, authorize: k.authorize}
 	b.mu.Lock()
 	if b.computerStopping || ctx.Err() != nil {
 		b.mu.Unlock()
@@ -306,6 +306,9 @@ func (b *CandidateSettingsBackend) runComputerBrowser(ctx context.Context, reque
 		return browserUnavailable("jev_not_configured")
 	}
 	evaluate := func(ctx context.Context, call evalCall) (*evaluation, error) {
+		if kernel.authorize != nil && kernel.authorize(ctx) != nil {
+			return nil, errComputerUnavailable
+		}
 		return b.evaluateConfigured(ctx, eval, call, false)
 	}
 	return runBrowser(ctx, run, generation, kernel.browserTool(generation), evaluate)

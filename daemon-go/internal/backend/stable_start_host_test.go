@@ -41,6 +41,13 @@ func TestBossSchedulerDispatchThroughRustRuntime(t *testing.T) {
 	testStableStartWebSocket(t, "codex", false, false, "scheduler")
 }
 
+func TestBossSchedulerComputerGrant(t *testing.T) {
+	if os.Getenv("GODDARD_AGENT_CLI_BINARY") == "" {
+		t.Skip("set GODDARD_AGENT_CLI_BINARY for the employee launch fixture")
+	}
+	testStableStartWebSocket(t, "codex", false, false, "scheduler-computer")
+}
+
 func TestBossSchedulerRecoversAcceptedDispatch(t *testing.T) {
 	testStableStartWebSocket(t, "codex", false, false, "scheduler-recovery")
 }
@@ -205,7 +212,7 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	backend.Start.IngressBackend = backend
 	backend.Start.OnIngressExit = func(_, _ string, err error) { ingressErrors <- err }
 	if strings.HasPrefix(bossPath, "scheduler") {
-		testBossSchedulerRuntime(t, ctx, db, dataRoot, projectPath, backend, bossPath != "scheduler", bossPath == "scheduler-host-receipt", bossPath == "scheduler-restart")
+		testBossSchedulerRuntime(t, ctx, db, dataRoot, projectPath, backend, bossPath != "scheduler" && bossPath != "scheduler-computer", bossPath == "scheduler-host-receipt", bossPath == "scheduler-restart", bossPath == "scheduler-computer")
 		return
 	}
 	if bossPath != "" {
@@ -1334,7 +1341,7 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	}
 }
 
-func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dataRoot, project string, backend *StableRuntimeBackend, interrupt, missingReceipt, restart bool) {
+func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dataRoot, project string, backend *StableRuntimeBackend, interrupt, missingReceipt, restart, computer bool) {
 	t.Helper()
 	const supervisor = "20000000-0000-4000-8000-000000000010"
 	projectJSON, err := json.Marshal(project)
@@ -1342,6 +1349,24 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 		t.Fatal(err)
 	}
 	raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `"},"employees":[{"sessionId":"` + fixtureID + `","supervisorId":"` + supervisor + `","state":"queued","jobTitle":"Fixture dispatch","ticket":{"generation":1,"sequence":1,"provider":"codex","model":"fixture","project":` + string(projectJSON) + `,"prompt":"scheduler launch"}}]}`)
+	if computer {
+		raw = json.RawMessage(strings.Replace(string(raw), `"state":"queued"`, `"permissions":{"computerUse":true},"state":"queued"`, 1))
+		settings := evaluationFixture(t, `{"computer_use_enabled":true,"computer_use_experiment_enabled":true}`)
+		settings.ComputerRuntime = backend
+		settings.ComputerUsePrincipal = func(context.Context, string) (bool, error) { return false, nil }
+		backend.Fallback = settings
+		peer := testTextKernel(t)
+		backend.Start.launchComputer = func(context.Context, string) (*computerKernel, string, error) { return peer, "fixture-skill", nil }
+		backend.Start.SavedComputerUse = settings.SavedComputerUse
+		backend.Start.EmployeeComputer = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) error, error) {
+			snapshot, _, err := boss.ReadSnapshot(ctx, db)
+			if err != nil {
+				return nil, nil, err
+			}
+			grant, err := boss.EmployeeComputerAuthority(db, snapshot, task)
+			return &storage.StableAgentLaunch{HelperPath: os.Getenv("GODDARD_AGENT_CLI_BINARY"), DescriptorDir: filepath.Join(dataRoot, "employee", task), DeveloperInstructions: "Fixture employee."}, grant, err
+		}
+	}
 	if _, err = boss.SaveSnapshot(ctx, db, nil, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -1482,8 +1507,59 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 			t.Fatalf("recovery changed the submitted command: count=%d err=%v", len(list), err)
 		}
 	}
-	stored, _, err := boss.ReadSnapshot(ctx, db)
+	stored, revision, err := boss.ReadSnapshot(ctx, db)
 	if err != nil || !strings.Contains(string(stored), `"state":"working"`) {
 		t.Fatalf("Boss dispatch was not confirmed: %s %v", stored, err)
 	}
+	if computer {
+		backend.mu.Lock()
+		route := backend.routes[fixtureID]
+		backend.mu.Unlock()
+		if route == nil || route.computer == nil {
+			t.Fatal("missing employee computer kernel")
+		}
+		request := transport.Request{SessionID: fixtureID, RuntimeID: route.runtime, Command: json.RawMessage(`{"type":"agentComputerUse","code":"fixture"}`), StableIngress: true, DeferredIngress: true}
+		ingress := employeeComputerIngress{backend: backend, task: fixtureID, runtime: route.runtime, authorize: route.computer.authorize}
+		if out, err := ingress.Handle(ctx, request, fixtureID); err != nil || !strings.Contains(string(out), `"result":1`) {
+			t.Fatalf("employee computer request %s %v", out, err)
+		}
+		unrelated := request
+		unrelated.Command = json.RawMessage(`{"type":"agentReadSession"}`)
+		if _, err := ingress.Handle(ctx, unrelated, fixtureID); err == nil || err.Error() != "employee computer access is unavailable" {
+			t.Fatal("unrelated agent command allowed")
+		}
+		blocked := request
+		blocked.Command = json.RawMessage(`{"type":"agentComputerUse","code":"wait"}`)
+		done := make(chan error, 1)
+		go func() { _, err := ingress.Handle(ctx, blocked, fixtureID); done <- err }()
+		for {
+			if _, err := os.Stat(filepath.Join(route.computer.cwd, "started")); err == nil {
+				break
+			}
+			select {
+			case err := <-done:
+				t.Fatalf("operation ended early %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			case <-time.After(time.Millisecond):
+			}
+		}
+		current := strings.Replace(string(stored), `"computerUse":true`, `"computerUse":false`, 1)
+		current = strings.Replace(current, fmt.Sprintf(`"revision":%d`, revision), fmt.Sprintf(`"revision":%d`, revision+1), 1)
+		if _, err = boss.SaveSnapshot(ctx, db, &revision, json.RawMessage(current)); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			if !errors.Is(err, errComputerUnavailable) {
+				t.Fatalf("revoked request returned %v", err)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("running script survived grant revocation")
+		}
+		if _, err := backend.Handle(ctx, request, fixtureID); err == nil {
+			t.Fatal("revoked grant usable by existing kernel")
+		}
+	}
+
 }

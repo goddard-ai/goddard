@@ -34,7 +34,7 @@ func TestComputerApprovalLifecycle(t *testing.T) {
 			}
 			defer hub.Unsubscribe(sub)
 			dir := t.TempDir()
-			a := computerApprovals{hub, fixtureID, fixtureProject}
+			a := computerApprovals{hub: hub, task: fixtureID, runtime: fixtureProject}
 			approval := computerApproval{Nonce: strings.Repeat("a", 32), Scope: tc.scope, App: "Example"}
 			if tc.bundle != "" {
 				approval.Bundle = &tc.bundle

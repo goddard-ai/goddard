@@ -16,6 +16,7 @@ import (
 )
 
 type computerApprovals struct {
+	authorize     func(context.Context) error
 	hub           *transport.Hub
 	task, runtime string
 }
@@ -194,7 +195,7 @@ func (a *computerApprovals) request(ctx context.Context, dir, name string, tick 
 				return nil
 			}
 			choice := "deny"
-			if option != nil && (*option == "task" || *option == "always" && approval.persistent()) {
+			if option != nil && (*option == "task" || *option == "always" && approval.persistent()) && (a.authorize == nil || a.authorize(ctx) == nil) {
 				choice = *option
 			}
 			return publishComputerDecision(dir, approval.Nonce, choice)
