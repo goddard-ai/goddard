@@ -1,6 +1,7 @@
 import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import type { AgentSession, RepoWorktree, SessionWorkspace, WakuClient } from '@waku/client'
+import { createFollowUpStore } from './follow-up-store'
 import { newTask } from './new-task'
 import { sendPrompt } from './send-prompt'
 import { withWorkspaceUse } from './workspace-use'
@@ -34,6 +35,8 @@ function fixture(workspace: SessionWorkspace | null) {
   const state = {
     live: task,
     saved: workspace,
+    manualOnly: false,
+    submissions: [] as unknown[],
     failSave: false,
     loseReply: false,
     entries: [main],
@@ -70,6 +73,8 @@ function fixture(workspace: SessionWorkspace | null) {
           const checkout = existingCheckoutReply(command)
           if (checkout) return checkout
           if (command.operation.type === 'recoverTaskWorkspace') {
+            if (state.manualOnly && !command.operation.restore)
+              return { type: 'workspace', result: { type: 'taskWorkspace', workspace: null } }
             if (state.saved) state.live = { ...state.live, workspace: state.saved }
             if (state.loseReply) throw new Error('reply lost')
             return { type: 'workspace', result: { type: 'taskWorkspace', workspace } }
@@ -78,6 +83,11 @@ function fixture(workspace: SessionWorkspace | null) {
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
         case 'promptWithConfiguration':
+          state.submissions.push(command)
+          if (command.presentation?.fromDurableQueue)
+            state.live.queued_messages = state.live.queued_messages?.filter(
+              (item) => item.id !== command.messageId,
+            )
           return { type: 'ack' }
         case 'saveTaskState':
           if (state.failSave) throw new Error('offline')
@@ -284,4 +294,61 @@ test('a runtime assignment winning a snapshot race never receives a restore remi
   expect(f.events).toEqual([false])
   expect(f.operations).toHaveLength(1)
   expect(f.calls).not.toContain('saveTaskState')
+})
+
+test('confirmed manual recovery releases only the unchanged follow-up that needed repair', async () => {
+  for (const mode of [
+    'ready',
+    'edited',
+    'reordered',
+    'stopped',
+    'lost',
+    'failed-save',
+    'after-attach',
+    'changed-root',
+  ]) {
+    const f = fixture(original)
+    f.state.manualOnly = true
+    const message = { id: 'next', content: 'review', durable: true }
+    f.task.queued_messages = [message]
+    const store = createFollowUpStore(
+      () => {},
+      async () => {
+        if (mode === 'after-attach') f.state.live.queued_messages = [{ ...message, content: 'new' }]
+        if (mode === 'changed-root') f.state.live.workspace = { ...original, path: '/other' }
+      },
+      async () => {},
+    )
+    store.setClient(f.client)
+    await store.refresh(f.task.id)
+    expect(store.errors[f.task.id]).toContain('needs to be recovered')
+    expect(f.calls).not.toContain('promptWithConfiguration')
+    if (mode === 'edited') f.state.live.queued_messages = [{ ...message, content: 'changed' }]
+    if (mode === 'reordered') f.state.live.queued_messages = [{ ...message, id: 'other' }, message]
+    if (mode === 'stopped') f.state.live.turns[0]!.status = 'interrupted'
+    f.state.failSave = mode === 'failed-save'
+    f.state.loseReply = mode === 'lost'
+    if (f.state.failSave || f.state.loseReply)
+      await expect(f.repair()).rejects.toBeInstanceOf(RecoveryNoticeError)
+    else await f.repair()
+    await Bun.sleep(0)
+    expect(
+      f.calls.filter((call) => call === 'promptWithConfiguration'),
+      mode,
+    ).toHaveLength(mode === 'ready' ? 1 : 0)
+    if (mode === 'ready') {
+      expect(f.calls.indexOf('saveTaskState')).toBeLessThan(f.calls.indexOf('attachSession'))
+      expect(store.errors[f.task.id]).toBeUndefined()
+      await store.refresh(f.task.id)
+      expect(f.state.submissions).toEqual([
+        expect.objectContaining({
+          messageId: 'next',
+          prompt: 'review',
+          presentation: expect.objectContaining({ fromDurableQueue: true }),
+        }),
+      ])
+      expect(store.queues[f.task.id]).toEqual([])
+    }
+    store.setClient(null)
+  }
 })

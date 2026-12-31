@@ -1,3 +1,4 @@
+import { watchTaskRecovery, WorkspaceRecoveryRequired } from './task-workspace-recovery'
 import { isQueueContinuation } from './follow-up-card'
 import { checkManagedQueue } from './managed-chats'
 import { nextContinuation, userStopped } from './continue-turn'
@@ -21,6 +22,7 @@ import {
   canResumeCleanup,
   loadComposerTarget,
   PromptDeliveryUncertainError,
+  recoveryQueueSignature,
   sendPrompt,
 } from './send-prompt'
 import { expandKnownTaskWorkItems } from './composer-work-items'
@@ -145,6 +147,8 @@ export function createFollowUpStore(
   const observedTurns = new Map<string, string>()
   const armedContinuations = new Map<string, string>()
   const paused = new Set<string>()
+  const recoveryPauses = new Map<string, { message: string; signature: string; checkout?: string }>()
+  let stopRecovery: (() => void) | undefined
   const explicitCleanup = new Map<string, { messageId: string; turnId: string | undefined }>()
   const steeringTasks = new Map<string, string>()
   const steeringRequests = new Set<string>()
@@ -299,7 +303,15 @@ export function createFollowUpStore(
     }
     forgetPredictions(client)
     forgetStatus(client)
+    stopRecovery?.()
+    recoveryPauses.clear()
     client = next
+    stopRecovery = next ? watchTaskRecovery(next, ({ id, repaired }) => {
+      const pause = recoveryPauses.get(id)
+      if (!pause || !repaired || !paused.has(pause.message)) return
+      recoveryPauses.set(id, { ...pause, checkout: JSON.stringify(repaired) })
+      void refresh(id)
+    }) : undefined
     for (const [id, unsubscribe] of temporarySteers) {
       unsubscribe()
       temporaryUncertain.add(id)
@@ -409,6 +421,7 @@ export function createFollowUpStore(
       return
     }
     running.set(taskId, request)
+    const recovery = recoveryPauses.get(taskId)
     try {
       const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
       if (request !== generation) return
@@ -547,6 +560,24 @@ export function createFollowUpStore(
         ? queue.find(message => message.id === requested.messageId) : undefined
       if (!cleanup) explicitCleanup.delete(taskId)
       const next = cleanup ?? queue[0]
+      // Only the visible durable message that failed workspace lookup may
+      // resume. A plain catalog refresh or an uncertain repair is insufficient.
+      let recovered: { signature: string; checkout: string } | undefined
+      if (recovery?.checkout && recoveryPauses.get(taskId) === recovery) {
+        if (!next || next.id !== recovery.message || !paused.has(next.id) ||
+            cleanup || task.incognito || task.quarantined || task.planning || task.boss_managed ||
+            task.status !== 'idle' || turn?.status !== 'completed' || accepted.has(next.id) ||
+            recovery.signature !== recoveryQueueSignature(task, next) ||
+            recovery.checkout !== JSON.stringify(task.workspace ?? { kind: 'local' })) {
+          recoveryPauses.delete(taskId)
+          if (next) paused.add(next.id)
+          state$.errors[taskId] = next
+            ? 'The task or queued prompt changed. Review the queue before sending.'
+            : undefined
+          return
+        }
+        recovered = { signature: recovery.signature, checkout: recovery.checkout }
+      }
       // The daemon moves the queue but emits no turn settlement on a fresh
       // successor. Arm only user messages seen in that first hydration.
       const rotation = bossDrains.get(taskId)
@@ -578,7 +609,7 @@ export function createFollowUpStore(
         (next.hidden && !resume) ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
-        paused.has(next.id) ||
+        (paused.has(next.id) && !recovered) ||
         task.archived_at ||
         temporaryUncertain.has(next.id) ||
         temporarySteers.has(next.id) ||
@@ -601,7 +632,7 @@ export function createFollowUpStore(
         editing.has(taskId) ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
-        paused.has(next.id)
+        (paused.has(next.id) && !recovered)
       )
         return
       const assertConnection = () => {
@@ -610,6 +641,12 @@ export function createFollowUpStore(
         if (request !== generation || client !== current || !current.connected)
           throw new Error('The daemon connection changed.')
         checkMutation(taskId)
+      }
+      if (recovered) {
+        if (recoveryPauses.get(taskId) !== recovery) return
+        recoveryPauses.delete(taskId)
+        paused.delete(next.id)
+        state$.errors[taskId] = undefined
       }
       if (cleanup) explicitCleanup.delete(taskId)
       if (task.incognito) temporaryInFlight.add(next.id)
@@ -628,7 +665,7 @@ export function createFollowUpStore(
           assertConnection,
           undefined,
           !!task.incognito,
-          !!cleanup,
+          recovered ?? !!cleanup,
           resume && 'settled',
           !!rotation,
         )
@@ -638,6 +675,10 @@ export function createFollowUpStore(
         }
         if (resume && request === generation) armedContinuations.delete(taskId)
       } catch (cause) {
+        if (request === generation && cause instanceof WorkspaceRecoveryRequired &&
+            next.durable && !next.hidden && !cleanup && !resume && !rotation && !task.incognito) {
+          recoveryPauses.set(taskId, { message: next.id, signature: recoveryQueueSignature(task, next) })
+        }
         if (resume && request === generation && cause instanceof PromptDeliveryUncertainError)
           armedContinuations.delete(taskId)
         if (task.incognito && cause instanceof PromptDeliveryUncertainError)
@@ -663,6 +704,8 @@ export function createFollowUpStore(
       onChange()
     } catch (cause) {
       if (request !== generation) return
+      if (recovery?.checkout && recoveryPauses.get(taskId) === recovery)
+        recoveryPauses.delete(taskId)
       const first = state$.queues[taskId]?.[0]
       if (first) paused.add(first.id)
       state$.errors[taskId] =
@@ -1308,6 +1351,7 @@ export function createFollowUpStore(
   }
 
   function retry(taskId: string) {
+    recoveryPauses.delete(taskId)
     const first = state$.queues[taskId]?.[0]
     if (first) paused.delete(first.id)
     state$.errors[taskId] = undefined

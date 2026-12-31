@@ -1,0 +1,1 @@
+- Resume the original queued follow-up after confirmed workspace repair in One, with a final checkout and message check before sending.

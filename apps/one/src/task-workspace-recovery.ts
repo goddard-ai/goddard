@@ -12,7 +12,13 @@ import { retireWorkspace } from './workspace-use'
 
 type Assignment = Exclude<SessionWorkspace, { kind: 'newWorktree' }>
 type Repair = { entry: RepoWorktree; restore: false } | { restore: true }
-type RecoveryEvent = { id: string; required: boolean; recreated?: boolean; handled?: boolean }
+type RecoveryEvent = {
+  id: string
+  required: boolean
+  repaired?: Assignment
+  recreated?: boolean
+  handled?: boolean
+}
 const listeners = new WeakMap<WakuClient, Set<(event: RecoveryEvent) => void>>()
 
 export function watchTaskRecovery(client: WakuClient, listener: (event: RecoveryEvent) => void) {
@@ -24,8 +30,8 @@ export function watchTaskRecovery(client: WakuClient, listener: (event: Recovery
   }
 }
 
-function publish(client: WakuClient, id: string, required: boolean) {
-  const event: RecoveryEvent = { id, required }
+function publish(client: WakuClient, id: string, required: boolean, repaired?: Assignment) {
+  const event: RecoveryEvent = { id, required, repaired }
   listeners.get(client)?.forEach((listener) => listener(event))
   return event.handled
 }
@@ -163,6 +169,7 @@ async function repairDuringVisit(
   const check = () => {
     if (!current() || !client.connected) throw new Error('The selected task changed.')
   }
+  let repaired: Assignment | undefined
   const acquired = await retireWorkspace([task.id], async () => {
     check()
     const catalog = await client.request({ type: 'loadTaskState' })
@@ -203,9 +210,10 @@ async function repairDuringVisit(
     )
       throw new Error('The task or checkout changed. Reopen it before repairing.')
     let saved: AgentSession
+    let workspace: Assignment
     let cwd: string
     try {
-      const workspace = await assignment(client, live.id, choice)
+      workspace = await assignment(client, live.id, choice)
       check()
       saved = await confirm(client, live, workspace)
       check()
@@ -243,16 +251,20 @@ async function repairDuringVisit(
       })
       if (reply.type !== 'taskStateSaved' || !reply.sessions.some((entry) => entry.id === saved.id))
         throw new Error('Missing task acknowledgement.')
+      if (current() && client.connected) repaired = workspace
     } catch {
       throw new RecoveryNoticeError(
         'The checkout was recovered, but the provider may need a reminder to inspect the new working directory.',
       )
     } finally {
       invalidateCheckout(client, cwd, saved.id)
-      publish(client, saved.id, false)
+      if (!repaired) publish(client, saved.id, false)
     }
   })
   if (!acquired) throw new Error('Wait for the current task operation to finish.')
+  // The queue can reacquire the workspace only after retirement finishes.
+  if (repaired)
+    publish(client, task.id, false, current() && client.connected ? repaired : undefined)
 }
 
 export class RecoveryNoticeError extends Error {}

@@ -204,6 +204,13 @@ export function canResumeCleanup(task: AgentSession) {
     (turn.status === 'interrupted' && turn.interruption === 'you')
 }
 
+export function recoveryQueueSignature(task: AgentSession, message: QueuedMessage) {
+  return JSON.stringify([
+    task.project_id, task.history_generation ?? 0, task.turns.at(-1)?.id,
+    task.provider, task.model, task.reasoning_effort, message,
+  ])
+}
+
 async function submitPrompt(
   client: WakuClient,
   selected: AgentSession,
@@ -218,7 +225,7 @@ async function submitPrompt(
   assertConnection?: () => void,
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
-  explicitDispatch: boolean | 'manual' | 'employee' = false,
+  explicitDispatch: boolean | 'manual' | 'employee' | { signature: string; checkout: string } = false,
   continuing: boolean | 'settled' = false,
   rotatedBoss = false,
 ) {
@@ -267,10 +274,19 @@ async function submitPrompt(
       JSON.stringify(first) !== JSON.stringify(followUp))
       throw new Error('The queued Boss follow-up changed. Check the conversation before retrying.')
   }
-  function checkManualSend(latest: AgentSession) {
+  function checkQueuedSend(latest: AgentSession) {
     const turn = latest.turns.at(-1)
     const saved = latest.queued_messages?.find(item => item.id === followUp?.id)
     const employee = explicitDispatch === 'employee'
+    if (typeof explicitDispatch === 'object') {
+      const first = latest.queued_messages?.find(item =>
+        (!item.source || item.source === 'user') && !queuedMessageIsManagedGoal(item))
+      if (latest.status !== 'idle' || turn?.status !== 'completed' || !followUp?.durable ||
+          !first || first.id !== followUp.id ||
+          recoveryQueueSignature(latest, first) !== explicitDispatch.signature ||
+          JSON.stringify(latest.workspace ?? { kind: 'local' }) !== explicitDispatch.checkout)
+        throw new Error('The recovered checkout or queue changed. Review the task before sending.')
+    }
     // Older desktop versions stored ordinary prompts on the session. Only an
     // explicit send after Stop can resume these without a durable queue receipt.
     if (!followUp || (employee ? followUp.durable : !followUp.durable && !userStopped(latest)) ||
@@ -282,7 +298,7 @@ async function submitPrompt(
       JSON.stringify(saved) !== JSON.stringify(followUp))
       throw new Error('The queued prompt or task changed. Check the queue before sending.')
   }
-  if (explicitDispatch === 'manual' || explicitDispatch === 'employee') checkManualSend(task)
+  if (typeof explicitDispatch !== 'boolean') checkQueuedSend(task)
   else if (rotatedBoss) checkCarriedPrompt(task)
   else if (
     followUp &&
@@ -422,8 +438,8 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   if (explicitDispatch === 'employee') await checkManagedQueue(client, selected, 'employee')
-  if (explicitDispatch === 'manual' || explicitDispatch === 'employee')
-    checkManualSend(await loadComposerTarget(client, selected))
+  if (typeof explicitDispatch !== 'boolean')
+    checkQueuedSend(await loadComposerTarget(client, selected))
   if (rotatedBoss) checkCarriedPrompt(await loadComposerTarget(client, task))
   await recheckRewindHistory(false)
   if (review) {
