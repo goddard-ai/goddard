@@ -681,3 +681,52 @@ test('a remote dispatch record is restored only for its original transport', asy
   expect(warnings).toEqual(['direct:task'])
   await store.stop()
 })
+
+test('a verified SSH reconnect recovers moved panes by ID without relying on the retired bridge', async () => {
+  const { rememberRemoteDock, remoteDockMoveOnVisit } = await import('./remote-terminal-move')
+  const { remoteDock } = await import('./remote-terminals')
+  let disconnect = () => {}
+  const store = createRemoteDaemons(async () => ({
+    client: { connected: true } as WakuClient,
+    load: async () => catalog('project'),
+    close() {},
+    subscribe(_change, onDisconnect) {
+      disconnect = onDisconnect
+      return () => {}
+    },
+  }))
+  const ssh = { id, name: 'SSH', transport: { kind: 'ssh' as const, destination: 'server' } }
+  store.setHosts([ssh])
+  await store.connect(id)
+  const identity = store.identityFor(id)!
+  const transport = (await store.terminalScopeFor(id, identity))!
+  const from = {
+    identity,
+    host: { hostId: id, transport },
+    client: store.clientFor(id)!,
+    task: 'task',
+    cwd: '/old',
+  }
+  const dock = remoteDock(identity, from.task, from.cwd)
+  dock.open()
+  const pane = dock.state.panes[0]!
+  pane.started = true
+  dock.followers.set(pane.id, () => true)
+  rememberRemoteDock(from)
+  disconnect()
+  expect(remoteDockMoveOnVisit({ ...from, cwd: '/new' }, store)).toBeUndefined()
+  const stale = { ...from, cwd: '/new', client: { connected: true } as WakuClient }
+  expect(remoteDockMoveOnVisit(stale, store)).toBeUndefined()
+  await store.connect(id)
+  expect(remoteDockMoveOnVisit(stale, store)).toBeUndefined()
+  const to = { ...stale, client: store.clientFor(id)! }
+  expect(to.client).not.toBe(from.client)
+  const move = remoteDockMoveOnVisit(to, store)!
+  expect(move.client).toBe(to.client)
+  expect(move.retire).toEqual([])
+  expect(move.detached).toMatchObject([{ id: pane.id, resume: true, cwd: '/old' }])
+  store.setHosts([{ ...ssh, transport: { ...ssh.transport, destination: 'elsewhere' } }])
+  await store.connect(id)
+  expect(remoteDockMoveOnVisit({ ...to, client: store.clientFor(id)! }, store)).toBeUndefined()
+  await store.stop()
+})

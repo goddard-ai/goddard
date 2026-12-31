@@ -91,7 +91,7 @@ export function PersistedRemoteTerminalDock({
     async function setup() {
       if (git.task.incognito) privateDocks.add(dock)
       if (privateDocks.has(dock)) {
-        forgetRemoteDock(git.client, git.task.id)
+        forgetRemoteDock(identity, git.task.id)
         if (!cancelled && git.current()) setReady(true)
         return
       }

@@ -1,0 +1,1 @@
+- Returning to a moved task after SSH reconnects keeps the original terminal sessions available without restarting commands.

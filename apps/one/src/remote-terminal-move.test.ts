@@ -3,7 +3,6 @@ import type { CustomCommand, WakuClient } from '@waku/client'
 import {
   forgetRemoteDock,
   persistRemoteTerminalMove,
-  planRemoteTerminalMove,
   rememberRemoteDock,
   remoteDockMoveOnVisit,
 } from './remote-terminal-move'
@@ -43,12 +42,13 @@ function fixture() {
     setItem: (key: string, value: string) => values.set(key, value),
   } as unknown as Storage
   source.saveLayout(storage, scope)
+  rememberRemoteDock(from)
   return { from, to, source, destination, a, b, c, d, storage, scope, values }
 }
 
 test('a verified SSH checkout move preserves used PTYs and splits, replacing only untouched panes', () => {
   const f = fixture()
-  const move = planRemoteTerminalMove(f.from, f.to)!
+  const move = remoteDockMoveOnVisit(f.to)!
   expect(move.retire).toEqual([f.a, f.d])
   expect(move.detached.map((p) => p.id)).toEqual([f.b, f.c])
   expect(move.detached[0]).toMatchObject({
@@ -88,7 +88,7 @@ test('a verified SSH checkout move preserves used PTYs and splits, replacing onl
   expect(
     readTerminalLayout(f.storage, f.scope, { owner: 'task', cwd: '/old' }, () => false).terminals,
   ).toEqual([])
-  expect(planRemoteTerminalMove(f.from, f.to)).toBeUndefined()
+  expect(remoteDockMoveOnVisit(f.to)).toBeUndefined()
 })
 
 test('SSH command tabs carry display metadata only and unstarted or closing panes stay behind', () => {
@@ -101,7 +101,7 @@ test('SSH command tabs carry display metadata only and unstarted or closing pane
     name: 'Build',
     script: 'do not replay',
   } as CustomCommand
-  const move = planRemoteTerminalMove(f.from, f.to)!
+  const move = remoteDockMoveOnVisit(f.to)!
   expect([...move.ids]).toEqual([f.d])
   expect(move.retire).toEqual([])
   expect(move.detached[0]?.commandTerminal).toBe(true)
@@ -113,7 +113,7 @@ test('SSH command tabs carry display metadata only and unstarted or closing pane
   expect(f.destination.state.panes).toHaveLength(0)
 })
 
-test('an SSH move cannot cross clients, host edits, transports or task IDs', () => {
+test('an SSH move cannot cross unverified clients, host edits, transports or task IDs', () => {
   const { from, to, source } = fixture()
   for (const change of [
     { identity: {} },
@@ -123,17 +123,17 @@ test('an SSH move cannot cross clients, host edits, transports or task IDs', () 
     { task: 'other' },
     { cwd: '/old' },
   ]) {
-    expect(planRemoteTerminalMove(from, { ...to, ...change })).toBeUndefined()
+    expect(remoteDockMoveOnVisit({ ...to, ...change })).toBeUndefined()
   }
   Object.assign(from.client, { connected: false })
-  expect(planRemoteTerminalMove(from, to)).toBeUndefined()
+  expect(remoteDockMoveOnVisit(to)).toBeUndefined()
   expect(source.state.panes).toHaveLength(4)
 })
 
 test('failed layout writes and duplicate IDs cannot retire remote panes', () => {
   for (const failure of ['desktop', 'source', 'duplicate']) {
     const f = fixture()
-    const move = planRemoteTerminalMove(f.from, f.to)!
+    const move = remoteDockMoveOnVisit(f.to)!
     const save = f.storage.setItem
     f.storage.setItem = (key, value) => {
       if (key.endsWith(encodeURIComponent(failure === 'source' ? f.scope : 'desktop')))
@@ -164,6 +164,7 @@ test('failed layout writes and duplicate IDs cannot retire remote panes', () => 
 
 test('returning to a moved SSH task recovers the original split without retiring unmounted shells', () => {
   const f = fixture()
+  forgetRemoteDock(f.from.identity, f.from.task)
   expect(remoteDockMoveOnVisit(f.to)).toBeUndefined()
   rememberRemoteDock(f.from)
   f.source.followers.clear()
@@ -189,6 +190,6 @@ test('remembered SSH docks cannot transfer across clients, edited hosts or a pri
   expect(remoteDockMoveOnVisit({ ...to, identity: {} })).toBeUndefined()
   expect(remoteDockMoveOnVisit({ ...to, task: 'other' })).toBeUndefined()
   expect(remoteDockMoveOnVisit(to)?.retire).toHaveLength(2)
-  forgetRemoteDock(from.client, from.task)
+  forgetRemoteDock(from.identity, from.task)
   expect(remoteDockMoveOnVisit(to)).toBeUndefined()
 })

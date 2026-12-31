@@ -1,4 +1,5 @@
 import type { WakuClient } from '@waku/client'
+import type { RemoteWorkspace } from './remote-workspace-mount'
 import {
   forgetClosedLayoutPanes,
   writeTerminalLayout,
@@ -18,31 +19,49 @@ export type RemoteTerminalLocation = {
   cwd: string
 }
 
-// A task switch unmounts the transcript, but its dock and PTYs survive.
-// Remember only successfully restored docks, for the lifetime of this client.
-const restoredLocations = new WeakMap<WakuClient, Map<string, RemoteTerminalLocation>>()
+// The remote host identity survives reconnects but changes on transport edits.
+// Do not keep retired clients alive for background tasks.
+type RestoredDock = Omit<RemoteTerminalLocation, 'client'> & { connection: WeakSet<WakuClient> }
+const restoredLocations = new WeakMap<object, Map<string, RestoredDock>>()
 
-export function rememberRemoteDock(location: RemoteTerminalLocation) {
-  let tasks = restoredLocations.get(location.client)
-  if (!tasks) restoredLocations.set(location.client, (tasks = new Map()))
-  tasks.set(location.task, location)
+export function rememberRemoteDock({ client, ...location }: RemoteTerminalLocation) {
+  let tasks = restoredLocations.get(location.identity)
+  if (!tasks) restoredLocations.set(location.identity, (tasks = new Map()))
+  tasks.set(location.task, { ...location, connection: new WeakSet([client]) })
 }
 
-export function forgetRemoteDock(client: WakuClient, task: string) {
-  restoredLocations.get(client)?.delete(task)
+export function forgetRemoteDock(identity: object, task: string) {
+  restoredLocations.get(identity)?.delete(task)
 }
 
-export function remoteDockMoveOnVisit(to: RemoteTerminalLocation) {
-  const from = restoredLocations.get(to.client)?.get(to.task)
-  if (from) return planRemoteTerminalMove(from, to)
+export function remoteDockMoveOnVisit(
+  to: RemoteTerminalLocation,
+  remotes?: RemoteWorkspace['remotes'],
+) {
+  const from = restoredLocations.get(to.identity)?.get(to.task)
+  if (!from) return
+  const sameConnection = from.connection.has(to.client)
+  if (remotes) {
+    const { hostId, transport } = to.host
+    if (
+      remotes.clientFor(hostId) !== to.client ||
+      remotes.identityFor(hostId) !== to.identity ||
+      remotes.knownTerminalScope(hostId, to.identity) !== transport
+    )
+      return
+  } else if (!sameConnection) return
+  return planMove(from, to, sameConnection)
 }
 
-// Sample the old bridge before WebKit tears it down. A pane with uncertain
-// input or a command is always reattached by ID, never launched from its script.
-export function planRemoteTerminalMove(from: RemoteTerminalLocation, to: RemoteTerminalLocation) {
+// Only a live bridge on the original connection may authorize replacing a
+// shell. After reconnect, every pane must resume by ID without replay.
+function planMove(
+  from: Omit<RemoteTerminalLocation, 'client'>,
+  to: RemoteTerminalLocation,
+  sameConnection: boolean,
+) {
   if (
     from.identity !== to.identity ||
-    from.client !== to.client ||
     !to.client.connected ||
     !from.host.transport ||
     from.host.transport !== to.host.transport ||
@@ -67,7 +86,7 @@ export function planRemoteTerminalMove(from: RemoteTerminalLocation, to: RemoteT
         launchDirectory: pane.cwd,
       },
       paths,
-      () => !!source.followers.get(pane.id)?.(),
+      () => sameConnection && !!source.followers.get(pane.id)?.(),
     )
     if (idle) moved.set(pane.id, idle)
     else
@@ -97,7 +116,7 @@ export function planRemoteTerminalMove(from: RemoteTerminalLocation, to: RemoteT
   const visible = source.state.visible
   return {
     host: from.host,
-    client: from.client,
+    client: to.client,
     scope: JSON.stringify([from.host.transport, from.task, from.cwd]),
     ids,
     detached,
@@ -129,7 +148,7 @@ export function planRemoteTerminalMove(from: RemoteTerminalLocation, to: RemoteT
   }
 }
 
-export type RemoteTerminalMove = NonNullable<ReturnType<typeof planRemoteTerminalMove>>
+export type RemoteTerminalMove = NonNullable<ReturnType<typeof remoteDockMoveOnVisit>>
 
 // Make the standalone PTYs recoverable before forgetting their old task tabs.
 // A failed layout write leaves both live docks untouched.

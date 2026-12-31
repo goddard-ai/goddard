@@ -183,14 +183,14 @@ export function RemoteTranscript({
     if (!git || !git.current()) return
     const { identity, client, hostId, task, target } = git
     if (task.incognito || task.boss_managed || isPrivateRemoteDock(remoteDock(identity, task.id, target.cwd))) {
-      forgetRemoteDock(client, task.id)
+      forgetRemoteDock(identity, task.id)
       return
     }
     const transport = workspace.remotes.knownTerminalScope(hostId, identity)
     if (!transport) return
     pendingMove.current = remoteDockMoveOnVisit({
       identity, client, host: { hostId, transport }, task: task.id, cwd: target.cwd,
-    })
+    }, workspace.remotes)
   }, [workspace, git?.identity, git?.client, git?.task.id, git?.task.incognito,
       git?.task.boss_managed, git?.target.cwd])
   useEffect(() => {
