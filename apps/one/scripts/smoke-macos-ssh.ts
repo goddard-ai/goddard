@@ -75,6 +75,10 @@ async function startSshTerminal(client: WakuClient, owner: string, cwd: string, 
     'tries=0; while [ ! -f release-shell ]; do tries=$((tries+1)); ' +
     '[ "$tries" -lt 600 ] || exit 1; sleep 0.05; done; ' +
     "printf '\\n%s%s\\n' 'missed-' 'output'; " +
+    // A marker file alone races the daemon's asynchronous PTY reader. Push
+    // the sentinel past the macOS PTY buffer and the 32 KiB reader block
+    // before creating the marker, staying inside the 256 KiB retained tail.
+    "printf '%131072s' ''; " +
     (exitWhileAway ? 'touch shell-final; exit\n' : 'touch shell-output\n'),
   ))
   await waitFor(() => screen.includes('\nssh-ready\r\n'), 'The SSH terminal did not start.')
