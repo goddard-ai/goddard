@@ -129,7 +129,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	busy := attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed
 	if delivery.Compact && (bossAuthorize != nil || prompt.agentQueue || busy) {
 		attachment.mu.Unlock()
-		return empty, errors.New("compaction requires an idle runtime with native compaction support")
+		return empty, errors.New("compaction requires an compatible idle runtime")
 	}
 	if prompt.agentQueue && (userStopped || busy) {
 		attachment.mu.Unlock()
@@ -174,9 +174,11 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	var updated SessionColumns
 	var candidate sessionFields
 	if delivery.Compact {
-		if !a.supportsNativeCompact(snapshot) || columns.ArchivedAt != nil || delivery.Input != "" {
-			return empty, errors.New("native compaction requires a supported live session")
+		input, ok := a.compactInput(snapshot)
+		if !ok || columns.ArchivedAt != nil || delivery.Input != "" {
+			return empty, errors.New("compaction requires a supported live session")
 		}
+		delivery.Input = input
 		// Compaction is a provider turn without a user message. Only the
 		// durable command intent and provider activity belong in its history.
 		var turns []sessionFields
@@ -468,16 +470,28 @@ func validateBossRuntimeWrite(ctx context.Context, conn *sql.Conn, authorize fun
 	return nil
 }
 
-func (a *ManagedStableAttachment) supportsNativeCompact(snapshot sessionFields) bool {
-	if a.stream == nil {
-		return false
+// The two native RPCs use a typed host input. Other transports deliver
+// the provider builtin verbatim, without prepending any prompt context.
+func (a *ManagedStableAttachment) compactInput(snapshot sessionFields) (string, bool) {
+	if a.stream == nil || jsonString(snapshot["environment"]) == "cloud" {
+		return "", false
 	}
 	switch jsonString(snapshot["provider"]) {
 	case "codex":
-		return a.stream.SupportsCapability("codex-compact-v1")
+		return "", a.stream.SupportsCapability("codex-compact-v1")
 	case "openCode", "openCode2":
-		return a.stream.SupportsCapability("opencode-compact-v1")
-	default:
-		return false
+		return "", a.stream.SupportsCapability("opencode-compact-v1")
+	case "claude", "pi", "ohMyPi", "amp":
+		// The desktop also discovers builtins through the provider catalog.
+		return "/compact", true
 	}
+	var commands []struct{ Name string }
+	if json.Unmarshal(snapshot["available_commands"], &commands) == nil {
+		for _, command := range commands {
+			if command.Name == "compact" {
+				return "/compact", true
+			}
+		}
+	}
+	return "", false
 }

@@ -146,6 +146,13 @@ for raw in sys.stdin:
             assert Path("access-mode").read_text() == "Normal"
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
+        if Path("advertise-compact").exists():
+            if request["params"]["prompt"][0]["text"] == "/compact":
+                reply(request, {"stopReason": "end_turn"})
+                continue
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "original", "update": {"sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "compact", "description": "Compact context"}]}}})
         pending = request
         if grok:
             meta = request["params"]["_meta"]

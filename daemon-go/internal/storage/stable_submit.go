@@ -64,8 +64,8 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
 	}
-	if submission.Compact && (!precommitted || !requireActive || bossAuthorized || submission.Input != "") {
-		return empty, errors.New("native compaction is unavailable")
+	if submission.Compact && (!precommitted || !requireActive || bossAuthorized) {
+		return empty, errors.New("compaction is unavailable")
 	}
 	if submission.BossDispatch != nil && !bossAuthorized {
 		return empty, errors.New("Boss dispatch submission authority changed")
@@ -123,7 +123,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		}
 	}
 	if submission.Compact {
-		if !a.supportsNativeCompact(live.sessions[a.taskID]) {
+		if input, ok := a.compactInput(live.sessions[a.taskID]); !ok || input != submission.Input {
 			live.mu.Unlock()
 			return empty, errors.New("compaction provider changed")
 		}
@@ -267,7 +267,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	attachment.gate.releasePending = false
 	var input any = submission.Input
-	if submission.Compact {
+	if submission.Compact && submission.Input == "" {
 		input = map[string]string{"type": "compact"}
 	}
 	action, err := json.Marshal(map[string]any{"op": "submit", "deliveryId": submission.DeliveryID, "turnId": submission.RuntimeTurnID, "input": input})

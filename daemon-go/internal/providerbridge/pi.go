@@ -151,6 +151,11 @@ func (c *streamSession) piMessage(m object) error {
 			p.changeID, p.request, p.changeValue = nil, "", ""
 			return c.reply(id, object{"configOptions": c.options()})
 		}
+		// A command handled locally can acknowledge twice and never
+		// start an agent. Only its matching final response settles it.
+		if c.prompt != nil && m["success"] == true && obj(m["data"])["agentInvoked"] == false {
+			return c.finishPi()
+		}
 		if c.prompt != nil && m["success"] != true {
 			p.failure = str(m["error"])
 			if p.failure == "" {

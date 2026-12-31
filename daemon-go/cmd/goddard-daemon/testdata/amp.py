@@ -20,7 +20,7 @@ for n, line in enumerate(sys.stdin):
         assert text.startswith(f"GODDARD_AMP_BRANCH_CONTEXT_V1 {len(history.encode())}\n{history}\n")
         assert text.endswith("GODDARD_AMP_CURRENT_PROMPT_V1 5\nfirst")
     else:
-        assert text == ["first", "second", "failure"][n]
+        assert text == ["first", "second", "failure", "/compact"][n]
     if n == 2:
         send("result", is_error=True, error="fixture quota exhausted")
         continue

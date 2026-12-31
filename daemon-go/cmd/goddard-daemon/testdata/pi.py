@@ -41,6 +41,11 @@ for line in sys.stdin:
         send("response", id="unrelated", command=cmd, success=False)
         send("response", id=req["id"], command=cmd, success=True, data={"contextWindow":128000})
         continue
+    if not prompts and cmd == "prompt" and req["message"] == "/compact":
+        send("response",id=req["id"],command=cmd,success=True)
+        send("command_output",text="Compacted")
+        send("response",id=req["id"],command=cmd,success=True,data={"agentInvoked":False})
+        continue
     assert cmd == "prompt" and req["message"]==prompts.pop(0)
     if req["message"]=="failure":
         send("response",id=req["id"],command=cmd,success=False,error="fixture quota exhausted")

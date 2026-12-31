@@ -130,6 +130,11 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 			t.Fatal(err)
 		}
 	}
+	if provider == "devin" && !readonly {
+		if err := os.WriteFile(filepath.Join(repo, "advertise-compact"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pi := provider == "pi" || provider == "ohMyPi"
 	model := "model-a"
 	if pi {
@@ -551,6 +556,13 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		if settlement.Success || providerError != "fixture quota exhausted" {
 			t.Fatalf("missing provider failure: %+v %q", settlement, providerError)
 		}
+		send(map[string]any{"type": "compact"})
+		for finished < 4 {
+			read()
+		}
+		if !settlement.Success {
+			t.Fatalf("builtin compaction failed: %+v", settlement)
+		}
 		return
 	}
 	for i, text := range []string{"approval", "input"} {
@@ -734,6 +746,16 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 		if settlement.Success || settlement.Summary != "" || providerError != wantFailure {
 			t.Fatalf("expected the current native failure, got %+v %q", settlement, providerError)
+		}
+	}
+	if (provider == "devin" || provider == "claude") && !readonly {
+		expected := finished + 1
+		send(map[string]any{"type": "compact"})
+		for finished < expected {
+			read()
+		}
+		if !settlement.Success {
+			t.Fatalf("%s compaction: %+v", provider, settlement)
 		}
 	}
 	if mode == "ask" && !readonly {

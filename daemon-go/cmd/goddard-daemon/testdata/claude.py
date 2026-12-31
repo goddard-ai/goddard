@@ -27,6 +27,9 @@ for line in sys.stdin:
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         send("user", isReplay=True, message=msg["message"])
+        if msg["message"]["content"][0]["text"] == "/compact":
+            send("result", subtype="success", is_error=False, result="Compacted")
+            continue
         if msg["message"]["content"][0]["text"] == "silent-failure":
             send("result", subtype="error_during_execution", is_error=True, result="fixture quota exhausted")
             continue
