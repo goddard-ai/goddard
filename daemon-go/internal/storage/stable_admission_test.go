@@ -136,3 +136,33 @@ func TestStableLaunchClaudeContextWindow(t *testing.T) {
 		t.Fatal("accepted unsupported context selection")
 	}
 }
+
+func TestStableLaunchClaudeResumeOwnership(t *testing.T) {
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`)}
+	opts := StableAdmissionOptions{Provider: "claude", Mode: "ask", CWD: "/tmp", Binary: "/tmp/claude"}
+	cols := SessionColumns{Provider: "claude"}
+	config := json.RawMessage(`{"options":{"nativeSessionId":"41111111-0000-4000-8000-000000000001"}}`)
+	cursor := json.RawMessage(`{"provider":"claude","sessionId":"41111111-0000-4000-8000-000000000001"}`)
+	opts.ResumeCursor = cursor
+	if _, err := stableLaunchPayload(opts, session, cols); err == nil {
+		t.Fatal("accepted client-only resume")
+	}
+	if err := activateClaudeCursor(session, config); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := stableLaunchPayload(opts, session, cols)
+	if err != nil || !strings.Contains(string(launch), `"resumeSessionId":"41111111-0000-4000-8000-000000000001"`) {
+		t.Fatalf("launch: %s %v", launch, err)
+	}
+	checkpoint := json.RawMessage(`{"provider":"claude","sessionId":"41111111-0000-4000-8000-000000000001","resumeAt":"checkpoint"}`)
+	session["provider_cursor"] = checkpoint
+	if _, err := stableLaunchPayload(opts, session, cols); err == nil {
+		t.Fatal("accepted stale checkpoint")
+	}
+	if err := activateClaudeCursor(session, config); err != nil || string(session["provider_cursor"]) != string(checkpoint) {
+		t.Fatal("lost rewind checkpoint")
+	}
+	if err := activateClaudeCursor(session, json.RawMessage(`{"options":{"nativeSessionId":"41111111-0000-4000-8000-000000000002"}}`)); err == nil {
+		t.Fatal("rebound to a different native session")
+	}
+}

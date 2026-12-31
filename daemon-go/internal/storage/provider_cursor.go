@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // decodeProviderCursor validates the tagged provider cursor stored in a
@@ -144,4 +146,36 @@ func (s *LiveSessions) ImportedProviderIDs(provider string) map[string]bool {
 		}
 	}
 	return ids
+}
+
+// A resumed session keeps its rewind checkpoint. Never rebind a saved
+// Claude task to an unexpected native session.
+func activateClaudeCursor(session map[string]json.RawMessage, effective json.RawMessage) error {
+	var config struct {
+		Options struct {
+			NativeSessionID string `json:"nativeSessionId"`
+		}
+	}
+	if json.Unmarshal(effective, &config) != nil {
+		return errors.New("invalid Claude session configuration")
+	}
+	id, err := wireuuid.Normalize(config.Options.NativeSessionID)
+	if err != nil || id != config.Options.NativeSessionID {
+		return errors.New("invalid Claude session identity")
+	}
+	raw := session["provider_cursor"]
+	if saveNonNull(raw) {
+		cursor, ok := decodeProviderCursor(raw)
+		if !ok {
+			return errors.New("invalid saved provider cursor")
+		}
+		if cursor["provider"] == "claude" {
+			if cursor["sessionId"] != id {
+				return errors.New("Claude session identity changed")
+			}
+			return nil
+		}
+	}
+	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "claude", "sessionId": id})
+	return nil
 }

@@ -846,6 +846,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			previous := decodeActivation(string(candidate["config_activation"]))
 			if previous == nil || *generation > previous.Generation || (*generation == previous.Generation && *revision > previous.Revision) {
+				if columns.Provider == "claude" && provider != nil && *provider == "claude" && *revision == 0 {
+					if err := activateClaudeCursor(candidate, body["effective"]); err != nil {
+						return columns, nil, err
+					}
+				}
 				activation, _ := json.Marshal(configActivation{Generation: *generation, Revision: *revision})
 				candidate["config_activation"] = activation
 				encoded := string(activation)

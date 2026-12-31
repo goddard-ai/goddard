@@ -79,18 +79,29 @@ type claude struct {
 // RunClaude starts exactly the executable selected by the host. The parent
 // applies the environment scrub and controls the working directory.
 func RunClaude(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
-	if len(args) != 4 || !filepath.IsAbs(args[0]) {
+	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid Claude bridge launch")
 	}
 	mode := map[string]string{"ask": "default", "autoAcceptEdits": "acceptEdits", "auto": "auto", "fullAccess": "bypassPermissions"}[args[1]]
 	if mode == "" {
 		return errors.New("invalid Claude access mode")
 	}
-	session, err := wireuuid.New()
+	var session string
+	var err error
+	sessionFlag := "--session-id"
+	if len(args) == 5 {
+		sessionFlag = "--resume"
+		session, err = wireuuid.Normalize(args[4])
+		if err != nil || session != args[4] {
+			return errors.New("invalid Claude resume identity")
+		}
+	} else {
+		session, err = wireuuid.New()
+	}
 	if err != nil {
 		return err
 	}
-	flags := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--thinking-display", "summarized", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--permission-mode", mode, "--session-id", session}
+	flags := []string{"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--thinking-display", "summarized", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--permission-mode", mode, sessionFlag, session}
 	if mode == "bypassPermissions" {
 		flags = append(flags, "--dangerously-skip-permissions")
 	}

@@ -98,7 +98,18 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, err
 	}
 	var resume string
-	if saved != nil || requested != nil {
+	if opts.Provider == "claude" && (saved != nil || requested != nil) {
+		var cursor struct {
+			SessionID string `json:"sessionId"`
+		}
+		if json.Unmarshal(saved, &cursor) != nil || (requested != nil && !bytes.Equal(requested, saved)) {
+			return nil, errors.New("Claude resume cursor does not match the task")
+		}
+		resume, err = wireuuid.Normalize(cursor.SessionID)
+		if err != nil || resume != cursor.SessionID {
+			return nil, errors.New("invalid durable Claude resume cursor")
+		}
+	} else if saved != nil || requested != nil {
 		if opts.Provider != "codex" || !opts.PersistentCodex {
 			return nil, errors.New("the stable runtime cannot resume a legacy provider session")
 		}
@@ -132,6 +143,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if opts.Provider == "claude" && resume != "" {
+			launch["resumeSessionId"] = resume
+		}
 		if opts.Provider == "droid" {
 			launch["accessMode"], err = droidAccessMode(opts.Mode)
 			if err != nil {

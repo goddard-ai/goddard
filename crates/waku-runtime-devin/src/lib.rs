@@ -158,8 +158,13 @@ struct State {
     revision: u64,
     configuring: bool,
 }
+struct Bridge {
+    executable: PathBuf,
+    mode: String,
+    resume: Option<Uuid>,
+}
 struct Shared {
-    bridge: Option<(PathBuf, String)>,
+    bridge: Option<Bridge>,
     access_mode: Option<String>,
     provider: &'static str,
     state: Mutex<State>,
@@ -307,7 +312,17 @@ impl AdapterFactory for AcpFactory {
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
-            Some((executable.clone(), mode.to_owned()))
+            let resume = payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("resumeSessionId"))
+                .map(serde_json::from_value::<Uuid>)
+                .transpose()
+                .map_err(|_| SpawnError("invalid Claude resume session".into()))?;
+            Some(Bridge {
+                executable: executable.clone(),
+                mode: mode.to_owned(),
+                resume,
+            })
         } else {
             None
         };
@@ -758,9 +773,9 @@ async fn run_owned(
     if shared.provider == "grok" {
         provider_args.push("GROK_OAUTH2_REFERRER=waku".into());
     }
-    if let Some((executable, _)) = &shared.bridge {
+    if let Some(bridge) = &shared.bridge {
         provider_args.extend([
-            executable.to_string_lossy().into_owned(),
+            bridge.executable.to_string_lossy().into_owned(),
             "--provider-bridge".into(),
             shared.provider.into(),
         ]);
@@ -768,14 +783,17 @@ async fn run_owned(
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
         "claude" => {
-            let Some((_, mode)) = &shared.bridge else {
+            let Some(bridge) = &shared.bridge else {
                 return Err(config_error("missing Claude bridge"));
             };
             provider_args.extend([
-                mode.clone(),
+                bridge.mode.clone(),
                 requested.model.clone().unwrap_or_default(),
                 requested.effort.clone().unwrap_or_default(),
             ]);
+            if let Some(id) = bridge.resume {
+                provider_args.push(id.to_string());
+            }
         }
         "droid" => provider_args.extend(["exec".into(), "--output-format".into(), "acp".into()]),
         "grok" => {

@@ -99,6 +99,8 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		raw = bytes.Replace(raw, []byte("EXPECTED_MODE"), []byte(native), 1)
 		if mode == "auto" {
 			raw = bytes.ReplaceAll(raw, []byte("model-a"), []byte("model-a[1m]"))
+			raw = bytes.Replace(raw, []byte(`session = arg("--session-id")`), []byte(`session = arg("--resume")
+assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not in sys.argv`), 1)
 		}
 		if mode == "fullAccess" {
 			raw = bytes.ReplaceAll(raw, []byte("model-b"), []byte("model-b[1m]"))
@@ -304,12 +306,13 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for read() != id {
 		}
 	}
-	var windowChoice any
+	var windowChoice, savedCursor any
 	if provider == "claude" && mode == "auto" {
 		windowChoice = "1m"
+		savedCursor = map[string]string{"provider": "claude", "sessionId": "41111111-0000-4000-8000-000000000001"}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
@@ -317,7 +320,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"sessionId": task, "provider": provider, "enabled": false,
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "contextWindow": windowChoice}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "providerCursor": savedCursor, "contextWindow": windowChoice}}
 	send(start)
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
