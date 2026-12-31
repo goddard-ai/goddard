@@ -177,7 +177,7 @@ func (a *StableAttachment) Poll(ctx context.Context, waitMS, nowSeconds, nowMill
 	return a.poll(ctx, waitMS, nowSeconds, nowMillis, newID, nil, nil, nil)
 }
 
-func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool, prepare func(context.Context, []json.RawMessage) (map[string]bool, error), ignored ...map[string]bool) (StablePageResult, error) {
+func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMillis uint64, newID func() (string, error), notify func([]StableDriverEvent), wantsSnapshot func() bool, prepare func(context.Context, []json.RawMessage) (autoApprovalResults, error), ignored ...map[string]bool) (StablePageResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.stopped {
@@ -215,7 +215,7 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 		a.stopped = true
 		return StablePageResult{}, err
 	}
-	var autoResolved map[string]bool
+	var autoResolved autoApprovalResults
 	if prepare != nil {
 		autoResolved, err = prepare(ctx, page.Events)
 		if err != nil {
@@ -250,6 +250,10 @@ func (a *StableAttachment) poll(ctx context.Context, waitMS, nowSeconds, nowMill
 			if json.Unmarshal(raw, &event) == nil {
 				if event.Event.Kind == "turnCompleted" || event.Event.Kind == "turnCancelled" {
 					a.state.SettledRuntimeTurns[event.Event.TurnID] = true
+					if result.endedTurns == nil {
+						result.endedTurns = make(map[string]bool)
+					}
+					result.endedTurns[event.Event.TurnID] = true
 				}
 				if event.Event.Kind == "terminated" {
 					a.stopped = true

@@ -92,7 +92,12 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowS
 			a.attachment.stopped = true
 			return nil, errors.New("invalid restored runtime request")
 		}
-		if !suppressed[envelope.Event.RequestID] {
+		if warning, ok := suppressed[envelope.Event.RequestID]; ok {
+			if warning != nil {
+				body, _ := json.Marshal(warning.Error())
+				filtered = append(filtered, StableRequestEvent{Kind: "error", Payload: body})
+			}
+		} else {
 			filtered = append(filtered, event)
 			projectedOpenings = append(projectedOpenings, openings[i])
 		}
@@ -168,8 +173,15 @@ func (a *ManagedStableAttachment) persistRestoredRequests(ctx context.Context, o
 	return nil
 }
 
+// A recorded host disposition can leave the answer unresolved while the
+// session continues to produce events. Never resend these answers.
+var (
+	ErrAnswerUncertain = errors.New("runtime answer acceptance is uncertain")
+	ErrAnswerRejected  = errors.New("runtime answer was rejected")
+)
+
 // ResolvePendingRequest confirms the host's original pending request before
-// sending one answer. Any ambiguous execution stops this attachment until the
+// sending one answer. A missing or invalid receipt stops this attachment until the
 // next reconciliation, so a lost reply cannot silently trigger a resend.
 func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, requestID, commandID, kind, option string, answers []StableInputAnswer) error {
 	a.mu.Lock()
@@ -275,16 +287,46 @@ func (a *ManagedStableAttachment) ResolvePendingRequest(ctx context.Context, req
 		attachment.stopped = true
 		return errors.New("runtime answer outcome requires reconciliation")
 	}
-	var disposition struct {
-		State   string `json:"state"`
-		Outcome struct {
-			Kind string `json:"kind"`
-		} `json:"outcome"`
-	}
-	if json.Unmarshal(receipt.Disposition, &disposition) != nil || (disposition.State != "providerAccepted" && !(disposition.State == "terminal" && disposition.Outcome.Kind == "completed")) {
+	warning, valid := answerDisposition(receipt.Disposition)
+	if !valid {
 		attachment.stopped = true
 		return errors.New("runtime answer outcome requires reconciliation")
 	}
 	attachment.state.noteUnsettledAnswer(requestID, details.HighWater)
-	return nil
+	return warning
+}
+
+// answerDisposition separates an explicit host warning from an unusable
+// receipt. Only the latter requires detaching to reconcile the command.
+func answerDisposition(raw json.RawMessage) (warning error, valid bool) {
+	fields, err := strictFields(raw, "state", "outcome", "stage", "code", "detail")
+	if err != nil {
+		return nil, false
+	}
+	switch jsonString(fields["state"]) {
+	case "uncertain":
+		return ErrAnswerUncertain, validRuntimeWarning(fields)
+	case "rejected":
+		return ErrAnswerRejected, validRuntimeWarning(fields)
+	case "providerAccepted":
+		return nil, true
+	case "terminal":
+		outcome, err := strictFields(fields["outcome"], "kind")
+		return nil, err == nil && jsonString(outcome["kind"]) == "completed"
+	default:
+		return nil, false
+	}
+}
+
+func validRuntimeWarning(fields map[string]json.RawMessage) bool {
+	var detail *string
+	switch jsonString(fields["state"]) {
+	case "rejected":
+		return oneOf(jsonString(fields["code"]), "unknownSession", "generationMismatch", "fenced", "held", "providerRefused", "spawnFailed", "invalidAction", "requiresReplacement", "alreadyResolved", "unknownRequest", "interrupted", "capacity", "stale") && json.Unmarshal(fields["detail"], &detail) == nil && detail != nil
+	case "uncertain":
+		return oneOf(jsonString(fields["stage"]), "dispatchUnknown", "acceptanceUnknown", "outcomeUnknown", "answerDeliveryUnknown") && json.Unmarshal(fields["detail"], &detail) == nil && detail != nil
+
+	default:
+		return false
+	}
 }

@@ -66,10 +66,13 @@ type readonlyOpening struct {
 	resolution json.RawMessage
 }
 
+// A key suppresses the approval card. Its value is an optional host warning.
+type autoApprovalResults map[string]error
+
 // resolveReadonlyApprovals runs under the managed attachment and attachment
 // gates. The host's original opening and pending disposition are reconciled
 // before each automatic reply. Unknown outcomes stop the caller for recovery.
-func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, openings []json.RawMessage, newID func() (string, error)) (map[string]bool, error) {
+func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, openings []json.RawMessage, newID func() (string, error)) (autoApprovalResults, error) {
 	if len(openings) == 0 {
 		return nil, nil
 	}
@@ -163,7 +166,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		return nil, err
 	}
 	a.attachment.state.noteUnsettledAnswers(pending)
-	suppressed := make(map[string]bool, len(candidates))
+	suppressed := make(autoApprovalResults, len(candidates))
 	for _, id := range order {
 		candidate := candidates[id]
 		var envelope struct {
@@ -174,7 +177,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		}
 		original, exists := pending.Openings[id]
 		if !exists {
-			suppressed[id] = true
+			suppressed[id] = nil
 			continue
 		}
 		if !sameReadonlyOpening(candidate.raw, original) {
@@ -193,17 +196,12 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		if err != nil {
 			return nil, errors.New("automatic approval outcome requires reconciliation")
 		}
-		var disposition struct {
-			State   string `json:"state"`
-			Outcome struct {
-				Kind string `json:"kind"`
-			} `json:"outcome"`
-		}
-		if json.Unmarshal(receipt.Disposition, &disposition) != nil || (disposition.State != "providerAccepted" && !(disposition.State == "terminal" && disposition.Outcome.Kind == "completed")) {
+		warning, valid := answerDisposition(receipt.Disposition)
+		if !valid {
 			return nil, errors.New("automatic approval outcome requires reconciliation")
 		}
 		a.attachment.state.noteUnsettledAnswer(id, details.HighWater)
-		suppressed[id] = true
+		suppressed[id] = warning
 	}
 	return suppressed, nil
 }

@@ -32,6 +32,7 @@ type StablePageResult struct {
 	AckErr     error
 	Events     []StableDriverEvent
 	caughtUp   bool
+	endedTurns map[string]bool
 }
 
 // CaughtUp reports that the observed host high-water mark was fully applied.

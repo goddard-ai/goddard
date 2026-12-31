@@ -71,3 +71,26 @@ func TestStableCodexResolutionsPreserveProviderSchema(t *testing.T) {
 		t.Fatalf("input: %s %v", response, err)
 	}
 }
+
+func TestStableAnswerDisposition(t *testing.T) {
+	for _, tc := range []struct {
+		raw     string
+		valid   bool
+		warning error
+	}{
+		{`{"state":"providerAccepted"}`, true, nil},
+		{`{"state":"terminal","outcome":{"kind":"completed"}}`, true, nil},
+		{`{"state":"uncertain","stage":"acceptanceUnknown","detail":"no ack"}`, true, ErrAnswerUncertain},
+		{`{"state":"rejected","code":"providerRefused","detail":"invalid option"}`, true, ErrAnswerRejected},
+		{`{"state":"uncertain","stage":"unknown","detail":"no ack"}`, false, nil},
+		{`{"state":"rejected","code":"providerRefused","detail":null}`, false, nil},
+		{`{"state":"terminal","outcome":{"kind":"cancelled"}}`, false, nil},
+		{`{"state":"providerAccepted","state":"uncertain"}`, false, nil},
+		{`{"state":"dispatchAttempted"}`, false, nil},
+	} {
+		warning, valid := answerDisposition(json.RawMessage(tc.raw))
+		if valid != tc.valid || (valid && warning != tc.warning) {
+			t.Errorf("%s: warning=%v valid=%t", tc.raw, warning, valid)
+		}
+	}
+}

@@ -205,14 +205,11 @@ func validAgentSteerDisposition(raw json.RawMessage) bool {
 	if err != nil {
 		return false
 	}
-	var detail *string
 	switch jsonString(fields["state"]) {
 	case "recorded", "dispatchAttempted", "providerAccepted":
 		return true
-	case "rejected":
-		return oneOf(jsonString(fields["code"]), "unknownSession", "generationMismatch", "fenced", "held", "providerRefused", "spawnFailed", "invalidAction", "requiresReplacement", "alreadyResolved", "unknownRequest", "interrupted", "capacity", "stale") && json.Unmarshal(fields["detail"], &detail) == nil && detail != nil
-	case "uncertain":
-		return oneOf(jsonString(fields["stage"]), "dispatchUnknown", "acceptanceUnknown", "outcomeUnknown", "answerDeliveryUnknown") && json.Unmarshal(fields["detail"], &detail) == nil && detail != nil
+	case "rejected", "uncertain":
+		return validRuntimeWarning(fields)
 	case "terminal":
 		outcome, err := strictFields(fields["outcome"], "kind")
 		if err != nil || !oneOf(jsonString(outcome["kind"]), "completed", "cancelled", "interrupted", "refused") {

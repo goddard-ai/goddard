@@ -126,7 +126,11 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 		choice = *option
 	}
 	if err = responder.ResolvePendingRequest(ctx, *id, command, kind, choice, answers); err != nil {
-		return nil, err
+		if !errors.Is(err, storage.ErrAnswerUncertain) && !errors.Is(err, storage.ErrAnswerRejected) {
+			return nil, err
+		}
+		body, _ := json.Marshal(err.Error())
+		b.Hub.Emit(request.SessionID, route.runtime, transport.DriverEvent{Kind: "error", Payload: body}, true)
 	}
 	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 }

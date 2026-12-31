@@ -136,45 +136,7 @@ for line in sys.stdin:
 	defer cancel()
 	startOwnedRuntimeHost(t, ctx, host, runtimeRoot)
 
-	connect := func() (*websocket.Conn, func()) {
-		t.Helper()
-		child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
-		child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
-		child.Stderr = os.Stderr
-		stdout, err := child.StdoutPipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := child.Start(); err != nil {
-			t.Fatal(err)
-		}
-		stop := sync.OnceFunc(func() { _ = child.Process.Kill(); _ = child.Wait() })
-		t.Cleanup(stop)
-		var ready transport.DaemonReady
-		if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
-			t.Fatal(err)
-		}
-		ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = ws.Close() })
-		deadline, _ := ctx.Deadline()
-		_ = ws.SetReadDeadline(deadline)
-		if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": ready.ProtocolVersion,
-			"token": "isolated-rewind", "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
-			t.Fatal(err)
-		}
-		var hello struct {
-			Type                     string
-			LandingReceiptsAvailable bool
-		}
-		if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" || !hello.LandingReceiptsAvailable {
-			t.Fatalf("hello response = %q, error = %v", hello.Type, err)
-		}
-		return ws, stop
-	}
-	ws, stop := connect()
+	ws, stop := connectCandidate(t, ctx)
 
 	const project = "30000000-0000-4000-8000-000000000002"
 	const task = "30000000-0000-4000-8000-000000000003"
@@ -313,7 +275,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	stop()
-	ws, _ = connect()
+	ws, _ = connectCandidate(t, ctx)
 	if list := send(map[string]any{"type": "listCustomCommands"}); !strings.Contains(string(list), "saved command") {
 		t.Fatal("custom command was not retained across daemon restart")
 	}
@@ -392,4 +354,43 @@ func startOwnedRuntimeHost(t *testing.T, ctx context.Context, binary, root strin
 		case <-ticker.C:
 		}
 	}
+}
+
+func connectCandidate(t *testing.T, ctx context.Context) (*websocket.Conn, func()) {
+	t.Helper()
+	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestCandidateChild$")
+	child.Env = append(os.Environ(), "GODDARD_CANDIDATE_TEST_CHILD=1")
+	child.Stderr = os.Stderr
+	stdout, err := child.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := sync.OnceFunc(func() { _ = child.Process.Kill(); _ = child.Wait() })
+	t.Cleanup(stop)
+	var ready transport.DaemonReady
+	if err := json.NewDecoder(stdout).Decode(&ready); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ws.Close() })
+	deadline, _ := ctx.Deadline()
+	_ = ws.SetReadDeadline(deadline)
+	if err := ws.WriteJSON(map[string]any{"type": "hello", "protocolVersion": ready.ProtocolVersion,
+		"token": os.Getenv("GODDARD_DAEMON_TOKEN"), "clientId": "30000000-0000-4000-8000-000000000001"}); err != nil {
+		t.Fatal(err)
+	}
+	var hello struct {
+		Type                     string
+		LandingReceiptsAvailable bool
+	}
+	if err := ws.ReadJSON(&hello); err != nil || hello.Type != "hello" || !hello.LandingReceiptsAvailable {
+		t.Fatalf("hello response = %q, error = %v", hello.Type, err)
+	}
+	return ws, stop
 }

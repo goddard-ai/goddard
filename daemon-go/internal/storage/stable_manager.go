@@ -294,7 +294,7 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 			return nil, e
 		}
 	}
-	if err = m.reconcileStableIntents(ctx, stream, *row); err != nil {
+	if err = m.reconcileStableIntents(ctx, stream, *row, nil); err != nil {
 		_ = stream.Close()
 		return nil, err
 	}
@@ -420,9 +420,22 @@ func (a *ManagedStableAttachment) PollBeforeProviderSwitch(ctx context.Context, 
 	}
 	result, err := a.attachment.poll(ctx, 0, nowSeconds, nowMillis, newID, nil, nil, nil, a.localHoldOldTurns())
 	if result.Committed {
-		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
+		err = errors.Join(err, a.afterCommittedPageLocked(ctx, result))
 	}
 	return result, err
+}
+
+func (a *ManagedStableAttachment) afterCommittedPageLocked(ctx context.Context, result StablePageResult) error {
+	err := a.drainResourceLifecycleLocked(ctx)
+	if len(result.endedTurns) == 0 {
+		return err
+	}
+	// A provider can finish a turn without acknowledging the initial submit.
+	// Refresh its original receipt before releasing the gate to the next prompt.
+	a.attachment.mu.Lock()
+	row := a.attachment.row
+	a.attachment.mu.Unlock()
+	return errors.Join(err, a.manager.reconcileStableIntents(ctx, a.stream, row, result.endedTurns))
 }
 
 // Poll keeps the task ownership gate through replay, checkpoint and ack.
@@ -450,11 +463,11 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 	if a.localHold {
 		waitMS = 0
 	}
-	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (map[string]bool, error) {
+	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (autoApprovalResults, error) {
 		return a.resolveReadonlyApprovals(ctx, openings, newID)
 	}, a.localHoldOldTurns())
 	if result.Committed {
-		err = errors.Join(err, a.drainResourceLifecycleLocked(ctx))
+		err = errors.Join(err, a.afterCommittedPageLocked(ctx, result))
 	}
 	if err != nil || result.AckErr != nil {
 		return result, err

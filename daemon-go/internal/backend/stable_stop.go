@@ -410,6 +410,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		return result, err
 	}
 	if kind == "respond" || kind == "respondUserInput" || kind == "cancelUserInput" {
+		request.SessionID = task
 		return b.handleStableResponse(ctx, route, request, kind)
 	}
 	if kind != "cancel" {

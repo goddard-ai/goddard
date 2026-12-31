@@ -376,9 +376,10 @@ func ensureNoAmbiguousStableSubmissionsExcept(ctx context.Context, conn *sql.Con
 	return nil
 }
 
-// reconcileStableIntents is called before publishing a reattached owner. It
-// never sends a new command and never queries a different host incarnation.
-func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, stream *runtimeipc.Client, expected StableLink) error {
+// reconcileStableIntents queries existing receipts for the turns that ended
+// in a live page, or all outstanding intents on reattachment (nil endedTurns).
+// Never resend a command or query a different host incarnation.
+func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, stream *runtimeipc.Client, expected StableLink, endedTurns map[string]bool) error {
 	m.live.writeMu.Lock()
 	defer m.live.writeMu.Unlock()
 	conn, err := m.live.db.Conn(ctx)
@@ -393,14 +394,19 @@ func (m *StableRuntimeManager) reconcileStableIntents(ctx context.Context, strea
 	if row == nil || *row != expected {
 		return errors.New("stable runtime attachment owner changed")
 	}
-	if err = reconcileStableConfigIntents(ctx, conn, stream, expected); err != nil {
-		return err
+	if endedTurns == nil {
+		if err = reconcileStableConfigIntents(ctx, conn, stream, expected); err != nil {
+			return err
+		}
 	}
 	intents, err := ListStableSubmissionIntents(ctx, conn, expected.SessionID)
 	if err != nil {
 		return err
 	}
 	for _, intent := range intents {
+		if endedTurns != nil && (!endedTurns[intent.Submission.RuntimeTurnID] || !stableIntentAmbiguous(intent)) {
+			continue
+		}
 		if intent.Phase != "attempting" {
 			continue
 		}

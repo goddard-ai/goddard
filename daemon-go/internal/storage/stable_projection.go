@@ -49,7 +49,7 @@ type StableProjectionState struct {
 	// Each value is the host high-water observed when answer delivery became
 	// unresolved; only later committed evidence can retire the fence.
 	UnsettledAnswers     map[string]uint64
-	AutoResolvedRequests map[string]bool
+	AutoResolvedRequests autoApprovalResults
 	CodexThread          *string
 	CodexTurn            *string
 	CodexMessageItem     *string
@@ -887,8 +887,14 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if projection != nil && seq > 0 && seq <= projection.RequestThrough && !projection.UnansweredRequests[*id] {
 				continue
 			}
-			if projection != nil && projection.AutoResolvedRequests[*id] {
-				continue
+			if projection != nil {
+				if warning, ok := projection.AutoResolvedRequests[*id]; ok {
+					if warning != nil && emitted != nil {
+						body, _ := json.Marshal(warning.Error())
+						*emitted = append(*emitted, StableDriverEvent{Kind: "error", Payload: body, Replayable: true})
+					}
+					continue
+				}
 			}
 			request, err := ProjectStableRequest(columns.Provider, raw)
 			if err != nil {
