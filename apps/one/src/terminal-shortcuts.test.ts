@@ -439,3 +439,19 @@ test('Projects and last issue global bindings support replacements, hints and un
   const disabled = terminalShortcutMatcher(profile({ command_id: 'app.projects_page', operation: 'unbind' }))
   expect(disabled.match(projects, false)).toBeNull()
 })
+
+test('View now follows the configured shortcut and hint for restored tasks', () => {
+  const key = { ...cmd('ø'), code: 'KeyO', altKey: true }
+  const command_id = 'app.view_unarchived_task'
+  const defaults = terminalShortcuts()
+  expect(terminalShortcutMatcher(defaults).match(key, false)).toBe('viewRestored')
+  expect(workspaceShortcutHint(defaults, 'viewRestored')).toBe('⌘⌥O')
+  const custom = profile({ command_id, operation: 'replace', sequence: [['cmd', 'u'], ['cmd', 'o']] })
+  const matcher = terminalShortcutMatcher(custom)
+  expect(matcher.match(key, false)).toBeNull()
+  expect(matcher.match(cmd('u'), false)).toBe('prefix')
+  expect(matcher.match(cmd('o'), false)).toBe('viewRestored')
+  const disabled = profile({ command_id, operation: 'unbind' })
+  expect(terminalShortcutMatcher(disabled).match(key, false)).toBeNull()
+  expect(workspaceShortcutHint(disabled, 'viewRestored')).toBeUndefined()
+})

@@ -316,7 +316,7 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { readWorkspaceOverrides, saveWorkspaceEdit, type WorkspaceEdit } from './workspace-settings'
 import { readGitOverrides, saveGitOverride, type GitPreference } from './git-experiments'
 import { setGithubReferences } from './composer-work-items'
-import { GithubInboxProvider, GithubShortcuts } from './github-inbox'
+import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import type { IssueTarget, CreatedIssue } from './github-new-issue'
 import { createProjectsViews } from './projects-views'
@@ -349,6 +349,7 @@ import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { ReclaimSpaceDialog, type ReclaimSource } from './reclaim-space-dialog'
 import { reclaimCandidate } from './reclaim-space'
+import { restoredTask, type RestoredTask } from './archived-settings'
 import type { ArchivedSettings } from './archived-settings-page'
 import { archivableTask, removeArchivedTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
@@ -387,8 +388,8 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { githubBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
-import { desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { availableBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { AvailableShortcuts, useWorkspaceShortcutHint, desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
 import { commandLabel, commandResult, launchSavedCommand } from './custom-commands'
@@ -655,6 +656,7 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
+    restored?: RestoredTask
     message: string; version: number; archive: boolean; issue?: CreatedIssue; remotePage?: string; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
   }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
@@ -4709,6 +4711,12 @@ function DesktopWorkspace() {
       const remote = host && identity && remoteWorkspace
         ? remoteWorkspace.catalogs.archives.forTask(remoteTaskVisit(host, identity, task)) : undefined
       if (!await archive.restore(task, remote)) throw new Error('Could not restore the archived task.')
+      if (source.current()) setTaskToast(({ version }) => ({
+        version: version + 1,
+        archive: false,
+        message: desktopText(desktopPreferences.locale, 'session.unarchived'),
+        restored: { hostId: host, client: source.client, projectId: task.project_id, taskId: task.id },
+      }))
       return
     }
     try {
@@ -6220,6 +6228,26 @@ function DesktopWorkspace() {
     const timer = setTimeout(dismiss, 2500)
     return () => clearTimeout(timer)
   }, [toastTerminal, taskToast.runId, taskToast.version, taskToastVisible])
+  const restoreHint = useWorkspaceShortcutHint('viewRestored')
+  const restored = !archive.failure && !archive.working && !recoveryWarnings.length && taskToastVisible
+    ? taskToast.restored : undefined
+  function viewRestoredTask() {
+    if (!restored) return
+    const task = restoredTask(connectedTaskCatalogs(), restored)
+    const host = restored.hostId
+    const identity = host && remoteWorkspace?.catalogs.identityFor(host)
+    setTaskToast(current => current.version === taskToast.version
+      ? { version: current.version, message: '', archive: false } : current)
+    if (!task || (host && !identity)) return
+    setDaemonSettings(null)
+    if (host && identity) {
+      setFocusedProjectId(null)
+      return selectRemoteTask(remoteTaskVisit(host, identity, task))
+    }
+    if (focusedProject && !inFocusedProject(task)) setFocusedProjectId(null)
+    navigationVersion.current++
+    setSelectedTaskId(task.id)
+  }
   const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToastVisible
   const server = serverVisible ? servers[0] : servers[servers.length - 1]
   function dismissServer() {
@@ -6262,17 +6290,6 @@ function DesktopWorkspace() {
       setTaskToast(({ version }) => ({ message: 'Could not open URL.', version: version + 1, archive: false }))
     }
   }
-  useEffect(() => {
-    if (!server) return
-    const keyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (event.defaultPrevented || !openServerKey(event)) return
-      event.preventDefault()
-      if (!event.repeat) openServer(event.shiftKey)
-    }
-    document.addEventListener('keydown', keyDown)
-    return () => document.removeEventListener('keydown', keyDown)
-  }, [server, terminals, panelScope])
 
   function restoreMissingTerminal(terminal: DesktopTerminal) {
     const oldId = terminal.id
@@ -7031,6 +7048,7 @@ function DesktopWorkspace() {
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+    if (action === 'viewRestored') return viewRestoredTask()
     if (action === 'inbox') return toggleInbox(terminalId)
     if (action === 'toggleProjects' || action === 'viewIssue') {
       if (daemonSettings) return
@@ -7420,11 +7438,12 @@ function DesktopWorkspace() {
     allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
   ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
   const [lastIssue, setLastIssue] = useState<CreatedIssue>()
-  const githubShortcuts = useMemo(() => ({
+  const availableShortcuts = useMemo(() => ({
     inbox: desktopPreferences.githubInbox,
     projects: desktopPreferences.projectsPage && browserProjects.length > 0,
     issue: !!lastIssue,
-  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue])
+    restored: !!restored,
+  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored])
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   // Never finish a Close chord on a different surface.
   useLayoutEffect(() => terminalKeys.current?.reset(), [
@@ -7439,7 +7458,7 @@ function DesktopWorkspace() {
     const git = desktopGitBindings()
     const canBindLand = shortcutCheckout && findClient && git.some(({ action }) => action === 'land-changes')
     const keys = terminalShortcutMatcher(
-      githubBindings(desktopTerminalShortcuts(), githubShortcuts),
+      availableBindings(desktopTerminalShortcuts(), availableShortcuts),
       canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'),
     )
     terminalKeys.current = keys
@@ -7452,7 +7471,7 @@ function DesktopWorkspace() {
       stop?.()
       terminalKeys.current = null
     }
-  }, [githubShortcuts, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
+  }, [availableShortcuts, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -7480,6 +7499,11 @@ function DesktopWorkspace() {
       const overlay = fontsOnly ? 'fonts' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
         ? 'finder' : commandPaletteOpen ? 'palette' : undefined
       const action = terminalKeys.current?.match(event, !!terminalScope, overlay)
+      if (!action && server && openServerKey(event)) {
+        event.preventDefault()
+        if (!event.repeat) openServer(event.shiftKey)
+        return
+      }
       if (isFontAction(action)) {
         event.preventDefault()
         event.stopPropagation()
@@ -8092,7 +8116,7 @@ function DesktopWorkspace() {
     <ModelCommandHost.Provider value={modelCommand}>
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
-    <GithubShortcuts.Provider value={githubShortcuts}>
+    <AvailableShortcuts.Provider value={availableShortcuts}>
     <GithubInboxProvider
       tasks={inboxTasks}
       client={connectedClient}
@@ -10614,7 +10638,10 @@ function DesktopWorkspace() {
           pending={!!taskToast.runId}
           preview={taskToast.preview}
           error={!!taskToast.locate || !!taskToast.failedId}
-          action={taskToast.issue ? {
+          action={restored ? {
+            label: [desktopText(desktopPreferences.locale, 'session.view_now'), restoreHint].filter(Boolean).join(' '),
+            run: viewRestoredTask,
+          } : taskToast.issue ? {
             label: desktopText(desktopPreferences.locale, 'issue.view'),
             run: () => { if (taskToast.issue) viewCreatedIssue(taskToast.issue) },
           } : taskToast.locate && {
@@ -10996,7 +11023,7 @@ function DesktopWorkspace() {
     </LandingFollowUpAction.Provider>
     </GitSuggestionAction.Provider>
     </GithubInboxProvider>
-    </GithubShortcuts.Provider>
+    </AvailableShortcuts.Provider>
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>
     </ModelCommandHost.Provider>

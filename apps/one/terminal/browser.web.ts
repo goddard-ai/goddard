@@ -1,7 +1,7 @@
 import { fontStack, defaultFamilies } from '../src/font-stack'
 import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
-import { githubBindings, type GithubShortcutScope } from '../src/terminal-shortcuts'
+import { availableBindings, type ShortcutAvailability } from '../src/terminal-shortcuts'
 import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { isFontAction } from '../src/desktop-font'
@@ -45,7 +45,7 @@ declare global {
     terminalWasm: string
     terminalSetFont?: (size: number, family: string) => void
     terminalFont?: { family: string | null; size: number }
-    terminalGithubShortcuts?: (scope: GithubShortcutScope) => void
+    terminalAvailableShortcuts?: (scope: ShortcutAvailability) => void
     terminalShortcuts?: ReturnType<typeof terminalGridBindings> | null
     terminalTheme?: TerminalTheme | null
     terminalSetTheme?: (next: TerminalTheme) => void
@@ -93,9 +93,9 @@ window.addEventListener('mousedown', (event) => {
     !!event.target.closest('.term-grid')
 })
 const gridBindings = window.terminalShortcuts ?? terminalGridBindings()
-let shortcuts = terminalGridMatcher(githubBindings(gridBindings, { inbox: false, projects: false, issue: false }))
-window.terminalGithubShortcuts = (scope) => {
-  shortcuts = terminalGridMatcher(githubBindings(gridBindings, scope))
+let shortcuts = terminalGridMatcher(availableBindings(gridBindings, { inbox: false, projects: false, issue: false }))
+window.terminalAvailableShortcuts = (scope) => {
+  shortcuts = terminalGridMatcher(availableBindings(gridBindings, scope))
 }
 let findQuery = ''
 window.addEventListener('blur', () => {
@@ -180,7 +180,8 @@ document.addEventListener(
       if (!event.repeat) openMenu(window.innerWidth / 2, window.innerHeight / 2)
       return
     }
-    if (localTerminal && openServerKey(event)) {
+    const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
+    if (!action && localTerminal && openServerKey(event)) {
       event.preventDefault()
       event.stopImmediatePropagation()
       if (!event.repeat) send({ type: 'openServer', inTab: event.shiftKey })
@@ -193,7 +194,6 @@ document.addEventListener(
       if (!event.repeat) send({ type: 'shortcut', shortcut: 'stop-task' })
       return
     }
-    const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
     const bareEscape = event.key === 'Escape' && !event.metaKey && !event.ctrlKey &&
       !event.altKey && !event.shiftKey && !event.repeat && !event.isComposing
     if (action === 'dismiss-docked' || (!action && dockedTerminal && !floatingTerminal && bareEscape)) {

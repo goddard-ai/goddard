@@ -10,9 +10,8 @@ import { TerminalMenuPopup } from './terminal-menu-popup'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from './terminal-command'
 import { TerminalCommandBar } from './terminal-command-bar'
 import commandStyles from './terminal-command-bar.style'
-import { GithubShortcuts } from './github-inbox'
 import { terminalGridBindings } from './terminal-find-shortcuts'
-import { desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { AvailableShortcuts, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
 import { desktopTheme, useDesktopTheme } from './appearance-settings'
@@ -154,7 +153,7 @@ export function TerminalView({
   const [find, setFind] = useState<{ query: string; result?: FindResult } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
   const locale = useContext(DesktopLanguage)
-  const githubShortcuts = useContext(GithubShortcuts)
+  const availableShortcuts = useContext(AvailableShortcuts)
   const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
   useLayoutEffect(() => {
     if (view && active && focusPane && !find && commandReviews?.has(id)) {
@@ -271,8 +270,8 @@ export function TerminalView({
 
   useEffect(() => {
     if (!view || !rendererReady) return
-    void view.evaluateJavaScript(`window.terminalGithubShortcuts?.(${JSON.stringify(githubShortcuts)})`).catch(() => {})
-  }, [view, rendererReady, githubShortcuts])
+    void view.evaluateJavaScript(`window.terminalAvailableShortcuts?.(${JSON.stringify(availableShortcuts)})`).catch(() => {})
+  }, [view, rendererReady, availableShortcuts])
 
   useEffect(() => {
     if (!view || !rendererReady) return

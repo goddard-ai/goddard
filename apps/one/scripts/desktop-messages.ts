@@ -136,6 +136,8 @@ const keys = [
   'project_switcher.recently_used',
   'file_finder.project_placeholder',
   'session.new_task',
+  'session.unarchived',
+  'session.view_now',
   'session.turn_completed',
   'session.stopped',
   'session.waiting_for_approval',

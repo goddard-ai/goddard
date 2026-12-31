@@ -1,6 +1,6 @@
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import { shortcutLabel } from './shortcut-sequence'
-import { useEffect, useState } from 'react'
+import { createContext, useEffect, useState } from 'react'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
 import {
   terminalShortcuts,
@@ -15,6 +15,10 @@ import {
   composerShortcuts,
   keybindingsLimit,
 } from './composer-shortcuts'
+
+export const AvailableShortcuts = createContext({
+  inbox: false, projects: false, issue: false, restored: false,
+})
 
 let cached:
   | {

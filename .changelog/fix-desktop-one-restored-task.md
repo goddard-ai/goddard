@@ -1,0 +1,1 @@
+- In One, restoring an archived task from Settings shows View now. Click it or press Command–Option–O to open the restored task.

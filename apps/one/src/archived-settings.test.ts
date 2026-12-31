@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
   archivedCatalog,
+  restoredTask,
   filterArchive,
   searchArchive,
   type ArchiveSource,
@@ -96,4 +97,16 @@ test('one failed transcript search keeps other hosts and metadata results', asyn
   const result = await searchArchive(rows, 'local')
   expect(result.failed).toBe(true)
   expect(filterArchive(rows, 'local', result.hits)).toEqual(rows)
+})
+
+test('View now selects only the restored task on its original archive connection', () => {
+  const local = source([task('same', null)])
+  const remote = source([task('same', null)], 'host')
+  const target = { hostId: remote.hostId, client: remote.client, taskId: 'same', projectId: 'p' }
+  expect(restoredTask([local, remote], target)).toBe(remote.tasks[0])
+  expect(restoredTask([local], { ...target, hostId: undefined, client: local.client })).toBe(local.tasks[0])
+  expect(restoredTask([local, source(remote.tasks.slice(), 'host')], target)).toBeUndefined()
+  expect(restoredTask([{ ...remote, current: () => false }], target)).toBeUndefined()
+  expect(restoredTask([remote], { ...target, projectId: 'other' })).toBeUndefined()
+  expect(restoredTask([{ ...remote, tasks: [task('same', 10)] }], target)).toBeUndefined()
 })

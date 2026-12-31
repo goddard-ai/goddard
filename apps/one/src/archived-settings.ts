@@ -11,6 +11,20 @@ export type ArchiveSource = {
   selected(): string | null
 }
 
+export type RestoredTask = Pick<ArchiveSource, 'hostId' | 'client'> & {
+  taskId: string
+  projectId: string
+}
+
+// A toast can outlive its connection or another archive of the same task.
+export function restoredTask(sources: ArchiveSource[], target: RestoredTask) {
+  const source = sources.find(row => row.hostId === target.hostId && row.client === target.client)
+  if (!source?.current()) return
+  return source.tasks.find(task =>
+    task.id === target.taskId && task.project_id === target.projectId && task.archived_at == null,
+  )
+}
+
 export function archivedCatalog(sources: ArchiveSource[], projectName: ProjectName) {
   const projects = new Map<string, string>()
   const rows = sources.flatMap((source) =>

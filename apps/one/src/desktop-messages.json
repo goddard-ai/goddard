@@ -5344,6 +5344,16 @@
     "ja": "フォーク元のタスクを削除する前に、タスクのフォークが完了するまでお待ちください",
     "zh-CN": "请等待任务派生完成后再移除原任务"
   },
+  "session.unarchived": {
+    "en": "Task unarchived.",
+    "ja": "タスクのアーカイブを解除しました",
+    "zh-CN": "任务已取消归档"
+  },
+  "session.view_now": {
+    "en": "View now",
+    "ja": "今すぐ表示",
+    "zh-CN": "立即查看"
+  },
   "session.worktree_lfs_skipped": {
     "en": "The worktree was created, but Git LFS files are pointer stubs — run `git lfs pull` in it to fetch their content",
     "ja": "ワークツリーは作成されましたが、Git LFS ファイルはポインタスタブです — その中で `git lfs pull` を実行して内容を取得してください",

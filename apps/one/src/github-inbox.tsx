@@ -29,7 +29,6 @@ export const InboxActions = createContext<{
   client: WakuClient
   actions: ReturnType<typeof inboxActions>
 } | null>(null)
-export const GithubShortcuts = createContext({ inbox: false, projects: false, issue: false })
 const InboxStore = createContext<ReturnType<typeof createGithubInboxStore> | null>(null)
 
 export function useGithubInbox() {

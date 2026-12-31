@@ -71,6 +71,7 @@ export type WorkspaceShortcut =
   | 'save'
   | 'toggleProjects'
   | 'viewIssue'
+  | 'viewRestored'
   | 'inbox'
   | 'sync-branch'
   | 'run-script'
@@ -96,6 +97,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'save' ||
     action === 'toggleProjects' ||
     action === 'viewIssue' ||
+    action === 'viewRestored' ||
     action === 'inbox' ||
     action === 'sync-branch' ||
     action === 'run-script' ||
@@ -166,17 +168,19 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
   add('toggleProjects', 'app.projects_page', ['secondary', 'shift', 'p'])
+  add('viewRestored', 'app.view_unarchived_task', ['secondary', 'alt', 'o'])
   add('viewIssue', 'app.open_created_issue', ['secondary', 'alt', 'i'])
   return bindings
 }
 
-export type GithubShortcutScope = { inbox: boolean; projects: boolean; issue: boolean }
+export type ShortcutAvailability = { inbox: boolean; projects: boolean; issue: boolean; restored?: boolean }
 
-export function githubBindings<T extends { action: string }>(
+export function availableBindings<T extends { action: string }>(
   bindings: T[],
-  scope: GithubShortcutScope,
+  scope: ShortcutAvailability,
 ) {
   return bindings.filter(({ action }) => {
+    if (action === 'viewRestored') return scope.restored
     if (action === 'inbox') return scope.inbox
     if (action === 'toggleProjects') return scope.projects
     if (action === 'viewIssue') return scope.issue

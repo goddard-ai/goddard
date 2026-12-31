@@ -1,4 +1,4 @@
-import { githubBindings } from './terminal-shortcuts'
+import { availableBindings } from './terminal-shortcuts'
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { expect, test } from 'bun:test'
 import {
@@ -442,8 +442,8 @@ test('disabled Inbox leaves a remapped Control-I available to the PTY', () => {
     command_id: 'app.inbox_page', operation: 'replace', sequence: [['ctrl', 'i']],
   }))
   const tab = { ...plain, key: 'i', ctrlKey: true }
-  expect(terminalGridMatcher(githubBindings(bindings, { inbox: false, projects: false, issue: false })).match(tab, false)).toBeNull()
-  expect(terminalGridMatcher(githubBindings(bindings, { inbox: true, projects: false, issue: false })).match(tab, false)).toBe('inbox')
+  expect(terminalGridMatcher(availableBindings(bindings, { inbox: false, projects: false, issue: false })).match(tab, false)).toBeNull()
+  expect(terminalGridMatcher(availableBindings(bindings, { inbox: true, projects: false, issue: false })).match(tab, false)).toBe('inbox')
 })
 
 test('Projects and the last created issue are independently available to each terminal', () => {
@@ -451,7 +451,7 @@ test('Projects and the last created issue are independently available to each te
   const issue = { ...find, key: 'ˆ', code: 'KeyI', altKey: true }
   for (const docked of [true, false]) {
     for (const enabled of [true, false]) {
-      const grid = terminalGridMatcher(githubBindings(terminalGridBindings(), {
+      const grid = terminalGridMatcher(availableBindings(terminalGridBindings(), {
         projects: enabled, issue: !enabled, inbox: true,
       }))
       expect(grid.match(projects, false, docked)).toBe(enabled ? 'toggleProjects' : null)
@@ -497,4 +497,17 @@ test('a terminal picker remap without the hold opens without consuming future in
   expect(grid.match(trigger, false, true, false)).toBe('branch-open')
   expect(grid.switching()).toBeFalse()
   expect(grid.match(plain, false, true)).toBeNull()
+})
+
+test('View now releases the localhost shortcut as soon as the restore toast closes', () => {
+  const key = { ...find, key: 'ø', code: 'KeyO', altKey: true }
+  for (const restored of [false, true]) {
+    const grid = terminalGridMatcher(availableBindings(terminalGridBindings(), {
+      projects: false, issue: false, inbox: false, restored,
+    }))
+    for (const docked of [true, false]) {
+      expect(grid.match(key, false, docked)).toBe(restored ? 'viewRestored' : null)
+      expect(grid.match({ ...key, shiftKey: true }, false, docked)).toBeNull()
+    }
+  }
 })
