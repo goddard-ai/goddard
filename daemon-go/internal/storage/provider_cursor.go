@@ -162,7 +162,11 @@ func activateNativeCursor(provider string, session map[string]json.RawMessage, e
 		return errors.New("invalid native session configuration")
 	}
 	id := config.Options.NativeSessionID
-	if provider == "openCode" {
+	if provider == "muse" {
+		if id == "" {
+			return errors.New("empty Muse session identity")
+		}
+	} else if provider == "openCode" {
 		if !providers.ValidOpenCodeSession(id) {
 			return errors.New("invalid OpenCode session")
 		}
@@ -261,5 +265,19 @@ func recordPiSession(session map[string]json.RawMessage, provider string, raw js
 		return nil
 	}
 	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": provider, "sessionId": meta.PiSessionID, "sessionFile": meta.PiSessionFile})
+	return nil
+}
+
+func recordMuseCursor(session map[string]json.RawMessage, meta json.RawMessage) error {
+	var state struct{ MuseSessionID, MuseViewCursor string }
+	if json.Unmarshal(meta, &state) != nil || state.MuseViewCursor == "" {
+		return nil
+	}
+	cursor, ok := decodeProviderCursor(session["provider_cursor"])
+	if !ok || cursor["provider"] != "muse" || cursor["sessionId"] != state.MuseSessionID {
+		return errors.New("Muse cursor does not belong to this runtime")
+	}
+	cursor["viewCursor"] = state.MuseViewCursor
+	session["provider_cursor"], _ = json.Marshal(cursor)
 	return nil
 }

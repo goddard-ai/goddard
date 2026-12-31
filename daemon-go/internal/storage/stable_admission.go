@@ -109,7 +109,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, err
 	}
 	var resume string
-	if oneOf(opts.Provider, "pi", "ohMyPi") && (saved != nil || requested != nil) {
+	if opts.Provider == "muse" && (saved != nil || requested != nil) {
+		cursor, ok := decodeProviderCursor(saved)
+		if !ok || cursor["sessionId"] == "" || (requested != nil && !bytes.Equal(requested, saved)) {
+			return nil, errors.New("Muse session does not match the task")
+		}
+	} else if oneOf(opts.Provider, "pi", "ohMyPi") && (saved != nil || requested != nil) {
 		if saved == nil || (requested != nil && !bytes.Equal(saved, requested)) {
 			return nil, errors.New("Pi session does not match the task")
 		}
@@ -179,7 +184,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
-		if oneOf(opts.Provider, "pi", "ohMyPi") && saved != nil {
+		if oneOf(opts.Provider, "pi", "ohMyPi", "muse") && saved != nil {
 			launch["resumeSession"] = saved
 		}
 		if opts.Provider == "amp" && fastTier(opts.ServiceTier) {
@@ -199,7 +204,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode", "muse") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -260,7 +265,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode", "muse")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -275,7 +280,7 @@ func ValidateStableProviderMode(provider, mode string) error {
 			return errors.New("provider requires Full Access")
 		}
 		return nil
-	case "fx", "antigravity", "claude", "copilot", "deepSeek", "openCode":
+	case "fx", "antigravity", "claude", "copilot", "deepSeek", "openCode", "muse":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
 		}

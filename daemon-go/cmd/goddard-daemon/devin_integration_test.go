@@ -57,6 +57,11 @@ func TestCandidateGooseACP(t *testing.T) {
 
 func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
 func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
+func TestCandidateMuseACP(t *testing.T) {
+	for _, mode := range []string{"ask", "auto", "autoAcceptEdits", "fullAccess"} {
+		t.Run(mode, func(t *testing.T) { testACP(t, "muse", mode, false) })
+	}
+}
 func TestCandidateDeepSeekACP(t *testing.T) {
 	for _, mode := range []string{"ask", "auto", "autoAcceptEdits", "fullAccess"} {
 		t.Run(mode, func(t *testing.T) { testACP(t, "deepSeek", mode, false) })
@@ -138,7 +143,7 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" || provider == "amp" || pi || provider == "copilot" || provider == "deepSeek" || provider == "openCode" {
+	if provider == "claude" || provider == "amp" || pi || provider == "copilot" || provider == "deepSeek" || provider == "openCode" || provider == "muse" {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -157,7 +162,7 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 			t.Fatal(err)
 		}
 	}
-	if provider == "deepSeek" {
+	if provider == "deepSeek" || provider == "muse" {
 		raw = bytes.ReplaceAll(raw, []byte("EXPECTED_MODE"), []byte(mode))
 	}
 	if pi && savedCursor != nil {
@@ -270,7 +275,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	sequence := 10
 	var permission string
 	var finished, uncertain int
-	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude" && provider != "copilot")
+	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude" && provider != "copilot" && provider != "muse")
 	var providerError string
 	var tokens, window int
 	var startedRead, failedRead, titled bool
@@ -384,6 +389,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 	}
 	var windowChoice, serviceTier any
+	if provider == "muse" && mode == "auto" {
+		savedCursor = map[string]string{"provider": "muse", "sessionId": "muse-session", "viewCursor": "old"}
+	}
 	if (provider == "copilot" || provider == "deepSeek") && mode == "auto" {
 		savedCursor = map[string]string{"provider": provider, "sessionId": "40000000-0000-4000-8000-000000000777"}
 	}
@@ -408,7 +416,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		start["options"].(map[string]any)["provider"] = "openCode2"
 	}
 	send(start)
-	if provider == "copilot" || provider == "deepSeek" || provider == "openCode" {
+	if provider == "copilot" || provider == "deepSeek" || provider == "openCode" || provider == "muse" {
 		nextModel := "model-b"
 		if provider == "openCode" {
 			nextModel = "vendor/model-b"
@@ -436,12 +444,23 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			for finished <= i {
 				read()
 			}
-			if i < 2 && (!settlement.Success || tokens != 42 || (provider == "copilot" && window != 128000) || (providerError != "" && !strings.HasPrefix(providerError, "runtime prompt uncertain:"))) {
+			if i < 2 && (!settlement.Success || tokens != 42 || ((provider == "copilot" || provider == "muse") && window != 128000) || (providerError != "" && !strings.HasPrefix(providerError, "runtime prompt uncertain:"))) {
 				t.Fatalf("provider turn: %+v %s", settlement, providerError)
 			}
 		}
 		if settlement.Success || providerError != "fixture quota exhausted" {
 			t.Fatalf("missing provider error: %q", providerError)
+		}
+		if provider == "muse" {
+			db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?mode=ro&_busy_timeout=500")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var cursor string
+			if err := db.QueryRowContext(ctx, `SELECT json_extract(data, '$.provider_cursor.viewCursor') FROM session_details WHERE session_id=?`, task).Scan(&cursor); err != nil || cursor != "latest" {
+				t.Fatalf("Muse view cursor %q: %v", cursor, err)
+			}
 		}
 		return
 	}

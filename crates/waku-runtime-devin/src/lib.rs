@@ -51,6 +51,13 @@ impl AcpFactory {
             bridge: None,
         }
     }
+    pub fn muse(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "muse",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
     pub fn open_code(binary: PathBuf, bridge: PathBuf) -> Self {
         Self {
             provider: "openCode",
@@ -204,7 +211,7 @@ struct Bridge {
     executable: PathBuf,
     mode: String,
     resume: Option<String>,
-    session_file: Option<String>,
+    resume_detail: Option<String>,
     fast: bool,
 }
 struct Shared {
@@ -359,8 +366,26 @@ impl AdapterFactory for AcpFactory {
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
-            let mut session_file = None;
-            let resume = if self.provider == "openCode" {
+            let mut resume_detail = None;
+            let resume = if self.provider == "muse" {
+                if let Some(cursor) = payload
+                    .as_object_mut()
+                    .and_then(|o| o.remove("resumeSession"))
+                {
+                    let id = cursor
+                        .get("sessionId")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| SpawnError("missing Muse session id".into()))?;
+                    resume_detail = cursor
+                        .get("viewCursor")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    Some(id.to_owned())
+                } else {
+                    None
+                }
+            } else if self.provider == "openCode" {
                 payload
                     .as_object_mut()
                     .and_then(|obj| obj.remove("resumeSessionId"))
@@ -411,7 +436,7 @@ impl AdapterFactory for AcpFactory {
                     .and_then(Value::as_str)
                     .filter(|s| std::path::Path::new(s).is_absolute())
                     .ok_or_else(|| SpawnError("missing Pi session file".into()))?;
-                session_file = Some(path.to_owned());
+                resume_detail = Some(path.to_owned());
                 Some(id.to_owned())
             } else {
                 None
@@ -429,7 +454,7 @@ impl AdapterFactory for AcpFactory {
                 false
             };
             Some(Bridge {
-                session_file,
+                resume_detail,
                 fast,
                 executable: executable.clone(),
                 mode: mode.to_owned(),
@@ -683,7 +708,7 @@ impl AdapterHandle for AcpHandle {
                 }
                 if matches!(
                     self.shared.provider,
-                    "grok" | "copilot" | "deepSeek" | "openCode"
+                    "grok" | "copilot" | "deepSeek" | "openCode" | "muse"
                 ) && target.model.is_none()
                 {
                     return refused("provider requires a model when changing effort");
@@ -898,7 +923,7 @@ async fn run_owned(
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
-        "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" | "openCode" => {
+        "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" | "openCode" | "muse" => {
             let Some(bridge) = &shared.bridge else {
                 return Err(config_error("missing Go provider bridge"));
             };
@@ -910,7 +935,7 @@ async fn run_owned(
             if let Some(id) = &bridge.resume {
                 provider_args.push(id.clone());
             }
-            if let Some(path) = &bridge.session_file {
+            if let Some(path) = &bridge.resume_detail {
                 provider_args.push(path.clone());
             }
             if bridge.fast {
@@ -1242,7 +1267,10 @@ fn config_writes(
     if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
         return Err("unsupported ACP configuration");
     }
-    if matches!(provider, "grok" | "copilot" | "deepSeek" | "openCode") {
+    if matches!(
+        provider,
+        "grok" | "copilot" | "deepSeek" | "openCode" | "muse"
+    ) {
         if target.model.as_deref().is_some_and(|m| m.trim().is_empty())
             || target
                 .effort
@@ -1323,7 +1351,10 @@ async fn configure(
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
     let target = &native_target(provider, &options, target);
     config_writes(provider, &options, target).map_err(config_error)?;
-    if matches!(provider, "grok" | "copilot" | "deepSeek" | "openCode") {
+    if matches!(
+        provider,
+        "grok" | "copilot" | "deepSeek" | "openCode" | "muse"
+    ) {
         if let Some(model) = target.model.as_deref() {
             let mut params = serde_json::json!({"sessionId":session,"modelId":model});
             if let Some(effort) = target.effort.as_deref() {
@@ -1442,7 +1473,10 @@ fn initial_config(
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
     };
-    if matches!(provider, "grok" | "copilot" | "deepSeek" | "openCode") && requested.model.is_some()
+    if matches!(
+        provider,
+        "grok" | "copilot" | "deepSeek" | "openCode" | "muse"
+    ) && requested.model.is_some()
     {
         effective.model = requested.model.clone();
         effective.effort = requested.effort.clone();
@@ -1548,7 +1582,7 @@ async fn connection(
                         (InputFormat::Grok(questions),subject)
                     }
                     method if (method=="cursor/ask_question" && shared.provider=="cursor")
-                        || (method=="goddard/ask_question" && matches!(shared.provider,"claude"|"copilot"|"deepSeek"|"openCode")) => {
+                        || (method=="goddard/ask_question" && matches!(shared.provider,"claude"|"copilot"|"deepSeek"|"openCode"|"muse")) => {
                         let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
                         if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
                             responder.respond(serde_json::json!({"answers":{}}))?;
@@ -1679,7 +1713,7 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" | "openCode") {
+                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" | "openCode" | "muse") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {

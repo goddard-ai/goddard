@@ -104,7 +104,7 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if err != nil {
 		return opts, err
 	}
-	if opts.ResumeCursor != nil && opts.Provider != "codex" && opts.Provider != "claude" && opts.Provider != "amp" && opts.Provider != "pi" && opts.Provider != "ohMyPi" && opts.Provider != "copilot" && opts.Provider != "deepSeek" && opts.Provider != "openCode" {
+	if opts.ResumeCursor != nil && opts.Provider != "codex" && opts.Provider != "claude" && opts.Provider != "amp" && opts.Provider != "pi" && opts.Provider != "ohMyPi" && opts.Provider != "copilot" && opts.Provider != "deepSeek" && opts.Provider != "openCode" && opts.Provider != "muse" {
 		return opts, errors.New("the stable runtime cannot resume a legacy provider session")
 	}
 	opts.ValidateConfiguration = true

@@ -164,6 +164,7 @@ mod unix {
                             "WAKU_RUNTIME_OPENCODE_BINARY",
                             AcpFactory::open_code,
                         ),
+                        ("muse", "muse", "WAKU_RUNTIME_MUSE_BINARY", AcpFactory::muse),
                         ("amp", "amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
                         ("pi", "pi", "WAKU_RUNTIME_PI_BINARY", AcpFactory::pi),
                         (

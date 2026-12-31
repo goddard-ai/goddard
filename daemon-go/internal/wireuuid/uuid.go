@@ -3,9 +3,11 @@ package wireuuid
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"strings"
+	"time"
 )
 
 func Normalize(value string) (string, error) {
@@ -39,6 +41,24 @@ func New() (string, error) {
 	}
 	id[6] = (id[6] & 0x0f) | 0x40
 	id[8] = (id[8] & 0x3f) | 0x80
+	return format(id), nil
+}
+
+// NewV7 generates a timestamped UUID with a random suffix for Muse MSP.
+func NewV7() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[6:]); err != nil {
+		return "", err
+	}
+	var stamp [8]byte
+	binary.BigEndian.PutUint64(stamp[:], uint64(time.Now().UnixMilli()))
+	copy(id[:6], stamp[2:])
+	id[6] = (id[6] & 0x0f) | 0x70
+	id[8] = (id[8] & 0x3f) | 0x80
+	return format(id), nil
+}
+
+func format(id [16]byte) string {
 	raw := hex.EncodeToString(id[:])
-	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:], nil
+	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:]
 }

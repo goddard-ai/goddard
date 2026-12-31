@@ -68,6 +68,7 @@ type modelChange struct {
 }
 
 type streamSession struct {
+	muse                  *museSession
 	oc                    *openCodeSession
 	ds                    *deepSeekSession
 	cop                   *copilotSession
@@ -140,7 +141,9 @@ func (c *streamSession) loop(ctx context.Context, events <-chan event) error {
 				return e.err
 			}
 			if e.native {
-				if c.oc != nil {
+				if c.muse != nil {
+					err = c.museMessage(e.msg)
+				} else if c.oc != nil {
 					err = c.openCodeMessage(e.msg)
 				} else if c.ds != nil {
 					err = c.deepSeekMessage(e.msg)
@@ -168,7 +171,10 @@ func (c *streamSession) loop(ctx context.Context, events <-chan event) error {
 						return err
 					}
 				}
-				if c.cop != nil {
+				if c.muse != nil {
+					c.muse.open = e.msg["id"]
+					err = c.museInitialize()
+				} else if c.cop != nil {
 					c.cop.open = e.msg["id"]
 					err = c.copilotCall("connect", object{"supportedTaskKinds": []string{"agent", "client", "shell"}})
 				} else if c.pi != nil {
@@ -217,6 +223,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		delete(c.pending, id)
+		if c.muse != nil {
+			return c.museAnswer(pending, obj(m["result"]))
+		}
 		if c.oc != nil {
 			return c.openCodeAnswer(pending, obj(m["result"]))
 		}
@@ -245,6 +254,9 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_model":
+		if c.muse != nil {
+			return c.museSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
+		}
 		if c.oc != nil {
 			return c.openCodeSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
 		}
@@ -262,6 +274,9 @@ func (c *streamSession) host(m object) error {
 		}
 		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
 	case "session/set_config_option":
+		if c.muse != nil {
+			return errors.New("Muse requires a combined model change")
+		}
 		if c.oc != nil {
 			return errors.New("OpenCode requires a combined model change")
 		}
@@ -297,6 +312,9 @@ func (c *streamSession) host(m object) error {
 		c.streamed.Reset()
 		c.wroteText = false
 		c.lastAssistantModel = ""
+		if c.muse != nil {
+			return c.musePrompt(str(obj(blocks[0])["text"]))
+		}
 		if c.oc != nil {
 			return c.openCodePrompt(str(obj(blocks[0])["text"]))
 		}
@@ -322,6 +340,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		c.interrupted = true
+		if c.muse != nil {
+			return c.museStop()
+		}
 		if c.oc != nil {
 			_, err := c.openCodePost("/interrupt", nil)
 			return err

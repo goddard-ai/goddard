@@ -61,6 +61,9 @@ func daemonDataRoot(debug bool) (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "--provider-bridge" {
+		if len(args) >= 2 && args[1] == "muse" {
+			return providerbridge.RunMuse(ctx, args[2:], os.Stdin, stdout)
+		}
 		if len(args) >= 2 && args[1] == "openCode" {
 			return providerbridge.RunOpenCode(ctx, args[2:], os.Stdin, stdout)
 		}
@@ -644,6 +647,7 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 		return ""
 	}
 	return runtimeipc.HostExecutables{
+		Muse:        resolve("muse"),
 		OpenCode:    resolve("openCode"),
 		DeepSeek:    resolve("deepSeek"),
 		Copilot:     resolve("copilot"),

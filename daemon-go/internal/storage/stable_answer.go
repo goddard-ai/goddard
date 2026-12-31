@@ -47,7 +47,7 @@ func StableInputResolution(provider string, schema json.RawMessage, answers []St
 			values[answer.QuestionID] = map[string]any{"answers": append([]string{}, answer.Answers...)}
 		}
 		return json.Marshal(map[string]any{"answers": values})
-	case oneOf(provider, "cursor", "grok", "claude", "copilot", "deepSeek", "openCode") && bytes.HasPrefix(bytes.TrimSpace(schema), []byte("[")):
+	case oneOf(provider, "cursor", "grok", "claude", "copilot", "deepSeek", "openCode", "muse") && bytes.HasPrefix(bytes.TrimSpace(schema), []byte("[")):
 		if provider == "grok" {
 			return grokQuestionResponse(schema, answers)
 		}
