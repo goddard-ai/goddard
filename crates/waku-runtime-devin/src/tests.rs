@@ -536,11 +536,12 @@ fn host_controller_reload_storm_replays_one_live_turn_without_redispatch() {
     let input = submit("wait for approval");
     let command_id = Uuid::new_v4();
     let original = envelope(&host, &grant, command_id, Some(session), input.clone());
+    // The first provider event can arrive before execute returns.
     assert!(matches!(
         host.execute(&credential, original.clone())
             .unwrap()
             .disposition,
-        CommandDisposition::Uncertain { .. }
+        CommandDisposition::Uncertain { .. } | CommandDisposition::ProviderAccepted
     ));
     let cursor = EventCursor {
         session_id,
@@ -560,6 +561,10 @@ fn host_controller_reload_storm_replays_one_live_turn_without_redispatch() {
         assert!(std::time::Instant::now() < deadline);
         std::thread::yield_now();
     };
+    assert_eq!(
+        host.command(&credential, command_id).unwrap().disposition,
+        CommandDisposition::ProviderAccepted
+    );
     let initial = host.events(&credential, grant.epoch, cursor).unwrap();
     for _ in 0..25 {
         grant = host

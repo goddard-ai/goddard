@@ -2094,6 +2094,29 @@ impl RuntimeHost {
         // Attribute the deciding event to commands still awaiting an
         // outcome — completion is attributed to a specific delivery/turn.
         match event {
+            ProviderEvent::TurnStarted {
+                turn_id,
+                delivery_id,
+            } => {
+                // ACP can prove delivery only after the first provider update.
+                // Never infer acceptance for a steer or an ambiguous delivery.
+                let target = SessionRef {
+                    session_id,
+                    generation,
+                };
+                let mut matching = self.commands.iter().filter(|(_, command)| {
+                    command.session == Some(target)
+                        && matches!(&command.action, CanonicalAction::Submit {
+                            turn_id: turn, delivery_id: delivery, ..
+                        } if turn == turn_id && delivery == delivery_id)
+                });
+                if let Some((&id, command)) = matching.next()
+                    && matching.next().is_none()
+                    && matches!(command.disposition, CommandDisposition::Uncertain { .. })
+                {
+                    self.set_disposition(id, CommandDisposition::ProviderAccepted);
+                }
+            }
             ProviderEvent::TurnCompleted { turn_id, .. } => {
                 self.attribute_turn_end(session_id, generation, *turn_id, sequence, false);
             }
