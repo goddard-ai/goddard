@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons } from './remote-daemons'
+import { remainingArchiveReceipts } from './archive-batch'
 import { remoteDock } from './remote-terminals'
 
 const priorStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
@@ -583,6 +584,25 @@ test('remote archive cleanup waits for recovery on the matching project and tran
     localStorage.removeItem(rewind)
     await f.catalogs.archives.drain()
     expect(f.calls.filter(op => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote Undo follows its host catalog through external restoration and host replacement', async () => {
+  const f = await fixture(false)
+  try {
+    const owner = f.catalogs.archives.forTask(f.target)
+    const receipt = (await f.archive())!
+    expect(owner.hostId).toBe('host')
+    expect(remainingArchiveReceipts([receipt], owner.sessions())).toEqual([receipt])
+    f.restoreElsewhere()
+    await f.remotes.connect('host')
+    expect(remainingArchiveReceipts([receipt], owner.sessions())).toEqual([])
+    f.point('replacement')
+    await f.remotes.connect('host')
+    expect(owner.sessions()).toBeUndefined()
+    expect(f.calls.filter(op => op === 'applySidebarIntent')).toHaveLength(1)
   } finally {
     await f.stop()
   }

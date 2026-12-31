@@ -9,7 +9,6 @@ const emptyPreview = proxy({ text: '' })
 export function TaskToast({
   message,
   onDismiss,
-  onUndo,
   action,
   error,
   pending,
@@ -18,7 +17,6 @@ export function TaskToast({
 }: {
   message: string
   onDismiss?: () => void
-  onUndo?: () => void
   action?: { label: string; tooltip?: string; run: () => void }
   error?: boolean
   pending?: boolean
@@ -96,15 +94,15 @@ export function TaskToast({
                 {action.tooltip}
               </Tooltip.Popup>
             </Tooltip.Root>
-          ) : (action || onUndo) && (
+          ) : action && (
             <button
               type="button"
               className={styles.undo}
               onFocus={() => setFocused(true)}
               onBlur={() => setFocused(false)}
-              onClick={action?.run ?? onUndo}
+              onClick={action.run}
             >
-              {action?.label ?? 'Undo'}
+              {action.label}
             </button>
           )}
           {onDismiss && (

@@ -9,6 +9,40 @@ export function archiveCheckout(task: AgentSession, remote: boolean) {
   return path.replace(/\/+$/, '') || null
 }
 
+export type ArchiveRow = Pick<AgentSession, 'id' | 'project_id' | 'metadata_revision' | 'archived_at'>
+
+// Search, deep links and other clients can restore a task outside the Undo
+// flow. Never substitute a later archive of the same task for this receipt.
+export function remainingArchiveReceipts(
+  receipts: readonly AgentSession[],
+  sessions: readonly ArchiveRow[] | undefined,
+) {
+  if (!receipts.length || !sessions) return []
+  const pending = new Map(receipts.map(receipt => [receipt.id, receipt]))
+  const valid = new Set<string>()
+  for (const task of sessions) {
+    const receipt = pending.get(task.id)
+    if (!receipt) continue
+    pending.delete(task.id)
+    // A refresh started before the archive can still show the active task.
+    // The daemon rechecks the exact receipt before any restore.
+    if (task.project_id === receipt.project_id && receipt.archived_at != null &&
+        ((task.metadata_revision ?? 0) < (receipt.metadata_revision ?? 0) ||
+          (task.archived_at === receipt.archived_at && task.metadata_revision === receipt.metadata_revision)))
+      valid.add(task.id)
+    if (!pending.size) break
+  }
+  return receipts.filter(receipt => valid.has(receipt.id))
+}
+
+export function archiveUndoDestination(
+  source: 'toast' | 'palette',
+  requested: number,
+  saved: readonly AgentSession[],
+) {
+  return source === 'palette' || requested === 1 ? saved.at(-1) : undefined
+}
+
 // Each connection owns its own undo history and at most one open question.
 export function createArchiveBatch() {
   let receipts: AgentSession[] = []

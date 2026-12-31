@@ -1,4 +1,5 @@
 import type { AgentSession } from '@waku/client'
+import type { ArchiveRow } from './archive-batch'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import type { createRemoteDaemons } from './remote-daemons'
 import type { createRemoteTaskSelection } from './remote-task-selection'
@@ -17,7 +18,11 @@ type RemoteOperation = (
   report: (message: string) => void,
 ) => Promise<AgentSession | null>
 
-export type RemoteArchive = RemoteOperation & { identity: object }
+export type RemoteArchive = RemoteOperation & {
+  identity: object
+  hostId: string
+  sessions(): readonly ArchiveRow[] | undefined
+}
 
 export function createRemoteArchives(
   remotes: ReturnType<typeof createRemoteDaemons>,
@@ -287,7 +292,16 @@ export function createRemoteArchives(
       if (!current()) throw new Error('The remote connection changed.')
       return result
     }
-    return Object.assign(run, { identity })
+    return Object.assign(run, {
+      identity,
+      hostId,
+      sessions() {
+        if (disposed || remotes.identityFor(hostId) !== identity) return
+        const host = remotes.state.hosts[hostId]
+        if (host?.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) return
+        return host.catalog.sessions
+      },
+    })
   }
   return {
     forTask,

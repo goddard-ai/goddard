@@ -1,0 +1,1 @@
+- In One, Undo opens a single restored task. For a batch, Undo in the notification keeps your place and Undo last archive in the command palette opens the last restored task.

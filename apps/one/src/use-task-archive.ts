@@ -1,7 +1,7 @@
 import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { archiveCheckout, createArchiveBatch } from './archive-batch'
+import { archiveCheckout, createArchiveBatch, remainingArchiveReceipts } from './archive-batch'
 import {
   archiveTask,
   sweepTask,
@@ -13,6 +13,7 @@ import {
 
 export function useTaskArchive(
   client: WakuClient | null,
+  sessions: readonly AgentSession[] | undefined,
   daemon: string,
   clientId: string,
   generation: () => number,
@@ -126,9 +127,12 @@ export function useTaskArchive(
         if (!remote) cleanup.finishBatch()
       }
     }
-    return saved.length > 0 && context.current()
+    return saved.length && context.current() ? saved : undefined
   }
-  const receipts = batch.receipts
+  const recorded = batch.receipts
+  const remoteOwner = receiptOwner.current
+  const catalog = remoteOwner ? remoteOwner.sessions() : sessions
+  const receipts = useMemo(() => remainingArchiveReceipts(recorded, catalog), [recorded, catalog])
   return {
     working,
     warning,
@@ -149,8 +153,10 @@ export function useTaskArchive(
     receipts,
     undo:
       receipts.length && !working && client
-        ? () => {
-            if (receipts === batch.receipts) void run(receipts, true, receiptOwner.current)
+        ? async () => {
+            if (recorded !== batch.receipts || receiptOwner.current !== remoteOwner) return
+            const saved = await run(receipts, true, remoteOwner)
+            if (saved) return { saved, remoteOwner, requested: receipts.length }
           }
         : undefined,
   }

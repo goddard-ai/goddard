@@ -351,6 +351,7 @@ import { ReclaimSpaceDialog, type ReclaimSource } from './reclaim-space-dialog'
 import { reclaimCandidate } from './reclaim-space'
 import { restoredTask, type RestoredTask, type ArchivedRow } from './archived-settings'
 import { resolvePaletteArchive, type PaletteArchive } from './palette-unarchive'
+import { archiveUndoDestination } from './archive-batch'
 import { archivableTask, removeArchivedTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
@@ -4665,6 +4666,7 @@ function DesktopWorkspace() {
   )
   const archive = useTaskArchive(
     connectedClient,
+    taskState?.sessions,
     daemonIdentity,
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
@@ -4672,7 +4674,7 @@ function DesktopWorkspace() {
     queueArchiveCleanup,
     (saved, undo, remote, sweep) => {
       if (remote) {
-        if (saved.length && !sweep) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+        if (saved.length && !sweep && !undo) showTaskToast(saved.length, 'archived')
         return
       }
       refreshWorkspace.current?.()
@@ -4694,9 +4696,27 @@ function DesktopWorkspace() {
         else newTaskFromSelection()
       }
       setBatch(emptySelection)
-      if (!sweep) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
+      if (!sweep && !undo) showTaskToast(saved.length, 'archived')
     },
   )
+
+  async function undoArchive(source: 'toast' | 'palette') {
+    const version = navigationVersion.current
+    const result = await archive.undo?.()
+    if (!result || connectedClientRef.current !== connectedClient) return
+    const { saved, requested, remoteOwner } = result
+    if (remoteOwner && workspaceCatalogs.current?.identityFor(remoteOwner.hostId) !== remoteOwner.identity)
+      return
+    setTaskToast(current => {
+      if (current.version !== taskToast.version) return current
+      const message = saved.length > 1
+        ? desktopText(desktopPreferences.locale, 'session.unarchived_many', { count: saved.length })
+        : ''
+      return { message, version: current.version + 1, archive: false }
+    })
+    const task = archiveUndoDestination(source, requested, saved)
+    if (task && version === navigationVersion.current) visitRestoredTask(task, remoteOwner)
+  }
 
   const archivedSources = useMemo(
     () => daemonSettings ? connectedTaskCatalogs() : [],
@@ -4796,7 +4816,9 @@ function DesktopWorkspace() {
   }
 
   function showTaskToast(count: number, action: string) {
-    const message = count === 1 ? `Task ${action}.` : `${count} tasks ${action}.`
+    const message = action === 'archived'
+      ? desktopText(desktopPreferences.locale, count === 1 ? 'session.archived' : 'session.archived_many', { count })
+      : count === 1 ? `Task ${action}.` : `${count} tasks ${action}.`
     setTaskToast(({ version }) => ({ message, version: version + 1, archive: action === 'archived' }))
   }
 
@@ -6253,10 +6275,13 @@ function DesktopWorkspace() {
     setTaskToast(current => current.version === taskToast.version
       ? { version: current.version, message: '', archive: false } : current)
     if (!task || (host && !identity)) return
+    visitRestoredTask(task, host && identity ? { hostId: host, identity } : undefined)
+  }
+  function visitRestoredTask(task: AgentSession, remote?: { hostId: string; identity: object }) {
     setDaemonSettings(null)
-    if (host && identity) {
+    if (remote) {
       setFocusedProjectId(null)
-      return selectRemoteTask(remoteTaskVisit(host, identity, task))
+      return selectRemoteTask(remoteTaskVisit(remote.hostId, remote.identity, task))
     }
     if (focusedProject && !inFocusedProject(task)) setFocusedProjectId(null)
     navigationVersion.current++
@@ -10653,11 +10678,13 @@ function DesktopWorkspace() {
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}
-          onUndo={taskToast.archive ? archive.undo : undefined}
           pending={!!taskToast.runId}
           preview={taskToast.preview}
           error={!!taskToast.locate || !!taskToast.failedId}
-          action={restored ? {
+          action={taskToast.archive && archive.undo ? {
+            label: desktopText(desktopPreferences.locale, 'common.undo'),
+            run: () => void undoArchive('toast'),
+          } : restored ? {
             label: [desktopText(desktopPreferences.locale, 'session.view_now'), restoreHint].filter(Boolean).join(' '),
             run: viewRestoredTask,
           } : taskToast.issue ? {
@@ -10780,7 +10807,7 @@ function DesktopWorkspace() {
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? () => openProjects(paletteTerminalId ?? undefined) : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
           onUnarchive={row => void unarchiveFromPalette(row)}
-          undoArchive={archive.undo && { receipts: archive.receipts, run: archive.undo }}
+          undoArchive={archive.undo && { receipts: archive.receipts, run: () => void undoArchive('palette') }}
           terminalBindings={terminalKeys.current?.bindings}
           onSplitTerminal={(down) => {
             if (remoteSelected && !selectedTerminalId) {

@@ -3079,6 +3079,11 @@
     "ja": "アーカイブ解除",
     "zh-CN": "取消归档"
   },
+  "common.undo": {
+    "en": "Undo",
+    "ja": "取り消す",
+    "zh-CN": "撤销"
+  },
   "common.rename": {
     "en": "Rename",
     "ja": "名前を変更",
@@ -5354,10 +5359,25 @@
     "ja": "フォーク元のタスクを削除する前に、タスクのフォークが完了するまでお待ちください",
     "zh-CN": "请等待任务派生完成后再移除原任务"
   },
+  "session.archived": {
+    "en": "Task archived.",
+    "ja": "タスクをアーカイブしました",
+    "zh-CN": "任务已归档"
+  },
+  "session.archived_many": {
+    "en": "%{count} tasks archived.",
+    "ja": "%{count} 件のタスクをアーカイブしました",
+    "zh-CN": "已归档 %{count} 个任务"
+  },
   "session.unarchived": {
     "en": "Task unarchived.",
     "ja": "タスクのアーカイブを解除しました",
     "zh-CN": "任务已取消归档"
+  },
+  "session.unarchived_many": {
+    "en": "%{count} tasks unarchived.",
+    "ja": "%{count} 件のタスクのアーカイブを解除しました",
+    "zh-CN": "已取消归档 %{count} 个任务"
   },
   "session.view_now": {
     "en": "View now",

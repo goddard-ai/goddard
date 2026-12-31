@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
 import type { ArchiveWarning } from './task-archive'
-import { archiveCheckout, createArchiveBatch } from './archive-batch'
+import { archiveCheckout, archiveUndoDestination, createArchiveBatch, remainingArchiveReceipts } from './archive-batch'
 
 const a = { id: 'a' } as AgentSession
 const b = { id: 'b' } as AgentSession
@@ -46,5 +46,32 @@ test('archive links use only the local task checkout, even with identical paths 
     expect(
       archiveCheckout({ ...task, workspace: { kind: 'worktree', path, name: 'topic' } }, false),
     ).toBeNull()
+  }
+})
+
+test('toast and palette Undo visit a single task but only the palette visits the last in a batch', () => {
+  for (const source of ['toast', 'palette'] as const) {
+    expect(archiveUndoDestination(source, 1, [a])).toBe(a)
+    expect(archiveUndoDestination(source, 1, [])).toBeUndefined()
+  }
+  expect(archiveUndoDestination('toast', 2, [a, b])).toBeUndefined()
+  expect(archiveUndoDestination('toast', 2, [a])).toBeUndefined()
+  expect(archiveUndoDestination('palette', 2, [a, b])).toBe(b)
+  expect(archiveUndoDestination('palette', 2, [a])).toBe(a)
+})
+
+test('Undo keeps original archive order and excludes removed, restored or replaced receipts', () => {
+  const first = { ...a, project_id: 'p', archived_at: 5, metadata_revision: 4 }
+  const second = { ...b, project_id: 'p', archived_at: 6, metadata_revision: 8 }
+  const receipts = [first, second]
+  expect(remainingArchiveReceipts(receipts, [second, first])).toEqual(receipts)
+  expect(remainingArchiveReceipts(receipts, [second])).toEqual([second])
+  expect(remainingArchiveReceipts(receipts, undefined)).toEqual([])
+  const stale = { ...first, archived_at: null, metadata_revision: 3 }
+  expect(remainingArchiveReceipts(receipts, [stale, second])).toEqual(receipts)
+  for (const change of [{ archived_at: null }, { project_id: 'other' }, { archived_at: 9 }, { metadata_revision: 5 }]) {
+    const remaining = remainingArchiveReceipts(receipts, [second, { ...first, ...change }])
+    expect(remaining).toEqual([second])
+    expect(archiveUndoDestination('toast', remaining.length, [b])).toBe(b)
   }
 })
