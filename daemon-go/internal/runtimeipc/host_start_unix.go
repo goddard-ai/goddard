@@ -106,7 +106,14 @@ func EnsureHost(ctx context.Context, root, namespace, binary string, providers H
 	cmd := exec.Command(binary, "--root", root, "--namespace", namespace)
 	cmd.Stderr = os.Stderr
 	cmd.Env = os.Environ()
-	for key, path := range map[string]string{"WAKU_RUNTIME_DEVIN_BINARY": providers.Devin, "WAKU_RUNTIME_GOOSE_BINARY": providers.Goose, "WAKU_RUNTIME_DROID_BINARY": providers.Droid, "WAKU_RUNTIME_FX_BINARY": providers.Fx, "WAKU_RUNTIME_KIMI_BINARY": providers.Kimi} {
+	for key, path := range map[string]string{
+		"WAKU_RUNTIME_ANTIGRAVITY_BINARY": providers.Antigravity,
+		"WAKU_RUNTIME_DEVIN_BINARY":       providers.Devin,
+		"WAKU_RUNTIME_GOOSE_BINARY":       providers.Goose,
+		"WAKU_RUNTIME_DROID_BINARY":       providers.Droid,
+		"WAKU_RUNTIME_FX_BINARY":          providers.Fx,
+		"WAKU_RUNTIME_KIMI_BINARY":        providers.Kimi,
+	} {
 		if _, explicit := os.LookupEnv(key); !explicit && path != "" {
 			cmd.Env = append(cmd.Env, key+"="+path)
 		}

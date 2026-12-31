@@ -117,6 +117,52 @@ fn goose_rejects_wrong_executable_and_provider_before_spawn() {
 }
 
 #[test]
+fn antigravity_uses_only_confirmed_packed_or_separate_effort_values() {
+    for (model, effort, expected_model, expected_effort) in [
+        ("model-b", Some("high"), "model-b", Some("high")),
+        ("model-a-high", None, "model-a", Some("high")),
+        ("model-a", Some("low"), "model-a", Some("low")),
+        ("model-b", Some("low"), "missing", None),
+    ] {
+        let fixture = Fixture::new();
+        let binary = fixture.root.join("agy");
+        std::fs::rename(&fixture.binary, &binary).unwrap();
+        let (sink, rx) = sync_channel(16);
+        let session =
+            AcpFactory::antigravity(binary.canonicalize().unwrap()).spawn(SessionContext {
+                session_id: Uuid::new_v4(),
+                generation: 1,
+                namespace: "antigravity-test".into(),
+                adapter: "antigravity".into(),
+                launch: json!({"cwd":fixture.root,"binary":binary,"runtimeMode":"ask"}),
+                requested: RequestedConfig {
+                    provider: Some("antigravity".into()),
+                    model: Some(model.into()),
+                    effort: effort.map(str::to_owned),
+                    ..Default::default()
+                },
+                sink,
+            });
+        if expected_model == "missing" {
+            assert!(session.is_err());
+            assert!(
+                !rx.try_iter()
+                    .any(|event| matches!(event, ProviderEvent::SessionLive))
+            );
+            continue;
+        }
+        let mut handle = session.unwrap();
+        assert!(matches!(recv(&rx), ProviderEvent::SessionLive));
+        let ProviderEvent::ConfigActivated { effective, .. } = recv(&rx) else {
+            panic!("missing activation")
+        };
+        assert_eq!(effective.model.as_deref(), Some(expected_model));
+        assert_eq!(effective.effort.as_deref(), expected_effort);
+        handle.terminate();
+    }
+}
+
+#[test]
 fn fx_requires_the_selected_account_to_advertise_the_requested_model() {
     for model in ["vendor/model-b", "vendor/missing", "missing"] {
         let fixture = Fixture::new();

@@ -14,6 +14,10 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+agy = Path(sys.argv[0]).name == "agy"
+if agy:
+    config[0]["options"][1]["value"] = "model-b-high"
+
 kimi = Path(sys.argv[0]).name == "kimi"
 if kimi:
     config[1]["id"] = "thinking"
@@ -61,7 +65,7 @@ for raw in sys.stdin:
             }
         reply(request, session)
     elif method == "session/set_mode":
-        assert (droid or fx) and request["params"]["sessionId"] == "original"
+        assert (droid or fx or agy) and request["params"]["sessionId"] == "original"
         Path("access-mode").write_text(request["params"]["modeId"])
         if Path("reject-mode").exists():
             send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": "mode refused"}})
@@ -81,6 +85,8 @@ for raw in sys.stdin:
                     option["currentValue"] = params["value"]
         reply(request, {"configOptions": config})
     elif method == "session/prompt":
+        if agy:
+            assert Path("access-mode").read_text() == "default"
         if fx:
             assert Path("access-mode").read_text() == "ask"
             update("[context] fixture preamble")

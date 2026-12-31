@@ -1,4 +1,4 @@
-//! ACP sessions for Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
+//! ACP sessions for Antigravity, Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -52,6 +52,12 @@ impl AcpFactory {
     pub fn kimi(binary: PathBuf) -> Self {
         Self {
             provider: "kimi",
+            binary,
+        }
+    }
+    pub fn antigravity(binary: PathBuf) -> Self {
+        Self {
+            provider: "antigravity",
             binary,
         }
     }
@@ -199,19 +205,23 @@ impl AdapterFactory for AcpFactory {
                 }
                 _ => return Err(SpawnError("Droid requires an explicit access mode".into())),
             }
-        } else if self.provider == "fx" {
+        } else if matches!(self.provider, "fx" | "antigravity") {
             let mode = payload
                 .as_object_mut()
                 .and_then(|obj| obj.remove("runtimeMode"));
-            match mode.as_ref().and_then(Value::as_str) {
-                Some("ask") => Some("ask".into()),
-                Some("autoAcceptEdits" | "auto" | "fullAccess") => Some("code".into()),
+            let native = match (self.provider, mode.as_ref().and_then(Value::as_str)) {
+                ("fx", Some("ask")) => "ask",
+                ("fx", Some("autoAcceptEdits" | "auto" | "fullAccess")) => "code",
+                ("antigravity", Some("ask" | "fullAccess")) => "default",
+                ("antigravity", Some("autoAcceptEdits")) => "accept-edits",
+                ("antigravity", Some("auto")) => "auto",
                 _ => {
                     return Err(SpawnError(
-                        "Fx requires an explicit permission policy".into(),
+                        "ACP requires an explicit permission policy".into(),
                     ));
                 }
-            }
+            };
+            Some(native.to_owned())
         } else {
             None
         };
@@ -426,7 +436,8 @@ impl AdapterHandle for AcpHandle {
                         "ACP configuration requires an idle session and newer revision",
                     );
                 }
-                if config_writes(self.shared.provider, &state.config, target).is_err() {
+                let native = native_target(self.shared.provider, &state.config, target);
+                if config_writes(self.shared.provider, &state.config, &native).is_err() {
                     return refused(
                         "ACP configuration must use advertised model/effort values and null options",
                     );
@@ -829,6 +840,34 @@ fn fx_gateway(options: &[SessionConfigOption], target: &RequestedConfig) -> Opti
         .then(|| route.id.to_string())
 }
 
+// Antigravity advertises either a model plus a separate effort selector
+// or one ID containing both values. Use only an advertised representation.
+fn native_target(
+    provider: &str,
+    options: &[SessionConfigOption],
+    target: &RequestedConfig,
+) -> RequestedConfig {
+    let mut native = target.clone();
+    if provider == "antigravity"
+        && let Some(model) = target.model.as_deref()
+        && let Some(option) = config_option(provider, options, true)
+        && !offers(option, model)
+    {
+        let packed = format!("{model}-{}", target.effort.as_deref().unwrap_or("medium"));
+        if offers(option, &packed) {
+            native.model = Some(packed);
+            native.effort = None;
+        } else if let Some((base, level)) = model.rsplit_once('-')
+            && matches!(level, "low" | "medium" | "high")
+            && offers(option, base)
+        {
+            native.model = Some(base.into());
+            native.effort.get_or_insert_with(|| level.into());
+        }
+    }
+    native
+}
+
 fn config_writes(
     provider: &str,
     options: &[SessionConfigOption],
@@ -890,6 +929,7 @@ async fn configure(
     mut options: Vec<SessionConfigOption>,
     target: &RequestedConfig,
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
+    let target = &native_target(provider, &options, target);
     config_writes(provider, &options, target).map_err(config_error)?;
     if provider == "fx"
         && let Some(route) = fx_gateway(&options, target)
@@ -930,6 +970,7 @@ async fn configure(
 
 fn initial_config(
     provider: &str,
+    requested: &RequestedConfig,
     native_session: &str,
     options: &[agent_client_protocol::schema::v1::SessionConfigOption],
     owned_pid: u32,
@@ -954,7 +995,7 @@ fn initial_config(
                 _ => None,
             })
     };
-    RequestedConfig {
+    let mut effective = RequestedConfig {
         provider: Some(provider.into()),
         model: current(SessionConfigOptionCategory::Model, &["model", "models"]),
         effort: current(
@@ -968,7 +1009,20 @@ fn initial_config(
             },
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
+    };
+    if provider == "antigravity"
+        && let Some(base) = requested.model.as_deref()
+        && let Some(native) = effective.model.as_deref()
+        && native != base
+        && let Some(level) = native
+            .strip_prefix(base)
+            .and_then(|suffix| suffix.strip_prefix('-'))
+        && matches!(level, "low" | "medium" | "high")
+    {
+        effective.effort = Some(level.into());
+        effective.model = Some(base.into());
     }
+    effective
 }
 
 async fn connection(
@@ -1083,7 +1137,10 @@ async fn connection(
         .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
             connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(ClientCapabilities::new().terminal(false)).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let session = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?;
-            if let Some(desired) = shared.access_mode.as_deref() {
+            if shared.provider == "antigravity" {
+                let desired = shared.access_mode.clone().ok_or_else(|| config_error("missing Antigravity access mode"))?;
+                connection.send_request(SetSessionModeRequest::new(session.session_id.clone(), desired)).block_task().await?;
+            } else if let Some(desired) = shared.access_mode.as_deref() {
                 let modes = session.modes.as_ref().ok_or_else(|| config_error("missing ACP access modes"))?;
                 let mode = modes.available_modes.iter()
                     .find(|mode| mode.id.to_string().eq_ignore_ascii_case(desired))
@@ -1093,7 +1150,7 @@ async fn connection(
                 }
             }
             let config = configure(shared.provider, &connection, &session.session_id, session.config_options.unwrap_or_default(), &requested).await?;
-            let effective = initial_config(shared.provider, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
+            let effective = initial_config(shared.provider, &requested, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
             let session_id = session.session_id;
             {
                 let mut state = shared.state.lock().unwrap();
@@ -1172,7 +1229,7 @@ async fn connection(
                         // configuration. End transport rather than silently dispatch.
                         let options = configure(shared.provider, &connection, &session_id, options, &target).await?;
                         let mut state = shared.state.lock().unwrap();
-                        let effective = initial_config(shared.provider, &session_id.to_string(), &options, shared.owned_pid.load(Ordering::Acquire));
+                        let effective = initial_config(shared.provider, &target, &session_id.to_string(), &options, shared.owned_pid.load(Ordering::Acquire));
                         state.config = options;
                         state.revision = revision;
                         state.configuring = false;

@@ -34,8 +34,9 @@ func TestCandidateGooseACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "goose", "ask", true) })
 }
 
-func TestCandidateDroidACP(t *testing.T) { testNativeACP(t, "droid") }
-func TestCandidateFxACP(t *testing.T)    { testNativeACP(t, "fx") }
+func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
+func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
+func TestCandidateFxACP(t *testing.T)          { testNativeACP(t, "fx") }
 
 func testNativeACP(t *testing.T, provider string) {
 	for _, mode := range []string{"autoAcceptEdits", "auto", "fullAccess"} {
@@ -51,7 +52,11 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
 	}
 	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
-	binary := filepath.Join(home, provider)
+	executable := provider
+	if provider == "antigravity" {
+		executable = "agy"
+	}
+	binary := filepath.Join(home, executable)
 	raw, err := os.ReadFile("../../../crates/waku-runtime-devin/src/fixture.py")
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +87,10 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		if mode != "ask" {
 			raw = bytes.Replace(raw, []byte(`read_text() == "ask"`), []byte(`read_text() == "code"`), 1)
 		}
+	}
+	if provider == "antigravity" {
+		expected := map[string]string{"ask": "default", "autoAcceptEdits": "accept-edits", "auto": "auto", "fullAccess": "default"}[mode]
+		raw = bytes.Replace(raw, []byte(`read_text() == "default"`), []byte(`read_text() == "`+expected+`"`), 1)
 	}
 	helper := ""
 	if mode == "ask" {
@@ -119,9 +128,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	} {
 		t.Setenv(key, value)
 	}
-	if provider == "goose" && readonly {
+	if (provider == "goose" || provider == "antigravity") && readonly {
 		// Exercise normal PATH discovery as well as the explicit host override.
-		if err := os.Unsetenv("WAKU_RUNTIME_GOOSE_BINARY"); err != nil {
+		if err := os.Unsetenv("WAKU_RUNTIME_" + strings.ToUpper(provider) + "_BINARY"); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("PATH", home+":"+os.Getenv("PATH"))
@@ -280,6 +289,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	want := map[string]string{"model": nextModel, effortID: "high"}
 	if provider == "fx" {
 		want["provider"] = "gateway"
+	}
+	if provider == "antigravity" {
+		want = map[string]string{"model": "model-b-high"}
 	}
 	for _, line := range bytes.Split(bytes.TrimSpace(writes), []byte("\n")) {
 		var update struct{ ConfigID, Value string }

@@ -119,8 +119,8 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, errors.New("stable runtime working directory is required")
 	}
 	var launch map[string]any
-	switch opts.Provider {
-	case "devin", "goose", "droid", "fx", "kimi":
+	switch {
+	case stableACPProvider(opts.Provider):
 		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
@@ -133,8 +133,8 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if opts.Provider == "fx" {
-			// Several permission policies share Fx's native code mode. Preserve
+		if oneOf(opts.Provider, "fx", "antigravity") {
+			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
 		}
@@ -144,7 +144,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			}
 			launch["binary"] = opts.Binary
 		}
-	case "codex":
+	case opts.Provider == "codex":
 		if opts.Binary == "" {
 			return nil, errors.New("stable Codex binary is required")
 		}
@@ -194,7 +194,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -204,9 +204,9 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
-	case "fx":
+	case "fx", "antigravity":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
-			return errors.New("unsupported Fx access mode")
+			return errors.New("unsupported ACP access mode")
 		}
 		return nil
 	case "droid":

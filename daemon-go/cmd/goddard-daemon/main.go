@@ -613,7 +613,14 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 		}
 		return ""
 	}
-	return runtimeipc.HostExecutables{Devin: resolve("devin"), Goose: resolve("goose"), Droid: resolve("droid"), Fx: resolve("fx"), Kimi: resolve("kimi")}
+	return runtimeipc.HostExecutables{
+		Antigravity: resolve("antigravity"),
+		Devin:       resolve("devin"),
+		Goose:       resolve("goose"),
+		Droid:       resolve("droid"),
+		Fx:          resolve("fx"),
+		Kimi:        resolve("kimi"),
+	}
 }
 
 func configuredProviderResolver(probe *backend.FixtureProviderProbeBackend, readSettings func() ([]byte, error)) func(context.Context, string) (string, error) {

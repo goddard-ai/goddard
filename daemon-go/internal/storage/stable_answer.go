@@ -22,10 +22,10 @@ type StableInputAnswer struct {
 // original option identity. It does not execute or retry a provider command.
 func StableApprovalResolution(provider, optionID string) (json.RawMessage, error) {
 	var value any
-	switch provider {
-	case "codex":
+	switch {
+	case provider == "codex":
 		value = map[string]any{"decision": optionID}
-	case "devin", "goose", "droid", "fx", "kimi":
+	case stableACPProvider(provider):
 		value = map[string]any{"optionId": optionID}
 	default:
 		return nil, errors.New("unsupported stable approval provider")
@@ -39,14 +39,14 @@ var stableFloat = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[
 // Invalid boolean or numeric values remain strings, and unanswered fields are
 // omitted. Duplicate question IDs retain the last provided answer.
 func StableInputResolution(provider string, schema json.RawMessage, answers []StableInputAnswer) (json.RawMessage, error) {
-	switch provider {
-	case "codex":
+	switch {
+	case provider == "codex":
 		values := map[string]any{}
 		for _, answer := range answers {
 			values[answer.QuestionID] = map[string]any{"answers": append([]string{}, answer.Answers...)}
 		}
 		return json.Marshal(map[string]any{"answers": values})
-	case "devin", "goose", "droid", "fx", "kimi":
+	case stableACPProvider(provider):
 		var schemaObject struct {
 			Properties map[string]struct {
 				Type string `json:"type"`
