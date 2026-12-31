@@ -899,6 +899,19 @@ func testCandidate(t *testing.T, host string) {
 			}
 		}
 
+		for i, op := range []map[string]any{
+			{"type": "markGoalsViewed"},
+			{"type": "setEmployeeAttention", "sessionId": bossReply.Result.SessionID, "needsAttention": true},
+			{"type": "markEmployeeViewed", "sessionId": bossReply.Result.SessionID},
+			{"type": "setEmployeeAttention", "sessionId": bossReply.Result.SessionID, "needsAttention": false},
+		} {
+			payload := send(fmt.Sprintf("20000000-0000-4000-8000-%012d", 946+i), map[string]any{"type": "boss", "operation": op})
+			var saved struct{ Result struct{ Type string } }
+			if err := json.Unmarshal(payload, &saved); err != nil || saved.Result.Type != "saved" {
+				t.Fatal(op, string(payload), err)
+			}
+		}
+
 		if helper != "" {
 			path := filepath.Join(projectDir, "fixture-report.md")
 			if err := os.WriteFile(path, []byte("fixture report"), 0600); err != nil {

@@ -47,7 +47,7 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 			return err
 		}
 		expected := &rev
-		if len(raw) == 0 && (kind == "upsertPersona" || kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
+		if len(raw) == 0 && (kind == "markGoalsViewed" || kind == "upsertPersona" || kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
 			raw, err = fresh()
 			if err != nil {
 				return err
@@ -61,6 +61,10 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 		now := time.Now().Unix()
 		var publish func() error
 		switch kind {
+		case "markGoalsViewed":
+			state["goalsViewedAt"], err = json.Marshal(now)
+		case "markEmployeeViewed", "setEmployeeAttention":
+			err = editEmployeeAttention(state, op, kind, now)
 		case "personaDefault":
 			publish, err = editPersonaDefault(g.owner.Root(), state, op, caller, now)
 		case "upsertPersona":
@@ -94,6 +98,31 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 		return nil, err
 	}
 	return next, nil
+}
+
+func editEmployeeAttention(state, op planFields, kind string, now int64) error {
+	session, err := continuityUUID(op, "sessionId")
+	if err != nil {
+		return err
+	}
+	var needsAttention bool
+	if kind == "setEmployeeAttention" {
+		needsAttention, err = continuityRequired[bool](op, "needsAttention")
+		if err != nil {
+			return err
+		}
+	}
+	return updateRosterEmployees(state, session, true, func(row planFields) error {
+		if kind == "markEmployeeViewed" {
+			row["attentionViewedAt"], _ = json.Marshal(now)
+		} else {
+			row["needsAttention"] = op["needsAttention"]
+			if needsAttention {
+				delete(row, "attentionViewedAt")
+			}
+		}
+		return nil
+	})
 }
 
 func editPlan(state, op planFields, actor string, now int64) error {

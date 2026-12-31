@@ -101,8 +101,15 @@ func editIdentity(state, op planFields, kind, caller string) error {
 			return err
 		}
 	}
+	return updateRosterEmployees(state, session, global, update)
+}
+
+// An empty session applies a global avatar change. A targeted edit searches
+// active employees first and only includes retired employees when requested.
+func updateRosterEmployees(state planFields, session string, includeRetired bool, update func(planFields) error) error {
+	global := session == ""
 	for _, key := range []string{"employees", "retiredEmployees"} {
-		if !global && key == "retiredEmployees" {
+		if !includeRetired && key == "retiredEmployees" {
 			break
 		}
 		rows, err := continuityArray(state, key)
@@ -147,6 +154,9 @@ func editIdentity(state, op planFields, kind, caller string) error {
 		}
 	}
 	if !global {
+		if includeRetired {
+			return errors.New("unknown employee")
+		}
 		return errors.New("not a Boss employee")
 	}
 	return nil

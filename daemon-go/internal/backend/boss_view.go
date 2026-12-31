@@ -164,12 +164,18 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
-	case "personaDefault", "upsertPersona", "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
+	case "markGoalsViewed", "markEmployeeViewed", "setEmployeeAttention", "personaDefault", "upsertPersona", "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 		if b.EditRoster == nil {
 			return nil, errors.New("Boss edits are unavailable")
 		}
 		keys := []string{"type", "plan"}
 		switch kind {
+		case "markGoalsViewed":
+			keys = []string{"type"}
+		case "markEmployeeViewed":
+			keys = []string{"type", "sessionId"}
+		case "setEmployeeAttention":
+			keys = []string{"type", "sessionId", "needsAttention"}
 		case "rename":
 			keys = []string{"type", "name"}
 		case "personaDefault":
@@ -233,6 +239,10 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			}
 		}
 		state, err := b.EditRoster(ctx, agent, op)
+		switch kind {
+		case "markGoalsViewed", "markEmployeeViewed", "setEmployeeAttention":
+			return bossOperationResult(map[string]string{"type": "saved"}, err)
+		}
 		if err != nil {
 			return nil, err
 		}
