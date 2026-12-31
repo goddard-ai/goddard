@@ -215,3 +215,76 @@ func TestComputerKernelRuntimeOwnership(t *testing.T) {
 		t.Fatal("retired kernel")
 	}
 }
+
+func TestComputerSettingsRevokeLiveAccess(t *testing.T) {
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub}
+	if err = b.Bind(fixtureID, fixtureProject, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Unbind(fixtureID, fixtureProject)
+	k := testTextKernel(t)
+	b.bindComputer(t.Context(), fixtureID, b.routes[fixtureID], k)
+	const on = `{"computer_use_enabled":true,"computer_use_experiment_enabled":true}`
+	const verified = `{"computer_use_enabled":true,"computer_use_experiment_enabled":true,"computer_use_allowed_apps":[{"bundleId":"app","appName":"Example","verified":true}]}`
+	current := []byte(on)
+	settings := &CandidateSettingsBackend{Hub: hub, ComputerRuntime: b, Read: func() ([]byte, error) { return current, nil }, Write: func(_ context.Context, _, proposed []byte) (json.RawMessage, error) {
+		current = proposed
+		return proposed, nil
+	}}
+	update := func(doc string) {
+		t.Helper()
+		_, err := settings.Handle(t.Context(), transport.Request{Command: json.RawMessage(`{"type":"updateSettings","settings":` + doc + `}`)}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := transport.Request{SessionID: fixtureID, RuntimeID: fixtureProject, Command: json.RawMessage(`{"type":"agentComputerUse","code":"fixture"}`)}
+	check := func(n string) {
+		t.Helper()
+		out, err := settings.Handle(t.Context(), cmd, "")
+		if err != nil || !strings.Contains(string(out), `"result":`+n) {
+			t.Fatalf("expected %s: %s %v", n, out, err)
+		}
+	}
+	check("1")
+	update(verified)
+	check("2")
+	stale := k.current()
+	update(on)
+	if _, err = k.call(t.Context(), stale, nil, nil, nil); err == nil {
+		t.Fatal("stale reset")
+	}
+	check("1")
+	wait := cmd
+	wait.Command = json.RawMessage(`{"type":"agentComputerUse","code":"wait"}`)
+	done := make(chan error, 1)
+	go func() { _, err := settings.Handle(t.Context(), wait, ""); done <- err }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(k.cwd, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("kernel not started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	update(`{"computer_use_enabled":true,"computer_use_experiment_enabled":false}`)
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("settings did not cancel active work")
+	}
+	if _, err = settings.Handle(t.Context(), cmd, ""); err == nil {
+		t.Fatal("disabled experiment")
+	}
+	update(on)
+	check("1")
+}

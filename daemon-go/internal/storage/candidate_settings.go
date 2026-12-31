@@ -65,7 +65,7 @@ func SaveCandidateSettings(ctx context.Context, path string, current, proposed [
 		"route_classes":          requested["route_classes"],
 		"provider_route_classes": requested["provider_route_classes"],
 	}
-	for _, key := range []string{"subagents_enabled", "keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
+	for _, key := range []string{"computer_use_enabled", "computer_use_experiment_enabled", "computer_use_allowed_apps", "subagents_enabled", "keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
 		if !reflect.DeepEqual(existing[key], requested[key]) {
 			changes[key] = requested[key]
 		}

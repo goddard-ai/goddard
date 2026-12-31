@@ -65,6 +65,28 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 		}
 	}
 	request["computer_use_enabled"] = json.RawMessage(`true`)
+	request["computer_use_experiment_enabled"] = json.RawMessage(`true`)
+	request["computer_use_allowed_apps"] = json.RawMessage(`[{"bundleId":"fixture","appName":"Fixture","verified":true}]`)
+	update, _ = json.Marshal(request)
+	view, err = SaveCandidateSettings(t.Context(), path, saved, update, nil, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{view, saved} {
+		var cfg struct {
+			Enabled    bool               `json:"computer_use_enabled"`
+			Experiment bool               `json:"computer_use_experiment_enabled"`
+			Grants     []ComputerAppGrant `json:"computer_use_allowed_apps"`
+		}
+		if json.Unmarshal(raw, &cfg) != nil || !cfg.Enabled || !cfg.Experiment || len(cfg.Grants) != 1 || !cfg.Grants[0].Verified || cfg.Grants[0].BundleID != "fixture" {
+			t.Fatal("computer settings not saved")
+		}
+	}
+	request["sandbox_default_enabled"] = json.RawMessage(`true`)
 	update, _ = json.Marshal(request)
 	if _, err := SaveCandidateSettings(t.Context(), path, saved, update, nil, secrets); err == nil {
 		t.Fatal("unimplemented setting change succeeded")
@@ -114,7 +136,7 @@ func TestCandidateInferenceAndRouteSettings(t *testing.T) {
 	save := func(proposed string) (json.RawMessage, error) {
 		return SaveCandidateSettings(t.Context(), path, current, []byte(proposed), nil, store)
 	}
-	if _, err := save(`{"computer_use_enabled":true,"inference":{"typeSafe":{"apiKey":"rejected"}}}`); err == nil {
+	if _, err := save(`{"sandbox_default_enabled":true,"inference":{"typeSafe":{"apiKey":"rejected"}}}`); err == nil {
 		t.Fatal("unsupported change accepted")
 	}
 	if _, ok := store.Read(t.Context(), "inference.typesafe"); ok {

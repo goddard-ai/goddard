@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 type computerUseSettings struct {
-	Enabled    bool `json:"computer_use_enabled"`
-	Experiment bool `json:"computer_use_experiment_enabled"`
+	Grants     []storage.ComputerAppGrant `json:"computer_use_allowed_apps"`
+	Enabled    bool                       `json:"computer_use_enabled"`
+	Experiment bool                       `json:"computer_use_experiment_enabled"`
 }
 
 func (b *CandidateSettingsBackend) computerSettings() (computerUseSettings, []byte, error) {
@@ -84,7 +86,19 @@ func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, reques
 	if err != nil {
 		return nil, err
 	}
-	result, err := kernel.call(ctx, kernel.current(), code, timeout, title)
+	// Pair the generation with the setting under the write lock, then release
+	// it before waiting for a tool result or desktop approval.
+	b.mu.Lock()
+	cfg, _, err = b.computerSettings()
+	generation := kernel.current()
+	b.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if !cfg.Enabled || !cfg.Experiment {
+		return nil, errors.New("computer use is disabled")
+	}
+	result, err := kernel.call(ctx, generation, code, timeout, title)
 	if err != nil {
 		return nil, err
 	}
@@ -189,7 +203,9 @@ func (b *StableRuntimeBackend) computerFor(ctx context.Context, request transpor
 // Called under the startup route lock before the runtime accepts requests.
 func (b *StableRuntimeBackend) bindComputer(ctx context.Context, task string, route *stableStopRoute, k *computerKernel) {
 	k.approvals = &computerApprovals{hub: b.Hub, task: task, runtime: route.runtime}
+	b.mu.Lock()
 	route.computer = k
+	b.mu.Unlock()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -206,4 +222,40 @@ func (r *stableStopRoute) retire() {
 		r.computer.invalidate()
 	}
 	close(r.retired)
+}
+
+// A private REPL caches app and task approvals. Discard its state when
+// access is revoked, even if the next request arrives after re-enabling.
+func (b *StableRuntimeBackend) updateComputerAccess(before, after []byte) {
+	var old, next computerUseSettings
+	invalid := json.Unmarshal(before, &old) != nil || json.Unmarshal(after, &next) != nil
+	revoke := invalid || old.Enabled && old.Experiment && (!next.Enabled || !next.Experiment)
+	retained := map[string]bool{}
+	for _, grant := range next.Grants {
+		if grant.Verified {
+			retained[grant.BundleID] = true
+		}
+	}
+	for _, grant := range old.Grants {
+		if grant.Verified && !retained[grant.BundleID] {
+			revoke = true
+		}
+	}
+	if !revoke {
+		return
+	}
+	b.mu.Lock()
+	var kernels []*computerKernel
+	for _, route := range b.routes {
+		if k := route.computer; k != nil {
+			k.cancel()
+			kernels = append(kernels, k)
+		}
+	}
+	b.mu.Unlock()
+	for _, k := range kernels {
+		k.gate <- struct{}{}
+		k.disconnect()
+		<-k.gate
+	}
 }

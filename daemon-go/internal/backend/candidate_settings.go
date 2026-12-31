@@ -227,6 +227,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 		if err != nil {
 			return nil, err
 		}
+		if kind == "updateSettings" && b.ComputerRuntime != nil {
+			b.ComputerRuntime.updateComputerAccess(raw, updated)
+		}
 		if b.RefreshIntegrations != nil {
 			b.RefreshIntegrations()
 		}

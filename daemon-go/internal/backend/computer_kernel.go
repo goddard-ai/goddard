@@ -50,9 +50,14 @@ func (k *computerKernel) current() <-chan struct{} {
 	return k.generation
 }
 
-func (k *computerKernel) cancel() <-chan struct{} {
+func (k *computerKernel) cancel() { k.rotate(nil) }
+
+func (k *computerKernel) rotate(expected <-chan struct{}) <-chan struct{} {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if expected != nil && expected != k.generation {
+		return nil
+	}
 	if !k.closed {
 		close(k.generation)
 		k.generation = make(chan struct{})
@@ -151,7 +156,7 @@ func (c *computerConnection) exchange(request []byte, id string) (json.RawMessag
 func (k *computerKernel) call(ctx context.Context, generation <-chan struct{}, code *string, timeout *uint64, title *string) (json.RawMessage, error) {
 	ms := uint64(300000)
 	if code == nil {
-		generation = k.cancel()
+		generation = k.rotate(generation)
 		ms = 10000
 	}
 	if timeout != nil {
