@@ -44,7 +44,7 @@ func automaticApproval(provider, mode string, opening json.RawMessage) (string, 
 			return "", nil, false
 		}
 		readonly := jsonString(tool["kind"]) == "execute" && json.Unmarshal(tool["rawInput"], &input) == nil && stableReadonlyAgentInput(input)
-		full := oneOf(provider, "droid", "fx", "antigravity") && mode == "fullAccess"
+		full := oneOf(provider, "droid", "fx", "antigravity", "claude") && mode == "fullAccess"
 		if !readonly && !full {
 			return "", nil, false
 		}
@@ -179,7 +179,7 @@ func (a *ManagedStableAttachment) resolveAutomaticApprovals(ctx context.Context,
 	if err = reconcileStableInventory(inventory, a.attachment.epoch, a.attachment.row, provider, nil, nil, true, &details, a.attachment.agentEvidence); err != nil {
 		return nil, err
 	}
-	if oneOf(provider, "droid", "fx", "antigravity") {
+	if oneOf(provider, "droid", "fx", "antigravity", "claude") {
 		// Recheck both authorities under the write gate before releasing a reply.
 		live.mu.Lock()
 		savedMode := jsonString(live.sessions[a.taskID]["runtime_mode"])

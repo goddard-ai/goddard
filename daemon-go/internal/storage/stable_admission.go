@@ -133,7 +133,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -194,7 +194,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -204,7 +204,7 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
-	case "fx", "antigravity":
+	case "fx", "antigravity", "claude":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
 		}

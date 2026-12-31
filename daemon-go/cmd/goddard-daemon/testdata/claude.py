@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import sys
+
+assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)
+
+def arg(name):
+    return sys.argv[sys.argv.index(name)+1]
+
+assert arg("--input-format") == arg("--output-format") == "stream-json"
+assert arg("--permission-prompt-tool") == "stdio"
+assert arg("--permission-mode") == "EXPECTED_MODE"
+assert ("--dangerously-skip-permissions" in sys.argv) == (arg("--permission-mode") == "bypassPermissions")
+assert arg("--model") == "model-a"
+assert "--include-partial-messages" in sys.argv
+session = arg("--session-id")
+
+def send(kind, **attrs):
+    print(json.dumps(dict(type=kind, session_id=session, **attrs)), flush=True)
+
+prompt_count = 0
+for line in sys.stdin:
+    msg = json.loads(line)
+    if msg["type"] == "user":
+        prompt_count += 1
+        Path("prompts").write_text(f"{prompt_count}\n")
+        send("user", isReplay=True, message=msg["message"])
+        if msg["message"]["content"][0]["text"] == "silent-failure":
+            send("result", subtype="error_during_execution", is_error=True, result="fixture quota exhausted")
+            continue
+        send("stream_event", event={"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude stream"}})
+        send("assistant", message={"content":[{"type":"text","text":"Claude stream"}]})
+        if msg["message"]["content"][0]["text"] == "input":
+            send("control_request",request_id="question",request={"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Label?","header":"Release","options":[{"label":"fixture","description":"Fixture"}]}]}})
+        else:
+            send("control_request",request_id="approval",request={"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"fixture command"}})
+    elif msg["type"] == "control_request":
+        if msg["request"]["subtype"] == "set_model":
+            assert msg["request"]["model"] == "model-b"
+            Path("config-writes").write_text(json.dumps({"configId":"model","value":"model-b"}) + "\n")
+            send("control_response",response={"request_id":"unrelated","subtype":"error"})
+            send("control_response",response={"request_id":msg["request_id"],"subtype":"success"})
+            continue
+        assert msg["request"]["subtype"] == "interrupt"
+        send("result",subtype="error_during_execution",is_error=True)
+    elif msg["type"] == "control_response":
+        reply = msg["response"]
+        assert reply["subtype"] == "success"
+        decision = reply["response"]
+        if reply["request_id"] == "question":
+            Path("input-answer").write_text(json.dumps(decision))
+        else:
+            if decision["behavior"] == "deny":
+                continue
+            assert decision["behavior"] == "allow"
+        send("result",subtype="success",is_error=False,result="Claude stream")

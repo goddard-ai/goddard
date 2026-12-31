@@ -38,6 +38,7 @@ use waku_runtime::contract::{
 pub struct AcpFactory {
     provider: &'static str,
     binary: PathBuf,
+    bridge: Option<PathBuf>,
 }
 /// Existing callers construct the Devin adapter with DevinFactory::new.
 pub type DevinFactory = AcpFactory;
@@ -47,48 +48,63 @@ impl AcpFactory {
         Self {
             provider: "devin",
             binary,
+            bridge: None,
+        }
+    }
+    pub fn claude(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "claude",
+            binary,
+            bridge: Some(bridge),
         }
     }
     pub fn kimi(binary: PathBuf) -> Self {
         Self {
             provider: "kimi",
             binary,
+            bridge: None,
         }
     }
     pub fn antigravity(binary: PathBuf) -> Self {
         Self {
             provider: "antigravity",
             binary,
+            bridge: None,
         }
     }
     pub fn cursor(binary: PathBuf) -> Self {
         Self {
             provider: "cursor",
             binary,
+            bridge: None,
         }
     }
     pub fn grok(binary: PathBuf) -> Self {
         Self {
             provider: "grok",
             binary,
+            bridge: None,
         }
     }
     pub fn fx(binary: PathBuf) -> Self {
         Self {
             provider: "fx",
             binary,
+            bridge: None,
         }
     }
     pub fn droid(binary: PathBuf) -> Self {
         Self {
             provider: "droid",
             binary,
+            bridge: None,
         }
     }
     pub fn goose(binary: PathBuf) -> Self {
         Self {
             provider: "goose",
             binary,
+            bridge: None,
         }
     }
 }
@@ -143,6 +159,7 @@ struct State {
     configuring: bool,
 }
 struct Shared {
+    bridge: Option<(PathBuf, String)>,
     access_mode: Option<String>,
     provider: &'static str,
     state: Mutex<State>,
@@ -278,6 +295,22 @@ impl AdapterFactory for AcpFactory {
                 ));
             }
         }
+        let bridge = if let Some(executable) = self.bridge.as_ref() {
+            let mode = payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("runtimeMode"));
+            let Some(mode @ ("ask" | "autoAcceptEdits" | "auto" | "fullAccess")) =
+                mode.as_ref().and_then(Value::as_str)
+            else {
+                return Err(SpawnError("missing bridge permission mode".into()));
+            };
+            if !executable.is_absolute() || !executable.is_file() {
+                return Err(SpawnError("missing Go provider bridge".into()));
+            }
+            Some((executable.clone(), mode.to_owned()))
+        } else {
+            None
+        };
         let access_mode = if self.provider == "droid" {
             let mode = payload
                 .as_object_mut()
@@ -336,6 +369,7 @@ impl AdapterFactory for AcpFactory {
         let (commands, rx) = smol::channel::bounded(8);
         let (stop, stop_rx) = smol::channel::bounded(1);
         let shared = Arc::new(Shared {
+            bridge,
             access_mode,
             provider: self.provider,
             state: Mutex::new(State {
@@ -724,8 +758,25 @@ async fn run_owned(
     if shared.provider == "grok" {
         provider_args.push("GROK_OAUTH2_REFERRER=waku".into());
     }
+    if let Some((executable, _)) = &shared.bridge {
+        provider_args.extend([
+            executable.to_string_lossy().into_owned(),
+            "--provider-bridge".into(),
+            shared.provider.into(),
+        ]);
+    }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
+        "claude" => {
+            let Some((_, mode)) = &shared.bridge else {
+                return Err(config_error("missing Claude bridge"));
+            };
+            provider_args.extend([
+                mode.clone(),
+                requested.model.clone().unwrap_or_default(),
+                requested.effort.clone().unwrap_or_default(),
+            ]);
+        }
         "droid" => provider_args.extend(["exec".into(), "--output-format".into(), "acp".into()]),
         "grok" => {
             provider_args.push("agent".into());
@@ -1070,6 +1121,18 @@ fn config_writes(
     let mut writes = Vec::new();
     for (model, value) in [(true, &target.model), (false, &target.effort)] {
         let Some(value) = value else { continue };
+        // Claude takes a model ID in a native set_model request. The Go
+        // bridge updates its current value only on the matching CLI reply.
+        if provider == "claude" && model {
+            if value.trim().is_empty() {
+                return Err("Claude requires a model ID");
+            }
+            let active = config_option(provider,options,true).is_some_and(|o| matches!(&o.kind, SessionConfigKind::Select(s) if s.current_value.to_string()==*value));
+            if !active {
+                writes.push(("model".into(), value.clone()));
+            }
+            continue;
+        }
         let option =
             config_option(provider, options, model).ok_or("configuration option not advertised")?;
         let SessionConfigKind::Select(select) = &option.kind else {
@@ -1333,7 +1396,8 @@ async fn connection(
                         let subject=serde_json::json!({"grokQuestions":questions});
                         (InputFormat::Grok(questions),subject)
                     }
-                    "cursor/ask_question" if shared.provider=="cursor" => {
+                    method if (method=="cursor/ask_question" && shared.provider=="cursor")
+                        || (method=="goddard/ask_question" && shared.provider=="claude") => {
                         let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
                         if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
                             responder.respond(serde_json::json!({"answers":{}}))?;
@@ -1464,7 +1528,13 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let result = match native_failure.filter(|_| !turn.produced_content) {
+                                    let failure = if callback.provider == "claude" {
+                                        response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
+                                            .and_then(serde_json::Value::as_str).map(str::to_owned)
+                                    } else {
+                                        native_failure.filter(|_| !turn.produced_content)
+                                    };
+                                    let result = match failure {
                                         Some(detail) => serde_json::json!({"status":"failed","nativeFailure":detail}),
                                         None => serde_json::to_value(response)?,
                                     };

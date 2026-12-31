@@ -17,6 +17,17 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 )
 
+// The host runs the pinned Go binary as a child, without a daemon listener.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "--provider-bridge" {
+		main()
+		return
+	}
+	os.Exit(m.Run())
+}
+
+func TestCandidateClaudeACP(t *testing.T) { testNativeACP(t, "claude") }
+
 // Exercise the shipping ACP adapter with the runtime crate's deterministic
 // peer. No installed CLI, user profile, or service credentials are needed.
 func TestCandidateDevinACP(t *testing.T) {
@@ -73,6 +84,22 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	raw, err := os.ReadFile("../../../crates/waku-runtime-devin/src/fixture.py")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if provider == "claude" {
+		bridge, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("WAKU_RUNTIME_GO_BRIDGE", bridge)
+		raw, err = os.ReadFile("testdata/claude.py")
+		if err != nil {
+			t.Fatal(err)
+		}
+		native := map[string]string{"ask": "default", "autoAcceptEdits": "acceptEdits", "auto": "auto", "fullAccess": "bypassPermissions"}[mode]
+		raw = bytes.Replace(raw, []byte("EXPECTED_MODE"), []byte(native), 1)
+		if readonly {
+			raw = bytes.Replace(raw, []byte("fixture command"), []byte("goddard-agent read task"), 1)
+		}
 	}
 	effortID := "thought_level"
 	if provider == "droid" {
@@ -259,6 +286,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			cmd["type"], cmd["runtimeMode"] = "prompt", mode
 		} else {
 			opts := map[string]any{"mode": mode, "model": nextModel, "reasoningEffort": "high"}
+			if provider == "claude" {
+				delete(opts, "reasoningEffort")
+			}
 			send(map[string]any{"type": "applyOptions", "options": opts})
 			cmd["type"] = "promptWithConfiguration"
 			cmd["configuration"] = map[string]any{"provider": provider, "options": opts}
@@ -298,6 +328,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 		} else {
 			answers := []any{map[string]any{"questionId": "label", "answers": []string{"fixture"}}}
+			if provider == "claude" {
+				answers[0] = map[string]any{"questionId": "Label?", "answers": []string{"fixture"}}
+			}
 			if provider == "grok" {
 				answers = append(answers, map[string]any{"questionId": "notes", "answers": []string{"custom"}})
 			}
@@ -322,6 +355,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		t.Fatal(err)
 	}
 	want := map[string]string{"model": nextModel, effortID: "high"}
+	if provider == "claude" {
+		delete(want, effortID)
+	}
 	if provider == "fx" {
 		want["provider"] = "gateway"
 	}
@@ -343,7 +379,15 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		Content map[string]string
 	}
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
-	if provider == "grok" {
+	if provider == "claude" {
+		var decision struct {
+			Behavior     string
+			UpdatedInput struct{ Answers map[string]string }
+		}
+		if err != nil || json.Unmarshal(raw, &decision) != nil || (readonly && decision.Behavior != "deny") || (!readonly && (decision.Behavior != "allow" || decision.UpdatedInput.Answers["Label?"] != "fixture")) {
+			t.Fatalf("Claude input: %s %v", raw, err)
+		}
+	} else if provider == "grok" {
 		var native map[string]any
 		if err != nil || json.Unmarshal(raw, &native) != nil {
 			t.Fatalf("Grok response: %v", err)
@@ -372,7 +416,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	} else if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
 	}
-	if (provider == "kimi" || provider == "grok") && !readonly {
+	if (provider == "kimi" || provider == "grok" || provider == "claude") && !readonly {
 		send(map[string]any{"type": "prompt", "prompt": "silent-failure", "runtimeMode": mode,
 			"turnId": "40000000-0000-4000-8000-000000000102", "messageId": "40000000-0000-4000-8000-000000000202"})
 		for finished < 3 {

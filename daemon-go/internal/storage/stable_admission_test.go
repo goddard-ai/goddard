@@ -94,7 +94,7 @@ func TestLaunchIgnoresOnlyValidForeignProviderCursors(t *testing.T) {
 
 func TestNativeACPLaunchPermissionsSurviveReattachment(t *testing.T) {
 	row := StableLink{RuntimeSessionID: "40000000-0000-4000-8000-000000000001"}
-	for _, provider := range []string{"fx", "droid", "antigravity"} {
+	for _, provider := range []string{"fx", "droid", "antigravity", "claude"} {
 		for _, mode := range []string{"ask", "autoAcceptEdits", "auto", "fullAccess"} {
 			key, native := "runtimeMode", mode
 			if provider == "droid" {

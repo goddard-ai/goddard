@@ -85,8 +85,8 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	if provider == "grok" && class == "input" && subject["grokQuestions"] != nil {
 		return projectGrokQuestions(*requestID, subject["grokQuestions"])
 	}
-	if provider == "cursor" && class == "input" && subject["cursorQuestions"] != nil {
-		return projectCursorQuestions(*requestID, subject["cursorQuestions"])
+	if oneOf(provider, "cursor", "claude") && class == "input" && subject["cursorQuestions"] != nil {
+		return projectCursorQuestions(provider, *requestID, subject["cursorQuestions"])
 	}
 	if provider == "codex" {
 		projected, err := projectStableCodexRequest(*requestID, subject)

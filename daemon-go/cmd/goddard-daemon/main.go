@@ -25,6 +25,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/power"
+	"github.com/goddard-ai/goddard/daemon-go/internal/providerbridge"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
@@ -59,6 +60,12 @@ func daemonDataRoot(debug bool) (string, error) {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "--provider-bridge" {
+		if len(args) < 2 || args[1] != "claude" {
+			return errors.New("unknown provider bridge")
+		}
+		return providerbridge.RunClaude(ctx, args[2:], os.Stdin, stdout)
+	}
 	flags := flag.NewFlagSet("goddard-daemon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	enableBoss := flags.Bool("enable-boss-dispatch", false, "enable Go dispatch for an existing Boss roster")
@@ -333,7 +340,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if root == "" {
 			root = filepath.Join(state.Owner.Root(), "runtime", "goddard")
 		}
-		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary, hostExecutables(initialSettings, probe.Config.Environment))
+		executables := hostExecutables(initialSettings, probe.Config.Environment)
+		executables.Bridge = executable
+		host, err := runtimeipc.EnsureHost(runtimeCtx, root, "goddard", binary, executables)
 		if err != nil {
 			return fmt.Errorf("runtime host startup: %w", err)
 		}
@@ -615,6 +624,7 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 	}
 	return runtimeipc.HostExecutables{
 		Antigravity: resolve("antigravity"),
+		Claude:      resolve("claude"),
 		Grok:        resolve("grok"),
 		Cursor:      resolve("cursor"),
 		Devin:       resolve("devin"),

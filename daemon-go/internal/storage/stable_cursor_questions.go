@@ -3,11 +3,13 @@ package storage
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
 type cursorQuestion struct {
 	id       *string
+	header   string
 	prompt   string
 	options  []stableInputOption
 	multiple bool
@@ -27,6 +29,7 @@ func parseCursorQuestions(raw json.RawMessage) ([]cursorQuestion, error) {
 			continue
 		}
 		var q cursorQuestion
+		_ = json.Unmarshal(fields["header"], &q.header)
 		_ = json.Unmarshal(fields["prompt"], &q.prompt)
 		_ = json.Unmarshal(fields["allowMultiple"], &q.multiple)
 		var id string
@@ -36,12 +39,16 @@ func parseCursorQuestions(raw json.RawMessage) ([]cursorQuestion, error) {
 		var options []json.RawMessage
 		_ = json.Unmarshal(fields["options"], &options)
 		for _, option := range options {
-			var choice struct{ Label string }
+			var choice struct{ Label, Description string }
 			if json.Unmarshal(option, &choice) != nil {
 				continue
 			}
 			if label := strings.TrimSpace(choice.Label); label != "" {
-				q.options = append(q.options, stableInputOption{Label: label, Description: &label})
+				opt := stableInputOption{Label: label}
+				if desc := strings.TrimSpace(choice.Description); desc != "" {
+					opt.Description = &desc
+				}
+				q.options = append(q.options, opt)
 			}
 		}
 		questions = append(questions, q)
@@ -51,13 +58,13 @@ func parseCursorQuestions(raw json.RawMessage) ([]cursorQuestion, error) {
 
 // Keep Cursor's original questions for the response. A prompt can serve as
 // a display identity, but only a supplied ID is valid on the provider wire.
-func projectCursorQuestions(requestID string, raw json.RawMessage) (StableRequestEvent, error) {
+func projectCursorQuestions(provider, requestID string, raw json.RawMessage) (StableRequestEvent, error) {
 	source, err := parseCursorQuestions(raw)
 	if err != nil {
 		return StableRequestEvent{}, err
 	}
 	questions := make([]stableInputQuestion, 0, len(source))
-	for _, q := range source {
+	for i, q := range source {
 		text := strings.TrimSpace(q.prompt)
 		if text == "" {
 			continue
@@ -68,7 +75,20 @@ func projectCursorQuestions(requestID string, raw json.RawMessage) (StableReques
 		}
 		item := stableInputQuestion{ID: id, Header: "Question", Question: text, MultiSelect: q.multiple}
 		item.Options = q.options
-		if len(item.Options) == 0 {
+		if provider == "claude" {
+			item.Header = strings.TrimSpace(q.header)
+			if item.Header == "" {
+				item.Header = fmt.Sprintf("Question %d", i+1)
+			}
+			if item.Options == nil {
+				item.Options = []stableInputOption{}
+			}
+		} else {
+			for i := range item.Options {
+				item.Options[i].Description = &item.Options[i].Label
+			}
+		}
+		if provider == "cursor" && len(item.Options) == 0 {
 			description := "Continue"
 			item.Options = []stableInputOption{{Label: "OK", Description: &description}}
 		}

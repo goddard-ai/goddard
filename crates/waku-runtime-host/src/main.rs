@@ -138,6 +138,32 @@ mod unix {
                 // Resolve only from the host's startup environment. A controller
                 // cannot choose a different binary in an admission payload.
                 use waku_runtime_devin::AcpFactory;
+                // Only the daemon that starts this host can select the bridge.
+                // Never obtain either executable from a session request.
+                if let Some(bridge) = std::env::var_os("WAKU_RUNTIME_GO_BRIDGE")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute() && p.is_file())
+                    .and_then(|p| fs::canonicalize(p).ok())
+                {
+                    let binary = std::env::var_os("WAKU_RUNTIME_CLAUDE_BINARY")
+                        .map(PathBuf::from)
+                        .or_else(|| {
+                            std::env::split_paths(&std::env::var_os("PATH")?)
+                                .filter(|dir| dir.is_absolute())
+                                .map(|dir| dir.join("claude"))
+                                .find(|p| p.is_file())
+                        });
+                    if let Some(binary) = binary
+                        .filter(|p| p.is_absolute() && p.is_file())
+                        .and_then(|p| fs::canonicalize(p).ok())
+                    {
+                        registry.register_versioned(
+                            "claude",
+                            "0.1.0",
+                            Arc::new(AcpFactory::claude(binary, bridge)),
+                        );
+                    }
+                }
                 for (provider, key, factory) in [
                     (
                         "goose",
