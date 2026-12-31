@@ -1792,6 +1792,25 @@ func testCandidate(t *testing.T, host string) {
 			if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user'`, actor).Scan(&body); err != nil || strings.Contains(body, "Reviewed design") || !strings.Contains(body, "Implement fixture now") {
 				t.Fatal("incorrect implementation transcript", err)
 			}
+			retry := map[string]any{"type": "boss", "operation": map[string]any{"type": "retryPlanReview", "sessionId": actor}}
+			sendChecking("required-plan attempt is not blocked", "20000000-0000-4000-8000-000000000955", retry)
+			send("20000000-0000-4000-8000-000000000956", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": actor, "action": map[string]any{"type": "setPermissions", "permissions": map[string]any{"summonEmployees": true}}}})
+			send("20000000-0000-4000-8000-000000000957", retry)
+			for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+				var replacement string
+				err = db.QueryRowContext(ctx, `SELECT json_extract(data,'$.planReadiness.attempt') FROM boss_records WHERE collection='employees' AND lifecycle='working' AND json_extract(data,'$.sessionId')=? AND json_extract(data,'$.planReadiness.phase')='delivered'`, actor).Scan(&replacement)
+				if err == nil && replacement != "" && replacement != attempt {
+					contents, err := os.ReadFile(filepath.Join(root, "agent", actor, "approved-plans", replacement, "approved-plan.md"))
+					if err != nil || string(contents) != "Reviewed design" {
+						t.Fatal("plan retry changed approved content", err)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("plan not redelivered", err)
+				}
+			}
+
 		}
 		paused := send("20000000-0000-4000-8000-000000000050", map[string]any{
 			"type": "boss", "operation": map[string]any{

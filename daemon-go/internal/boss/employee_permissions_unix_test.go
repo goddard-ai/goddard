@@ -3,6 +3,7 @@
 package boss
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -91,5 +92,38 @@ func TestSupervisorPermissionCeiling(t *testing.T) {
 	var grants employeeGrants
 	if json.Unmarshal(employee["permissions"], &grants) != nil || grants.Computer || !grants.Summon || len(grants.Buckets) != 0 || len(grants.Integrations) != 1 || grants.Integrations[0] != "shared" {
 		t.Fatal("employee grants exceeded supervisor")
+	}
+}
+
+func TestPlanRetryRetirementFencesAttempt(t *testing.T) {
+	gate, db, _, task, _ := reportRoster(t)
+	ctx := t.Context()
+	const attempt = "10000000-0000-4000-8000-000000000008"
+	const other = "10000000-0000-4000-8000-000000000009"
+	retry := permissionTransition{Generation: 1, Resume: true, PlanRetryAttempt: attempt}
+	setAttempt := func(id string) {
+		t.Helper()
+		err := gate.editEmployee(ctx, db, "", task, func(_ *sql.Conn, _, employee planFields) error {
+			employee["planReadiness"], _ = json.Marshal(deliveryReadiness{Attempt: id, Phase: "blocked"})
+			employee["permissionTransition"], _ = json.Marshal(retry)
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	setAttempt(attempt)
+	stopErr := errors.New("stop failed")
+	stops, cancels := 0, 0
+	finish := func() error {
+		return gate.FinishPermissionChange(ctx, db, task, func() error { stops++; return stopErr }, func(string) error { cancels++; return nil })
+	}
+	if err := finish(); !errors.Is(err, stopErr) || stops != 1 || cancels != 0 {
+		t.Fatal(err, stops, cancels)
+	}
+	setAttempt(other)
+	stopErr = nil
+	if err := finish(); err == nil || stops != 1 || cancels != 0 {
+		t.Fatal("retired replacement attempt", err, stops, cancels)
 	}
 }

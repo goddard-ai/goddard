@@ -101,8 +101,9 @@ func permissionEdit(root string, state, employee planFields, caller string, chan
 // Persist the retirement with the grants so recovery can finish the same
 // ticket even if the daemon exits between the two operations.
 type permissionTransition struct {
-	Generation uint64 `json:"generation"`
-	Resume     bool   `json:"resume"`
+	PlanRetryAttempt string `json:"planRetryAttempt,omitempty"`
+	Generation       uint64 `json:"generation"`
+	Resume           bool   `json:"resume"`
 }
 
 func (g *PromptAuthorityGate) SetEmployeePermissions(ctx context.Context, db *sql.DB, caller, task string, changes json.RawMessage, blockers *PlanBlockers) error {
@@ -230,7 +231,12 @@ func (g *PromptAuthorityGate) FinishPermissionChange(ctx context.Context, db *sq
 		// The previous ticket's pending prompts already reached the provider.
 		delete(ticket, "pendingPrompts")
 
-		_, err = requeueEmployeeTicket(state, employee, ticket, task, continueWithPermissions, session, uint64(time.Now().Unix()), false)
+		prompt := continueWithPermissions
+		retryPlan := transition.PlanRetryAttempt != ""
+		if retryPlan {
+			prompt = "Retry the same required-plan binding. Preserve existing work; the daemon redelivers the complete approved revision before implementation."
+		}
+		_, err = requeueEmployeeTicket(state, employee, ticket, task, prompt, session, uint64(time.Now().Unix()), retryPlan)
 		if err != nil {
 			return err
 		}
@@ -246,6 +252,12 @@ func transitionTicket(employee planFields, expected permissionTransition) (planF
 		return nil, err
 	}
 	generation, err := continuityRequired[uint64](ticket, "generation")
+	if expected.PlanRetryAttempt != "" {
+		attempt, e := blockedPlanAttempt(employee)
+		if e != nil || attempt != expected.PlanRetryAttempt || !expected.Resume {
+			return nil, errors.New("blocked plan attempt changed before retry")
+		}
+	}
 	var current permissionTransition
 	if err != nil || generation != expected.Generation || json.Unmarshal(employee["permissionTransition"], &current) != nil || current != expected {
 		return nil, errors.New("employee assignment changed during permission retirement")

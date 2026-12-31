@@ -173,7 +173,7 @@ func (e employeeAgentIngress) Handle(ctx context.Context, req transport.Request,
 		}
 		var key string
 		switch string(op["type"]) {
-		case `"summon"`, `"publishDeliverable"`, `"resume"`:
+		case `"summon"`, `"publishDeliverable"`, `"resume"`, `"retryPlanReview"`:
 			return e.backend.Handle(e.grant(ctx), req, agent)
 		case `"control"`:
 			// The control backend checks supervisor authority and the captured

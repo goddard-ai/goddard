@@ -569,17 +569,20 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return err
 	}
 	control := &backend.BossControlBackend{
-		Resume: func(ctx context.Context, caller, task string) error {
+		Resume: func(ctx context.Context, caller, task string, retryPlan bool) error {
 			release, err := runtime.LockBossTaskLifecycles(ctx, task)
 			if err != nil {
 				return err
 			}
 			defer release()
-			stale, err := gate.ResumeEmployee(ctx, db, caller, task)
+			stale, err := gate.ResumeEmployee(ctx, db, caller, task, retryPlan)
 			if err != nil {
 				return err
 			}
 			defer wake()
+			if retryPlan {
+				err = finishPermissions(ctx, task)
+			}
 			for _, reservation := range stale {
 				err = errors.Join(err, broker.CancelPrepared(task, reservation))
 			}
