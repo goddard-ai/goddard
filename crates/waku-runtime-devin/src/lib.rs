@@ -1,4 +1,4 @@
-//! ACP sessions for Antigravity, Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
+//! ACP sessions for Antigravity, Cursor, Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -58,6 +58,12 @@ impl AcpFactory {
     pub fn antigravity(binary: PathBuf) -> Self {
         Self {
             provider: "antigravity",
+            binary,
+        }
+    }
+    pub fn cursor(binary: PathBuf) -> Self {
+        Self {
+            provider: "cursor",
             binary,
         }
     }
@@ -123,7 +129,7 @@ struct Turn {
 struct State {
     turn: Option<Turn>,
     permissions: HashMap<String, (Responder<RequestPermissionResponse>, Vec<String>)>,
-    inputs: HashMap<String, (Responder<Value>, Value)>,
+    inputs: HashMap<String, (Responder<Value>, InputFormat)>,
     native_session: Option<String>,
     config: Vec<SessionConfigOption>,
     revision: u64,
@@ -388,16 +394,16 @@ impl AdapterHandle for AcpHandle {
                     return refused("ACP response exceeds bounded command intake");
                 }
                 if let Some((_, schema)) = state.inputs.get(request_id) {
-                    if !valid_input_response(schema, resolution) {
+                    let Some(response) = schema.response(resolution) else {
                         return refused(
                             "ACP input response requires original primitive field types and offered enum values",
                         );
-                    }
+                    };
                     if self
                         .commands
                         .try_send(Command::InputAnswer {
                             id: request_id.clone(),
-                            response: resolution.clone(),
+                            response,
                         })
                         .is_err()
                     {
@@ -717,6 +723,45 @@ async fn run_owned(
     result
 }
 
+enum InputFormat {
+    Form(Value),
+    Cursor(Vec<Value>),
+}
+
+impl InputFormat {
+    fn cancel(&self) -> Value {
+        match self {
+            Self::Cursor(_) => serde_json::json!({"answers":{}}),
+            Self::Form(_) => serde_json::json!({"action":"cancel"}),
+        }
+    }
+
+    fn response(&self, value: &Value) -> Option<Value> {
+        match self {
+            Self::Form(schema) => valid_input_response(schema, value).then(|| value.clone()),
+            Self::Cursor(questions) => {
+                if value == &serde_json::json!({"action":"cancel"}) {
+                    return Some(self.cancel());
+                }
+                let answers = value.get("answers")?.as_object()?;
+                for (id, answer) in answers {
+                    let q = questions
+                        .iter()
+                        .find(|q| q.get("id").and_then(Value::as_str) == Some(id.as_str()))?;
+                    if q.get("allowMultiple").and_then(Value::as_bool) == Some(true) {
+                        if !answer.as_array()?.iter().all(Value::is_string) {
+                            return None;
+                        }
+                    } else if !answer.is_string() {
+                        return None;
+                    }
+                }
+                Some(serde_json::json!({"answers":answers}))
+            }
+        }
+    }
+}
+
 // Elicitation form responses retain the native wire shape. Validate the
 // requested primitive field types rather than accepting unrelated answers.
 fn valid_input_response(schema: &Value, response: &Value) -> bool {
@@ -784,6 +829,8 @@ fn config_option<'a>(
     }
     let names: &[&str] = if model {
         &["model", "models"]
+    } else if provider == "cursor" {
+        &["effort", "reasoning", "thought_level"]
     } else if provider == "kimi" {
         &["thinking"]
     } else if provider == "droid" {
@@ -1000,7 +1047,9 @@ fn initial_config(
         model: current(SessionConfigOptionCategory::Model, &["model", "models"]),
         effort: current(
             SessionConfigOptionCategory::ThoughtLevel,
-            if provider == "kimi" {
+            if provider == "cursor" {
+                &["effort", "reasoning", "thought_level"]
+            } else if provider == "kimi" {
                 &["thinking"]
             } else if provider == "droid" {
                 &["reasoning_effort"]
@@ -1096,26 +1145,39 @@ async fn connection(
         .on_receive_request({
             let shared = shared.clone();
             async move |request: UntypedMessage, responder: Responder<Value>, _connection| {
-                if request.method() != "elicitation/create" {
-                    return Ok(Handled::No { message: (request, responder), retry: false });
-                }
-                let mut state = shared.state.lock().unwrap();
                 let params = request.params();
-                let schema = params.get("requestedSchema");
-                // One native session owns this connection. When an extension
-                // supplies a session ID, it must name that original session.
+                let (format,subject) = match request.method() {
+                    "cursor/ask_question" if shared.provider=="cursor" => {
+                        let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+                        if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
+                            responder.respond(serde_json::json!({"answers":{}}))?;
+                            return Ok(Handled::Yes);
+                        }
+                        let subject=serde_json::json!({"cursorQuestions":questions});
+                        (InputFormat::Cursor(questions),subject)
+                    }
+                    "elicitation/create" => {
+                        let schema=params.get("requestedSchema");
+                        if schema.is_none_or(|s| s.get("type").and_then(Value::as_str) != Some("object"))
+                            || params.get("mode").is_some_and(|m| m != "form") {
+                            responder.respond(serde_json::json!({"action":"cancel"}))?;
+                            return Ok(Handled::Yes);
+                        }
+                        (InputFormat::Form(schema.unwrap().clone()),params.clone())
+                    }
+                    _=>return Ok(Handled::No { message: (request, responder), retry: false }),
+                };
+                let mut state=shared.state.lock().unwrap();
                 if state.turn.is_none() || shared.stopping.load(Ordering::Acquire)
                     || params.get("sessionId").is_some_and(|id| id.as_str() != state.native_session.as_deref())
-                    || state.permissions.len() + state.inputs.len() >= 64
-                    || schema.is_none_or(|s| s.get("type").and_then(Value::as_str) != Some("object"))
-                    || params.get("mode").is_some_and(|m| m != "form") {
-                    responder.respond(serde_json::json!({"action":"cancel"}))?;
+                    || state.permissions.len() + state.inputs.len() >= 64 {
+                    responder.respond(format.cancel())?;
                     return Ok(Handled::Yes);
                 }
                 shared.started(&mut state);
                 let id = responder.id().to_string();
-                state.inputs.insert(id.clone(), (responder, schema.unwrap().clone()));
-                shared.emit(ProviderEvent::RequestOpened { request_id: id, class: RequestClass::Input, subject: params.clone(), deadline_ms: None });
+                state.inputs.insert(id.clone(), (responder, format));
+                shared.emit(ProviderEvent::RequestOpened { request_id: id, class: RequestClass::Input, subject, deadline_ms: None });
                 Ok(Handled::Yes)
             }
         }, agent_client_protocol::on_receive_request!())
@@ -1135,8 +1197,20 @@ async fn connection(
             }
         }, agent_client_protocol::on_receive_notification!())
         .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
-            connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(ClientCapabilities::new().terminal(false)).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
+            let mut capabilities=ClientCapabilities::new().terminal(false);
+            if shared.provider=="cursor" {
+                let mut meta=serde_json::Map::new();
+                meta.insert("parameterizedModelPicker".into(),Value::Bool(true));
+                capabilities=capabilities.meta(meta);
+            }
+            connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let session = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?;
+            if shared.provider=="cursor" && let Some(modes)=session.modes.as_ref()
+                && modes.current_mode_id.to_string().eq_ignore_ascii_case("plan")
+                && let Some(mode)=modes.available_modes.iter().find(|m| matches!(m.id.to_string().to_ascii_lowercase().as_str(),"agent"|"default"))
+            {
+                connection.send_request(SetSessionModeRequest::new(session.session_id.clone(),mode.id.clone())).block_task().await?;
+            }
             if shared.provider == "antigravity" {
                 let desired = shared.access_mode.clone().ok_or_else(|| config_error("missing Antigravity access mode"))?;
                 connection.send_request(SetSessionModeRequest::new(session.session_id.clone(), desired)).block_task().await?;
@@ -1214,8 +1288,8 @@ async fn connection(
                                     let _ = callback.stop.try_send(());
                                 }
                             }
-                            for (_, (responder, _)) in state.inputs.drain() {
-                                let _ = responder.respond(serde_json::json!({"action":"cancel"}));
+                            for (_, (responder, format)) in state.inputs.drain() {
+                                let _ = responder.respond(format.cancel());
                             }
                             for (_, (responder, _)) in state.permissions.drain() {
                                 let _ = responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
@@ -1240,8 +1314,8 @@ async fn connection(
                         if let Some(turn) = &mut state.turn && turn.id == turn_id {
                             connection.send_notification(CancelNotification::new(session_id.clone()))?;
                             turn.cancel_requested = true;
-                            for (_, (responder, _)) in state.inputs.drain() {
-                                let _ = responder.respond(serde_json::json!({"action":"cancel"}));
+                            for (_, (responder, format)) in state.inputs.drain() {
+                                let _ = responder.respond(format.cancel());
                             }
                             for (_, (responder, _)) in state.permissions.drain() {
                                 let _ = responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));

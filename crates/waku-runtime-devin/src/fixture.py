@@ -14,6 +14,11 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+cursor = Path(sys.argv[0]).name == "cursor-agent"
+if cursor:
+    config[1]["id"] = "effort"
+    config[1].pop("category")
+
 agy = Path(sys.argv[0]).name == "agy"
 if agy:
     config[0]["options"][1]["value"] = "model-b-high"
@@ -49,9 +54,13 @@ for raw in sys.stdin:
     request = json.loads(raw)
     method = request.get("method")
     if method == "initialize":
+        if cursor:
+            assert request["params"]["clientCapabilities"]["_meta"]["parameterizedModelPicker"]
         reply(request, {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}, "authMethods": []})
     elif method == "session/new":
         session = {"sessionId": "original", "configOptions": config}
+        if cursor:
+            session["modes"] = {"currentModeId":"plan","availableModes":[{"id":"plan","name":"Plan"},{"id":"agent","name":"Agent"}]}
         if fx:
             session["modes"] = {
                 "currentModeId": "plan",
@@ -65,7 +74,7 @@ for raw in sys.stdin:
             }
         reply(request, session)
     elif method == "session/set_mode":
-        assert (droid or fx or agy) and request["params"]["sessionId"] == "original"
+        assert (droid or fx or agy or cursor) and request["params"]["sessionId"] == "original"
         Path("access-mode").write_text(request["params"]["modeId"])
         if Path("reject-mode").exists():
             send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": "mode refused"}})
@@ -85,6 +94,8 @@ for raw in sys.stdin:
                     option["currentValue"] = params["value"]
         reply(request, {"configOptions": config})
     elif method == "session/prompt":
+        if cursor:
+            assert Path("access-mode").read_text() == "agent"
         if agy:
             assert Path("access-mode").read_text() == "default"
         if fx:
@@ -123,6 +134,12 @@ for raw in sys.stdin:
             else:
                 update_value = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "echo"}}
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": update_value}})
+        elif cursor and request["params"]["prompt"][0]["text"] == "input":
+            send({"jsonrpc":"2.0","id":"original-input","method":"cursor/ask_question","params":{"questions":[
+                {"id":"label","prompt":"Choose a label","options":[{"label":"fixture"}]},
+                {"id":"targets","prompt":"Select targets","allowMultiple":True,"options":[{"label":"one"},{"label":"two"}]},
+                {"id":"ready","prompt":"Continue?"}
+            ]}})
         elif request["params"]["prompt"][0]["text"] == "input":
             send({"jsonrpc":"2.0", "id":"original-input", "method":"elicitation/create", "params":{"sessionId":"original", "message":"Release label?", "requestedSchema":{"type":"object", "properties":{"label":{"type":"string"}}, "required":["label"]}}})
         elif request["params"]["prompt"][0]["text"] == "flood":

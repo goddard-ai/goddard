@@ -173,3 +173,33 @@ func TestStableDevinQuestionOrderMatchesRust(t *testing.T) {
 		t.Fatalf("Go %s, Rust %s", got.Payload, output)
 	}
 }
+
+func TestCursorQuestionsKeepWireIdentitiesAndMultipleChoice(t *testing.T) {
+	opening := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"q","class":"input","subject":{"cursorQuestions":[
+		{"prompt":"  Continue?  ","options":[null,{"label":" "}]},
+		{"prompt":"Select","id":"pick","allowMultiple":true,"options":[7,{"label":" first "}]},
+		{"prompt":"One","id":"single"},
+		{"prompt":"None","id":"empty","allowMultiple":true}
+	]}}}`)
+	projected, err := ProjectStableRequest("cursor", opening)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input struct{ Questions []stableInputQuestion }
+	if err := json.Unmarshal(projected.Payload, &input); err != nil {
+		t.Fatal(err)
+	}
+	q := input.Questions
+	if len(q) != 4 || q[0].ID != "Continue?" || len(q[0].Options) != 1 || q[0].Options[0].Label != "OK" || !q[1].MultiSelect || len(q[1].Options) != 1 || q[1].Options[0].Label != "first" {
+		t.Fatalf("questions: %+v", q)
+	}
+	raw, err := StableInputResolution("cursor", projected.InputSchema, []StableInputAnswer{
+		{QuestionID: "Continue?", Answers: []string{"OK"}},
+		{QuestionID: "single", Answers: []string{"one", "two"}},
+		{QuestionID: "single", Answers: []string{"ignored"}},
+		{QuestionID: "pick", Answers: []string{"first", "second"}},
+	})
+	if err != nil || string(raw) != `{"answers":{"empty":[],"pick":["first","second"],"single":"one"}}` {
+		t.Fatalf("response: %s, %v", raw, err)
+	}
+}

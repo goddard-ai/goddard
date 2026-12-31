@@ -149,6 +149,7 @@ mod unix {
                         "WAKU_RUNTIME_ANTIGRAVITY_BINARY",
                         AcpFactory::antigravity,
                     ),
+                    ("cursor", "WAKU_RUNTIME_CURSOR_BINARY", AcpFactory::cursor),
                     ("droid", "WAKU_RUNTIME_DROID_BINARY", AcpFactory::droid),
                     ("fx", "WAKU_RUNTIME_FX_BINARY", AcpFactory::fx),
                     ("kimi", "WAKU_RUNTIME_KIMI_BINARY", AcpFactory::kimi),
@@ -157,10 +158,10 @@ mod unix {
                         std::env::split_paths(&std::env::var_os("PATH")?)
                             .filter(|dir| dir.is_absolute())
                             .map(|dir| {
-                                dir.join(if provider == "antigravity" {
-                                    "agy"
-                                } else {
-                                    provider
+                                dir.join(match provider {
+                                    "antigravity" => "agy",
+                                    "cursor" => "cursor-agent",
+                                    _ => provider,
                                 })
                             })
                             .find(|path| path.is_file())

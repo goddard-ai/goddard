@@ -24,6 +24,11 @@ func TestCandidateDevinACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
 }
 
+func TestCandidateCursorACP(t *testing.T) {
+	t.Run("manual", func(t *testing.T) { testACP(t, "cursor", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "cursor", "ask", true) })
+}
+
 func TestCandidateKimiACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "kimi", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "kimi", "ask", true) })
@@ -53,6 +58,9 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	}
 	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
 	executable := provider
+	if provider == "cursor" {
+		executable = "cursor-agent"
+	}
 	if provider == "antigravity" {
 		executable = "agy"
 	}
@@ -80,6 +88,9 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	if provider == "kimi" {
 		t.Setenv("KIMI_CODE_HOME", filepath.Join(home, ".kimi-code"))
 		effortID = "thinking"
+	}
+	if provider == "cursor" {
+		effortID = "effort"
 	}
 	nextModel := "model-b"
 	if provider == "fx" {
@@ -128,7 +139,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	} {
 		t.Setenv(key, value)
 	}
-	if (provider == "goose" || provider == "antigravity") && readonly {
+	if (provider == "goose" || provider == "antigravity" || provider == "cursor") && readonly {
 		// Exercise normal PATH discovery as well as the explicit host override.
 		if err := os.Unsetenv("WAKU_RUNTIME_" + strings.ToUpper(provider) + "_BINARY"); err != nil {
 			t.Fatal(err)
@@ -184,6 +195,18 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			var card struct{ RequestID string }
 			if err := json.Unmarshal(msg.Event.Payload, &card); err != nil || card.RequestID == "" {
 				t.Fatalf("invalid %s request: %v", msg.Event.Kind, err)
+			}
+			if provider == "cursor" && msg.Event.Kind == "userInputRequested" {
+				var input struct {
+					Questions []struct {
+						ID          string
+						MultiSelect bool
+						Options     []struct{ Label string }
+					}
+				}
+				if json.Unmarshal(msg.Event.Payload, &input) != nil || len(input.Questions) != 3 || input.Questions[0].ID != "label" || !input.Questions[1].MultiSelect || len(input.Questions[2].Options) != 1 || input.Questions[2].Options[0].Label != "OK" {
+					t.Fatalf("unexpected Cursor questions: %s", msg.Event.Payload)
+				}
 			}
 			permission = card.RequestID
 		case "error":
@@ -269,7 +292,11 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			}
 			send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 		} else {
-			send(map[string]any{"type": "respondUserInput", "requestId": permission, "answers": []any{map[string]any{"questionId": "label", "answers": []string{"fixture"}}}})
+			answers := []any{map[string]any{"questionId": "label", "answers": []string{"fixture"}}}
+			if provider == "cursor" {
+				answers = append(answers, map[string]any{"questionId": "targets", "answers": []string{"two", "one"}})
+			}
+			send(map[string]any{"type": "respondUserInput", "requestId": permission, "answers": answers})
 		}
 		for finished <= i {
 			read()
@@ -308,7 +335,20 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		Content map[string]string
 	}
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
-	if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
+	if provider == "cursor" {
+		var native struct{ Answers map[string]any }
+		if err != nil || json.Unmarshal(raw, &native) != nil || native.Answers == nil {
+			t.Fatalf("invalid Cursor response: %s %v", raw, err)
+		}
+		got, _ := json.Marshal(native.Answers)
+		want := `{"label":"fixture","ready":"","targets":["two","one"]}`
+		if readonly {
+			want = "{}"
+		}
+		if string(got) != want {
+			t.Fatalf("Cursor answers: %s", got)
+		}
+	} else if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
 	}
 	if provider == "kimi" && !readonly {

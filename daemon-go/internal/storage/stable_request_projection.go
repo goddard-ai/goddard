@@ -82,6 +82,9 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 	}
 	var subject map[string]json.RawMessage
 	_ = json.Unmarshal(event["subject"], &subject)
+	if provider == "cursor" && class == "input" && subject["cursorQuestions"] != nil {
+		return projectCursorQuestions(*requestID, subject["cursorQuestions"])
+	}
 	if provider == "codex" {
 		projected, err := projectStableCodexRequest(*requestID, subject)
 		if err != nil && class == "tool" {
