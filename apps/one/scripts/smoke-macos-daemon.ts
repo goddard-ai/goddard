@@ -1650,12 +1650,18 @@ async function checkLandingFollowUp(client: WakuClient, project: Project) {
     refreshed = true
   }, await realpath(repo))
   let conflict: boolean
+  let receiptSaved = false
   try {
-    conflict = await landTask(client, task, 'local', fixtureStorage(), current, () => {},
-      warning => warnings.push(warning))
+    conflict = await landTask(client, task, 'local', fixtureStorage(), current,
+      () => { receiptSaved = true }, warning => warnings.push(warning), undefined, undefined, 'ja')
     const deadline = Date.now() + 5000
-    while (!refreshed && Date.now() < deadline) await Bun.sleep(20)
+    while ((!refreshed || !receiptSaved) && Date.now() < deadline) await Bun.sleep(20)
     if (!refreshed) throw new Error('Landing did not refresh the checked out base branch.')
+    const hydrated = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    const landed = hydrated.type === 'session' && hydrated.session?.messages.filter(
+      row => row.notice?.type === 'landed')
+    if (!landed || landed.length !== 1 || landed[0].content !== 'main に取り込みました')
+      throw new Error('Expected one Japanese landing receipt in the saved transcript.')
   } finally {
     unsubscribe()
   }

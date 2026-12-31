@@ -3198,6 +3198,7 @@ function DesktopWorkspace() {
   function landFromComposer(task: AgentSession, client: WakuClient) {
     dispatchComposerLand(task, client, paletteGitCommands(true)?.land ?? null, (message) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
+      desktopPreferences.locale,
     )
   }
   function acceptSuggestedGit(offer: GitOffer) {
@@ -6079,7 +6080,7 @@ function DesktopWorkspace() {
     if (!context) return
     const { current, delivery } = context
     // The land succeeded regardless of whether this optional follow-up can be delivered.
-    void remindAfterLanding({ ...owner, scope: { ...owner.scope, current } }, localStorage, delivery)
+    void remindAfterLanding({ ...owner, scope: { ...owner.scope, current } }, localStorage, delivery, desktopPreferences.locale)
       .catch(() => {})
   }
 

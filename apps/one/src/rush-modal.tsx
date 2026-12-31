@@ -691,7 +691,7 @@ export function RushModal({
                     tail.data as SavedTranscript | null,
                   )}
                   onLand={(source, owner) =>
-                    dispatchComposerLand(source, owner, commands()?.land ?? null, setNotice)
+                    dispatchComposerLand(source, owner, commands()?.land ?? null, setNotice, locale)
                   }
                   onRename={rename}
                   usageLive={session}

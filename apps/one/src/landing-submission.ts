@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 import type { PaletteGit } from './palette-git'
@@ -26,10 +27,11 @@ export function dispatchComposerLand(
   client: WakuClient,
   owner: PaletteGit['land'],
   notify: (text: string) => void,
+  locale: DesktopLocale = 'en',
 ) {
   const workspace = task.workspace
   if (workspace?.kind !== 'worktree') {
-    notify("This task works directly in the project checkout — there's nothing to land")
+    notify(desktopText(locale, 'git_panel.land_local_checkout'))
     return
   }
   if (

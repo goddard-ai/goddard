@@ -106,7 +106,7 @@ function fixture() {
   }
   const owner = client as unknown as WakuClient
   const progress = landingProgress(owner, task)
-  const run = () =>
+  const run = (locale?: 'ja' | 'zh-CN') =>
     landTask(
       owner,
       task,
@@ -115,6 +115,9 @@ function fixture() {
       () => state.active,
       () => {},
       () => {},
+      undefined,
+      undefined,
+      locale,
     )
   return { client, state, progress, run, writes, data, task, owner, storage, related, notify: () => notify() }
 }
@@ -467,4 +470,46 @@ test('a restored conflict refreshes the source worktree without touching the bas
   await Bun.sleep(0)
   expect(views).toEqual(['/wt'])
   stop?.()
+})
+
+test('localized landing success keeps the receipt ID and structured commit notice', async () => {
+  const f = fixture()
+  expect(await f.run('ja')).toBe(false)
+  expect(f.progress.message?.content).toBe('main に取り込みました')
+  expect(f.writes[1].payload).toMatchObject({
+    type: 'saveLandingReceipt',
+    receipt: { id, content: 'main に取り込みました', notice: { type: 'landed', base: 'main' } },
+  })
+})
+
+test('queued progress and cancellation save localized content without changing the queue operation', async () => {
+  const f = fixture()
+  f.state.queued = true
+  const pending = f.run('zh-CN')
+  await Bun.sleep(0)
+  expect(f.progress.message?.content).toBe('排队中 · 第 2 位')
+  f.progress.cancel?.()
+  await pending
+  await Bun.sleep(0)
+  expect(f.writes[1].payload).toMatchObject({ settled: false, receipt: { id, content: '排队中 · 第 2 位' } })
+  expect(f.writes[2].operation).toEqual({ type: 'cancelQueuedLanding', id })
+  expect(f.writes[3].payload).toMatchObject({ settled: true, receipt: { id, content: '已取消合入' } })
+  expect(f.progress.message?.content).toBe('已取消合入')
+})
+
+test('reopening a queued task in another language resumes the original job', async () => {
+  const f = await reopened()
+  const stop = resumeLandingProgress(f.owner, f.task, 'east', f.storage, () => true, undefined, 'ja')
+  try {
+    await Bun.sleep(0)
+    expect(f.progress.message?.content).toBe('待機中 · #2')
+    f.progress.cancel?.()
+    await Bun.sleep(0)
+    expect(f.progress.message?.content).toBe('取り込みをキャンセルしました')
+    expect(f.writes.map(row => row.operation?.type ?? row.payload.type)).toEqual([
+      'saveLandingReceipt', 'cancelQueuedLanding', 'saveLandingReceipt',
+    ])
+  } finally {
+    stop?.()
+  }
 })

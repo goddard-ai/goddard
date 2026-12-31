@@ -1,3 +1,4 @@
+import type { DesktopLocale } from './desktop-language'
 import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import { gitRoot } from './git-file-content'
 import type {
@@ -61,7 +62,7 @@ export function landingAcknowledgementKey(
 }
 
 // Store identifiers and history generations only. The daemon owns the landing result.
-export function landingReceipts(owner: Owner, storage: Storage | null) {
+export function landingReceipts(owner: Owner, storage: Storage | null, locale: DesktopLocale = 'en') {
   const { daemon, taskId, cwd, historyGeneration, incognito } = owner
   const scope = 'goddard.one.landing-receipt.v1:' + JSON.stringify([daemon, taskId, cwd])
   const journal = incognito ? null : storage
@@ -224,7 +225,7 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
     return operation
   }
   function save(client: WakuClient, id: string, landed: Landed, current = () => client.connected) {
-    return persist(client, landingOutcomeMessage(id, { landed }), current)
+    return persist(client, landingOutcomeMessage(id, { landed }, locale), current)
   }
   async function finishProgress(
     client: WakuClient,
@@ -238,7 +239,7 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
       (job.state !== 'finished' && job.state !== 'canceled')
     )
       return false
-    const receipt = landingJobMessage(job)
+    const receipt = landingJobMessage(job, locale)
     if (!receipt) return false
     await persist(client, receipt, current)
     return true
@@ -285,7 +286,7 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
           break
       }
       if (progress && (await finishProgress(client, job, current))) {
-        const message = landingJobMessage(job)
+        const message = landingJobMessage(job, locale)
         if (message && current()) onProgress?.(message)
         changed = true
         continue

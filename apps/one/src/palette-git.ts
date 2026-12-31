@@ -234,6 +234,7 @@ export function paletteGit(
               incognito: !!task.incognito,
             }
           },
+          locale,
         )
         if (current() && !stopped) refresh(conflict, 'landing')
         return

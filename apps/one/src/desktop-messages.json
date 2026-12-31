@@ -6494,10 +6494,20 @@
     "ja": "%{base} に取り込みました",
     "zh-CN": "已合入 %{base}"
   },
+  "git_panel.land_local_checkout": {
+    "en": "This task works directly in the project checkout — there's nothing to land",
+    "ja": "このタスクはプロジェクトのチェックアウトで直接作業しています — 取り込むものはありません",
+    "zh-CN": "此任务直接在项目检出目录中工作，没有需要合入的内容"
+  },
   "git_panel.already_landed": {
     "en": "%{base} already contains every commit here",
     "ja": "%{base} にはすでにすべてのコミットが含まれています",
     "zh-CN": "%{base} 已包含此处的所有提交"
+  },
+  "git_panel.already_landed_commit_prompt": {
+    "en": "Commit your changes if you haven't already",
+    "ja": "まだコミットしていない場合は、変更をコミットしてください",
+    "zh-CN": "如果尚未提交更改，请提交"
   },
   "git_panel.land_conflict_description": {
     "en": "Landing onto %{base} stopped midway — the conflicts are still in the working tree.",

@@ -1,0 +1,1 @@
+- In One, worktree landing progress, saved outcomes, cancellation and optional commit reminders follow the app language.

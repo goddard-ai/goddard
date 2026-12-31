@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { atomPayloadContent, type AgentSession } from '@waku/client'
 import { sendToWorktreeOwner, type LandingOwner, type OwnerDelivery } from './auto-resolve-landing'
 import { beginGitOperation, watchGitCheckout } from './git-operation'
@@ -17,6 +18,7 @@ export async function remindAfterLanding(
   owner: LandingOwner,
   storage: Storage,
   delivery: OwnerDelivery,
+  locale: DesktopLocale = 'en',
 ) {
   const { scope, landingTaskId } = owner
   const { client, daemon, cwd, remoteOwner } = scope
@@ -53,7 +55,7 @@ export async function remindAfterLanding(
       client,
       cwd,
       landingTaskId,
-      "Commit your changes if you haven't already",
+      desktopText(locale, 'git_panel.already_landed_commit_prompt'),
       delivery,
       visit.current,
       async () => {

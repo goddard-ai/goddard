@@ -33,6 +33,7 @@ function fixture() {
   data.set(key, record)
   const state = {
     reminder: false,
+    reminderText: "Commit your changes if you haven't already",
     dirty: true,
     head: 'stopped',
     localPath: '/wt',
@@ -92,7 +93,7 @@ function fixture() {
           return { type: 'workspace', result: { type: 'ack' } }
         case 'promptWithConfiguration':
           if (state.reminder)
-            expect(command.prompt).toBe("Commit your changes if you haven't already")
+            expect(command.prompt).toBe(state.reminderText)
           else expect(command.prompt).toContain('Then land the result')
           sent.push(id!)
           if (state.loseAck) throw new Error('offline')
@@ -122,7 +123,7 @@ function fixture() {
     queue: () => ({
       allowsComposerSend: (_, owner) => owner === client,
       async enqueue(owner, text) {
-        if (state.reminder) expect(text).toBe("Commit your changes if you haven't already")
+        if (state.reminder) expect(text).toBe(state.reminderText)
         else expect(text).toContain('git rebase --continue')
         queuedPrompts.push(text)
         queued.push(owner.id)
@@ -142,10 +143,10 @@ function fixture() {
     )
   return {
     run,
-    remind: () => {
+    remind: (locale?: 'ja' | 'zh-CN') => {
       state.reminder = true
       data.delete(key)
-      return remindAfterLanding(recovery, storage, delivery)
+      return remindAfterLanding(recovery, storage, delivery, locale)
     },
     task,
     sessions,
@@ -372,4 +373,16 @@ test('automatic landing recovery queues the localized landing instructions on th
   expect(f.queuedPrompts[0]).toContain('このワークツリーの `main`')
   expect(f.queuedPrompts[0]).toContain('git -C <path> merge --ff-only HEAD')
   expect(f.pending()).toBeFalse()
+})
+
+test('commit reminders use the app language for both immediate and queued delivery', async () => {
+  for (const busy of [true, false]) {
+    const f = fixture()
+    f.task.messages[0]!.content = 'Finished.'
+    if (busy) f.task.status = 'working'
+    f.state.reminderText = 'まだコミットしていない場合は、変更をコミットしてください'
+    expect(await f.remind('ja')).toBeTrue()
+    expect(f.queuedPrompts).toEqual(busy ? [f.state.reminderText] : [])
+    expect(f.sent).toEqual(busy ? [] : [f.task.id])
+  }
 })

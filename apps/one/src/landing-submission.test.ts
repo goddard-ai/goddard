@@ -63,6 +63,8 @@ test('composer landing cannot cross hosts, tasks, checkout paths or base changes
   dispatchComposerLand(task, client, null, notify)
   dispatchComposerLand({ ...task, workspace: { kind: 'local' } }, client, owner, notify)
   expect(notices.at(-1)).toContain('nothing to land')
+  dispatchComposerLand({ ...task, workspace: { kind: 'local' } }, client, owner, notify, 'zh-CN')
+  expect(notices.at(-1)).toContain('没有需要合入的内容')
   expect(starts).toBe(0)
   dispatchComposerLand(task, client, owner, notify)
   expect(starts).toBe(1)

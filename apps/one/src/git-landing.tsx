@@ -218,7 +218,7 @@ function QueuedLanding({
     try {
       storage = localStorage
     } catch {}
-    return landingReceipts({ daemon, taskId, cwd, historyGeneration, incognito }, storage)
+    return landingReceipts({ daemon, taskId, cwd, historyGeneration, incognito }, storage, locale)
   }
   useEffect(() => {
     if (incognito || view.phase !== 'known' || !client.landingReceiptsAvailable) return
@@ -262,6 +262,7 @@ function QueuedLanding({
       setActionError,
       (id) => { submitted = id },
       landingTasks(client),
+      locale,
     ).then(async (result) => {
       const job = store.get(taskId, cwd).job
       if ('landed' in result && submitted && job?.id === submitted && job.taskId === taskId &&

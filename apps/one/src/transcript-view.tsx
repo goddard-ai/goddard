@@ -49,7 +49,8 @@ import type { TurnReviewRequest } from './workspace-review-data'
 import { TranscriptTurnChanges, TranscriptTurnChangesPending } from './transcript-turn-changes'
 import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { Tooltip, VirtualList } from 'one/ui'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
@@ -302,6 +303,7 @@ export function TranscriptView({
   const updateSelection = () => setHasSelection(!!ownedSelection())
   const [previewError, setPreviewError] = useState<string | null>(null)
   const referenceRevision = useSnapshot(composerWorkItemRevision).value
+  const locale = useContext(DesktopLanguage)
   const progress = useSnapshot(landingProgress(client, task))
   const landingMessage = progress.message
   const sourceRows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
@@ -325,13 +327,13 @@ export function TranscriptView({
       stop?.()
       try {
         stop = resumeLandingProgress(client, task, landingDaemon, localStorage,
-          () => !!landingCurrentRef.current?.(), existingId)
+          () => !!landingCurrentRef.current?.(), existingId, locale)
       } catch {
         // Storage can be unavailable. The Git panel still exposes the daemon queue.
       }
     })
     return () => { unsubscribe(); stop?.() }
-  }, [client, task.id, task.incognito, task.history_generation, worktreePath, landingDaemon, existingId])
+  }, [client, task.id, task.incognito, task.history_generation, worktreePath, landingDaemon, existingId, locale])
   const tailWindow = live?.window ?? (data.kind === 'window' ? data.window : undefined)
   const tailSession = live?.session ?? (data.kind === 'legacy' ? data.session : null)
   const notices = bossNotices?.sessionId === task.id ? bossNotices : undefined
@@ -996,7 +998,7 @@ export function TranscriptView({
             {row.message.content}
             {progress.cancel && (
               <button type="button" className="retry-button" onClick={progress.cancel}>
-                Cancel queued landing
+                {desktopText(locale, 'git_panel.land_cancel_queued')}
               </button>
             )}
           </div>
@@ -1293,6 +1295,7 @@ export function TranscriptView({
       task.provider,
       toggleTurn,
       landingMessage,
+      locale,
       progress,
       client,
       workspacePath,

@@ -1232,6 +1232,8 @@ const keys = [
   'push_base.copy_error',
   'git_panel.landed',
   'git_panel.already_landed',
+  'git_panel.already_landed_commit_prompt',
+  'git_panel.land_local_checkout',
   'git_panel.land_confirm_title',
   'git_panel.land_confirm_description',
   'git_panel.land_confirm_description_one',

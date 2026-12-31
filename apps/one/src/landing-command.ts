@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { recordOperation } from './action-journal'
 import { invalidateCheckout } from './workspace-invalidation'
 import { offerLandedPush } from './landing-follow-up'
@@ -59,9 +60,10 @@ export function submitQueuedLanding(
   warn: (detail: string) => void,
   admitted?: (id: string) => void,
   catalog?: LandingCatalog,
+  locale: DesktopLocale = 'en',
 ) {
   const store = landingStore(client)
-  const journal = landingReceipts(owner, storage)
+  const journal = landingReceipts(owner, storage, locale)
   return store.land(
     owner.taskId,
     owner.cwd,
@@ -128,6 +130,7 @@ export async function landTask(
   warn: (detail: string) => void,
   stopped?: (attempt: LandingResolution['attempt']) => void,
   alreadyLanded?: () => void,
+  locale: DesktopLocale = 'en',
 ) {
   const workspace = task.workspace
   if (workspace?.kind !== 'worktree' || workspace.adoptedBy)
@@ -162,7 +165,7 @@ export async function landTask(
   const progress = landingProgress(client, task)
   let id: string = crypto.randomUUID()
   const created_at = Math.floor(Date.now() / 1000)
-  const label = base ? 'Landing onto ' + base + '…' : 'Landing…'
+  const label = base ? desktopText(locale, 'git_panel.landing_onto', { base }) : desktopText(locale, 'git_panel.landing')
   function show(content: string, notice?: Message['notice'], cancel: (() => void) | null = null) {
     progress.message = {
       id,
@@ -180,7 +183,7 @@ export async function landTask(
     let outcome: LandOutcome
     if (client.landingQueueAvailable) {
       const store = landingStore(client)
-      const journal = landingReceipts(owner, storage)
+      const journal = landingReceipts(owner, storage, locale)
       let submitted: string | undefined
       let started = false
       let checkingRoot = false
@@ -204,11 +207,11 @@ export async function landTask(
           return
         }
         id = job.id
-        const message = landingJobMessage(job)
+        const message = landingJobMessage(job, locale)
         if (!message) return
         if (view.phase === 'unavailable')
-          show('Landing status unavailable. Check Git before retrying.')
-        else if (view.phase === 'canceling') show('Canceling queued landing…')
+          show(desktopText(locale, 'git_panel.land_status_unavailable'))
+        else if (view.phase === 'canceling') show(desktopText(locale, 'git_panel.land_canceling'))
         else if (job.state === 'queued' || job.state === 'running') {
           show(
             message.content,
@@ -246,10 +249,10 @@ export async function landTask(
         }
       }
       unsubscribe = store.subscribe(task.id, cwd, update)
-      show('Requesting landing…')
+      show(desktopText(locale, 'git_panel.land_requesting'))
       const existing = store.get(task.id, cwd)
       if (existing.phase === 'unavailable')
-        throw new Error('Landing status unavailable. Check Git before retrying.')
+        throw new Error(desktopText(locale, 'git_panel.land_status_unavailable'))
       if (existing.job?.state === 'queued' || existing.job?.state === 'running') update()
       outcome = await submitQueuedLanding(
         client,
@@ -262,9 +265,10 @@ export async function landTask(
         (job) => {
           submitted = job
           id = job
-          show('Requesting landing…')
+          show(desktopText(locale, 'git_panel.land_requesting'))
         },
         catalog.type === 'taskState' ? catalog : undefined,
+        locale,
       )
       const admitted = store.get(task.id, cwd).job
       if (
@@ -289,15 +293,15 @@ export async function landTask(
       if ('landed' in outcome) offerLandedPush(client, owner, outcome.landed.base)
       if ('alreadyLanded' in outcome && current()) alreadyLanded?.()
     }
-    const result = landingOutcomeMessage(id, outcome)
+    const result = landingOutcomeMessage(id, outcome, locale)
     show(result.content, result.notice)
     return 'conflict' in outcome
   } catch (cause) {
     if (cause instanceof LandingCanceledError) {
-      show('Landing canceled')
+      show(desktopText(locale, 'git_panel.land_canceled'))
       return false
     }
-    show(cause instanceof Error ? cause.message : 'Landing status unavailable')
+    show(cause instanceof Error ? cause.message : desktopText(locale, 'git_panel.land_status_unavailable'))
     throw cause
   } finally {
     unsubscribe?.()
@@ -314,6 +318,7 @@ export function resumeLandingProgress(
   storage: Storage,
   current: () => boolean,
   existingId?: string,
+  locale: DesktopLocale = 'en',
 ) {
   if (
     !client.landingQueueAvailable ||
@@ -334,6 +339,7 @@ export function resumeLandingProgress(
       incognito: false,
     },
     storage,
+    locale,
   )
   const ids = new Set(journal.pendingProgress())
   const refreshed = new Set<string>()
@@ -354,15 +360,15 @@ export function resumeLandingProgress(
     if (view.phase === 'unavailable' || !client.connected) {
       progress.message = landingMessage(
         job.id,
-        'Landing status unavailable. Check Git before retrying.',
+        desktopText(locale, 'git_panel.land_status_unavailable'),
       )
       return
     }
     if (!(await verifyLandingCheckout(client, cwd, job)) || !valid()) return
-    const message = landingJobMessage(job)
+    const message = landingJobMessage(job, locale)
     if (!message) return
     progress.message =
-      view.phase === 'canceling' ? landingMessage(job.id, 'Canceling queued landing…') : message
+      view.phase === 'canceling' ? landingMessage(job.id, desktopText(locale, 'git_panel.land_canceling')) : message
     if (job.state === 'queued' && view.phase === 'known') {
       cancel = () => {
         if (valid() && client.connected && store.get(taskId, cwd).job?.id === job.id)
