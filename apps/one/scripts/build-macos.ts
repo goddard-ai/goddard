@@ -78,6 +78,11 @@ const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
 for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts' })) {
   run('/usr/bin/plutil', ['-replace', key, '-string', value, join(bundle, 'Contents/Info.plist')])
 }
+// Replace One's generated icon before the final signature, as in scripts/bundle.sh.
+copyFileSync(
+  join(repository, 'resources', profile.directory === 'debug' ? 'AppIconDev.icns' : 'AppIcon.icns'),
+  join(bundle, 'Contents/Resources/AppIcon.icns'),
+)
 const fonts = join(bundle, 'Contents/Resources/fonts')
 mkdirSync(fonts, { recursive: true })
 for (const file of fontResources) {

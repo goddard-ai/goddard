@@ -1,0 +1,1 @@
+- The One macOS app now uses the same Finder and Dock icons as the corresponding Goddard release and debug builds.

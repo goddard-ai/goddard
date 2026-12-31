@@ -40,3 +40,19 @@ export function previewExecutables(app: string) {
   }
   return programs
 }
+
+// Check the load command for the slice we will actually run. The SDK and
+// linker versions in the same output can be newer than the deployment target.
+export function checkMacOSMinimum(executable: string, build: string, declared: string) {
+  const minimum = /^\s*minos\s+(\d+\.\d+(?:\.\d+)?)\s*$/m.exec(build)?.[1]
+  if (!minimum || !/^\s*platform\s+MACOS\s*$/m.test(build))
+    throw new Error(`Missing macOS deployment target for ${executable}.`)
+  if (!/^\d+\.\d+(?:\.\d+)?$/.test(declared))
+    throw new Error('Invalid LSMinimumSystemVersion in the preview.')
+  // A missing patch means zero here. Bun otherwise accepts it as a wildcard.
+  const version = (value: string) => (value.split('.').length === 2 ? value + '.0' : value)
+  if (Bun.semver.order(version(minimum), version(declared)) > 0)
+    throw new Error(
+      `${executable} requires macOS ${minimum}, but the preview declares ${declared}.`,
+    )
+}

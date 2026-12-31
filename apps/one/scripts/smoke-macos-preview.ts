@@ -1,6 +1,6 @@
 import { codeFaces, fontResources } from './bundled-fonts'
 import { checkDistributionSignature, distributionOptions } from './preview-distribution'
-import { previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
+import { checkMacOSMinimum, previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
@@ -103,11 +103,15 @@ async function verifyPreview(archive: string) {
   const repository = fileURLToPath(new URL('../../../', import.meta.url))
   const version = await cargoPackageVersion(repository, 'waku')
   const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
-  for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts' })) {
+  for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts', CFBundleIconFile: 'AppIcon' })) {
     const field = Bun.spawnSync(['/usr/bin/plutil', '-extract', key, 'raw', '-o', '-', plist])
     if (field.exitCode !== 0 || field.stdout.toString().trim() !== value)
       throw new Error(`The relocated preview must have ${key} = ${value}.`)
   }
+  const icon = profile === 'release' ? 'AppIcon.icns' : 'AppIconDev.icns'
+  const packagedIcon = await readFile(join(app, 'Contents/Resources/AppIcon.icns'))
+  if (!packagedIcon.equals(await readFile(join(repository, 'resources', icon))))
+    throw new Error(`Expected the desktop ${icon} in the relocated ${profile} preview.`)
   await checkBundledFonts(repository)
   const schemes = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,
@@ -123,6 +127,11 @@ async function verifyPreview(archive: string) {
   if (bundleId.exitCode !== 0 || !identity || ['org.goddardai.app', 'org.goddardai.app.debug'].includes(identity))
     throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
+  const minimum = Bun.spawnSync([
+    '/usr/bin/plutil', '-extract', 'LSMinimumSystemVersion', 'raw', '-o', '-', plist,
+  ])
+  if (minimum.exitCode !== 0) throw new Error('Missing preview LSMinimumSystemVersion.')
+  const declared = minimum.stdout.toString().trim()
   const architecture = process.arch === 'x64' ? 'x86_64' : process.arch
   const helper = 'Helpers/One Computer Use.app'
   const helperId = Bun.spawnSync([
@@ -138,6 +147,9 @@ async function verifyPreview(archive: string) {
     const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
     if (result.exitCode !== 0)
       throw new Error(`The preview executable ${executable} is missing the ${architecture} slice.`)
+    const build = Bun.spawnSync(['/usr/bin/xcrun', 'vtool', '-arch', architecture, '-show-build', path])
+    if (build.exitCode !== 0) throw new Error(`Could not inspect the deployment target for ${executable}.`)
+    checkMacOSMinimum(executable, build.stdout.toString(), declared)
     if (team) checkDistributionSignature(path, team)
     else await run('/usr/bin/codesign', '--verify', '--strict', path)
   }

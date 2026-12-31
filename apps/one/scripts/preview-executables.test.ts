@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { previewExecutables } from './preview-executables'
+import { checkMacOSMinimum, previewExecutables } from './preview-executables'
 
 test.skipIf(process.platform !== 'darwin')(
   'relocated preview requires runnable programs and correct app entry points',
@@ -49,3 +49,16 @@ test.skipIf(process.platform !== 'darwin')(
     }
   },
 )
+
+test('preview cannot advertise an older macOS than its client or libraries support', () => {
+  const build = '  cmd LC_BUILD_VERSION\n platform MACOS\n    minos 26.0\n      sdk 27.3\n'
+  expect(() => checkMacOSMinimum('One', build, '26.0')).not.toThrow()
+  expect(() => checkMacOSMinimum('One', build, '13.0')).toThrow('requires macOS 26.0')
+  expect(() =>
+    checkMacOSMinimum('OneSwiftPackages', build.replace('26.0', '26.0.1'), '26.0'),
+  ).toThrow('26.0.1')
+  expect(() => checkMacOSMinimum('One', build.replace('MACOS', 'IOS'), '26.0')).toThrow(
+    'deployment target',
+  )
+  expect(() => checkMacOSMinimum('One', build, '')).toThrow('LSMinimumSystemVersion')
+})

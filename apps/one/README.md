@@ -19,7 +19,9 @@ bun install --filter @waku/one --ignore-scripts
 ```
 
 The installer verifies the downloaded CLI checksum and exact version. For
-native macOS builds, use an Apple Silicon Mac with Xcode. The first build also
+native macOS builds, use an Apple Silicon Mac with Xcode. The One preview
+requires macOS 26 or later. On an older Mac, keep using the existing Goddard
+desktop app. The first build also
 downloads the native support files for this One release. The Computer Use
 helper builds from the pinned Cua SDK and requires Git and Xcode’s Swift compiler.
 
@@ -127,7 +129,9 @@ GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/sm
 ```
 
 Every **One desktop** workflow run unpacks the macOS archive and checks
-the app signature, WebKit terminal, runtime host, and bundled daemon.
+the app signature, deployment targets, profile-specific app icon, WebKit
+terminal, runtime host, and bundled daemon. The check fails if a bundled
+executable or library requires a newer macOS version than the app declares.
 To download the zip, run the workflow manually. Only manual runs upload
 the verified archive as a macOS artifact.
 
