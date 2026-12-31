@@ -457,6 +457,18 @@ describe("WakuClient", () => {
     expect(revisions).toEqual([7]);
   });
 
+  test("routes full automation documents on RPC connections until unsubscribed", async () => {
+    const { client, sockets } = fixture({ receiveRuntimeEvents: false });
+    const socket = await connect(client, sockets);
+    const documents: unknown[] = [];
+    const stop = client.subscribeAutomations((state) => documents.push(state));
+    const state = { automations: [], runs: [] };
+    socket.receive({ type: "automationsChanged", state });
+    stop();
+    socket.receive({ type: "automationsChanged", state });
+    expect(documents).toEqual([state]);
+  });
+
   test("routes agent wireframe previews independently of comment changes", async () => {
     const { client, sockets } = fixture();
     const socket = await connect(client, sockets);

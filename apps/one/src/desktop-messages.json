@@ -6944,6 +6944,16 @@
     "ja": "フレンド",
     "zh-CN": "好友"
   },
+  "automations.deleted_name": {
+    "en": "Deleted automation",
+    "ja": "削除されたオートメーション",
+    "zh-CN": "已删除的自动化"
+  },
+  "automations.daemon_unreachable": {
+    "en": "That daemon is not connected.",
+    "ja": "そのデーモンには接続されていません。",
+    "zh-CN": "该守护进程未连接。"
+  },
   "speed_reader.image": {
     "en": "Image",
     "ja": "画像",

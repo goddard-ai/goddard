@@ -1,6 +1,8 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'automations.deleted_name',
+  'automations.daemon_unreachable',
   'command_palette.rush_current_task',
   'command_palette.stop_rushing_current_task',
   'rush.toggle',

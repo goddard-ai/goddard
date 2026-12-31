@@ -1,0 +1,120 @@
+import type { Automation, AutomationInput, AutomationRun, AutomationsState, WakuClient } from '@waku/client'
+import { desktopText, type DesktopLocale } from './desktop-language'
+
+export type AutomationHost = {
+  key: string
+  client: WakuClient
+  state: AutomationsState
+}
+
+export type ScheduleRow = { host: AutomationHost; automation: Automation }
+export type RunRow = { host: AutomationHost; name: string; run: AutomationRun }
+
+// Each broadcast replaces the full document. A delayed read from the same
+// connection must not undo a broadcast, even if that read failed.
+export function watchAutomations(
+  client: WakuClient,
+  publish: (state: AutomationsState | null) => void,
+  failed: () => void,
+) {
+  let revision = 0
+  const stopUpdates = client.subscribeAutomations(state => {
+    if (!client.connected) return
+    revision++
+    publish(state)
+  })
+  const stopConnection = client.subscribeConnectionState(connection => {
+    const read = ++revision
+    publish(null)
+    if (connection !== 'connected') return
+    void client.request({ type: 'getAutomations' }).then(
+      reply => {
+        if (revision !== read) return
+        if (reply.type === 'automations') publish(reply.state)
+        else failed()
+      },
+      () => {
+        if (revision === read) failed()
+      },
+    )
+  })
+  return () => {
+    revision++
+    stopConnection()
+    stopUpdates()
+  }
+}
+
+function compare(a: string, b: string) {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function scheduleRows(hosts: readonly AutomationHost[], query: string) {
+  const needle = query.trim().toLowerCase()
+  const rows: ScheduleRow[] = []
+  for (const host of hosts) {
+    for (const automation of host.state.automations) {
+      if (!needle || [automation.name, automation.prompt, automation.projectPath].some(
+        text => text.toLowerCase().includes(needle),
+      )) rows.push({ host, automation })
+    }
+  }
+  return rows.sort((a, b) =>
+    compare(a.automation.name.toLowerCase(), b.automation.name.toLowerCase()) ||
+    compare(a.host.key, b.host.key) || compare(a.automation.id, b.automation.id),
+  )
+}
+
+export function automationRunRows(hosts: readonly AutomationHost[], query: string, locale: DesktopLocale) {
+  const needle = query.trim().toLowerCase()
+  const rows: RunRow[] = []
+  for (const host of hosts) {
+    const names = new Map(host.state.automations.map(a => [a.id, a.name]))
+    for (const run of host.state.runs) {
+      const name = names.get(run.automationId) ?? desktopText(locale, 'automations.deleted_name')
+      if (!needle || name.toLowerCase().includes(needle) || run.error?.toLowerCase().includes(needle))
+        rows.push({ host, name, run })
+    }
+  }
+  return rows.sort((a, b) => b.run.scheduledFor - a.run.scheduledFor)
+}
+
+// The daemon owns webhook credentials, run history and scheduling timestamps.
+export function automationInput(a: Automation, enabled = a.enabled): AutomationInput {
+  return {
+    id: a.id,
+    name: a.name,
+    prompt: a.prompt,
+    provider: a.provider,
+    model: a.model,
+    projectPath: a.projectPath,
+    workspace: a.workspace,
+    baseBranch: a.baseBranch,
+    sessionId: a.sessionId,
+    schedule: a.schedule,
+    webhook: a.webhookSecret !== null,
+    timezone: a.timezone,
+    enabled,
+    precheck: a.precheck,
+    missedRunGraceMinutes: a.missedRunGraceMinutes,
+    reuseSession: a.reuseSession,
+  }
+}
+
+export async function changeAutomation(
+  row: ScheduleRow,
+  action: 'pause' | 'resume' | 'remove' | 'run',
+  current: (key: string) => AutomationHost | undefined,
+  locale: DesktopLocale,
+) {
+  const { host, automation } = row
+  const { client } = host
+  const live = current(host.key)
+  if (!client.connected || live?.client !== client || !live.state.automations.includes(automation))
+    throw new Error(desktopText(locale, 'automations.daemon_unreachable'))
+  const automationId = automation.id
+  // Never replay a manual run on reconnect. The next document carries its result.
+  if (action === 'run') return client.request({ type: 'runAutomationNow', automationId })
+  if (action === 'remove') return client.request({ type: 'removeAutomation', automationId })
+  return client.request({ type: 'upsertAutomation', input: automationInput(automation, action === 'resume') })
+}

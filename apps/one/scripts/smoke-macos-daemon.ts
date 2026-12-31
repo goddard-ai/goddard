@@ -79,6 +79,7 @@ import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-
 import { pushWorkspaceBranch } from '../src/workspace-push'
 import { gitLandingQueue } from '../src/git-landing-queue-state'
 import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
+import { changeAutomation, scheduleRows, watchAutomations, type AutomationHost } from '../src/automations'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -111,13 +112,14 @@ import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcrip
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
+const automationsOnly = process.argv[2] === '--automations-only'
 const archiveOnly = process.argv[2] === '--archive-only'
 const integrationsOnly = process.argv[2] === '--integrations-only'
 const gitOnly = process.argv[2] === '--git-only'
 const promptOnly = process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
-const focused = archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const focused = automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -1622,6 +1624,54 @@ async function checkLostBaseSync(daemon: ReturnType<typeof makeDaemon>, client: 
       git(repo, 'rev-parse', 'HEAD') !== rebased || git(task, 'rev-parse', 'HEAD') !== taskHead)
     throw new Error('Reviewed sync recovery did not publish just the rebased base branch.')
   console.log('Bundled daemon preserved a sibling base rebase across a lost reply and pushed only after review.')
+}
+
+async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: string) {
+  const writer = await connect(daemon)
+  const client = await connect(daemon, true)
+  let host: AutomationHost | undefined
+  let failed = false
+  const current = () => host
+  const stop = watchAutomations(client, state => {
+    host = state ? { key: 'local', client, state } : undefined
+  }, () => { failed = true })
+  async function waitFor(count: number) {
+    const deadline = Date.now() + 5000
+    while (current()?.state.automations.length !== count) {
+      if (failed || Date.now() >= deadline) throw new Error('Missing automation document.')
+      await Bun.sleep(15)
+    }
+    return current()!
+  }
+  try {
+    await waitFor(0)
+    const saved = await writer.request({
+      type: 'upsertAutomation',
+      input: {
+        id: null, name: 'Paused fixture', prompt: 'Do not dispatch', provider: 'codex', model: null,
+        projectPath: home, workspace: 'local', baseBranch: null, sessionId: null,
+        schedule: null, webhook: false, timezone: null, enabled: false, precheck: null,
+        missedRunGraceMinutes: null, reuseSession: false,
+      },
+    })
+    const original = scheduleRows([await waitFor(1)], 'paused')[0]
+    if (saved.type !== 'automation' || !original || original.automation.id !== saved.automation.id)
+      throw new Error('The second client missed a new paused automation.')
+    client.disconnect()
+    if (current()) throw new Error('Disconnected automation owner remained actionable.')
+    await client.connect()
+    const restored = scheduleRows([await waitFor(1)], 'paused')[0]
+    if (!restored || restored.automation.id !== original.automation.id || restored.automation.enabled)
+      throw new Error('Reconnection lost the paused schedule.')
+    const removed = await changeAutomation(restored, 'remove', current, 'en')
+    if (removed.type !== 'ack' || (await waitFor(0)).state.runs.length)
+      throw new Error('Automation removal did not settle cleanly.')
+    console.log('Automation seed, peer broadcast, reconnect and removal passed without dispatch.')
+  } finally {
+    stop()
+    writer.disconnect()
+    client.disconnect()
+  }
 }
 
 async function checkLandingFollowUp(client: WakuClient, project: Project) {
@@ -3598,6 +3648,17 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (automationsOnly || !focused) {
+    const home = join(data, 'automations-home')
+    await mkdir(home)
+    const daemon = makeDaemon(home)
+    try {
+      await checkAutomations(daemon, home)
+    } finally {
+      await daemon.stop()
+    }
+    if (automationsOnly) return
   }
   if (archiveOnly || !focused) {
     const home = join(data, 'archive-settings-home')

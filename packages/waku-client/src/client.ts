@@ -3,6 +3,7 @@ import {
   type ClientMessage,
   type Command,
   type DaemonSettings,
+  type AutomationsState,
   type FriendsState,
   type PairingState,
   type ReplayCursor,
@@ -159,6 +160,7 @@ export class WakuClient {
   private taskStateListeners = new Set<(revision: number) => void>();
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
   private friendFeed?: { sessionId: string; event: EventListener; closed(revoked: boolean): void };
+  private automationListeners = new Set<(state: AutomationsState) => void>();
   private friendsListeners = new Set<(state: FriendsState) => void>();
   private pairingListeners = new Set<(state: PairingState) => void>();
   private bossSpeechListeners = new Set<(request: BossSpeechRequest) => void>();
@@ -532,6 +534,11 @@ export class WakuClient {
     return feed;
   }
 
+  subscribeAutomations(listener: (state: AutomationsState) => void): () => void {
+    this.automationListeners.add(listener);
+    return () => this.automationListeners.delete(listener);
+  }
+
   subscribeFriends(listener: (state: FriendsState) => void): () => void {
     this.friendsListeners.add(listener);
     return () => this.friendsListeners.delete(listener);
@@ -678,6 +685,10 @@ export class WakuClient {
     }
     if (message.type === "settingsChanged") {
       for (const listener of this.settingsListeners) listener(message.settings);
+      return;
+    }
+    if (message.type === "automationsChanged") {
+      for (const listener of this.automationListeners) listener(message.state);
       return;
     }
     if (message.type === "friendsChanged") {
