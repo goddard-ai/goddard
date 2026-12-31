@@ -818,7 +818,7 @@ export function TranscriptView({
   const renderRow = useCallback(
     (row: PresentedRow) => {
       if (row.kind === 'counsel') return counsel ? (
-        <CounselCard cards={counsel} session={task.id} record={row.record} tasks={reportTasks} visit={onLinkPress} />
+        <CounselCard cards={counsel} session={task.id} record={row.record} tasks={reportTasks} />
       ) : null
       if (row.kind === 'report') {
         const key = 'report-' + row.reports[0]!.eventId

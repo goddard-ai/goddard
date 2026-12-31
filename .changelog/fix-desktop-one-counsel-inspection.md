@@ -1,0 +1,1 @@
+- In One, opening a source on a remote Counsel recommendation keeps archived tasks archived and follows a rotated Boss chat to its current session.

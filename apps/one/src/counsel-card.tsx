@@ -24,7 +24,7 @@ export type CounselCards = {
   advice: ReturnType<typeof createAdvice>
   prompt: { current: ComposerPromptHandle | null }
   openBoss: () => void
-  inspectSource?: (id: string) => void
+  inspectSource: (id: string) => void
 }
 
 export function CounselCard({
@@ -32,13 +32,11 @@ export function CounselCard({
   session,
   record,
   tasks,
-  visit,
 }: {
   cards: CounselCards
   session: string
   record: Recommendation
   tasks?: readonly { id: string; title?: string; auto_title?: string | null }[]
-  visit?: (target: string) => void
 }) {
   const { advice, prompt, openBoss } = cards
   const { id, status, approvedRevision } = record
@@ -128,11 +126,9 @@ export function CounselCard({
                   key={source.sessionId}
                   type="button"
                   data-link="true"
-                  disabled={!cards.inspectSource && !visit}
                   onClick={() => {
                     if (!advice.current(session, record)) return
-                    if (cards.inspectSource) cards.inspectSource(source.sessionId)
-                    else visit?.('goddard://task/' + source.sessionId)
+                    cards.inspectSource(source.sessionId)
                   }}
                 >
                   <span className={styles.historyTitle}>

@@ -68,6 +68,8 @@ import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
 import { createDesktopNavigationHistory, localInspectionFor, matchesInspection } from '../src/desktop-navigation-history'
 import { remoteTaskVisit } from '../src/remote-palette'
+import { managedChats } from '../src/managed-chats'
+import { remoteManagedInspection } from '../src/remote-managed-chats'
 import { sidebarDormancyTargets } from '../src/sidebar-selection'
 import { sidebarTaskDormant } from '../src/sidebar-tasks'
 import { restoreDormantWorkspace } from '../src/restore-dormant-workspace'
@@ -3421,8 +3423,13 @@ async function checkRemoteArchiveBatch(client: WakuClient, project: Project, add
       throw new Error('Remote archive did not retain both receipts in order.')
     const source = pending[0]!
     const identity = remotes.identityFor(host.id)!
-    const inspection = remoteTaskVisit(host.id, identity, source, 'inspect')
-    if (!await catalogs.selection.select(inspection)) throw new Error('Could not inspect the archived source.')
+    const remote = remotes.clientFor(host.id)
+    if (!remote) throw new Error('Missing remote source client.')
+    const inspection = remoteManagedInspection(remotes, {
+      hostId: host.id, name: host.name, identity, client: remote, rows: [], chats: managedChats(remote),
+    }, source.id)
+    if (!inspection?.inspection || !await catalogs.selection.select(inspection))
+      throw new Error('Could not inspect the archived Counsel source.')
     const { transcript, live } = catalogs.selection
     const deadline = Date.now() + 5000
     while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)

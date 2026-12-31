@@ -5,6 +5,7 @@ import {
   observeRemoteChats,
   openRemoteChat,
   remoteChatIds,
+  remoteManagedInspection,
   type RemoteChatHost,
 } from './remote-managed-chats'
 import { managedProject, counselReviewPrompt } from './managed-chats'
@@ -259,6 +260,50 @@ test('only the connected owner receives a Boss swap for identical remote session
     f.hosts.a!.phase = 'offline'
     await Bun.sleep(0)
     expect(swaps).toHaveLength(1)
+  } finally {
+    f.stop()
+  }
+})
+
+test('Counsel inspects ordinary archived sources on its own live host without restoring them', async () => {
+  const f = await fixture()
+  try {
+    const host = f.rows().find(row => row.hostId === 'a')!
+    const source = { ...newTask('repo'), id: 'report', archived_at: 123, metadata_revision: 9 }
+    const catalog = { type: 'taskState', sessions: [source] }
+    Object.assign(f.hosts.b!, { catalog })
+    const inspect = () => remoteManagedInspection(f.remotes, host, source.id)
+    expect(inspect()).toBeNull()
+    Object.assign(f.hosts.a!, { catalog: { sessions: [source] } })
+    expect(inspect()).toBeNull()
+    Object.assign(f.hosts.a!, { catalog })
+    const target = { hostId: 'a', identity: host.identity, projectId: 'repo', sessionId: 'report' }
+    expect(inspect()).toEqual({ ...target, inspection: { at: 123, revision: 9 } })
+    Object.assign(f.hosts.a!, { catalog: { ...catalog, sessions: [{ ...source, archived_at: null }] } })
+    expect(inspect()).toEqual(target)
+    f.hosts.a!.phase = 'offline'
+    expect(inspect()).toBeNull()
+    f.daemons.a = daemon('replacement')
+    f.hosts.a!.phase = 'connected'
+    expect(inspect()).toBeNull()
+    expect(f.refreshes).toEqual([])
+  } finally {
+    f.stop()
+  }
+})
+
+test('source inspection follows a rotated Boss chat without redirecting an archived employee', async () => {
+  const f = await fixture()
+  try {
+    const host = f.rows().find(row => row.hostId === 'a')!
+    const retired = { ...task, project_id: 'a', id: 'old', archived_at: 123 }
+    const active = { ...task, project_id: 'a', id: 'boss' }
+    const employee = { ...retired, project_id: 'repo', id: 'employee' }
+    Object.assign(f.hosts.a!, { catalog: { type: 'taskState', sessions: [retired, active, employee] } })
+    expect(remoteManagedInspection(f.remotes, host, 'old')?.sessionId).toBe('boss')
+    expect(remoteManagedInspection(f.remotes, host, 'employee')).toMatchObject({
+      sessionId: 'employee', inspection: { at: 123 },
+    })
   } finally {
     f.stop()
   }

@@ -1,6 +1,7 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
 import {
+  bossLinkTarget,
   managedChats,
   openManagedChat,
   type ChatReset,
@@ -27,6 +28,18 @@ export function ownsChatHost(remotes: Remotes, host: RemoteChatHost) {
     remotes.clientFor(host.hostId) === host.client &&
     host.client.connected
   )
+}
+
+// Recommendation sources belong to the daemon that supplied the card.
+// A generic task link would restore an archived source as a side effect.
+export function remoteManagedInspection(remotes: Remotes, host: RemoteChatHost, id: string) {
+  if (!ownsChatHost(remotes, host)) return null
+  const catalog = remotes.state.hosts[host.hostId]?.catalog
+  if (!catalog || !('type' in catalog) || catalog.type !== 'taskState') return null
+  const source = catalog.sessions.find(task => task.id === id)
+  if (!source || source.friend_peer_id || source.side_chat_of) return null
+  const task = bossLinkTarget(source, catalog.sessions, host.chats)
+  return remoteTaskVisit(host.hostId, host.identity, task, 'inspect')
 }
 
 // Only observe existing, verified connections. Neither a cached host nor an

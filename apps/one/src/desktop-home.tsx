@@ -7,7 +7,7 @@ import { removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
-import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
+import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, remoteManagedInspection, type RemoteChatHost } from './remote-managed-chats'
 import { bossLinkTarget, cachedManagedProject, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
@@ -4166,7 +4166,7 @@ function DesktopWorkspace() {
   async function openTaskVisit(requestedId: string, messageId?: string, signal?: AbortSignal, mode: 'visit' | 'inspect' = 'visit') {
     const client = connectedClient
     const requested = taskState?.sessions.find((task) => task.id === requestedId)
-    const selected = requested && taskState && mode === 'visit' && !messageId
+    const selected = requested && taskState && !messageId
       ? bossLinkTarget(requested, taskState.sessions, chats) : requested
     if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
     const inspection = mode === 'inspect' || selected.boss_managed ? localInspectionFor(selected) : undefined
@@ -8082,11 +8082,9 @@ function DesktopWorkspace() {
         if (!next) return unavailable()
         const select = async () => {
           if (!selectedChatHost) return openTaskVisit(successor, undefined, undefined, 'inspect')
-          const { hostId, identity } = selectedChatHost
-          const catalog = remoteWorkspace?.remotes.state.hosts[hostId]?.catalog
-          const task = catalog?.sessions.find(row => row.id === successor)
-          if (!task) return unavailable()
-          return openRemoteTask(remoteTaskVisit(hostId, identity, task, 'inspect'))
+          const target = remoteWorkspace && remoteManagedInspection(remoteWorkspace.remotes, selectedChatHost, successor)
+          if (!target) return unavailable()
+          return openRemoteTask(target)
         }
         void select().then(opened => {
           if (opened && stillAssigned() && roster.recipients[successor]?.identity.id === next.identity.id)
@@ -8824,8 +8822,17 @@ function DesktopWorkspace() {
           <RemoteTranscript
             enterSteers={desktopPreferences.enterSteers}
             counselCards={selectedChatHost && remoteCounsel?.sessionId === remoteRow?.task.id
-              ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
-                  openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
+              ? {
+                  advice: selectedChatHost.chats.advice,
+                  prompt: remotePrompt,
+                  openBoss: () => void visitManagedChat('boss', selectedChatHost),
+                  inspectSource: id => {
+                    if (!managedVisit()) return
+                    const target = remoteManagedInspection(remoteWorkspace.remotes, selectedChatHost, id)
+                    if (!target) return setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+                    void openRemoteTask(target)
+                  },
+                } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
             managedHeader={managedHeader}
             bossProjectId={historyChatHost?.rows.find(row => row.role === 'boss')?.identity?.id}
