@@ -115,6 +115,7 @@ type GitPanelProps = {
   task: null
   terminal: {
     pane: string
+    privateTask: boolean
     draft: TerminalGitDraft
     verifyRoot: () => Promise<boolean>
     refreshRoot: () => Promise<boolean>
@@ -199,6 +200,7 @@ function ReadyGitPanel({
   const { view, dispatch, dismiss, historySearch } = useCommitOverview()
   // Terminal IDs scope panel state only. Daemon task fields stay absent.
   const surfaceId = task ? task.id : `terminal:${terminal.pane}`
+  const privateFiles = terminal?.privateTask ?? Boolean(task?.incognito)
   const verifyRoot = terminal?.verifyRoot
   const refreshRoot = terminal?.refreshRoot
   const overview = commitForCheckout(view, { client, cwd, taskId: surfaceId })
@@ -448,7 +450,7 @@ function ReadyGitPanel({
     }
   }
   const surfaces = useContext(SurfaceActions)
-  const fileOwner = panelFileOwner(treeScope ?? treeOwner, surfaceId, cwd, !!task?.incognito)
+  const fileOwner = panelFileOwner(treeScope ?? treeOwner, surfaceId, cwd, privateFiles)
   const reviewTab = rightPanel ? surfaces?.tabs.find(tab => tab.kind === 'review' && tab.id === surfaces.active) : undefined
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
   const [localTarget, setFileTarget] = useState<GitFileTarget | null>(null)
@@ -471,7 +473,7 @@ function ReadyGitPanel({
   function selectFile(target: GitFileTarget) {
     fileRequest.current++
     if (fileTab && surfaces) {
-      const scope = { daemon: editorOwner ?? daemon, cwd, taskId: surfaceId, privateTask: !!task?.incognito }
+      const scope = { daemon: editorOwner ?? daemon, cwd, taskId: surfaceId, privateTask: privateFiles }
       const dirty = !!fileTarget && fileEditors.pending(editorKey(scope, fileTarget))
       surfaces.rememberFile(fileTab.id, fileOwner, target, dirty)
       return
@@ -1072,11 +1074,11 @@ function ReadyGitPanel({
       <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
         {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
-          key={JSON.stringify([treeOwner, surfaceId, cwd, !!task?.incognito, reviewOpen.request?.id])}
+          key={JSON.stringify([treeOwner, surfaceId, cwd, privateFiles, reviewOpen.request?.id])}
           tree={workspaceTreeState(treeOwner, surfaceId, cwd)}
-          navigation={reviewNavigation(treeOwner, surfaceId, cwd, !!task?.incognito)}
+          navigation={reviewNavigation(treeOwner, surfaceId, cwd, privateFiles)}
           treeScope={treeScope}
-          privateTask={!!task?.incognito}
+          privateTask={privateFiles}
           local={daemon === 'local'}
           client={client}
           cwd={cwd}
@@ -1104,7 +1106,7 @@ function ReadyGitPanel({
           daemon={editorOwner ?? daemon}
           treeScope={treeScope}
           treeOwner={treeOwner}
-          privateTask={!!task?.incognito}
+          privateTask={privateFiles}
           taskId={surfaceId}
           workspaceRevision={revision}
           target={fileTarget}
@@ -1206,7 +1208,7 @@ function ReadyGitPanel({
           repository={initialFiles ? null : files.root}
           target={files.target}
           tree={workspaceTreeState(treeOwner, surfaceId, files.root)}
-          persistence={{ scope: treeScope, task: surfaceId, privateTask: !!task?.incognito }}
+          persistence={{ scope: treeScope, task: surfaceId, privateTask: privateFiles }}
           workspaceRevision={revision}
           panelWidth={0}
           local={daemon === 'local'}

@@ -56,7 +56,7 @@ export function FileFinder({
   previousFocus: HTMLElement | null
   canRestoreFocus: () => boolean
   onClose: () => void
-  onSelect: (target: GitFileTarget) => void
+  onSelect: (target: GitFileTarget, repository: string | null) => void
 }) {
   const [entries, setEntries] = useState<FileEntry[]>([])
   const [repository, setRepository] = useState<string | null>(null)
@@ -177,7 +177,7 @@ export function FileFinder({
       restoreFocus.current = false
       if (parsed.line !== undefined)
         target.position = { line: parsed.line, column: parsed.column ?? 1, id: crypto.randomUUID() }
-      onSelect(target)
+      onSelect(target, repository)
     }
   }
   return (

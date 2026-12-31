@@ -1,5 +1,28 @@
+import type { GitFileTarget } from './git-file-content'
+import type { FileEditorScope } from './git-file-editors'
+import { standaloneScope } from './standalone-terminal-hosts'
+import type { TerminalHost } from './terminal-layout'
 import { isWindowsWorkspacePath } from './file-finder-search'
 import { paneGroup, paneIds, type PaneTree } from './terminal-panes'
+
+// Finder paths inside a repository are already repository-relative. Share
+// those editors with Git even when the shell is in a subdirectory. Explicit
+// roots (including non-repository files) stay tied to the directory listed.
+export function terminalFileScope(
+  pane: string,
+  host: TerminalHost | undefined,
+  local: string,
+  cwd: string,
+  privateTask: boolean,
+  selection?: { target: GitFileTarget; repository: string | null },
+): FileEditorScope {
+  return {
+    daemon: host ? standaloneScope(host) : local,
+    cwd: selection?.target.root ? cwd : selection?.repository ?? cwd,
+    taskId: 'terminal:' + pane,
+    privateTask,
+  }
+}
 
 type Shell = {
   id: string

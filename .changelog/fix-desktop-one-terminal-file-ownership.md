@@ -1,0 +1,1 @@
+- Share unsaved edits between the terminal file finder and Git review in One, including SSH checkouts and nested directories.

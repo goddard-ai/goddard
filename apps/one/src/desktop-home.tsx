@@ -43,7 +43,7 @@ import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
 import { trackStandaloneTerminals } from './remote-terminals'
-import { terminalFileRoot, terminalTaskProject } from './terminal-file-finder'
+import { terminalFileRoot, terminalFileScope, terminalTaskProject } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useRemoteTaskSwitch } from './use-remote-task-switch'
 import { currentSwitchTarget } from './remote-task-switch'
@@ -7084,13 +7084,16 @@ function DesktopWorkspace() {
     ambientProject && terminalGitRoot ? JSON.stringify([ambientProject, terminalGitRoot.root]) : null,
     ambientOwnerScope,
   )
+  const privateTerminal = useMemo(() => !!ambientPane?.owner && !terminalHistoryAllowed(ambientPane.owner, [
+    ...(taskState?.sessions ?? []), ...Object.values(draftTasks),
+  ]), [ambientPane?.owner, taskState?.sessions, draftTasks])
   const terminalGitAvailable = desktopPreferences.gitPanel && !!selectedTerminalId && !githubPageOpen && !projectFile &&
     !!ambientGit?.pane && !!terminalGitRoot && terminalGitRoot.client === ambientClient &&
     terminalGitRoot.scope === ambientGit.scope && terminalGitRoot.current() &&
     ambientProject !== null && (!ambientProject || (ambientOwner.state === 'ready' && ambientOwner.current()))
   const standaloneGit = ambientHost ? standaloneScope(ambientHost) : daemonIdentity
   const terminalDraft = useMemo(createTerminalGitDraft, [
-    selectedTerminalId, ambientGit?.pane, ambientClient, standaloneGit, taskPanel, desktopPreferences.gitPanel,
+    selectedTerminalId, ambientGit?.pane, ambientClient, standaloneGit, taskPanel, desktopPreferences.gitPanel, privateTerminal,
   ])
   useEffect(() => {
     if (!selectedTerminalId || taskPanel !== 'git') return
@@ -7099,7 +7102,12 @@ function DesktopWorkspace() {
     })
   }, [selectedTerminalId, taskPanel, ambientClient, terminalDraft])
   const [terminalPanelTarget, setTerminalPanelTarget] = useState<{
-    visit: TerminalGitRoot; project?: string; daemon: string; cwd: string; draft: TerminalGitDraft
+    visit: TerminalGitRoot
+    project?: string
+    daemon: string
+    cwd: string
+    draft: TerminalGitDraft
+    owner: typeof terminalDraft
   } | null>(null)
   useEffect(() => {
     if (!terminalGitAvailable || taskPanel !== 'git' || !terminalGitRoot || !ambientGit?.pane ||
@@ -7114,7 +7122,7 @@ function DesktopWorkspace() {
         : { daemon: standaloneGit, cwd: ambientGit.cwd }
       if (!target) throw new Error()
       const draft = terminalDraft.resolve(target, terminalGitRoot.root)
-      setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject, draft })
+      setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject, draft, owner: terminalDraft })
     } catch {
       setTerminalPanelTarget(null)
       setMode(null)
@@ -7122,8 +7130,12 @@ function DesktopWorkspace() {
     }
   }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit, terminalDraft])
   const terminalPanel = terminalGitAvailable && taskPanel === 'git' && terminalPanelTarget &&
-    terminalPanelTarget.visit === terminalGitRoot && terminalPanelTarget.project === ambientProject
+    terminalPanelTarget.owner === terminalDraft && terminalPanelTarget.visit === terminalGitRoot &&
+    terminalPanelTarget.project === ambientProject
     ? terminalPanelTarget : null
+  const terminalFiles = terminalPanel && ambientGit?.pane
+    ? terminalFileScope(ambientGit.pane, ambientHost, daemonIdentity, terminalPanel.cwd, privateTerminal)
+    : null
   useEffect(() => {
     if (!terminalPanel || !panelShortcutFocus.current) return
     // A later cd or split change must not take focus from the shell.
@@ -7736,7 +7748,9 @@ function DesktopWorkspace() {
     ? { client: (previewRemote && terminalHosts.client(previewRemote)) || projectFile.terminal.client,
         scope: previewRemote ? standaloneScope(previewRemote) : daemonIdentity,
         treeScope: previewRemote ? previewRemote.transport : selectionScope,
-        taskId: projectFile.projectId, privateTask: projectFile.terminal.privateTask }
+        taskId: projectFile.projectId,
+        privateTask: projectFile.terminal.privateTask ||
+          (projectFile.terminal.pane === ambientPane?.id && privateTerminal) }
     : projectFile && finderProject && projectFile.projectId === finderProject.id && projectFile.cwd === finderProject.path
       ? { client: finderProject.client, scope: finderProject.scope,
           treeScope: finderProject.owner.kind === 'local' ? selectionScope : finderTreeScope,
@@ -9635,8 +9649,8 @@ function DesktopWorkspace() {
       ))}
       <FrameRateProvider enabled={fpsVisible && !rightVisible && !taskPanel}>
       <TaskOrCommit
-        checkout={terminalPanel && ambientGit?.pane
-          ? { client: terminalPanel.visit.client, cwd: terminalPanel.cwd, taskId: 'terminal:' + ambientGit.pane }
+        checkout={terminalPanel && terminalFiles
+          ? { client: terminalPanel.visit.client, cwd: terminalFiles.cwd, taskId: terminalFiles.taskId }
           : { client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
         focusTask={selectedTerminalId ? focusStandaloneTerminal : focusPanelTask}
@@ -11122,9 +11136,9 @@ function DesktopWorkspace() {
           />
         </DesktopSidePanel>
       )}
-      {terminalPanel && ambientGit?.pane && (
+      {terminalPanel && terminalFiles && ambientGit?.pane && (
         <GitPanel
-          key={JSON.stringify([terminalPanel.daemon, terminalPanel.cwd, terminalPanel.visit.root, ambientGit.scope])}
+          key={JSON.stringify([terminalPanel.daemon, terminalPanel.cwd, terminalPanel.visit.root, ambientGit.scope, privateTerminal])}
           client={terminalPanel.visit.client}
           cwd={terminalPanel.cwd}
           daemon={terminalPanel.daemon}
@@ -11132,6 +11146,7 @@ function DesktopWorkspace() {
           task={null}
           terminal={{
             pane: ambientGit.pane,
+            privateTask: terminalFiles.privateTask,
             draft: terminalPanel.draft,
             verifyRoot: terminalPanel.visit.verifyRoot,
             refreshRoot: terminalPanel.visit.refreshRoot,
@@ -11139,7 +11154,9 @@ function DesktopWorkspace() {
           checkoutCurrent={() => terminalPanel.visit.current() && ambientGitRef.current === ambientGit.scope &&
             (ambientHost ? terminalHosts.client(ambientHost) : connectedClientRef.current) === terminalPanel.visit.client &&
             readAmbientProject() === terminalPanel.project && (!terminalPanel.project || ambientOwner.current())}
-          treeScope={ambientHost ? ambientOwnerScope : selectionScope}
+          editorOwner={terminalFiles.daemon}
+          treeOwner={terminalFiles.daemon}
+          treeScope={ambientHost ? ambientHost.transport : selectionScope}
           remoteRecoveryScope={ambientHost
             ? terminalPanel.project === terminalPanel.daemon ? ambientOwnerScope ?? undefined : standaloneGit
             : undefined}
@@ -11478,17 +11495,17 @@ function DesktopWorkspace() {
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={() => !!currentTerminalFinder()}
           onClose={closeTerminalFinder}
-          onSelect={(target) => {
+          onSelect={(target, repository) => {
             if (!currentTerminalFinder()) return
             const privateTask = !terminalHistoryAllowed(terminalRoot.owner, [
               ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
               ...Object.values(terminalHistoryOwners.current.draftTasks),
             ])
-            const projectId = 'terminal:' + terminalRoot.pane
-            const owner = terminalHost ? standaloneScope(terminalHost) : daemonIdentity
-            workspaceTreeState(owner, projectId, terminalRoot.path).setVisible(false)
+            const editor = terminalFileScope(terminalRoot.pane, terminalHost, daemonIdentity,
+              terminalRoot.path, privateTask, { target, repository })
+            workspaceTreeState(editor.daemon, editor.taskId, editor.cwd).setVisible(false)
             setProjectFile({
-              id: crypto.randomUUID(), projectId, cwd: terminalRoot.path, target,
+              id: crypto.randomUUID(), projectId: editor.taskId, cwd: editor.cwd, target,
               terminal: { anchor: selectedTerminalId, pane: terminalRoot.pane, client: terminalFinderClient, privateTask, remote: terminalHost },
             })
             setFileFinderOpen(false)

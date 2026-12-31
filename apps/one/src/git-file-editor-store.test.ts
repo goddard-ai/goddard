@@ -1,3 +1,5 @@
+import { fileFinderTarget } from './file-finder-search'
+import { terminalFileScope } from './terminal-file-finder'
 import { createFileEditors, editorKey } from './git-file-editors'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
@@ -531,4 +533,46 @@ test('private save recovery never appears on the regular task or another task', 
   }
   expect(notifications).toBe(0)
   stop()
+})
+
+test('a nested terminal finder and Git share one dirty editor per pane and transport', async () => {
+  for (const host of [undefined, { hostId: 'server', transport: 'ssh-a' }]) {
+    const f = fixture()
+    const cache = createFileEditors()
+    const target = fileFinderTarget('/repo/sub', '/repo', 'file.ts')
+    const finder = terminalFileScope('pane', host, 'local', '/repo/sub', false, {
+      target,
+      repository: '/repo',
+    })
+    const git = terminalFileScope('pane', host, 'local', '/repo', false)
+    const file = { source: 'worktree' as const, path: 'sub/file.ts' }
+    const editor = cache.acquire(f.client, finder, target)
+    await loaded(editor)
+    editor.edit('unsaved')
+    cache.release(editorKey(finder, target), editor)
+    expect(cache.acquire(f.client, git, file)).toBe(editor)
+    expect(editor.getSnapshot().text).toBe('unsaved')
+    const other = { hostId: 'server', transport: 'ssh-b' }
+    for (const owner of [
+      terminalFileScope('pane', other, 'local', '/repo', false),
+      terminalFileScope('pane', host, 'local', '/repo', true),
+      terminalFileScope('split', host, 'local', '/repo', false),
+    ]) {
+      expect(cache.pending(editorKey(owner, file))).toBe(false)
+    }
+    await editor.save()
+    expect(cache.pending(editorKey(finder, target))).toBe(false)
+  }
+})
+
+test('an explicit terminal finder root never adopts an unrelated repository', () => {
+  for (const repository of [null, '/repo']) {
+    const target = fileFinderTarget('/repo-other', repository, 'file.ts')
+    const finder = terminalFileScope('pane', undefined, 'local', '/repo-other', false, {
+      target,
+      repository,
+    })
+    expect(finder.cwd).toBe('/repo-other')
+    expect(target.root).toBe('/repo-other')
+  }
 })
