@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
 import {
   terminalShortcuts,
-  workspacePushBindings,
+  workspaceGitBindings,
   workspaceShortcutHint,
   type WorkspaceShortcut,
 } from './terminal-shortcuts'
@@ -21,7 +21,7 @@ let cached:
       saved?: ArrayBuffer
       navigation: ReturnType<typeof taskNavigationProfile>
       terminal: ReturnType<typeof terminalShortcuts>
-      push: ReturnType<typeof workspacePushBindings>
+      git: ReturnType<typeof workspaceGitBindings>
       desktop: ReturnType<typeof composerShortcuts>
       preview: ReturnType<typeof composerShortcuts>
       Transcript: ReturnType<typeof annotationShortcuts>
@@ -50,7 +50,7 @@ function profile() {
       saved,
       navigation: taskNavigationProfile(saved),
       terminal: terminalShortcuts(saved),
-      push: workspacePushBindings(saved),
+      git: workspaceGitBindings(saved),
       desktop: composerShortcuts(saved),
       Transcript: annotationShortcuts(saved, 'Transcript'),
       FileEditorPane: annotationShortcuts(saved, 'FileEditorPane'),
@@ -82,8 +82,8 @@ export function useWorkspaceShortcutHint(action: WorkspaceShortcut) {
   return hint
 }
 
-export function desktopPushBindings() {
-  return profile().push
+export function desktopGitBindings() {
+  return profile().git
 }
 
 export function desktopTaskNavigation() {

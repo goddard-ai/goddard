@@ -1,0 +1,1 @@
+- One now honors saved Land Changes keyboard shortcuts for local and remote worktree tasks.

@@ -1,4 +1,4 @@
-import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
+import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 import type { TaskMovement } from './task-navigation-shortcuts'
 
@@ -147,24 +147,28 @@ export function workspaceShortcutHint(
   return shortcutLabel(keys).replaceAll('⌥⌘', '⌘⌥')
 }
 
-export function workspacePushBindings(bytes?: ArrayBuffer): Binding<'push-base'>[] {
+type WorkspaceGitAction = 'push-base' | 'land-changes'
+
+export function workspaceGitBindings(bytes?: ArrayBuffer): Binding<WorkspaceGitAction>[] {
   const scope = 'Workspace && !StandaloneTerminal && !(RightPanel > Terminal)'
-  return resolveShortcut(bytes, 'workspace.push_base', scope, scope, [
-    'secondary',
-    'shift',
-    'enter',
-  ]).map((keys) => ({ action: 'push-base', keys }))
+  const resolve = shortcutResolver(bytes)
+  const push = resolve('workspace.push_base', scope, scope, ['secondary', 'shift', 'enter'])
+  const land = resolve('git.land_changes', 'Workspace', '', [])
+  return [
+    ...push.map((keys) => ({ action: 'push-base' as const, keys })),
+    ...land.map((keys) => ({ action: 'land-changes' as const, keys })),
+  ]
 }
 
 export function terminalShortcutMatcher(
   bindings: ReturnType<typeof terminalShortcuts>,
-  push: Binding<'push-base'>[] = [],
+  git: Binding<WorkspaceGitAction>[] = [],
 ) {
   // The same chord belongs to Push Base outside the terminal.
-  const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...push]
+  const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...git]
   const palette = bindings.filter(({ action }) => action === 'palette' || action === 'finder')
   const finder = palette.filter(({ action }) => action === 'finder')
-  const sequence = shortcutSequence<TerminalShortcut | 'push-base'>()
+  const sequence = shortcutSequence<TerminalShortcut | WorkspaceGitAction>()
   return {
     bindings,
     reset: sequence.reset,

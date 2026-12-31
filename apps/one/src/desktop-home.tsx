@@ -1,3 +1,4 @@
+import { watchGitShortcutScope } from './git-shortcuts'
 import { removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
@@ -383,7 +384,7 @@ import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
-import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
 import { commandLabel, commandResult, launchSavedCommand } from './custom-commands'
@@ -7379,15 +7380,29 @@ function DesktopWorkspace() {
   })
 
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
+  const shortcutWorktree = findTask?.workspace?.kind === 'worktree' ? findTask.workspace : null
+  const shortcutDaemon = remoteSelected && remoteRow
+    ? JSON.stringify(['remote', remoteRow.target.hostId, remoteRow.target.projectId])
+    : daemonIdentity
+  const shortcutCheckout = shortcutWorktree && JSON.stringify([shortcutDaemon, shortcutWorktree.path])
   useEffect(() => {
-    const keys = terminalShortcutMatcher(desktopTerminalShortcuts(), desktopPushBindings())
+    const git = desktopGitBindings()
+    const canBindLand = shortcutCheckout && findClient && git.some(({ action }) => action === 'land-changes')
+    const keys = terminalShortcutMatcher(
+      desktopTerminalShortcuts(),
+      canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'),
+    )
     terminalKeys.current = keys
+    const stop = canBindLand
+      ? watchGitShortcutScope(findClient, shortcutCheckout, keys.reset)
+      : undefined
     window.addEventListener('blur', keys.reset)
     return () => {
       window.removeEventListener('blur', keys.reset)
+      stop?.()
       terminalKeys.current = null
     }
-  }, [pageScope, connectedClient])
+  }, [pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -7451,6 +7466,12 @@ function DesktopWorkspace() {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
             document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
           terminalKeys.current?.reset()
+          return
+        }
+        if (action === 'land-changes') {
+          if (terminalScope || transcriptFindOpen || !shortcutWorktree || !findTask || !findClient) return
+          event.preventDefault()
+          landFromComposer(findTask as AgentSession, findClient)
           return
         }
         if (action === 'push-base') {

@@ -5,7 +5,7 @@ import {
   workspaceShortcutHint,
   terminalShortcutMatcher,
   terminalShortcuts,
-  workspacePushBindings,
+  workspaceGitBindings,
 } from './terminal-shortcuts'
 
 function profile(...overrides: unknown[]) {
@@ -136,7 +136,7 @@ test('maximize stays in terminal scope and cannot finish a chord after focus lea
 
 test('only the desktop workspace can dispatch push base, including saved replacements', () => {
   const enter = { ...cmd('Enter'), shiftKey: true }
-  const defaults = terminalShortcutMatcher(terminalShortcuts(), workspacePushBindings())
+  const defaults = terminalShortcutMatcher(terminalShortcuts(), workspaceGitBindings())
   expect(defaults.match(enter, true)).toBe('maximize')
   expect(defaults.match(enter, false)).toBe('push-base')
   expect(defaults.match({ ...enter, repeat: true }, false)).toBe('prefix')
@@ -148,7 +148,7 @@ test('only the desktop workspace can dispatch push base, including saved replace
       ],
     }),
   ).buffer as ArrayBuffer
-  const custom = terminalShortcutMatcher(terminalShortcuts(saved), workspacePushBindings(saved))
+  const custom = terminalShortcutMatcher(terminalShortcuts(saved), workspaceGitBindings(saved))
   expect(custom.match(enter, false)).toBeNull()
   expect(custom.match(cmd('u'), true)).toBeNull()
   expect(custom.match(cmd('u'), false)).toBe('push-base')
@@ -360,4 +360,46 @@ test('FPS counter honors the workspace binding with task or terminal focus', () 
     expect(custom.match(chord, terminal)).not.toBe('fps')
     expect(custom.match(cmd('y'), terminal)).toBe('fps')
   }
+})
+
+test('Land Changes is opt-in and cannot dispatch from a terminal or overlay', () => {
+  const defaults = workspaceGitBindings()
+  expect(defaults.some(({ action }) => action === 'land-changes')).toBe(false)
+  const saved = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        {
+          command_id: 'git.land_changes',
+          operation: 'add',
+          context: 'Workspace',
+          sequence: [
+            ['cmd', 'u'],
+            ['cmd', 'l'],
+          ],
+        },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const keys = terminalShortcutMatcher(terminalShortcuts(saved), workspaceGitBindings(saved))
+  expect(keys.match(cmd('u'), true)).toBeNull()
+  expect(keys.match(cmd('u'), false, 'palette')).toBeNull()
+  expect(keys.match(cmd('u'), false, 'finder')).toBeNull()
+  expect(keys.match(cmd('u'), false)).toBe('prefix')
+  keys.reset()
+  expect(keys.match(cmd('l'), false)).toBeNull()
+  expect(keys.match(cmd('u'), false)).toBe('prefix')
+  expect(keys.match(cmd('l'), false)).toBe('land-changes')
+  expect(keys.match({ ...cmd('l'), repeat: true }, false)).toBeNull()
+})
+
+test('conflicting Land Changes and Push Base shortcuts cannot choose a mutation', () => {
+  const saved = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'git.land_changes', operation: 'add', sequence: [['cmd', 'shift', 'enter']] },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const keys = terminalShortcutMatcher(terminalShortcuts(saved), workspaceGitBindings(saved))
+  expect(keys.match({ ...cmd('Enter'), shiftKey: true }, false)).toBe('prefix')
 })
