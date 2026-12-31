@@ -1,0 +1,1 @@
+- Desktop links still open when the native link listener is unavailable during startup.

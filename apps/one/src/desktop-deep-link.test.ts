@@ -299,3 +299,31 @@ test('cold launch binds waiting prompts up to the next task without changing kno
   expect(next[4]).toBe(prompt)
   expect(pending[0]).toBe(prompt)
 })
+
+test('desktop links keep working when macOS linking throws before returning a promise', () => {
+  const { listen, desktopCallback, openURL } = createDesktopLinkListener()
+  const received: string[] = []
+  const receive = (url: string) => received.push(url)
+  const unavailable = (): never => { throw new Error('native linking is unavailable') }
+  const first = 'goddard-preview://new-task?prompt=First'
+  const second = 'goddard-preview://new-task?prompt=Second'
+  openURL(first)
+  const stop = listen({ initialURL: unavailable, subscribe: unavailable }, receive)
+  const desktop = desktopCallback(receive)
+  desktop(second)
+  stop()
+  desktop(first)
+  expect(received).toEqual([first, second])
+
+  let removed = false
+  const remount = listen({
+    initialURL: unavailable,
+    subscribe(send) {
+      send(second)
+      return () => { removed = true }
+    },
+  }, receive)
+  remount()
+  expect(received).toEqual([first, second, second])
+  expect(removed).toBe(true)
+})

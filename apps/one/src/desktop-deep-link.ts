@@ -136,13 +136,23 @@ export function createDesktopLinkListener() {
     // Effect lifetimes may overlap. Route once to the newest mounted workspace.
     const workspace = { receive: handler }
     workspaces.push(workspace)
-    unsubscribe ??= links.subscribe((url) => {
-      if (phase !== 'ready') firstNative ??= url
-      openURL(url)
-    })
+    try {
+      unsubscribe ??= links.subscribe((url) => {
+        if (phase !== 'ready') firstNative ??= url
+        openURL(url)
+      })
+    } catch {
+      // One's desktop openURL callback works independently of LinkingManager.
+      // Retry the native subscription on the next workspace mount.
+    }
     if (phase === 'idle') {
       phase = 'starting'
-      void links.initialURL().then(ready, () => ready(null))
+      try {
+        void links.initialURL().then(ready, () => ready(null))
+      } catch {
+        // The macOS adapter can throw before it returns a promise.
+        ready(null)
+      }
     } else if (phase === 'ready') {
       drain()
     }
