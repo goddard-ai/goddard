@@ -856,7 +856,7 @@ func testCandidate(t *testing.T, host string) {
 
 		if helper != "" {
 			reportBlocker("fixture-blocker", "blocker received", 2)
-			args := []string{"boss", "act", "--title", "Delegated fixture", "--text", "Delegated review", "--purpose", "helping", "--project", projectDir, "--provider", "codex", "--model", "fixture", "--new-outcome-json", `{"outcome":"Review delegated task"}`, "--permissions-json", `{"integrationIds":["other","fixture-only"],"computerUse":true}`, "--output", "json"}
+			args := []string{"boss", "act", "--title", "Delegated fixture", "--text", "Delegated review", "--purpose", "helping", "--project", projectDir, "--new-outcome-json", `{"outcome":"Review delegated task"}`, "--permissions-json", `{"integrationIds":["other","fixture-only"],"computerUse":true}`, "--output", "json"}
 			if _, err := employeeCommand(append(args, "--boss-authority")...); err == nil {
 				t.Fatal("employee minted Boss authority")
 			}
@@ -873,6 +873,7 @@ func testCandidate(t *testing.T, host string) {
 			var roster struct {
 				Employees []struct {
 					SessionID, SupervisorID string
+					Ticket                  struct{ Provider, Model string }
 					Permissions             struct {
 						ComputerUse    bool
 						IntegrationIDs []string
@@ -885,7 +886,7 @@ func testCandidate(t *testing.T, host string) {
 			verified := false
 			for _, e := range roster.Employees {
 				if e.SessionID == child.ID {
-					verified = e.SupervisorID == bossReply.Result.SessionID && !e.Permissions.ComputerUse && len(e.Permissions.IntegrationIDs) == 1 && e.Permissions.IntegrationIDs[0] == "fixture-only"
+					verified = e.Ticket.Provider == "codex" && e.Ticket.Model == "fixture" && e.SupervisorID == bossReply.Result.SessionID && !e.Permissions.ComputerUse && len(e.Permissions.IntegrationIDs) == 1 && e.Permissions.IntegrationIDs[0] == "fixture-only"
 				}
 			}
 			if !verified {

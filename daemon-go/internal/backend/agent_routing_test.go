@@ -58,6 +58,14 @@ func TestAgentChildRouting(t *testing.T) {
 		} else if calls != 0 || decision.Reason != "eval-unconfigured" || decision.Target.Provider != "claude" {
 			t.Fatalf("fallback: %+v", decision)
 		}
+		if configured {
+			auto := "auto"
+			runtime := &StableRuntimeBackend{Sessions: live, createAgentTask: &agentTaskCreator{settings: b}}
+			selected, err := runtime.ResolveBossSelection(t.Context(), "21000000-0000-4000-8000-000000000005", "/fixture/repo", BossSummonRequest{Model: &auto, Prompt: "choose"})
+			if err != nil || selected.Route == nil || selected.Provider != "codex" || selected.Effort != "high" || selected.Model == "" || selected.Model == "auto" || calls != 2 {
+				t.Fatalf("routed Boss selection: %s %s %s, calls=%d: %v", selected.Provider, selected.Model, selected.Effort, calls, err)
+			}
+		}
 		record, err := os.ReadFile(b.EvalLogPath)
 		if err != nil || !strings.Contains(string(record), `"feature":"route"`) {
 			t.Fatalf("decision missing: %v", err)
@@ -128,5 +136,27 @@ func TestRestoreSavedLaunchOptions(t *testing.T) {
 	row["agent_preset"] = json.RawMessage("true")
 	if err := restoreSavedLaunchOptions(&opts, row); err == nil {
 		t.Fatal("accepted invalid preset")
+	}
+}
+
+func TestBossSelectionConcreteModelAndEffort(t *testing.T) {
+	child := storage.AgentChild{Provider: "codex", Parent: map[string]json.RawMessage{"provider": json.RawMessage(`"codex"`), "reasoning_effort": json.RawMessage(`"Extra High"`)}}
+	models := []providers.Model{{ID: "first"}, {ID: "primary", IsDefault: true, ReasoningEfforts: []providers.ModelOption{{ID: "xhigh"}}}}
+	selected, err := resolveBossTraits(child, BossSummonRequest{}, models)
+	if err != nil || selected.Model != "primary" || selected.Effort != "xhigh" {
+		t.Fatal("catalog default or supervisor effort lost", err)
+	}
+	unsupported := "future"
+	req := BossSummonRequest{ReasoningEffort: &unsupported}
+	if _, err = resolveBossTraits(child, req, models); err == nil {
+		t.Fatal("unknown effort accepted for listed model")
+	}
+	child.Model = "unlisted"
+	if selected, err = resolveBossTraits(child, req, models); err != nil || selected.Effort != "future" {
+		t.Fatal("stale catalog prevented an explicit selection", err)
+	}
+	child.Model = ""
+	if _, err = resolveBossTraits(child, BossSummonRequest{}, nil); err == nil {
+		t.Fatal("empty capacity pool admitted")
 	}
 }

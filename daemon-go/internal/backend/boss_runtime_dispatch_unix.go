@@ -62,9 +62,9 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 	}
 	var employee struct {
 		Ticket *struct {
-			Provider, Model, Project, Workspace string
-			ReasoningEffort, BaseBranch         *string
-			AdoptWorktree                       string
+			Provider, Model, Project, Workspace                     string
+			ReasoningEffort, ServiceTier, ContextWindow, BaseBranch *string
+			AdoptWorktree                                           string
 		}
 	}
 	if err := json.Unmarshal(candidate.Record, &employee); err != nil {
@@ -157,7 +157,7 @@ func (b *StableRuntimeBackend) BindSavedBossDispatchRuntime(session *boss.Queued
 		if err != nil {
 			return "", nil, err
 		}
-		opts := storage.StableAdmissionOptions{Provider: ticket.Provider, Model: &ticket.Model, ReasoningEffort: ticket.ReasoningEffort, Mode: mode, CWD: cwd, Binary: binary, BossAuthorize: guard}
+		opts := storage.StableAdmissionOptions{Provider: ticket.Provider, Model: &ticket.Model, ReasoningEffort: ticket.ReasoningEffort, ServiceTier: ticket.ServiceTier, ContextWindow: ticket.ContextWindow, Mode: mode, CWD: cwd, Binary: binary, BossAuthorize: guard}
 		if err = b.StartBossRuntime(ctx, candidate.SessionID, runtime, opts); err != nil {
 			return runtime, nil, fmt.Errorf("start Boss runtime: %w", err)
 		}

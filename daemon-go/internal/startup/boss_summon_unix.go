@@ -39,20 +39,19 @@ type bossSummonState struct {
 	}
 }
 
-// BossSummon admits explicitly configured local Boss assignments through
+// BossSummon admits local Boss assignments through
 // the shared transaction and verifies their project using daemon policy.
 func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
 	var mu sync.Mutex
 	return &backend.BossSummonBackend{Enabled: func(context.Context) bool { return true }, Submit: func(ctx context.Context, caller string, input backend.BossSummonRequest) (backend.BossSummonResult, error) {
 		var result backend.BossSummonResult
 		assistant := input.WorkGoal == "assistant"
-		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
-			!storage.StableProviderSupported(*input.Provider) || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
-			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil {
-			return result, errors.New("Boss summon requires a local assignment and an explicit model")
+		if (!assistant && input.WorkGoal != "actor") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
+			(input.Workspace != nil && *input.Workspace != "local") {
+			return result, errors.New("Boss summon requires a local assignment")
 		}
 		if assistant {
-			if input.Plan != nil || input.Item != nil || *input.Provider != "codex" || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
+			if input.Plan != nil || input.Item != nil || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
 				input.FinishesOutcome || input.AfterSuccess != nil || len(input.Prerequisites) > 0 {
 				return result, errors.New("Boss Assistant requires local read-only Codex without an outcome")
 			}
@@ -174,6 +173,18 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		binding, err := boss.SelectPlanBinding(raw, input.Plan, attached, input.Item, input.AssignmentKind)
 		if err != nil {
 			return result, err
+		}
+		selection, err := runtime.ResolveBossSelection(ctx, supervisor, projectPath, input)
+		if err != nil {
+			return result, err
+		}
+		if assistant && selection.Provider != "codex" {
+			return result, errors.New("Boss Assistant requires local read-only Codex")
+		}
+		input.Provider, input.Model = &selection.Provider, &selection.Model
+		input.ReasoningEffort = nil
+		if selection.Effort != "" {
+			input.ReasoningEffort = &selection.Effort
 		}
 		if binding != nil && (input.AssignmentKind == nil || *input.AssignmentKind != "research") && *input.Provider != "codex" && *input.Provider != "devin" {
 			return result, &boss.PlanBindingError{Kind: "deliveryUnsupported", Detail: "Implementation blocked: this runtime cannot accept the complete approved plan. Choose a supported runtime, then retry."}
@@ -300,6 +311,12 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if input.ReasoningEffort != nil {
 			ticket["reasoningEffort"] = *input.ReasoningEffort
 		}
+		if selection.ServiceTier != nil {
+			ticket["serviceTier"] = *selection.ServiceTier
+		}
+		if selection.ContextWindow != nil {
+			ticket["contextWindow"] = *selection.ContextWindow
+		}
 		if input.Priority != nil {
 			ticket["priority"] = *input.Priority
 		}
@@ -311,11 +328,11 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err != nil {
 			return result, err
 		}
-		mode := "ask"
-		if *purpose == "building" && *input.Provider == "codex" {
-			mode = "autoAcceptEdits"
-		}
-		configuration, err := json.Marshal(map[string]any{"type": "configuration", "configuration": map[string]any{"provider": *input.Provider, "options": map[string]any{"mode": mode, "model": input.Model, "reasoningEffort": input.ReasoningEffort}}, "auto_route": false})
+		options := map[string]any{"mode": selection.Mode, "model": input.Model, "reasoningEffort": input.ReasoningEffort, "serviceTier": selection.ServiceTier, "contextWindow": selection.ContextWindow}
+		configuration, err := json.Marshal(map[string]any{
+			"type": "configuration", "auto_route": false, "route_decision": selection.Route,
+			"configuration": map[string]any{"provider": selection.Provider, "options": options},
+		})
 		if err != nil {
 			return result, err
 		}

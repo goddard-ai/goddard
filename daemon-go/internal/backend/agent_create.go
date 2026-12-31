@@ -59,6 +59,11 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 			return selection, child, errors.New("agent task titles cannot be empty")
 		}
 	}
+	err = inheritAgentSelection(&child, selection, parent)
+	return selection, child, err
+}
+
+func inheritAgentSelection(child *storage.AgentChild, selection childSelection, parent map[string]json.RawMessage) error {
 	read := func(key string) string { var v string; _ = json.Unmarshal(parent[key], &v); return v }
 	child.Mode = read("runtime_mode")
 	if parent == nil {
@@ -66,14 +71,14 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	}
 	var environment string
 	if raw := parent["environment"]; len(raw) > 0 && json.Unmarshal(raw, &environment) != nil {
-		return selection, child, errors.New("invalid agent task environment")
+		return errors.New("invalid agent task environment")
 	}
 	var sandboxed bool
 	if raw := parent["sandboxed"]; len(raw) > 0 && json.Unmarshal(raw, &sandboxed) != nil {
-		return selection, child, errors.New("invalid agent sandbox setting")
+		return errors.New("invalid agent sandbox setting")
 	}
 	if !validRuntimeMode(child.Mode) || child.Mode == "plan" || sandboxed || (environment != "" && environment != "local") {
-		return selection, child, errors.New("unsupported agent task access mode or environment")
+		return errors.New("unsupported agent task access mode or environment")
 	}
 	provider := read("provider")
 	if selection.Provider != nil {
@@ -82,12 +87,12 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	var ok bool
 	if parent == nil && selection.Provider == nil {
 		if selection.Model == nil || strings.TrimSpace(*selection.Model) != "auto" {
-			return selection, child, errors.New("`provider` is required when no sending task is known to inherit from")
+			return errors.New("`provider` is required when no sending task is known to inherit from")
 		}
 	} else {
 		child.Provider, ok = providers.CanonicalProvider(provider)
 		if !ok {
-			return selection, child, errors.New("invalid agent task provider")
+			return errors.New("invalid agent task provider")
 		}
 	}
 	if selection.Model != nil {
@@ -96,14 +101,14 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 			child.Model = ""
 		}
 		if child.Model == "auto" && selection.Provider != nil {
-			return selection, child, errors.New("automatic routing requires omitting the provider")
+			return errors.New("automatic routing requires omitting the provider")
 		}
 	} else if child.Provider == read("provider") {
 		child.Model = read("model")
 	}
 	child.Parent = parent
 	child.Sender = read("id")
-	return selection, child, nil
+	return nil
 }
 
 func (c *agentTaskCreator) withAuthority(work func(*boss.PromptAuthorityLease) error) error {

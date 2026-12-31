@@ -311,8 +311,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	broker := cfg.Broker
 	type ticketOptions struct {
-		Provider, Model, Project string
-		ReasoningEffort          *string
+		Provider, Model, Project                    string
+		ReasoningEffort, ServiceTier, ContextWindow *string
 	}
 	checkTicket := func(raw json.RawMessage) (*ticketOptions, error) {
 		var record struct{ Ticket *ticketOptions }
@@ -1023,7 +1023,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err != nil {
 				return nil, nil, err
 			}
-			return &storage.StableAdmissionOptions{Provider: ticket.Provider, Model: &ticket.Model, ReasoningEffort: ticket.ReasoningEffort, Mode: mode, CWD: cwd, Binary: binary,
+			return &storage.StableAdmissionOptions{Provider: ticket.Provider, Model: &ticket.Model, ReasoningEffort: ticket.ReasoningEffort, ServiceTier: ticket.ServiceTier, ContextWindow: ticket.ContextWindow, Mode: mode, CWD: cwd, Binary: binary,
 				BossAuthorize: func(ctx context.Context, conn *sql.Conn) error {
 					return owner.ValidateBossConnection(ctx, conn)
 				}}, nil, nil

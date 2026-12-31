@@ -144,3 +144,68 @@ func applyChildTraits(selection childSelection, child *storage.AgentChild, model
 	}
 	return nil
 }
+
+// ResolveBossSelection runs after summon deduplication. Persist a concrete model
+// for capacity accounting while keeping the fingerprint of the original request.
+func (b *StableRuntimeBackend) ResolveBossSelection(ctx context.Context, supervisor, project string, request BossSummonRequest) (storage.AgentChild, error) {
+	var child storage.AgentChild
+	parent, err := b.Sessions.Hydrate(ctx, supervisor)
+	if err != nil {
+		return child, err
+	}
+	if err = inheritAgentSelection(&child, childSelection{Provider: request.Provider, Model: request.Model}, parent); err != nil {
+		return child, err
+	}
+	if request.WorkGoal == "assistant" {
+		child.Mode = "ask"
+	}
+	var settings *CandidateSettingsBackend
+	if b.createAgentTask != nil {
+		settings = b.createAgentTask.settings
+	}
+	if child.Model == "auto" {
+		if settings == nil {
+			return child, errors.New("agent routing is unavailable")
+		}
+		decision, err := settings.routeAgentChild(ctx, project, request.Prompt)
+		if err != nil {
+			return child, err
+		}
+		child.Route = &decision
+		child.Provider = decision.Target.Provider
+		child.Model = ""
+		if decision.Target.Model != nil {
+			child.Model = *decision.Target.Model
+		}
+	}
+	if !storage.StableProviderSupported(child.Provider) {
+		return child, errors.New("Boss summon requires a supported provider")
+	}
+	if err = storage.ValidateStableProviderMode(child.Provider, child.Mode); err != nil {
+		return child, err
+	}
+	models, _, _ := providers.FallbackCatalog(child.Provider, nil)
+	if settings != nil && settings.PlanProviders != nil && settings.PlanProviders.Config.CacheDir != "" {
+		models = providers.SelectCachedModels(settings.PlanProviders.Config.CacheDir, child.Provider, models)
+	}
+	return resolveBossTraits(child, request, models)
+}
+
+func resolveBossTraits(child storage.AgentChild, request BossSummonRequest, models []providers.Model) (storage.AgentChild, error) {
+	model := providers.CatalogSelection(models, child.Provider, child.Model)
+	if child.Model == "" {
+		if model == nil || model.ID == "" {
+			return child, errors.New("could not resolve a concrete model — pass model explicitly")
+		}
+		child.Model = model.ID
+	}
+	if model != nil && len(model.ReasoningEfforts) > 0 && request.ReasoningEffort != nil {
+		effort := strings.TrimSpace(*request.ReasoningEffort)
+		if effort != "" && effort != "default" && agentTrait(nil, effort, model.ReasoningEfforts, nil) == "" {
+			return child, errors.New("reasoning effort is not supported by the selected model")
+		}
+	}
+	selection := childSelection{ReasoningEffort: request.ReasoningEffort, ServiceTier: request.ServiceTier}
+	err := applyChildTraits(selection, &child, models)
+	return child, err
+}
