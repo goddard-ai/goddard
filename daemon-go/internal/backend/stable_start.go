@@ -19,15 +19,16 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
-	Manager           *storage.StableRuntimeManager
-	Root, Credential  string
-	Hello             runtimeipc.ClientHello
-	Context           context.Context
-	OnExit            func(taskID, runtimeID string, exit RuntimePumpExit)
-	ValidateLaunch    func(provider string) error
-	LaunchMCP         func(provider string) (storage.CodexMCPLaunch, error)
-	PersistentCodex   bool
-	AuthorizeComposer storage.ComposerAuthority
+	ComputerUseExperiment func() (bool, error)
+	Manager               *storage.StableRuntimeManager
+	Root, Credential      string
+	Hello                 runtimeipc.ClientHello
+	Context               context.Context
+	OnExit                func(taskID, runtimeID string, exit RuntimePumpExit)
+	ValidateLaunch        func(provider string) error
+	LaunchMCP             func(provider string) (storage.CodexMCPLaunch, error)
+	PersistentCodex       bool
+	AuthorizeComposer     storage.ComposerAuthority
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// AuthorizeBossPrompt pins the active coordinator through prompt submission.
@@ -82,7 +83,8 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if v, ok := fields["readOwnTranscript"]; ok && (bytes.Equal(bytes.TrimSpace(v), []byte("null")) || json.Unmarshal(v, &readTranscript) != nil) {
 		return opts, errors.New("invalid runtime start options")
 	}
-	if *computer || readTranscript {
+	opts.ComputerUse = *computer
+	if readTranscript {
 		return opts, errors.New("runtime start feature is not yet supported")
 	}
 	for _, name := range []string{"serviceTier", "contextWindow", "agentPreset"} {
@@ -129,6 +131,17 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 	opts, err := parseStableStart(request.Command)
 	if err != nil {
 		return nil, err
+	}
+	if opts.ComputerUse {
+		if b.Start.ComputerUseExperiment != nil {
+			opts.ComputerUse, err = b.Start.ComputerUseExperiment()
+			if err != nil {
+				return nil, err
+			}
+		}
+		if opts.ComputerUse {
+			return nil, errors.New("stable runtime Computer Use is not qualified")
+		}
 	}
 	release, err := b.LockBossTaskLifecycles(ctx, request.SessionID)
 	if err != nil {

@@ -19,7 +19,7 @@ func TestStableStartRejectsUnsupportedOrMalformedWireOptions(t *testing.T) {
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":false}}`, true},
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":false,"model":"m","reasoningEffort":"high"}}`, true},
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask"}}`, false},
-		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":true}}`, false},
+		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":true}}`, true},
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":false,"readOwnTranscript":true}}`, false},
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":false,"providerCursor":{"provider":"devin"}}}`, false},
 		{`{"type":"start","options":{"provider":"devin","binary":"","cwd":"/tmp","mode":"ask","computerUseEnabled":false,"model":1}}`, false},

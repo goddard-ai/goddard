@@ -197,6 +197,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	settingsPath := filepath.Join(home, ".goddard", "settings.json")
 	secretStore := storage.NewSecretStore(state.Owner.Root())
 	settings := &backend.CandidateSettingsBackend{
+		ComputerUsePrincipal: func(ctx context.Context, task string) (bool, error) {
+			role, err := boss.ReadProjectSubmissionRole(ctx, state.DB, task)
+			return role.BossPrincipal(), err
+		},
 		Usage:            &usage.Scanner{DataDir: state.Owner.Root()},
 		InferenceSecrets: secretStore,
 		Read:             readSettings, Hub: hub, Fallback: &backend.DictationBackend{Model: whistle.New(root, home), Fallback: drafts},
@@ -390,7 +394,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
-			Context: runtimeCtx, IngressBackend: runtime, PersistentCodex: persistentCodex,
+			Context: runtimeCtx, IngressBackend: runtime, ComputerUseExperiment: settings.ComputerUseExperiment, PersistentCodex: persistentCodex,
 			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
 				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)
 			},

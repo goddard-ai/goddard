@@ -358,9 +358,13 @@ func testCandidate(t *testing.T, host string) {
 			"type": "boss", "operation": map[string]any{"type": "setProjectQaBranch", "project": project, "branch": " review/dev "},
 		})
 
+		unavailable := send("21000000-0000-4000-8000-000000000013", map[string]any{"type": "agentComputerUseRun", "request": map[string]any{"url": "https://example.invalid", "goal": "fixture"}})
+		if !strings.Contains(string(unavailable), `"reason":"computer_use_disabled"`) {
+			t.Fatalf("disabled computer use: %s", unavailable)
+		}
 		startCommand := map[string]any{
 			"type": "start", "options": map[string]any{
-				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": false, "model": "fixture",
+				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": true, "model": "fixture",
 			},
 		}
 		if err := os.WriteFile(filepath.Join(projectDir, "probe.go"), []byte("package probe\nfunc checkProjectMap() {}\n"), 0600); err != nil {

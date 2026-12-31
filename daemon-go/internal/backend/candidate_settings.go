@@ -16,6 +16,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	ComputerUsePrincipal    func(context.Context, string) (bool, error)
 	PlanProviders           *FixtureProviderProbeBackend
 	resetCreditMu           sync.Mutex
 	evalTransport           http.RoundTripper
@@ -42,6 +43,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	var kind string
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "agentComputerUse" || kind == "agentComputerUseRun" || kind == "agentComputerUseReset" {
+		return b.stableComputerUse(ctx, request, agent, kind)
 	}
 	if kind == "probeComputerPermissions" {
 		if agent != "" {
