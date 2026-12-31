@@ -1,7 +1,9 @@
 import type { WakuClient } from '@waku/client'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { AlertDialog } from 'one/ui'
-import { useEffect, useRef } from 'react'
+import { archiveConfirmation } from './archive-confirmation'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useEffect, useRef } from 'react'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitActionIcon } from './git-action-icon'
 import type { ArchiveChoice, ArchiveWarning } from './task-archive'
@@ -16,7 +18,9 @@ export function ArchiveDialog({
   localClient: WakuClient | null
   respond: (accepted: ArchiveChoice) => void
 }) {
-  const { task, busy, preview, sweep, canClean, canAskAgent } = warning
+  const { preview, sweep, canClean, canAskAgent } = warning
+  const locale = useContext(DesktopLanguage)
+  const { title, description } = archiveConfirmation(warning, locale)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
     card.current?.focus()
@@ -27,7 +31,6 @@ export function ArchiveDialog({
     () => respond(true),
     'ArchiveDialog',
   )
-  const title = task.title.trim() || task.auto_title?.trim()
   const { files, unpushed_commits: commits } = preview
   return (
     <AlertDialog.Root
@@ -41,27 +44,14 @@ export function ArchiveDialog({
         <AlertDialog.Popup ref={card} tabIndex={0} className={styles.dialog} {...keys}>
           <div className={styles.header}>
             <AlertDialog.Title className={styles.title}>
-              {sweep
-                ? `Move ${title || 'this task'} to Dormant?`
-                : `Archive ${title || 'this task'}?`}
+              {title}
             </AlertDialog.Title>
             <AlertDialog.Description className={styles.description}>
-              {sweep
-                ? busy && (files.length || commits.length)
-                  ? 'A turn is still in progress and its checkout has work in progress. Moving to Dormant stops the turn, snapshots the checkout, and removes the worktree; restoring brings it back.'
-                  : busy
-                    ? 'A turn is still in progress. Moving to Dormant stops it; restoring brings the task back.'
-                    : 'Its checkout still has work in progress. Moving to Dormant snapshots it and removes the worktree; restoring brings it back.'
-                : busy && (files.length || commits.length)
-                  ? 'A turn is still in progress and its checkout has work in progress. Archiving stops the turn, snapshots the checkout, and removes the worktree; unarchiving restores it.'
-                  : busy
-                    ? 'A turn is still in progress. Archiving stops it; unarchiving restores the task.'
-                    : 'Its checkout still has work in progress. Archiving snapshots it and removes the worktree; unarchiving restores it.'}
+              {description}
             </AlertDialog.Description>
             {canClean && (
               <div className={styles.description}>
-                Clean worktree &amp; archive discards uncommitted changes. Unarchiving restores only
-                committed work.
+                {desktopText(locale, 'archive.clean_warning')}
               </div>
             )}
           </div>
@@ -69,7 +59,7 @@ export function ArchiveDialog({
             <div className={styles.summary}>
               {files.length > 0 && (
                 <div>
-                  <div className={styles.heading}>{files.length} uncommitted files</div>
+                  <div className={styles.heading}>{desktopText(locale, 'archive.uncommitted', { count: files.length })}</div>
                   {warning.checkout && localClient ? (
                     <CheckoutLinks client={localClient} root={warning.checkout} local>
                       <ArchiveFiles files={files} linked />
@@ -81,7 +71,7 @@ export function ArchiveDialog({
               )}
               {commits.length > 0 && (
                 <div>
-                  <div className={styles.heading}>{commits.length} unpushed commits</div>
+                  <div className={styles.heading}>{desktopText(locale, 'archive.unpushed', { count: commits.length })}</div>
                   {commits.map((commit, index) => (
                     <div key={index} className={styles.item}>
                       <GitActionIcon name="commit" size={12} />
@@ -95,23 +85,23 @@ export function ArchiveDialog({
           <div className={styles.buttons}>
             <button type="button" className={styles.row} onClick={() => respond(true)}>
               <ArchiveIcon name={sweep ? 'broom' : 'archive'} />
-              {sweep ? 'Sweep' : 'Archive'}
+              {desktopText(locale, sweep ? 'session.sweep' : 'session.archive')}
             </button>
             {canClean && (
               <button type="button" className={styles.row} onClick={() => respond('clean')}>
                 <ArchiveIcon name="broom" />
-                Clean worktree &amp; archive
+                {desktopText(locale, 'archive.clean_and_archive')}
               </button>
             )}
             {canAskAgent && (
               <button type="button" className={styles.row} onClick={() => respond('agent')}>
                 <ArchiveIcon name="bot" />
-                Ask agent to clean up &amp; archive
+                {desktopText(locale, 'archive.agent_clean_and_archive')}
               </button>
             )}
             <AlertDialog.Close className={styles.row}>
               <GitActionIcon name="close" />
-              Cancel
+              {desktopText(locale, 'common.cancel')}
             </AlertDialog.Close>
           </div>
         </AlertDialog.Popup>

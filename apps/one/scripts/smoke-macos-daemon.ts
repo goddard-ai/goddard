@@ -66,7 +66,10 @@ import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from 
 import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
-import { archiveTask, removeArchivedTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
+import { sidebarDormancyTargets } from '../src/sidebar-selection'
+import { sidebarTaskDormant } from '../src/sidebar-tasks'
+import { restoreDormantWorkspace } from '../src/restore-dormant-workspace'
+import { archivableTask, archiveTask, removeArchivedTask, sweepTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
 import { pushWorkspaceBranch } from '../src/workspace-push'
@@ -3347,6 +3350,40 @@ async function checkInterruptedUpgrade(
   console.log('The GPUI daemon recovered and edited the acknowledged draft after an interrupted preview upgrade.')
 }
 
+async function checkMixedDormancy(client: WakuClient, tasks: AgentSession[]) {
+  let generation = 0
+  const context: ArchiveContext = {
+    client, clientId: crypto.randomUUID(), generation: () => ++generation,
+    current: () => client.connected, confirm: async () => false,
+  }
+  const dormant = (task: AgentSession) => sidebarTaskDormant(task, Math.floor(Date.now() / 1000), null)
+  async function readSelection() {
+    const state = await client.request({ type: 'loadTaskState' })
+    if (state.type !== 'taskState') throw new Error('Missing Dormant catalog.')
+    return tasks.map(task => {
+      const row = state.sessions.find(item => item.id === task.id)
+      if (!row || row.archived_at != null) throw new Error('Dormant action lost a task.')
+      return row
+    })
+  }
+  await sweepTask(context, tasks[0]!, null)
+  const mixed = await readSelection()
+  const menu = sidebarDormancyTargets(mixed, dormant, archivableTask)
+  if (menu.restore.length !== 1 || menu.restore[0] !== mixed[0] ||
+      menu.sweep.length !== 1 || menu.sweep[0] !== mixed[1])
+    throw new Error('Incorrect mixed selection actions.')
+  for (const task of menu.sweep) await sweepTask(context, task, null)
+  const swept = await readSelection()
+  if (!swept.every(dormant) || swept[0]!.metadata_revision !== mixed[0]!.metadata_revision)
+    throw new Error('Move to Dormant changed the wrong tasks.')
+  for (const task of menu.restore) await restoreDormantWorkspace(context, task, null)
+  const restored = await readSelection()
+  if (dormant(restored[0]!) || !dormant(restored[1]!) ||
+      restored[1]!.metadata_revision !== swept[1]!.metadata_revision)
+    throw new Error('Restore changed a task outside its original selection.')
+  console.log('Mixed Dormant actions preserved the other task and its revision.')
+}
+
 async function checkRemoteArchiveBatch(client: WakuClient, project: Project, address: string) {
   const tasks = ['First archive', 'Second archive'].map(title => {
     const { task } = prepareNewTask(newTask(project.id), title)
@@ -3395,6 +3432,7 @@ async function checkRemoteArchiveBatch(client: WakuClient, project: Project, add
           catalogs.remoteSidebarTasks().filter(row => row.task.id === id).length !== 1))
       throw new Error('Remote Undo did not restore both tasks to the catalog and sidebar.')
     console.log('Remote archive batch restored both tasks exactly once.')
+    await checkMixedDormancy(client, ids.map(id => state.sessions.find(task => task.id === id)!))
   } finally {
     catalogs.dispose()
     await remotes.stop()

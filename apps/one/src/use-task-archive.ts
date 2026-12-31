@@ -162,8 +162,8 @@ export function useTaskArchive(
     sweepRemote: (task: AgentSession, remote: RemoteArchive, days: number | null) =>
       run([task], 'archive', remote, { days }),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
-    sweep: (task: AgentSession, days: number | null) =>
-      void run([task], 'archive', undefined, { days }),
+    sweep: (tasks: readonly AgentSession[], days: number | null) =>
+      void run(tasks, 'archive', undefined, { days }),
     receipts,
     undo:
       receipts.length && !working && client

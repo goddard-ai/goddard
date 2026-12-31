@@ -1,0 +1,1 @@
+- In One, use the task menu to move active tasks to Dormant or restore dormant tasks from a mixed selection. Archive and Dormant confirmations use your app language and task display names.

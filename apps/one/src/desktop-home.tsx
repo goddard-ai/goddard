@@ -333,6 +333,7 @@ import {
   emptySelection,
   selectSidebarRow,
   selectedSidebarTasks,
+  sidebarDormancyTargets,
 } from './sidebar-selection'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { mountMacRemoteWorkspace } from './remote-workspace.macos'
@@ -2772,6 +2773,7 @@ function DesktopWorkspace() {
   const batchTasks = batch.ids.size
     ? selectedSidebarTasks(batch.ids, visibleSidebarIds(), taskState?.sessions ?? [])
     : []
+  const batchDormancy = sidebarDormancyTargets(batchTasks, isDormant, archivableTask)
   const batchPinned = batchTasks.every((task) => task.pinned_at != null)
   const batchPending = batchTasks.some((task) => pendingPins.has(task.id))
 
@@ -4097,6 +4099,13 @@ function DesktopWorkspace() {
     }
   }
 
+  async function restoreDormantBatch(tasks: readonly AgentSession[]) {
+    for (const task of tasks) {
+      if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
+      await restoreDormantTask(task)
+    }
+  }
+
   async function restoreDormantTask(task: AgentSession) {
     const client = connectedClientRef.current
     if (!client?.connected || pinRequests.current.has(task.id) || !isDormant(task)) return
@@ -5196,7 +5205,13 @@ function DesktopWorkspace() {
         onMarkUnread={() => markUnread(targets, false)}
         onTogglePin={() => void toggleBatchPins(targets)}
         onRowPin={() => void toggleTaskPin(task)}
-        onSweep={!archive.working && archivableTask(task) ? () => archive.sweep(task, desktopPreferences.dormantAfterDays) : undefined}
+        onSweep={!archive.working && archivableTask(task) ? () => archive.sweep([task], desktopPreferences.dormantAfterDays) : undefined}
+        dormancyMenu={batchSelected ? {
+          sweepCount: batchDormancy.sweep.length,
+          restoreCount: batchDormancy.restore.length,
+          sweep: () => archive.sweep(batchDormancy.sweep, desktopPreferences.dormantAfterDays),
+          restore: () => void restoreDormantBatch(batchDormancy.restore),
+        } : undefined}
         onRowArchive={!archive.working && archivableTask(task) ? () => archive.archive([task]) : undefined}
         pinPending={archive.working || (batchSelected ? batchPending : pendingPins.has(task.id))}
         dormant={isDormant(task)}

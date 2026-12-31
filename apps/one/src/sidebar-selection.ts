@@ -52,3 +52,17 @@ export async function applySidebarPins(
   }
   return { pin, changed }
 }
+
+export function sidebarDormancyTargets(
+  tasks: readonly AgentSession[],
+  dormant: (task: AgentSession) => boolean,
+  canSweep: (task: AgentSession) => boolean,
+) {
+  const sweep: AgentSession[] = []
+  const restore: AgentSession[] = []
+  for (const task of tasks) {
+    if (dormant(task)) restore.push(task)
+    else if (canSweep(task)) sweep.push(task)
+  }
+  return { sweep, restore }
+}

@@ -1,7 +1,8 @@
 import { useTurnMarker } from './status-markers'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { subscribe } from 'onyxia/valtio'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { TaskStatus, taskStatusLabel } from './task-status'
@@ -175,6 +176,7 @@ export function TaskRow({
   onRowPin,
   onRowArchive,
   onSweep,
+  dormancyMenu,
   pinPending,
   dormant,
   onRestore,
@@ -211,12 +213,21 @@ export function TaskRow({
   onRowPin?: () => void
   onRowArchive?: () => void
   onSweep?: () => void
+  dormancyMenu?: {
+    sweepCount: number
+    restoreCount: number
+    sweep: () => void
+    restore: () => void
+  }
   pinPending?: boolean
   dormant?: boolean
   onRestore?: () => void
   relatedAbove?: boolean
   relatedBelow?: boolean
 }) {
+  const locale = useContext(DesktopLanguage)
+  const sweepCount = dormancyMenu?.sweepCount ?? (!dormant && onSweep ? 1 : 0)
+  const restoreCount = dormancyMenu?.restoreCount ?? (dormant && onRestore ? 1 : 0)
   const title = taskTitle(task.title, task.auto_title)
   const landed = task.work_activity?.landed ?? false
   const landConflict = task.work_activity?.land_conflict != null
@@ -413,9 +424,9 @@ export function TaskRow({
                 aria-label={
                   option
                     ? dormant
-                      ? 'Restore task'
+                      ? desktopText(locale, 'session.restore')
                       : onSweep
-                        ? 'Sweep task'
+                        ? desktopText(locale, 'session.sweep')
                         : 'Sweep unavailable'
                     : task.pinned_at != null
                       ? 'Unpin task'
@@ -449,12 +460,7 @@ export function TaskRow({
                         <path d="M21 3v5h-5" />
                       </>
                     ) : (
-                      <>
-                        <path d="m13 11 8.5-8.5" />
-                        <path d="M14.734 13.841a2 2 0 0 0-.314-2.42L12.58 9.58a2 2 0 0 0-2.421-.314l-7.657 4.461A1 1 0 0 0 2.3 15.3l6.403 6.403a1 1 0 0 0 1.571-.204z" />
-                        <path d="m5 18 2-2" />
-                        <path d="m7.699 10.7 5.602 5.601" />
-                      </>
+                      <BroomPaths />
                     )
                   ) : (
                     <>
@@ -472,7 +478,7 @@ export function TaskRow({
               <button
                 type="button"
                 className={`${rowStyles.action} ${hovered ? rowStyles.actionVisible : ''}`}
-                aria-label="Archive task"
+                aria-label={desktopText(locale, 'session.archive')}
                 onClick={(event) => {
                   event.stopPropagation()
                   onRowArchive()
@@ -591,29 +597,6 @@ export function TaskRow({
             {targetCount > 1 ? ` ${targetCount} tasks` : ''}
           </ContextMenu.Item>
         )}
-        {dormant && (
-          <ContextMenu.Item
-            className={styles.taskMenuItem}
-            onClick={onRestore}
-            disabled={pinPending}
-          >
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
-              <path d="M21 3v5h-5" />
-            </svg>
-            Restore
-          </ContextMenu.Item>
-        )}
         {onMarkUnread && (
           <ContextMenu.Item className={styles.taskMenuItem} onClick={onMarkUnread}>
             <svg
@@ -672,6 +655,51 @@ export function TaskRow({
             {moveCount > 1 ? `Move ${moveCount} tasks to worktree` : 'Move to worktree'}
           </ContextMenu.Item>
         )}
+        {sweepCount > 0 && (
+          <ContextMenu.Item
+            className={styles.taskMenuItem}
+            onClick={dormancyMenu?.sweep ?? onSweep}
+            disabled={pinPending}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <BroomPaths />
+            </svg>
+            {desktopText(locale, targetCount > 1 ? 'session.sweep_many' : 'session.sweep', { count: sweepCount })}
+          </ContextMenu.Item>
+        )}
+        {restoreCount > 0 && (
+          <ContextMenu.Item
+            className={styles.taskMenuItem}
+            onClick={dormancyMenu?.restore ?? onRestore}
+            disabled={pinPending}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+              <path d="M21 3v5h-5" />
+            </svg>
+            {desktopText(locale, targetCount > 1 ? 'session.restore_many' : 'session.restore', { count: restoreCount })}
+          </ContextMenu.Item>
+        )}
         {onReclaim && (
           <ContextMenu.Item className={styles.taskMenuItem} onClick={onReclaim}>
             <svg
@@ -706,10 +734,21 @@ export function TaskRow({
               <rect x="3" y="3" width="18" height="5" rx="1" />
               <path d="M5 8v11a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
             </svg>
-            {targetCount > 1 ? `Archive ${targetCount} tasks` : 'Archive'}
+            {desktopText(locale, targetCount > 1 ? 'session.archive_many' : 'session.archive', { count: targetCount })}
           </ContextMenu.Item>
         )}
       </ContextMenu.Popup>
     </ContextMenu.Root>
+  )
+}
+
+function BroomPaths() {
+  return (
+    <>
+      <path d="m13 11 8.5-8.5" />
+      <path d="M14.734 13.841a2 2 0 0 0-.314-2.42L12.58 9.58a2 2 0 0 0-2.421-.314l-7.657 4.461A1 1 0 0 0 2.3 15.3l6.403 6.403a1 1 0 0 0 1.571-.204z" />
+      <path d="m5 18 2-2" />
+      <path d="m7.699 10.7 5.602 5.601" />
+    </>
   )
 }

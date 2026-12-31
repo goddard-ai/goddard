@@ -5,6 +5,7 @@ import {
   emptySelection,
   selectSidebarRow,
   selectedSidebarTasks,
+  sidebarDormancyTargets,
 } from './sidebar-selection'
 const rows = ['pin', 'active', 'a', 'b', 'c']
 
@@ -56,4 +57,17 @@ test('mixed batches only pin missing members and only count successful changes',
   expect(calls).toEqual(['b', 'c'])
   expect(await applySidebarPins(tasks.slice(0, 1), toggle)).toEqual({ pin: false, changed: 1 })
   expect(calls).toEqual(['b', 'c', 'a'])
+})
+
+test('mixed selections split Dormant actions in sidebar order and skip ineligible sweeps', () => {
+  const tasks = ['a', 'b', 'held', 'c', 'd'].map(id => ({ id }) as AgentSession)
+  const targets = sidebarDormancyTargets(
+    tasks,
+    task => task.id === 'b' || task.id === 'd',
+    task => task.id !== 'held',
+  )
+  expect(targets.sweep.map(task => task.id)).toEqual(['a', 'c'])
+  expect(targets.restore.map(task => task.id)).toEqual(['b', 'd'])
+  expect(sidebarDormancyTargets(tasks, () => true, () => true)).toEqual({ sweep: [], restore: tasks })
+  expect(sidebarDormancyTargets(tasks, () => false, () => true)).toEqual({ sweep: tasks, restore: [] })
 })

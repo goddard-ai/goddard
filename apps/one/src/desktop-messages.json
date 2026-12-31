@@ -3139,10 +3139,105 @@
     "ja": "アーカイブを準備中…",
     "zh-CN": "正在准备归档…"
   },
+  "session.sweep": {
+    "en": "Move to Dormant",
+    "ja": "休眠に移動",
+    "zh-CN": "移至休眠"
+  },
+  "session.restore": {
+    "en": "Restore",
+    "ja": "復元",
+    "zh-CN": "恢复"
+  },
+  "session.sweep_many": {
+    "en": "Move %{count} tasks to Dormant",
+    "ja": "%{count} 件のタスクを休眠に移動",
+    "zh-CN": "将 %{count} 个任务移至休眠"
+  },
+  "session.restore_many": {
+    "en": "Restore %{count} tasks",
+    "ja": "%{count} 件のタスクを復元",
+    "zh-CN": "恢复 %{count} 个任务"
+  },
+  "session.archive_many": {
+    "en": "Archive %{count} tasks",
+    "ja": "%{count} 件のタスクをアーカイブ",
+    "zh-CN": "归档 %{count} 个任务"
+  },
+  "archive.confirm_title": {
+    "en": "Archive this task?",
+    "ja": "このタスクをアーカイブしますか？",
+    "zh-CN": "归档此任务？"
+  },
   "archive.confirm_title_named": {
     "en": "Archive %{name}?",
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
+  },
+  "archive.confirm_description": {
+    "en": "Its checkout still has work in progress. Archiving snapshots it and removes the worktree; unarchiving restores it.",
+    "ja": "チェックアウトに作業中の内容が残っています。アーカイブするとスナップショットを保存してワークツリーを削除します。解除で元に戻せます。",
+    "zh-CN": "该检出中仍有进行中的工作。归档会将其快照并移除工作树；取消归档可恢复。"
+  },
+  "archive.confirm_description_busy": {
+    "en": "A turn is still in progress. Archiving stops it; unarchiving restores the task.",
+    "ja": "進行中のターンがあります。アーカイブするとターンを停止します。解除でタスクを元に戻せます。",
+    "zh-CN": "该任务仍有进行中的回合。归档会停止该回合；取消归档可恢复任务。"
+  },
+  "archive.confirm_description_busy_worktree": {
+    "en": "A turn is still in progress and its checkout has work in progress. Archiving stops the turn, snapshots the checkout, and removes the worktree; unarchiving restores it.",
+    "ja": "進行中のターンがあり、チェックアウトにも作業中の内容が残っています。アーカイブするとターンを停止し、チェックアウトをスナップショットに保存してワークツリーを削除します。解除で元に戻せます。",
+    "zh-CN": "该任务仍有进行中的回合，且检出中还有未完成的工作。归档会停止回合、快照检出并移除工作树；取消归档可恢复。"
+  },
+  "archive.clean_and_archive": {
+    "en": "Clean worktree & archive",
+    "ja": "ワークツリーをクリーンアップしてアーカイブ",
+    "zh-CN": "清理工作树并归档"
+  },
+  "archive.agent_clean_and_archive": {
+    "en": "Ask agent to clean up & archive",
+    "ja": "エージェントにクリーンアップとアーカイブを依頼",
+    "zh-CN": "让智能体清理并归档"
+  },
+  "archive.clean_warning": {
+    "en": "Clean worktree & archive discards uncommitted changes. Unarchiving restores only committed work.",
+    "ja": "ワークツリーをクリーンアップしてアーカイブすると、未コミットの変更は破棄されます。アーカイブを解除しても、復元されるのはコミット済みの作業だけです。",
+    "zh-CN": "清理工作树并归档会丢弃未提交的更改。取消归档时只能恢复已提交的工作。"
+  },
+  "archive.uncommitted": {
+    "en": "%{count} uncommitted files",
+    "ja": "未コミットのファイル %{count} 件",
+    "zh-CN": "%{count} 个未提交的文件"
+  },
+  "archive.unpushed": {
+    "en": "%{count} unpushed commits",
+    "ja": "未プッシュのコミット %{count} 件",
+    "zh-CN": "%{count} 个未推送的提交"
+  },
+  "dormant.confirm_title": {
+    "en": "Move this task to Dormant?",
+    "ja": "このタスクを休眠に移動しますか？",
+    "zh-CN": "将此任务移至休眠？"
+  },
+  "dormant.confirm_title_named": {
+    "en": "Move %{name} to Dormant?",
+    "ja": "%{name} を休眠に移動しますか？",
+    "zh-CN": "将 %{name} 移至休眠？"
+  },
+  "dormant.confirm_description": {
+    "en": "Its checkout still has work in progress. Moving to Dormant snapshots it and removes the worktree; restoring brings it back.",
+    "ja": "チェックアウトに作業中の内容が残っています。休眠に移動するとスナップショットを保存してワークツリーを削除します。復元で元に戻せます。",
+    "zh-CN": "该检出中仍有进行中的工作。移至休眠会将其快照并移除工作树；恢复可将其取回。"
+  },
+  "dormant.confirm_description_busy": {
+    "en": "A turn is still in progress. Moving to Dormant stops it; restoring brings the task back.",
+    "ja": "進行中のターンがあります。休眠に移動するとターンを停止します。復元でタスクを元に戻せます。",
+    "zh-CN": "该任务仍有进行中的回合。移至休眠会停止该回合；恢复可将其取回。"
+  },
+  "dormant.confirm_description_busy_worktree": {
+    "en": "A turn is still in progress and its checkout has work in progress. Moving to Dormant stops the turn, snapshots the checkout, and removes the worktree; restoring brings it back.",
+    "ja": "進行中のターンがあり、チェックアウトにも作業中の内容が残っています。休眠に移動するとターンを停止し、チェックアウトをスナップショットに保存してワークツリーを削除します。復元で元に戻せます。",
+    "zh-CN": "该任务仍有进行中的回合，且检出中还有未完成的工作。移至休眠会停止回合、快照检出并移除工作树；恢复可将其取回。"
   },
   "sidebar.projects": {
     "en": "Projects",
