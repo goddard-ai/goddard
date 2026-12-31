@@ -88,10 +88,14 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Snapshot> {
         .unwrap_or_else(|| "HEAD".to_owned());
     let status = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?;
     let (has_staged, has_unstaged) = status_flags(&status);
-    let (additions, deletions) = numstat(cwd, &["diff", "--numstat", "HEAD", "--"])
-        .unwrap_or_else(|_| combined_numstat(cwd));
-    let (staged_additions, staged_deletions) =
-        numstat(cwd, &["diff", "--cached", "--numstat", "--"]).unwrap_or_default();
+    let (additions, deletions) =
+        numstat(cwd, &["diff", "--no-relative", "--numstat", "HEAD", "--"])
+            .unwrap_or_else(|_| combined_numstat(cwd));
+    let (staged_additions, staged_deletions) = numstat(
+        cwd,
+        &["diff", "--no-relative", "--cached", "--numstat", "--"],
+    )
+    .unwrap_or_default();
     let can_push = push_target(cwd, &branch)?
         .and_then(|target| {
             git_optional_stdout(cwd, &["rev-list", "--count", &format!("{target}..HEAD")])
@@ -512,7 +516,7 @@ pub fn commit(cwd: &Path, message: &str, include_unstaged: bool) -> anyhow::Resu
     if include_unstaged {
         git_success(cwd, &["add", "-A", "--", "."])?;
     }
-    let staged = git_capture(cwd, &["diff", "--cached", "--quiet", "--"])?;
+    let staged = git_capture(cwd, &["diff", "--no-relative", "--cached", "--quiet", "--"])?;
     match staged.status.code() {
         Some(1) => {}
         Some(0) => bail!("there are no staged changes to commit"),
@@ -542,10 +546,20 @@ pub fn push(cwd: &Path) -> anyhow::Result<()> {
 
 fn commit_prompt(cwd: &Path, include_unstaged: bool) -> anyhow::Result<String> {
     ensure_repository(cwd)?;
-    let staged_status = git_stdout(cwd, &["diff", "--cached", "--name-status", "--"])?;
+    let staged_status = git_stdout(
+        cwd,
+        &["diff", "--no-relative", "--cached", "--name-status", "--"],
+    )?;
     let staged = git_stdout(
         cwd,
-        &["diff", "--cached", "--no-ext-diff", "--no-color", "--"],
+        &[
+            "diff",
+            "--no-relative",
+            "--cached",
+            "--no-ext-diff",
+            "--no-color",
+            "--",
+        ],
     )?;
     let (status, unstaged) = if include_unstaged {
         (
@@ -955,8 +969,12 @@ fn status_flags(status: &str) -> (bool, bool) {
 }
 
 fn combined_numstat(cwd: &Path) -> (u64, u64) {
-    let staged = numstat(cwd, &["diff", "--cached", "--numstat", "--"]).unwrap_or_default();
-    let unstaged = numstat(cwd, &["diff", "--numstat", "--"]).unwrap_or_default();
+    let staged = numstat(
+        cwd,
+        &["diff", "--no-relative", "--cached", "--numstat", "--"],
+    )
+    .unwrap_or_default();
+    let unstaged = numstat(cwd, &["diff", "--no-relative", "--numstat", "--"]).unwrap_or_default();
     (staged.0 + unstaged.0, staged.1 + unstaged.1)
 }
 
@@ -1414,6 +1432,31 @@ mod host_tests {
             git_stdout(&root, &["log", "-1", "--pretty=%s"]).unwrap(),
             "Update readme"
         );
+    }
+
+    #[test]
+    fn staged_only_commit_from_subfolder_sees_all_index_entries() {
+        let root = repository();
+        let nested = root.join("src");
+        fs::create_dir(&nested).unwrap();
+        run_git(&root, &["config", "diff.relative", "true"]);
+        fs::write(root.join("README.md"), "staged outside\n").unwrap();
+        run_git(&root, &["add", "README.md"]);
+        fs::write(root.join("README.md"), "later edit\n").unwrap();
+        assert_eq!(inspect(&nested).unwrap().staged_additions, 1);
+        let prompt = commit_prompt(&nested, false).unwrap();
+        assert!(prompt.contains("+staged outside"));
+        assert!(!prompt.contains("later edit"));
+        commit(&nested, "Nested staged commit", false).unwrap();
+        assert_eq!(
+            git_stdout(&root, &["show", "HEAD:README.md"]).unwrap(),
+            "staged outside"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "later edit\n"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

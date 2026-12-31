@@ -1,0 +1,1 @@
+- From a nested project, staged review, commit messages and history now include files staged elsewhere in the same checkout, even with Git relative paths enabled.

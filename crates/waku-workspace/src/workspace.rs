@@ -1062,15 +1062,7 @@ fn collect_review_diff_inner(
 ) -> anyhow::Result<ReviewDiffData> {
     ensure_repository(cwd)?;
     let range = resolve_diff_range(cwd, source)?;
-    let numstat = diff_output(
-        cwd,
-        &range,
-        &["--numstat"],
-        waku_git::process::MAX_METADATA_BYTES,
-    )?;
-    bounded_review_diff(source, numstat, |mode| {
-        diff_output(cwd, &range, &[mode], MAX_HYDRATED_PATCH_BYTES)
-    })
+    review_range(cwd, source, &range)
 }
 
 /// The Git panel's per-file hover preview: the file's staged (`--cached`) or
@@ -1133,15 +1125,23 @@ fn commit_diff_inner(cwd: &Path, sha: &str) -> anyhow::Result<ReviewDiffData> {
     ensure_repository(cwd)?;
     let to = resolve(cwd, sha).ok_or_else(|| anyhow!("unknown commit {sha}"))?;
     let from = resolve(cwd, &format!("{sha}^")).unwrap_or_else(|| EMPTY_TREE.to_owned());
-    let range = DiffRange { from, to };
+    review_range(cwd, ReviewDiffSource::Commit, &DiffRange { from, to })
+}
+
+fn review_range(
+    cwd: &Path,
+    source: ReviewDiffSource,
+    range: &DiffRange,
+) -> anyhow::Result<ReviewDiffData> {
     let numstat = diff_output(
         cwd,
-        &range,
-        &["--numstat"],
+        source,
+        range,
+        "--numstat",
         waku_git::process::MAX_METADATA_BYTES,
     )?;
-    bounded_review_diff(ReviewDiffSource::Commit, numstat, |mode| {
-        diff_output(cwd, &range, &[mode], MAX_HYDRATED_PATCH_BYTES)
+    bounded_review_diff(source, numstat, |mode| {
+        diff_output(cwd, source, range, mode, MAX_HYDRATED_PATCH_BYTES)
     })
 }
 
@@ -1359,19 +1359,24 @@ fn index_tree(cwd: &Path) -> anyhow::Result<String> {
 
 fn diff_output(
     cwd: &Path,
+    source: ReviewDiffSource,
     range: &DiffRange,
-    modes: &[&str],
+    mode: &str,
     maximum_bytes: usize,
 ) -> anyhow::Result<String> {
+    // A commit records the whole index even from a nested project. Other
+    // review sources still follow the task's workspace and checkpoint scope.
+    let scoped = !matches!(source, ReviewDiffSource::Staged | ReviewDiffSource::Commit);
     let output = waku_git::process::read_until(
         crate::command_env::search_path_command("git")
             .label("git:diff")
             .args(REVIEW_DIFF_ARGS)
-            .args(modes)
+            .arg(mode)
             .arg("--no-renames")
             .arg(&range.from)
             .arg(&range.to)
-            .args(["--", "."])
+            .arg("--")
+            .args(scoped.then_some("."))
             .current_dir(cwd),
         std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
         maximum_bytes,
@@ -1706,6 +1711,25 @@ mod tests {
             assert!(added.patch.contains("+++ b/src/new.rs\n"));
             git_ok(&root, &["config", "--unset", setting]);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_review_includes_the_whole_index_but_keeps_worktree_scope() {
+        let root = repository();
+        let nested = root.join("src");
+        fs::write(root.join("outside.txt"), "staged outside\n").unwrap();
+        git_ok(&root, &["add", "outside.txt"]);
+        git_ok(&root, &["config", "diff.relative", "true"]);
+        let staged = collect(&nested, ReviewDiffSource::Staged);
+        assert!(staged.patch.contains("+staged outside"));
+        assert!(staged.numstat.contains("outside.txt"));
+        fs::write(root.join("outside.txt"), "later edit\n").unwrap();
+        fs::write(nested.join("lib.rs"), "inside edit\n").unwrap();
+        let local = collect(&nested, ReviewDiffSource::Uncommitted);
+        assert!(local.patch.contains("+inside edit"));
+        assert!(!local.patch.contains("outside.txt"));
+        assert!(!local.numstat.contains("outside.txt"));
         fs::remove_dir_all(root).unwrap();
     }
 
