@@ -51,7 +51,7 @@ func testDevinACP(t *testing.T, readonly bool) {
 	defer stop()
 	const project = "40000000-0000-4000-8000-000000000001"
 	const task = "40000000-0000-4000-8000-000000000002"
-	const runtime = "40000000-0000-4000-8000-000000000003"
+	runtime := "40000000-0000-4000-8000-000000000003"
 	sequence := 10
 	var permission string
 	var finished, uncertain int
@@ -111,10 +111,21 @@ func testDevinACP(t *testing.T, readonly bool) {
 		"id": task, "project_id": project, "title": "ACP", "provider": "devin", "model": "model-a", "runtime_mode": "ask", "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
-	send(map[string]any{"type": "start", "options": map[string]any{"provider": "devin", "binary": binary, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "model-a"}})
+	// Effective runtime configuration changes leave the saved user selection intact.
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": "devin", "binary": binary, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "model-a"}}
+	send(start)
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
-		send(map[string]any{"type": "prompt", "prompt": text, "runtimeMode": "ask", "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
+		cmd := map[string]any{"prompt": text, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)}
+		if i == 0 {
+			cmd["type"], cmd["runtimeMode"] = "prompt", "ask"
+		} else {
+			opts := map[string]any{"mode": "ask", "model": "model-b", "reasoningEffort": "high"}
+			send(map[string]any{"type": "applyOptions", "options": opts})
+			cmd["type"] = "promptWithConfiguration"
+			cmd["configuration"] = map[string]any{"provider": "devin", "options": opts}
+		}
+		send(cmd)
 		if i == 0 && readonly {
 			for finished == 0 {
 				read()
@@ -129,6 +140,24 @@ func testDevinACP(t *testing.T, readonly bool) {
 		}
 		if i == 0 {
 			send(map[string]any{"type": "respond", "requestId": permission, "optionId": "allow"})
+		} else if readonly {
+			original := permission
+			permission = ""
+			if err := ws.Close(); err != nil {
+				t.Fatal(err)
+			}
+			stop()
+			ws, stop = connectCandidate(t, ctx)
+			defer stop()
+			runtime = "40000000-0000-4000-8000-000000000005"
+			send(start)
+			for permission == "" {
+				read()
+			}
+			if permission != original {
+				t.Fatal("Devin input request changed after daemon restart")
+			}
+			send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 		} else {
 			send(map[string]any{"type": "respondUserInput", "requestId": permission, "answers": []any{map[string]any{"questionId": "label", "answers": []string{"fixture"}}}})
 		}
@@ -143,12 +172,27 @@ func testDevinACP(t *testing.T, readonly bool) {
 	if err != nil || string(prompts) != "2\n" {
 		t.Fatalf("prompt count: %q %v", prompts, err)
 	}
+	writes, err := os.ReadFile(filepath.Join(repo, "config-writes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"model": "model-b", "thought_level": "high"}
+	for _, line := range bytes.Split(bytes.TrimSpace(writes), []byte("\n")) {
+		var update struct{ ConfigID, Value string }
+		if json.Unmarshal(line, &update) != nil || update.Value == "" || want[update.ConfigID] != update.Value {
+			t.Fatalf("unexpected config write %s", line)
+		}
+		delete(want, update.ConfigID)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing config writes %v", want)
+	}
 	var answer struct {
 		Action  string
 		Content map[string]string
 	}
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
-	if err != nil || json.Unmarshal(raw, &answer) != nil || answer.Action != "accept" || answer.Content["label"] != "fixture" {
+	if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
 	}
 }
