@@ -3124,12 +3124,43 @@ async function checkUpgradeSettings(client: WakuClient, task: AgentSession, expe
     throw new Error('The task or new-task draft changed across the daemon switch.')
 }
 
+// A partially staged file has three distinct versions. A clean checkout
+// or a comparison against HEAD alone cannot detect an index reset.
+async function seedUpgradeWorktree(repository: string, task: AgentSession) {
+  const path = join(data, 'upgrade-worktree')
+  const branch = 'upgrade-topic'
+  git(repository, 'worktree', 'add', '-b', branch, path)
+  task.workspace = { kind: 'worktree', path, name: 'upgrade-worktree', branch, baseBranch: 'main', borrowed: true }
+  await writeFile(join(path, 'staged.txt'), 'reviewed before upgrade\n')
+  git(path, 'add', '--', 'staged.txt')
+  await writeFile(join(path, 'staged.txt'), 'still editing\n')
+  await writeFile(join(path, 'notes.txt'), 'untracked notes\n')
+}
+
 async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof prepareNewTask>) {
   const hydrated = await client.request({ type: 'hydrateSession', sessionId: legacy.task.id })
   if (hydrated.type !== 'session' || hydrated.session?.project_id !== legacy.task.project_id ||
       !hydrated.session.messages.some((message) =>
         message.id === legacy.messageId && message.content === 'Task saved by the GPUI daemon'))
     throw new Error('The legacy task or its saved message did not survive the daemon switch.')
+  const workspace = hydrated.session.workspace
+  const cwd = join(data, 'upgrade-worktree')
+  if (workspace?.kind !== 'worktree' || workspace.path !== cwd || workspace.adoptedBy ||
+      !workspace.borrowed || workspace.branch !== 'upgrade-topic' || workspace.baseBranch !== 'main')
+    throw new Error('The borrowed worktree lost its task binding during the daemon switch.')
+  const { reviewed } = await loadCommitReview({
+    client, cwd, base: workspace.baseBranch, task: hydrated.session, checkout: cwd,
+    current: () => client.connected,
+  })
+  if (reviewed.branch !== workspace.branch ||
+      reviewed.staged.map(file => file.path).join() !== 'staged.txt' ||
+      !reviewed.unstaged.some(file => file.path === 'staged.txt') ||
+      !reviewed.unstaged.some(file => file.path === 'notes.txt') ||
+      git(cwd, 'show', 'HEAD:staged.txt') !== 'original\n' ||
+      git(cwd, 'show', ':staged.txt') !== 'reviewed before upgrade\n' ||
+      await readFile(join(cwd, 'staged.txt'), 'utf8') !== 'still editing\n' ||
+      await readFile(join(cwd, 'notes.txt'), 'utf8') !== 'untracked notes\n')
+    throw new Error('The upgraded worktree lost the staged, working or untracked changes.')
 }
 
 // Keep expectations independent of both daemon snapshots. A rollback can
@@ -3436,6 +3467,7 @@ async function runSmoke() {
     legacy.task.turns = legacy.task.turns.map((turn) => ({
       ...turn, status: 'completed', completed_at: project.created_at,
     }))
+    await seedUpgradeWorktree(repository, legacy.task)
     const previousDaemon = makeDaemon(data, previousExecutable)
     const previous = await connect(previousDaemon)
     const saved = await previous.request({
@@ -3447,6 +3479,7 @@ async function runSmoke() {
     })
     if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
       throw new Error('The GPUI daemon did not save the upgrade fixture.')
+    await checkLegacyTask(previous, legacy)
     await checkQueue(previous)
     await seedUpgradeServers(previous)
     await setFixtureDrafts(previous, true)
@@ -3783,6 +3816,7 @@ async function runSmoke() {
     if (!reopened.checkedRewindAvailable || !reopened.responseForkReceiptsAvailable)
       throw new Error('The preview daemon did not negotiate recovery after rollback.')
     await checkLegacyTask(reopened, legacy)
+    console.log('The borrowed worktree retained its task binding, partial staging and untracked notes through interruption, rollback and reopening.')
     await checkQueue(reopened)
     console.log('The follow-up queue preserved order through interruption and retained only the surviving prompt after rollback.')
     await checkUpgradeSettings(reopened, legacy.task, rollbackDraft)
