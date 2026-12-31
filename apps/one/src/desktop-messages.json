@@ -4,10 +4,85 @@
     "ja": "タスクを読み込み中…",
     "zh-CN": "正在加载任务…"
   },
+  "menu.about": {
+    "en": "About %{app}",
+    "ja": "%{app} について",
+    "zh-CN": "关于 %{app}"
+  },
+  "menu.check_for_updates": {
+    "en": "Check for Updates…",
+    "ja": "アップデートを確認…",
+    "zh-CN": "检查更新…"
+  },
+  "menu.settings": {
+    "en": "Settings…",
+    "ja": "設定…",
+    "zh-CN": "设置…"
+  },
+  "menu.hide": {
+    "en": "Hide %{app}",
+    "ja": "%{app} を隠す",
+    "zh-CN": "隐藏 %{app}"
+  },
+  "menu.hide_others": {
+    "en": "Hide Others",
+    "ja": "ほかを隠す",
+    "zh-CN": "隐藏其他"
+  },
+  "menu.show_all": {
+    "en": "Show All",
+    "ja": "すべてを表示",
+    "zh-CN": "全部显示"
+  },
   "menu.quit": {
     "en": "Quit %{app}",
     "ja": "%{app} を終了",
     "zh-CN": "退出 %{app}"
+  },
+  "menu.file": {
+    "en": "File",
+    "ja": "ファイル",
+    "zh-CN": "文件"
+  },
+  "menu.new_task": {
+    "en": "New Task",
+    "ja": "新規タスク",
+    "zh-CN": "新建任务"
+  },
+  "menu.new_task_in": {
+    "en": "New Task in…",
+    "ja": "フォルダを指定して新規タスク…",
+    "zh-CN": "在…中新建任务"
+  },
+  "menu.new_project": {
+    "en": "New Project…",
+    "ja": "新規プロジェクト…",
+    "zh-CN": "新建项目…"
+  },
+  "menu.run_project_script": {
+    "en": "Run Project Script…",
+    "ja": "プロジェクトスクリプトを実行…",
+    "zh-CN": "运行项目脚本…"
+  },
+  "menu.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "menu.undo": {
+    "en": "Undo",
+    "ja": "取り消す",
+    "zh-CN": "撤销"
+  },
+  "menu.redo": {
+    "en": "Redo",
+    "ja": "やり直す",
+    "zh-CN": "重做"
+  },
+  "menu.cut": {
+    "en": "Cut",
+    "ja": "カット",
+    "zh-CN": "剪切"
   },
   "menu.copy": {
     "en": "Copy",
@@ -24,15 +99,95 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "menu.view": {
+    "en": "View",
+    "ja": "表示",
+    "zh-CN": "显示"
+  },
+  "menu.command_palette": {
+    "en": "Command Palette…",
+    "ja": "コマンドパレット…",
+    "zh-CN": "命令面板…"
+  },
+  "menu.toggle_sidebar": {
+    "en": "Toggle Sidebar",
+    "ja": "サイドバーの表示を切り替える",
+    "zh-CN": "显示或隐藏侧边栏"
+  },
+  "menu.toggle_right_panel": {
+    "en": "Toggle Right Panel",
+    "ja": "右パネルの表示を切り替える",
+    "zh-CN": "显示或隐藏右侧面板"
+  },
+  "menu.toggle_git_panel": {
+    "en": "Toggle Git Panel",
+    "ja": "Git パネルの表示を切り替える",
+    "zh-CN": "显示或隐藏 Git 面板"
+  },
+  "menu.focus_composer": {
+    "en": "Focus Composer",
+    "ja": "入力欄にフォーカスを移動",
+    "zh-CN": "将焦点移到输入框"
+  },
+  "menu.focus_terminal": {
+    "en": "Focus Terminal",
+    "ja": "ターミナルにフォーカスを移動",
+    "zh-CN": "将焦点移到终端"
+  },
+  "menu.toggle_model_picker": {
+    "en": "Toggle Model Picker",
+    "ja": "モデル選択の表示を切り替える",
+    "zh-CN": "打开或关闭模型选择器"
+  },
   "menu.toggle_branch_picker": {
     "en": "Toggle Branch Picker",
     "ja": "ブランチ選択の表示を切り替える",
     "zh-CN": "打开或关闭分支选择器"
   },
+  "menu.toggle_runtime_mode_picker": {
+    "en": "Toggle Mode Picker",
+    "ja": "モード選択の表示を切り替える",
+    "zh-CN": "打开或关闭模式选择器"
+  },
+  "menu.toggle_environment": {
+    "en": "Toggle Environment",
+    "ja": "環境を切り替える",
+    "zh-CN": "切换环境"
+  },
   "menu.toggle_workspace": {
     "en": "Toggle Workspace",
     "ja": "作業場所を切り替える",
     "zh-CN": "切换工作位置"
+  },
+  "menu.toggle_usage_panel": {
+    "en": "Toggle Usage Panel",
+    "ja": "使用状況パネルの表示を切り替える",
+    "zh-CN": "打开或关闭用量面板"
+  },
+  "menu.window": {
+    "en": "Window",
+    "ja": "ウインドウ",
+    "zh-CN": "窗口"
+  },
+  "menu.minimize": {
+    "en": "Minimize",
+    "ja": "最小化",
+    "zh-CN": "最小化"
+  },
+  "menu.zoom": {
+    "en": "Zoom",
+    "ja": "ズーム",
+    "zh-CN": "缩放"
+  },
+  "menu.toggle_full_screen": {
+    "en": "Toggle Full Screen",
+    "ja": "フルスクリーンの切り替え",
+    "zh-CN": "切换全屏"
+  },
+  "menu.toggle_fps_counter": {
+    "en": "Toggle FPS Counter",
+    "ja": "FPS カウンターの表示を切り替える",
+    "zh-CN": "显示或隐藏帧率"
   },
   "menu.close_window": {
     "en": "Close Window",

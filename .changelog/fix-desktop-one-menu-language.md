@@ -1,0 +1,1 @@
+- The macOS menus follow your selected language, and Settings opens in the current workspace.

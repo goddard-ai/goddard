@@ -177,6 +177,7 @@ import {
 import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
+import { useDesktopMenus } from './use-desktop-menus.macos'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { ContextMenu } from 'one/ui'
 import { AppCloseDialog } from './app-close-dialog.macos'
@@ -7160,6 +7161,7 @@ function DesktopWorkspace() {
       }} />
   }
 
+  useDesktopMenus(desktopPreferences.locale, desktopWindow.state.focused)
   const menuAvailable = !scriptPicker && !projectPickerOpen && !finderProjectPickerOpen &&
     promptTemplateBody === null && !imageViewerOpen && !terminalToClose &&
     !fileFinderOpen && !remoteFinderOpen
@@ -7167,6 +7169,7 @@ function DesktopWorkspace() {
   const viewAvailable = menuAvailable && !commandPaletteOpen && !daemonSettings
   const taskAvailable = viewAvailable && !selectedTerminalId && !githubPageOpen &&
     !!(remoteSelected || selectedTask)
+  useDesktopMenuCommand('openSettings', viewAvailable && !!remoteWorkspace, () => workspaceShortcut('settings'))
   useDesktopMenuCommand('newTask', fileAvailable, () => newTaskFromSelection())
   useDesktopMenuCommand('newTaskIn', fileAvailable, () => openTaskProjectPicker())
   useDesktopMenuCommand('newProject', fileAvailable, () => openProjectPicker())

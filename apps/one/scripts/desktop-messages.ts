@@ -1234,6 +1234,7 @@ export async function desktopMessages() {
       !keys.includes(key) &&
       !/^boss\.(commits|goals_|handoff_)/.test(key) &&
       !key.startsWith('resources.') &&
+      !key.startsWith('menu.') &&
       !key.startsWith('command_palette.backup_') &&
       !/^(app_close\.|terminal\.|status_markers\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,

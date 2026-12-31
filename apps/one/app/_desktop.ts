@@ -3,6 +3,7 @@ import { defineDesktop } from 'one/desktop'
 export default defineDesktop({
   commands: {
     // Keep remaps and held-key cycling in the workspace keyboard dispatcher.
+    openSettings: { label: 'Settings…' },
     newTask: { label: 'New Task' },
     newTaskIn: { label: 'New Task in…' },
     newProject: { label: 'New Project…' },
@@ -24,6 +25,7 @@ export default defineDesktop({
     fullScreen: { role: 'toggleFullScreen', label: 'Toggle Full Screen' },
   },
   menu: [
+    { label: 'Workspace Commands', items: ['openSettings'] },
     { label: 'File', items: ['newTask', 'newTaskIn', 'newProject', 'runProjectScript'] },
     {
       label: 'View',
@@ -51,6 +53,7 @@ export default defineDesktop({
       size: [1380, 880],
       minSize: [980, 680],
       restore: true,
+      hideMenu: ['Workspace Commands'],
     },
   },
 })

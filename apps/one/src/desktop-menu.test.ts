@@ -46,3 +46,87 @@ test('Window keeps native full screen and routes Command-W through the workspace
   expect(desktop.commands.closeSurface.shortcut).toBe('Mod+W')
   expect(desktop.commands.closeSurface).not.toHaveProperty('role')
 })
+
+test('native menu localization survives language changes and a One window reactivation', async () => {
+  const { applyDesktopMenus } = await import('./desktop-menu-labels')
+  type Menu = Parameters<typeof applyDesktopMenus>[0]
+  function menu(
+    title: string,
+    items: Array<{ title: string; representedObject?: string; keyEquivalent?: string }>,
+  ) {
+    return {
+      title,
+      items,
+      removeItem(item: (typeof items)[number]) {
+        items.splice(items.indexOf(item), 1)
+      },
+      removeItemAt(index: number) {
+        items.splice(index, 1)
+      },
+      insertItem(item: (typeof items)[number], index: number) {
+        items.splice(index, 0, item)
+      },
+    }
+  }
+  const application = menu('Goddard', [
+    { title: 'About Goddard' },
+    { title: 'Settings…', keyEquivalent: ',' },
+    { title: 'Services' },
+    { title: 'Quit Goddard', keyEquivalent: 'q' },
+  ])
+  const edit = menu('Edit', [{ title: 'Undo', keyEquivalent: 'z' }, { title: 'Paste' }])
+  const system = menu('Window', [{ title: 'Zoom' }])
+  const defaults = [
+    { title: 'Goddard', submenu: application },
+    { title: 'Edit', submenu: edit },
+    { title: 'Window', submenu: system, isHidden: true },
+  ]
+  function refresh() {
+    return {
+      items: [
+        ...defaults,
+        ...desktop.menu.map((group) => ({
+          title: group.label,
+          isHidden: desktop.windows.main.hideMenu.some((name) => name === group.label),
+          submenu: menu(
+            group.label,
+            group.items.map((id) => ({ title: id, representedObject: id })),
+          ),
+        })),
+      ],
+    }
+  }
+  expect(applyDesktopMenus({ items: defaults } as unknown as Menu, 'ja')).toBeFalse()
+  const first = refresh()
+  expect(applyDesktopMenus(first as unknown as Menu, 'ja')).toBeTrue()
+  const settings = application.items[1]!
+  expect(settings).toMatchObject({ title: '設定…', representedObject: 'openSettings' })
+  expect(application.items.map((item) => item.title)).toEqual([
+    'Goddard について',
+    '設定…',
+    'Services',
+    'Goddard を終了',
+  ])
+  expect(edit.items[0]).toEqual({ title: '取り消す', keyEquivalent: 'z' })
+  expect(system.title).toBe('Window')
+  expect(first.items.find((row) => row.title === 'ファイル')?.submenu.items[0]?.title).toBe(
+    '新規タスク',
+  )
+  applyDesktopMenus(first as unknown as Menu, 'zh-CN')
+  expect(edit.title).toBe('编辑')
+  expect(settings.title).toBe('设置…')
+  expect(first.items.find((row) => row.title === '文件')?.submenu.items[0]?.title).toBe('新建任务')
+  const second = refresh()
+  applyDesktopMenus(second as unknown as Menu, 'ja')
+  expect(application.items[1]).toBe(settings)
+  expect(application.items.length).toBe(4)
+  expect(second.items.find((row) => row.title === '表示')?.submenu.items[0]?.title).toBe(
+    'コマンドパレット…',
+  )
+  applyDesktopMenus(second as unknown as Menu, 'en')
+  expect(settings.title).toBe('Settings…')
+  expect(edit.title).toBe('Edit')
+  expect(
+    application.items.filter((item) => item.representedObject === 'openSettings'),
+  ).toHaveLength(1)
+})
