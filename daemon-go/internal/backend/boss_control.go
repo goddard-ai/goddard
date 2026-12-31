@@ -6,12 +6,14 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
+	Prompt         func(context.Context, string, boss.ControlPrompt) error
 	SetResources   func(context.Context, string, string, json.RawMessage) error
 	SetPermissions func(context.Context, string, string, json.RawMessage) error
 	SetPersona     func(context.Context, string, string, *string) error
@@ -105,6 +107,10 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	keys := []string{"type"}
 	switch kind {
 	case "stop", "startNow":
+	case "prompt":
+		keys = append(keys, "prompt", "delivery")
+	case "steer":
+		keys = append(keys, "prompt", "jobTitle")
 	case "setResources":
 		keys = append(keys, "resources")
 	case "setPermissions":
@@ -131,6 +137,24 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "prompt" || kind == "steer" {
+		if b.Prompt == nil {
+			return nil, errors.New("Boss employee prompts are unavailable")
+		}
+		input := boss.ControlPrompt{Sender: agent, Delivery: "interrupt"}
+		if json.Unmarshal(action["prompt"], &input.Prompt) != nil || strings.TrimSpace(input.Prompt) == "" {
+			return nil, errors.New("employee prompts cannot be empty")
+		}
+		if kind == "steer" {
+			input.Delivery = "steer"
+			if raw := action["jobTitle"]; raw != nil && json.Unmarshal(raw, &input.JobTitle) != nil {
+				return nil, errors.New("invalid employee job title")
+			}
+		} else if raw := action["delivery"]; raw != nil && json.Unmarshal(raw, &input.Delivery) != nil {
+			return nil, errors.New("invalid employee prompt delivery")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.Prompt(ctx, id, input))
 	}
 	if kind == "setResources" {
 		if b.SetResources == nil {

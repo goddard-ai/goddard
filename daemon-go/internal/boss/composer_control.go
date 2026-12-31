@@ -147,3 +147,10 @@ func ProjectComposerControls(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	return json.Marshal(doc)
 }
+
+// ControlPrompt is supervisor input. It never confers the composer's human
+// capacity exemption, even when submitted by a desktop client.
+type ControlPrompt struct {
+	Sender, ID, Prompt, Delivery string
+	JobTitle                     *string
+}

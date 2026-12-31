@@ -156,11 +156,15 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 		if _, err = conn.ExecContext(ctx, end); err != nil {
 			t.Fatal(err)
 		}
-		if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "live"); err != nil || allowed != (end == "COMMIT") {
+		if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "live", nil); err != nil || allowed != (end == "COMMIT") {
 			t.Fatal(end, allowed, err)
 		}
 	}
-	if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "changed"); allowed || err != nil {
+	other := "20000000-0000-4000-8000-000000000012"
+	if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "live", &other); err != nil || allowed {
+		t.Fatal("used human receipt for supervisor", err)
+	}
+	if allowed, err := AuthorizeLiveComposer(ctx, conn, id, next, "changed", nil); allowed || err != nil {
 		t.Fatal("accepted changed content", err)
 	}
 	if added, _, err := lease.QueueComposerPrompt(ctx, conn, id, next, "live", "interrupt"); added || err != nil {

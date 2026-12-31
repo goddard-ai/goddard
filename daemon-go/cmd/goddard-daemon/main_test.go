@@ -914,6 +914,13 @@ func testCandidate(t *testing.T, host string) {
 			if !verified {
 				t.Fatal("delegation exceeded supervisor grants")
 			}
+			if out, err := employeeCommand("boss", "prompt", child.ID, "--text", "supervisor followup", "--delivery", "queue"); err != nil {
+				t.Fatalf("queue supervisor prompt: %v %s", err, out)
+			}
+			var sender string
+			if err = db.QueryRowContext(ctx, `SELECT json_extract(q.value,'$.source.agent.sentBy') FROM session_details d, json_each(d.data,'$.queued_messages') q WHERE d.session_id=? AND json_extract(q.value,'$.content')='supervisor followup'`, child.ID).Scan(&sender); err != nil || sender != bossReply.Result.SessionID {
+				t.Fatal("missing supervisor attribution", err)
+			}
 			send("20000000-0000-4000-8000-000000000885", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "stop"}}})
 			if checkout != "" {
 				note := filepath.Join(checkout, "prior-work.txt")
@@ -932,6 +939,26 @@ func testCandidate(t *testing.T, host string) {
 				}
 				if data, err := os.ReadFile(note); err != nil || string(data) != "keep" {
 					t.Fatal("adoption changed uncommitted work", err)
+				}
+				correct := exec.CommandContext(ctx, helper, "boss", "prompt", successor.ID, "--text", "coordinator correction", "--delivery", "queue")
+				correct.Dir = bossWorkspace
+				correct.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + firstChat, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", firstChat, "ingress.json")}
+				if out, err := correct.CombinedOutput(); err != nil {
+					t.Fatalf("coordinator prompt: %s %v", out, err)
+				}
+				deadline := time.Now().Add(10 * time.Second)
+				for {
+					var n int
+					if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND sent_by_task=? AND content='coordinator correction' AND role='user'`, successor.ID, firstChat).Scan(&n); err != nil {
+						t.Fatal(err)
+					}
+					if n == 1 {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatalf("coordinator correction deliveries: %d", n)
+					}
+					time.Sleep(20 * time.Millisecond)
 				}
 				send("20000000-0000-4000-8000-000000000887", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": successor.ID, "action": map[string]string{"type": "stop"}}})
 			}

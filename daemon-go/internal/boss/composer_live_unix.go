@@ -99,6 +99,11 @@ func findComposerReceipt(receipts []json.RawMessage, id string) (*composerReceip
 // AcceptLiveComposer runs inside the live session queue write. Neither the
 // queue entry nor the deduplication receipt can commit without the other.
 func (l *PromptAuthorityLease) AcceptLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt, delivery string) error {
+	return l.AcceptEmployeePrompt(ctx, conn, task, ControlPrompt{ID: id, Prompt: prompt, Delivery: delivery})
+}
+
+func (l *PromptAuthorityLease) AcceptEmployeePrompt(ctx context.Context, conn *sql.Conn, task string, input ControlPrompt) error {
+	id, prompt, delivery := input.ID, input.Prompt, input.Delivery
 	row, err := readLiveComposer(ctx, conn, task)
 	if err != nil {
 		return err
@@ -109,6 +114,11 @@ func (l *PromptAuthorityLease) AcceptLiveComposer(ctx context.Context, conn *sql
 	if delivery != "queue" && delivery != "interrupt" {
 		return errors.New("employee has no steerable running turn")
 	}
+	if input.Sender != "" {
+		if err = l.requireControl(ctx, conn, row.state, row.employee, input.Sender); err != nil {
+			return err
+		}
+	}
 	prior, err := findComposerReceipt(row.receipts, id)
 	if err != nil {
 		return err
@@ -116,7 +126,7 @@ func (l *PromptAuthorityLease) AcceptLiveComposer(ctx context.Context, conn *sql
 	if prior != nil {
 		return errors.New("employee submission already recorded")
 	}
-	receipt, _ := json.Marshal(composerReceipt{id, prompt, delivery, true})
+	receipt, _ := json.Marshal(composerReceipt{SubmissionID: id, Prompt: prompt, Delivery: delivery, Accepted: true, Sender: input.Sender})
 	row.ticket["composerReceipts"], _ = json.Marshal(append(row.receipts, receipt))
 	row.employee["ticket"], _ = json.Marshal(row.ticket)
 	row.employees[row.index], _ = json.Marshal(row.employee)
@@ -133,8 +143,8 @@ func (l *PromptAuthorityLease) AcceptLiveComposer(ctx context.Context, conn *sql
 }
 
 // AuthorizeLiveComposer is read-only. The runtime submits the queue head
-// only if its durable human receipt still matches the active employee.
-func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt string) (bool, error) {
+// only if its durable sender and receipt still matches the active employee.
+func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt string, sender *string) (bool, error) {
 	row, err := readLiveComposer(ctx, conn, task)
 	if err != nil || row == nil {
 		return false, err
@@ -142,6 +152,9 @@ func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt
 	receipt, err := findComposerReceipt(row.receipts, id)
 	if err != nil || receipt == nil {
 		return false, err
+	}
+	if sender == nil && receipt.Sender != "" || sender != nil && (receipt.Sender == "" || receipt.Sender != *sender) {
+		return false, nil
 	}
 	return receipt.Accepted && receipt.Prompt == prompt && (receipt.Delivery == "queue" || receipt.Delivery == "interrupt"), nil
 }

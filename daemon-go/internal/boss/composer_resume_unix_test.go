@@ -13,6 +13,10 @@ import (
 )
 
 func TestComposerRevivesRetiredEmployee(t *testing.T) {
+	t.Run("composer", func(t *testing.T) { testReviveEmployee(t, false) })
+	t.Run("control", func(t *testing.T) { testReviveEmployee(t, true) })
+}
+func testReviveEmployee(t *testing.T, control bool) {
 	ctx := t.Context()
 	owner, err := storage.OpenDataDirectoryOwner(t.TempDir(), nil)
 	if err != nil {
@@ -68,7 +72,7 @@ func TestComposerRevivesRetiredEmployee(t *testing.T) {
 	}
 	state := json.RawMessage(`{"revision":3,"nextSequence":8,"identity":{"id":"10000000-0000-4000-8000-000000000001"},
  "employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `"}],
- "employees":[],"retiredEmployees":[{"sessionId":"` + id + `","supervisorId":"` + prior + `","state":"expired","expired":true,"expiredAt":5,"bossAuthority":true,"identity":{"name":"employee"},"personaId":"` + persona + `","ticket":{"provider":"codex","model":"fixture","sequence":8,"generation":2,"forceStart":true,"prompt":"original","pendingPrompts":["next"],"reservation":"` + prior + `"},"assignment":{"outcomeId":"` + outcome + `"}}],
+ "employees":[],"retiredEmployees":[{"sessionId":"` + id + `","supervisorId":"` + prior + `","state":"expired","expired":true,"expiredAt":5,"bossAuthority":true,"identity":{"name":"employee"},"personaId":"` + persona + `","ticket":{"provider":"codex","model":"fixture","sequence":8,"generation":2,"forceStart":true,"humanInteraction":true,"prompt":"original","pendingPrompts":["next"],"reservation":"` + prior + `"},"assignment":{"outcomeId":"` + outcome + `"}}],
  "waves":[{"id":"wave","resolvedAt":4,"members":[{"sessionId":"` + id + `","outcome":"done"}]}],
  "outcomes":[{"id":"` + outcome + `","assignments":[{"session":"` + id + `","generation":2}]}]}`)
 	if _, err = SaveSnapshot(ctx, db, nil, state); err != nil {
@@ -98,8 +102,19 @@ func TestComposerRevivesRetiredEmployee(t *testing.T) {
 	if _, err = conn.ExecContext(ctx, `UPDATE sessions SET workspace=NULL WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
-	send(true)
-	send(false)
+	if control {
+		title := "New role"
+		input := ControlPrompt{Prompt: "follow up", Delivery: "steer", JobTitle: &title}
+		if stale, err := lease.QueueControlPrompt(ctx, conn, id, input); err != nil || len(stale) != 1 || stale[0] != prior {
+			t.Fatal("control revival", err)
+		}
+		if _, err := lease.QueueControlPrompt(ctx, conn, id, input); err == nil {
+			t.Fatal("queued steer succeeded")
+		}
+	} else {
+		send(true)
+		send(false)
+	}
 	raw, _, err := ReadSnapshot(ctx, db)
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +127,18 @@ func TestComposerRevivesRetiredEmployee(t *testing.T) {
 		t.Fatalf("invalid roster: %s", raw)
 	}
 	employee := saved.Employees[0]
+	if control {
+		if !strings.Contains(string(employee), `"jobTitle":"New role"`) || !strings.Contains(string(employee), `"humanInteraction":false`) {
+			t.Fatal("retitle or capacity policy")
+		}
+		if _, err = lease.QueueControlPrompt(ctx, conn, id, ControlPrompt{Prompt: "additional", Delivery: "queue"}); err != nil {
+			t.Fatal(err)
+		}
+		after, _, err := ReadSnapshot(ctx, db)
+		if err != nil || !strings.Contains(string(after), `"follow up","additional"`) || strings.Contains(string(after), `"humanInteraction":true`) {
+			t.Fatal("queued prompt changed capacity or lost ordering", err)
+		}
+	}
 	prompt, _, err := BuildQueuedLaunchPrompt(employee, true, nil)
 	if err != nil || !strings.Contains(prompt, "parked") || strings.Index(prompt, "next") < strings.Index(prompt, "parked") || strings.Index(prompt, "follow up") < strings.Index(prompt, "next") || strings.Contains(prompt, "original") {
 		t.Fatal("invalid resumed prompt", prompt, err)

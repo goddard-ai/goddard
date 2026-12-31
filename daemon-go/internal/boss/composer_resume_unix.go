@@ -314,6 +314,7 @@ func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt st
 		delete(ticket, field)
 	}
 	ticket["forceStart"] = json.RawMessage("false")
+	ticket["humanInteraction"] = json.RawMessage("false")
 	ticket["generation"], _ = json.Marshal(generation)
 	ticket["sequence"], err = incrementEnqueueCounter(state, "nextSequence")
 	if err != nil {

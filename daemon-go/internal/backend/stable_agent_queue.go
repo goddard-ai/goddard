@@ -86,13 +86,13 @@ func (b *StableRuntimeBackend) ScheduleAgentPrompt(taskID string) error {
 }
 
 type employeeComposerOwner interface {
-	EnqueueComposerPrompt(context.Context, string, string, uint64, func(context.Context, *sql.Conn) error) ([]json.RawMessage, error)
+	EnqueueComposerPrompt(context.Context, string, string, storage.EmployeeInput, uint64, func(context.Context, *sql.Conn) error) ([]json.RawMessage, error)
 	DrainComposerQueueOnce(context.Context, uint64, uint64, func() (string, error), func(storage.SubmittedPrompt), storage.ComposerAuthority) (bool, error)
 }
 
 // EnqueueEmployeeComposer serializes receipt, queue publication and wakeup
 // with prompt submission and stop on the current employee route.
-func (b *StableRuntimeBackend) EnqueueEmployeeComposer(ctx context.Context, task, id, prompt string, receipt func(context.Context, *sql.Conn) error) error {
+func (b *StableRuntimeBackend) EnqueueEmployeeComposer(ctx context.Context, task, id, prompt string, input storage.EmployeeInput, receipt func(context.Context, *sql.Conn) error) error {
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()
@@ -112,7 +112,7 @@ func (b *StableRuntimeBackend) EnqueueEmployeeComposer(ctx context.Context, task
 	if b.Now != nil {
 		now = b.Now()
 	}
-	queue, err := owner.EnqueueComposerPrompt(ctx, id, prompt, now, receipt)
+	queue, err := owner.EnqueueComposerPrompt(ctx, id, prompt, input, now, receipt)
 	if err != nil {
 		return err
 	}

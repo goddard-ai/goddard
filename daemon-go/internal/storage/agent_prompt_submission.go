@@ -25,9 +25,9 @@ func (a *ManagedStableAttachment) DrainAgentQueueOnce(ctx context.Context, nowSe
 	return a.drainQueue(ctx, nowSeconds, nowMillis, newID, notify, nil, nil, nil)
 }
 
-// ComposerAuthority verifies that a persisted human receipt still matches the
+// ComposerAuthority verifies that a persisted employee prompt receipt still matches the
 // active employee and the exact queued message inside the submission transaction.
-type ComposerAuthority func(context.Context, *sql.Conn, string, string, string) (bool, error)
+type ComposerAuthority func(context.Context, *sql.Conn, string, string, string, *string) (bool, error)
 
 func (a *ManagedStableAttachment) DrainComposerQueueOnce(ctx context.Context, nowSeconds, nowMillis uint64, newID func() (string, error), notify func(SubmittedPrompt), authorize ComposerAuthority) (bool, error) {
 	if authorize == nil {
@@ -102,9 +102,9 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 	if prompt.MessageID == "" {
 		return false, nil
 	}
-	// Ordinary managed input needs its own human receipt. The report path
+	// Ordinary managed input needs a receipt bound to its sender. The report path
 	// must never authorize unrelated agent messages on a managed task.
-	if len(prompt.ReportTrigger) == 0 && (authorize != nil || report != nil) && (prompt.SentByTask != nil || authorize == nil) {
+	if len(prompt.ReportTrigger) == 0 && report != nil && authorize == nil {
 		return false, nil
 	}
 	delivery := StableSubmission{MessageID: prompt.MessageID}
@@ -143,7 +143,7 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		}
 	} else if authorize != nil {
 		check = func(ctx context.Context, conn *sql.Conn) error {
-			allowed, err := authorize(ctx, conn, a.taskID, prompt.MessageID, prompt.Message)
+			allowed, err := authorize(ctx, conn, a.taskID, prompt.MessageID, prompt.Message, prompt.SentByTask)
 			if err != nil {
 				return err
 			}

@@ -473,6 +473,63 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	finishPermissions := func(ctx context.Context, task string) error {
 		return gate.FinishPermissionChange(ctx, db, task, func() error { return runtime.StopBossProviderRuntime(ctx, task) }, func(id string) error { return broker.CancelPrepared(task, id) })
 	}
+	deliverEmployeeInput := func(ctx context.Context, task string, input boss.ControlPrompt, composer bool) error {
+		release, err := runtime.LockBossTaskLifecycles(ctx, task)
+		if err != nil {
+			return err
+		}
+		defer release()
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		var queued bool
+		var stale []string
+		if composer {
+			queued, stale, err = lease.QueueComposerPrompt(ctx, conn, task, input.ID, input.Prompt, input.Delivery)
+		} else {
+			stale, err = lease.QueueControlPrompt(ctx, conn, task, input)
+			queued = err == nil
+		}
+		closeErr := conn.Close()
+		if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
+			var live storage.EmployeeInput
+			if input.Sender != "" {
+				live.Sender = &input.Sender
+				role, err := boss.ReadProjectSubmissionRole(ctx, db, input.Sender)
+				if err != nil {
+					return err
+				}
+				if role.BossPrincipal() {
+					live.InterruptID, err = resourcebroker.NewReservationID()
+					if err != nil {
+						return err
+					}
+				}
+			}
+			return runtime.EnqueueEmployeeComposer(ctx, task, input.ID, input.Prompt, live, func(ctx context.Context, conn *sql.Conn) error {
+				return lease.AcceptEmployeePrompt(ctx, conn, task, input)
+			})
+		}
+		err = errors.Join(err, closeErr)
+		if queued {
+			for _, reservation := range stale {
+				err = errors.Join(err, broker.CancelPrepared(task, reservation))
+			}
+			lease.Close()
+			release()
+			defer wake()
+			if composer {
+				return errors.Join(err, runtime.DispatchComposerEmployee(ctx, scheduler, task))
+			}
+		}
+		return err
+	}
 	control := &backend.BossControlBackend{
 		SetResources: func(ctx context.Context, caller, task string, raw json.RawMessage) error {
 			release, err := runtime.LockBossTaskLifecycles(ctx, task)
@@ -522,38 +579,15 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return gate.SetEmployeePurpose(ctx, db, caller, task, purpose)
 		},
 		Composer: func(ctx context.Context, task, submission, prompt, delivery string) error {
-			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			return deliverEmployeeInput(ctx, task, boss.ControlPrompt{ID: submission, Prompt: prompt, Delivery: delivery}, true)
+		},
+		Prompt: func(ctx context.Context, task string, input boss.ControlPrompt) error {
+			id, err := resourcebroker.NewReservationID()
 			if err != nil {
 				return err
 			}
-			defer release()
-			lease, err := gate.TryObserve()
-			if err != nil {
-				return err
-			}
-			defer lease.Close()
-			conn, err := db.Conn(ctx)
-			if err != nil {
-				return err
-			}
-			queued, stale, err := lease.QueueComposerPrompt(ctx, conn, task, submission, prompt, delivery)
-			closeErr := conn.Close()
-			if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
-				return runtime.EnqueueEmployeeComposer(ctx, task, submission, prompt, func(ctx context.Context, conn *sql.Conn) error {
-					return lease.AcceptLiveComposer(ctx, conn, task, submission, prompt, delivery)
-				})
-			}
-			err = errors.Join(err, closeErr)
-			if queued {
-				for _, reservation := range stale {
-					err = errors.Join(err, broker.CancelPrepared(task, reservation))
-				}
-				lease.Close()
-				release()
-				defer wake()
-				return errors.Join(err, runtime.DispatchComposerEmployee(ctx, scheduler, task))
-			}
-			return err
+			input.ID = id
+			return deliverEmployeeInput(ctx, task, input, false)
 		},
 		Enabled:  func(context.Context) bool { return true },
 		Fallback: summon,

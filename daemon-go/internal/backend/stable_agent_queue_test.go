@@ -158,7 +158,7 @@ type composerOwnerFixture struct {
 	queued bool
 }
 
-func (o *composerOwnerFixture) EnqueueComposerPrompt(ctx context.Context, id, text string, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+func (o *composerOwnerFixture) EnqueueComposerPrompt(ctx context.Context, id, text string, input storage.EmployeeInput, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
 	if err := receipt(ctx, nil); err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (o *composerOwnerFixture) EnqueueComposerPrompt(ctx context.Context, id, te
 }
 
 func (o *composerOwnerFixture) DrainComposerQueueOnce(ctx context.Context, _, _ uint64, _ func() (string, error), notify func(storage.SubmittedPrompt), authorize storage.ComposerAuthority) (bool, error) {
-	if ok, err := authorize(ctx, nil, o.task, "id", "hello"); !ok || err != nil {
+	if ok, err := authorize(ctx, nil, o.task, "id", "hello", nil); !ok || err != nil {
 		return false, err
 	}
 	o.queued = false
@@ -207,12 +207,12 @@ func TestEmployeeComposerRequiresActiveRouteAndWakesAfterCommit(t *testing.T) {
 	route.queueReady = true
 	var fail error
 	enqueue := func() error {
-		return b.EnqueueEmployeeComposer(ctx, fixtureID, "id", "hello", func(context.Context, *sql.Conn) error { return fail })
+		return b.EnqueueEmployeeComposer(ctx, fixtureID, "id", "hello", storage.EmployeeInput{}, func(context.Context, *sql.Conn) error { return fail })
 	}
 	if !errors.Is(enqueue(), storage.ErrAgentPromptScheduleUnavailable) {
 		t.Fatal("accepted ordinary route")
 	}
-	route.composer = func(context.Context, *sql.Conn, string, string, string) (bool, error) { return true, nil }
+	route.composer = func(context.Context, *sql.Conn, string, string, string, *string) (bool, error) { return true, nil }
 	fail = errors.New("receipt rejected")
 	if !errors.Is(enqueue(), fail) || owner.queued || len(sub.Messages) != 0 || len(route.pump.wake) != 0 {
 		t.Fatal("published failed admission")

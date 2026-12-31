@@ -19,6 +19,7 @@ type composerReceipt struct {
 	Prompt       string `json:"prompt"`
 	Delivery     string `json:"delivery"`
 	Accepted     bool   `json:"accepted"`
+	Sender       string `json:"sender,omitempty"`
 }
 
 // QueueComposerPrompt commits human intent and its deduplication receipt
@@ -56,7 +57,7 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 			return false, err
 		}
 		if prior != nil {
-			if prior.Prompt != prompt || prior.Delivery != delivery {
+			if prior.Sender != "" || prior.Prompt != prompt || prior.Delivery != delivery {
 				return false, errors.New("composer submission id was reused with different content")
 			}
 			if !prior.Accepted {
@@ -91,21 +92,11 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 				}
 				return false, ErrComposerLive
 			}
-			cancelled, err := bossBoolDefault(employee, "cancelled")
-			if err != nil {
+			if err = appendEmployeePrompt(employee, ticket, prompt); err != nil {
 				return false, err
 			}
-			if cancelled {
-				return false, errors.New("Boss employee's queued ticket was cancelled")
-			}
-			pending, err := continuityArray(ticket, "pendingPrompts")
-			if err != nil {
-				return false, err
-			}
-			text, _ := json.Marshal(prompt)
-			ticket["pendingPrompts"], _ = json.Marshal(append(pending, text))
 		}
-		receipt, _ := json.Marshal(composerReceipt{submission, prompt, delivery, true})
+		receipt, _ := json.Marshal(composerReceipt{SubmissionID: submission, Prompt: prompt, Delivery: delivery, Accepted: true})
 
 		ticket["humanInteraction"] = json.RawMessage("true")
 		ticket["composerReceipts"], _ = json.Marshal(append(receipts, receipt))

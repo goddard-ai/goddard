@@ -12,14 +12,22 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// EnqueueComposerPrompt commits the human submission receipt and the
-// sender-less daemon queue entry together under the current runtime fence.
-// The caller holds the employee lifecycle, route and Boss authority lease.
-func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
-	return a.enqueueAttachedPrompt(ctx, id, content, now, receipt, nil, nil)
+// EmployeeInput binds the queue sender and an optional daemon interruption.
+// A supervisor can queue a prompt. Only coordinator input interrupts the
+// current turn on stable providers without steering support.
+type EmployeeInput struct {
+	Sender      *string
+	InterruptID string
 }
 
-func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error, client *ClientPrompt, report *BossReport) ([]json.RawMessage, error) {
+// EnqueueComposerPrompt commits the employee submission receipt and the
+// attributed daemon queue entry together under the current runtime fence.
+// The caller holds the employee lifecycle, route and Boss authority lease.
+func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id, content string, input EmployeeInput, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+	return a.enqueueAttachedPrompt(ctx, id, content, input, now, receipt, nil, nil)
+}
+
+func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id, content string, input EmployeeInput, now uint64, receipt func(context.Context, *sql.Conn) error, client *ClientPrompt, report *BossReport) ([]json.RawMessage, error) {
 	id, err := wireuuid.Normalize(id)
 	if err != nil || strings.TrimSpace(content) == "" || receipt == nil {
 		return nil, errors.New("invalid employee submission")
@@ -38,7 +46,8 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 	attachment := a.attachment
 	attachment.mu.Lock()
 	row := attachment.row
-	active := attachment.gate.active != ""
+	turn := attachment.gate.active
+	active := turn != ""
 	stopped := attachment.stopped || attachment.gate.terminated
 	attachment.mu.Unlock()
 	if stopped {
@@ -52,7 +61,7 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || columns.BossManaged != (client == nil) || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
 		return nil, errors.New("employee prompt target is unavailable")
 	}
-	var sender *string
+	sender := input.Sender
 	if client != nil {
 		if columns.FriendPeerID != nil || !client.matches(snapshot) {
 			return nil, ErrAgentPromptDenied
@@ -87,6 +96,13 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 	if err := live.applySessionChanges(ctx, []LiveSessionChange{change}, nil, receipt); err != nil {
 		return nil, err
 	}
+	if active && input.InterruptID != "" {
+		// Only issue cancellation after the queue and its receipt are durable.
+		// Keep the attachment lock so a replacement turn can never be targeted.
+		if _, _, err := a.cancelTurnLocked(ctx, turn, input.InterruptID); err != nil {
+			return agent, fmt.Errorf("employee input committed but interruption requires reconciliation: %w", err)
+		}
+	}
 	return agent, nil
 }
 
@@ -106,7 +122,7 @@ func (s *LiveSessions) EnqueueBossReport(ctx context.Context, a *ManagedStableAt
 		if a.taskID != report.Target {
 			return nil, errors.New("Boss report target changed")
 		}
-		return a.enqueueAttachedPrompt(ctx, report.ID, report.Content, now, commit, nil, &report)
+		return a.enqueueAttachedPrompt(ctx, report.ID, report.Content, EmployeeInput{}, now, commit, nil, &report)
 	}
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, report.Target)
 	if err != nil {

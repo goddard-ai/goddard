@@ -205,19 +205,19 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 	if scenario == "composer" {
 		delivery.Input = prompt.Message
 		denied := errors.New("reject receipt")
-		if _, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, 3, func(context.Context, *sql.Conn) error { return denied }); !errors.Is(err, denied) {
+		if _, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, EmployeeInput{}, 3, func(context.Context, *sql.Conn) error { return denied }); !errors.Is(err, denied) {
 			t.Fatalf("expected rollback: %v", err)
 		}
 		if queue, err := live.AgentQueuedMessages(cols.ID); err != nil || len(queue) != 0 {
 			t.Fatalf("leaked queue %s %v", queue, err)
 		}
-		queue, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, 3, func(context.Context, *sql.Conn) error { return nil })
+		queue, err := managed.EnqueueComposerPrompt(ctx, prompt.MessageID, prompt.Message, EmployeeInput{}, 3, func(context.Context, *sql.Conn) error { return nil })
 		if err != nil || len(queue) != 1 || !strings.Contains(string(queue[0]), `"sentBy":null`) {
 			t.Fatalf("enqueue: %s %v", queue, err)
 		}
 		ids := []string{prompt.TurnID, delivery.DeliveryID, delivery.RuntimeTurnID, delivery.PermitCommandID, delivery.SubmitCommandID}
 		committed, err := managed.DrainBossQueueOnce(ctx, 5, 5000, func() (string, error) { id := ids[0]; ids = ids[1:]; return id, nil }, func(SubmittedPrompt) { t.Fatal("stale persona notified") },
-			func(context.Context, *sql.Conn, string, string, string) (bool, error) { return true, nil },
+			func(context.Context, *sql.Conn, string, string, string, *string) (bool, error) { return true, nil },
 			func(context.Context, string) (func(context.Context, *sql.Conn) error, func(), error) {
 				t.Fatal("composer used report authority")
 				return nil, nil, nil
@@ -238,8 +238,8 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 					t.Fatal("unexpected sender")
 				}
 				notify()
-			}, func(_ context.Context, _ *sql.Conn, task, id, text string) (bool, error) {
-				if task != cols.ID || id != prompt.MessageID || text != prompt.Message {
+			}, func(_ context.Context, _ *sql.Conn, task, id, text string, sender *string) (bool, error) {
+				if sender != nil || task != cols.ID || id != prompt.MessageID || text != prompt.Message {
 					t.Fatal("wrong receipt identity")
 				}
 				return allowed, nil

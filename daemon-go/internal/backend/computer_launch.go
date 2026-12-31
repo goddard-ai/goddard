@@ -187,7 +187,7 @@ func (e employeeAgentIngress) Handle(ctx context.Context, req transport.Request,
 				return nil, denied
 			}
 			switch string(action["type"]) {
-			case `"setResources"`, `"setPermissions"`, `"setPlan"`, `"setPersona"`, `"setPurpose"`:
+			case `"prompt"`, `"steer"`, `"setResources"`, `"setPermissions"`, `"setPlan"`, `"setPersona"`, `"setPurpose"`:
 				return e.backend.Handle(e.grant(ctx), req, agent)
 			default:
 				return nil, denied
