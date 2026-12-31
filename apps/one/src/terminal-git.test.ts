@@ -1,7 +1,14 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { beginGitOperation } from './git-operation'
-import { terminalGitDirectory, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
+import { beginGitOperation, registerGitPanel } from './git-operation'
+import { remoteGitTarget } from './remote-git'
+import {
+  remoteTerminalGitDaemon,
+  terminalGitTarget,
+  terminalGitDirectory,
+  watchTerminalGitRoot,
+  type TerminalGitRoot,
+} from './terminal-git'
 
 test('standalone Git waits for its own daemon and rejects late roots across reconnects and pane changes', async () => {
   let changed = (_state: string) => {}
@@ -89,6 +96,70 @@ test('terminal subdirectories share the root checkout while older receipts stay 
     expect(pick()).toBeNull()
     records.delete(prefix + nested)
     expect(pick()).toBe('/repo')
+    records.clear()
+  }
+})
+
+test('SSH terminals use the same repository and linked checkout keys as their task panels', () => {
+  const projects = [
+    { id: 'p', path: '/repo' },
+    { id: 'q', path: '/other' },
+  ]
+  const workspace = { kind: 'worktree' as const, path: '/linked', name: 'feature' }
+  const task = { project_id: 'p', workspace }
+  const catalog = { projects, sessions: [task, task] }
+  const panel = remoteGitTarget('host', task, projects)!
+  const project = remoteTerminalGitDaemon('host', panel.cwd, catalog)!
+  expect(project).toBe(panel.daemon)
+  expect(remoteTerminalGitDaemon('host', '/repo', catalog)).toBe(project)
+  expect(remoteTerminalGitDaemon('other', '/repo', catalog)).not.toBe(project)
+  expect(remoteTerminalGitDaemon('host', '/repo/nested', catalog)).toBeUndefined()
+  expect(
+    remoteTerminalGitDaemon('host', '/linked', {
+      projects,
+      sessions: [{ ...task, workspace: { ...workspace, adoptedBy: 'next' } }],
+    }),
+  ).toBeUndefined()
+  expect(
+    remoteTerminalGitDaemon('host', '/linked', {
+      projects,
+      sessions: [task, { ...task, project_id: 'q' }],
+    }),
+  ).toBeNull()
+  expect(remoteTerminalGitDaemon('host', '/linked', { projects: [], sessions: [task] })).toBeNull()
+  const key = JSON.stringify([panel.daemon, panel.cwd])
+  const resolve = () =>
+    terminalGitTarget({ getItem: () => null }, 'standalone', '/linked/src', '/linked', project)
+  expect(resolve()).toEqual({ daemon: panel.daemon, cwd: panel.cwd })
+  const finish = beginGitOperation(key)!
+  try {
+    expect(resolve()).toBeNull()
+  } finally {
+    finish()
+  }
+})
+
+test('standalone SSH receipts keep their original scope without bypassing project recovery', () => {
+  const records = new Map<string, string>()
+  const storage = { getItem: (key: string) => records.get(key) ?? null }
+  const project = JSON.stringify(['remote', 'host', 'p'])
+  const shared = JSON.stringify([project, '/repo'])
+  const resolve = () => terminalGitTarget(storage, 'standalone', '/repo/src', '/repo', project)
+  for (const path of ['/repo', '/repo/src']) {
+    const original = 'goddard.one.pending-sync:' + JSON.stringify(['standalone', path])
+    records.set(original, 'old')
+    expect(resolve()).toEqual({ daemon: 'standalone', cwd: path })
+    const unregister = registerGitPanel(shared, { available: () => false, changing() {} })
+    try {
+      expect(resolve()).toBeNull()
+    } finally {
+      unregister()
+    }
+    records.set('goddard.one.pending-commit:' + shared, 'pending')
+    expect(resolve()).toBeNull()
+    expect(records.get(original)).toBe('old')
+    records.delete(original)
+    expect(resolve()).toEqual({ daemon: project, cwd: '/repo' })
     records.clear()
   }
 })

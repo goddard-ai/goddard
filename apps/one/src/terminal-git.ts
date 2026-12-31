@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { gitRoot } from './git-file-content'
 import { gitPanelFor, pendingGitOperation } from './git-operation'
 
@@ -37,6 +37,58 @@ export function watchTerminalGitRoot(
   }
 }
 
+// Task panels key Git operations by host and project, including linked
+// worktrees outside the project directory. Never guess from a path prefix.
+export function remoteTerminalGitDaemon(
+  hostId: string,
+  root: string,
+  catalog: {
+    projects: readonly { id: string; path: string }[]
+    sessions: readonly Pick<AgentSession, 'project_id' | 'workspace'>[]
+  },
+) {
+  const projects = new Set(catalog.projects.filter((p) => p.path === root).map((p) => p.id))
+  for (const task of catalog.sessions) {
+    const tree = task.workspace
+    if (tree?.kind === 'worktree' && !tree.adoptedBy && tree.path === root)
+      projects.add(task.project_id)
+  }
+  if (!projects.size) return undefined
+  const [id] = projects
+  if (projects.size !== 1 || !catalog.projects.some((p) => p.id === id && p.path)) return null
+  return JSON.stringify(['remote', hostId, id])
+}
+
+function pendingReceipt(storage: Pick<Storage, 'getItem'>, key: string) {
+  return (
+    storage.getItem('goddard.one.pending-commit:' + key) !== null ||
+    storage.getItem('goddard.one.pending-sync:' + key) !== null ||
+    storage.getItem('goddard.one.legacy-landing:' + key) !== null
+  )
+}
+
+// Older standalone SSH operations have a transport-specific journal.
+// Do not silently move a receipt or allow it to bypass a busy task panel.
+export function terminalGitTarget(
+  storage: Pick<Storage, 'getItem'>,
+  standalone: string,
+  directory: string,
+  root: string,
+  project?: string,
+) {
+  const cwd = terminalGitDirectory(storage, standalone, directory, root)
+  if (!cwd) return null
+  if (!project) return { daemon: standalone, cwd }
+  const old = JSON.stringify([standalone, cwd])
+  const checkout = JSON.stringify([project, root])
+  if (pendingGitOperation(old) || pendingGitOperation(checkout)) return null
+  if (pendingReceipt(storage, old)) {
+    if (gitPanelFor(checkout) || pendingReceipt(storage, checkout)) return null
+    return { daemon: standalone, cwd }
+  }
+  return { daemon: project, cwd: root }
+}
+
 // Older terminal commands journaled the shell directory. Finish recovery
 // there before starting new work at the shared repository root.
 export function terminalGitDirectory(
@@ -48,12 +100,9 @@ export function terminalGitDirectory(
   if (directory === root) return root
   const nested = JSON.stringify([daemon, directory])
   const checkout = JSON.stringify([daemon, root])
-  const pending = (key: string) =>
-    storage.getItem('goddard.one.pending-commit:' + key) !== null ||
-    storage.getItem('goddard.one.pending-sync:' + key) !== null ||
-    storage.getItem('goddard.one.legacy-landing:' + key) !== null
   if (pendingGitOperation(nested)) return null
-  if (!pending(nested)) return root
-  if (pendingGitOperation(checkout) || gitPanelFor(checkout) || pending(checkout)) return null
+  if (!pendingReceipt(storage, nested)) return root
+  if (pendingGitOperation(checkout) || gitPanelFor(checkout) || pendingReceipt(storage, checkout))
+    return null
   return directory
 }

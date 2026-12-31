@@ -1,0 +1,1 @@
+- Standalone SSH terminals and their project’s Git panel now share pending operations and recovery records for the same checkout.

@@ -175,7 +175,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
-import { terminalGitDirectory, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
+import { remoteTerminalGitDaemon, terminalGitTarget, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
@@ -3533,22 +3533,25 @@ function DesktopWorkspace() {
       const { scope } = ambientGit
       const remote = ambientPane?.remote
       const client = remote ? terminalHosts.client(remote) : connectedClient
-      const owner = remote ? standaloneScope(remote) : undefined
-      const daemon = owner ?? daemonIdentity
-      let cwd: string | null = ambientGit.cwd
+      const standalone = remote ? standaloneScope(remote) : daemonIdentity
+      let target = { daemon: standalone, cwd: ambientGit.cwd }
       if (ambientGit.pane) {
         if (!terminalGitRoot || terminalGitRoot.client !== client || terminalGitRoot.scope !== scope ||
-            !terminalGitRoot.current()) return null
+            !terminalGitRoot.current() || ambientProject === null ||
+            (ambientProject && (ambientOwner.state !== 'ready' || !ambientOwner.current()))) return null
         try {
-          cwd = terminalGitDirectory(localStorage, daemon, cwd, terminalGitRoot.root)
+          const resolved = terminalGitTarget(localStorage, standalone, ambientGit.cwd, terminalGitRoot.root, ambientProject)
+          if (!resolved) return null
+          target = resolved
         } catch {
           return null
         }
-        if (!cwd) return null
       }
-      return paletteGit(null, client, daemon, cwd,
+      const owner = target.daemon === ambientProject ? ambientOwnerScope : remote ? standalone : undefined
+      return paletteGit(null, client, target.daemon, target.cwd,
         () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
           (!ambientGit.pane || !!terminalGitRoot?.current()) &&
+          (!remote || (readAmbientProject() === ambientProject && (!ambientProject || ambientOwner.current()))) &&
           (remote ? terminalHosts.client(remote) : connectedClientRef.current) === client,
         notify, () => {
           if (remote) void remoteWorkspace?.remotes.connect(remote.hostId).catch(() => {})
@@ -7038,6 +7041,24 @@ function DesktopWorkspace() {
     }
     return watchTerminalGitRoot(ambientClient, ambientGit.scope, ambientGit.cwd, setTerminalGitRoot)
   }, [ambientClient, ambientGit?.scope, ambientGit?.cwd, ambientGit?.pane])
+  const ambientHost = ambientPane?.remote
+  function readAmbientProject() {
+    if (!ambientHost) return undefined
+    if (!terminalGitRoot || terminalGitRoot.client !== ambientClient ||
+        terminalGitRoot.scope !== ambientGit?.scope || !terminalGitRoot.current()) return null
+    const host = remoteWorkspace?.remotes.state.hosts[ambientHost.hostId]
+    const catalog = host?.catalog
+    if (host?.phase !== 'connected' || !catalog || !('type' in catalog)) return null
+    return remoteTerminalGitDaemon(ambientHost.hostId, terminalGitRoot.root, catalog)
+  }
+  const ambientProject = useMemo(readAmbientProject, [
+    ambientHost, ambientClient, ambientGit?.scope, terminalGitRoot, remoteWorkspace, allRemoteRows,
+  ])
+  const ambientOwnerScope = ambientHost ? JSON.stringify(['remote', ambientHost.transport]) : null
+  const ambientOwner = useRemoteGitOwner(
+    ambientProject && terminalGitRoot ? JSON.stringify([ambientProject, terminalGitRoot.root]) : null,
+    ambientOwnerScope,
+  )
   const split = frames.size > 1
   // Imported sidebar records do not own a PTY until first shown. Once
   // mounted, keep the shell alive while another surface is selected.
