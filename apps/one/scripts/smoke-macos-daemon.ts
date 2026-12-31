@@ -4162,6 +4162,7 @@ async function runSmoke() {
     throw new Error('The worktree move did not preserve the untracked file and task origin.')
   const delivered: string[] = []
   const providerFixture = {
+    get connected() { return third.connected },
     async request(...args: Parameters<WakuClient['request']>) {
       const [command] = args
       // Keep the real daemon's persistence and workspace RPCs while simulating
