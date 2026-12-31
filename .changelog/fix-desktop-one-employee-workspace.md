@@ -1,0 +1,1 @@
+- Show the employee’s project, workspace and current Git branch as read-only labels in One’s Boss panel.

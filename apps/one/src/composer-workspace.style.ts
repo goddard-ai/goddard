@@ -35,6 +35,11 @@ export default {
     '&[data-accent=true]': { color: 'var(--accent)' },
     '&[aria-expanded=true]': { background: 'var(--hairline)' },
     _hover: { background: 'var(--selected)' },
+    '&[data-readonly=true]': {
+      minWidth: 0,
+      '& svg': { flexShrink: 0, color: 'var(--text-tertiary)' },
+      _hover: { background: 'transparent' },
+    },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   panel: css({

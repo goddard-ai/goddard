@@ -8,6 +8,7 @@ import {
   applyBranchChoice,
   branchRows,
   branchSelection,
+  employeeBranchLabel,
   changeComposerBranch,
   type BranchChoice,
 } from './branch-choice'
@@ -283,4 +284,19 @@ test('a draft persisted or moved while its menu is open cannot switch the old ch
     applyBranchChoice(client, task, '/different', checkout, false, active),
   ).rejects.toThrow('workspace changed')
   expect(commands.every((command) => command.type === 'loadTaskState')).toBe(true)
+})
+
+test('employee footer uses the task branch until checkout metadata confirms a branch or non-repository', () => {
+  const task = session('employee', { workspace: { ...base, branch: 'topic' } })
+  expect(employeeBranchLabel(task, undefined, 'detached')).toBe('topic')
+  expect(employeeBranchLabel(session('employee'), undefined, 'detached')).toBe('dev')
+  expect(employeeBranchLabel(task, { ...snapshot, current: 'live' }, 'detached')).toBe('live')
+  expect(employeeBranchLabel(task, null, 'detached')).toBeNull()
+  const local = session('local', { workspace: { kind: 'local' } })
+  expect(employeeBranchLabel(local, undefined, 'detached')).toBe('detached')
+  expect(employeeBranchLabel(local, { ...snapshot, detached_head: null }, 'detached')).toBe(
+    'detached (main)',
+  )
+  const planned = session('planned', { workspace: { kind: 'newWorktree', baseBranch: 'release' } })
+  expect(employeeBranchLabel(planned, undefined, 'detached')).toBe('release')
 })

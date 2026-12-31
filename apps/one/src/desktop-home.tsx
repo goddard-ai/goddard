@@ -10440,6 +10440,11 @@ function DesktopWorkspace() {
       )}
       {employeeTab && panelClient && (!remoteSelected || selectedChatHost) && (
         <EmployeeChatPanel key={employeeVisit ?? employeeTab.visit} tab={employeeTab} client={panelClient}
+          checkout={{
+            path: employeeTask && moveProjectFor(employeeTask, selectedChatHost ?? undefined)?.path,
+            remote: !!selectedChatHost || daemonConfig.kind !== 'unconfigured',
+            accent: desktopPreferences.workspace.accent,
+          }}
           task={employeeTask} route={routeForEmployee(employeeTask, currentPanelEmployee, true)}
           answers={selectedChatHost ? remoteWorkspace!.catalogs.selection.answersFor(selectedChatHost.identity) : inputDrafts.current}
           watchQueue={id => selectedChatHost
@@ -10448,7 +10453,7 @@ function DesktopWorkspace() {
           current={currentPanelEmployee} store={selectedChatHost ? remoteDraftStore(selectedChatHost.identity) : drafts$}
           draftOwner={selectedChatHost ? JSON.stringify(['remote', selectedChatHost.hostId]) : daemonIdentity}
           draftDirectory={{
-            name: projectName(employeeTask?.project_id ?? '', selectedChatHost?.hostId) ?? 'No project',
+            name: projectName(employeeTask?.project_id ?? '', selectedChatHost?.hostId) ?? desktopText(desktopPreferences.locale, 'project.choose_project'),
             sessions: employeeSessions, canStart: false, open: visitPanelTask,
           }}
           enterSteers={desktopPreferences.enterSteers}

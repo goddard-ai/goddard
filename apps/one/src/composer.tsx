@@ -25,6 +25,7 @@ import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landin
 import { GitSuggestionAction, LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
 import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
+import { EmployeeWorkspace, type EmployeeCheckout } from './employee-workspace'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
 import type { WorkspacePickerTarget } from './workspace-picker'
@@ -151,7 +152,7 @@ function EditableComposer({
   escapeBlocked: overlayBlocked = false,
   terminalFocused = false,
   disableEscapeStop = false,
-  employeePanel = false,
+  employeePanel,
   onSetIncognito,
   capturePasteAdvance,
   openPastedText,
@@ -206,7 +207,7 @@ function EditableComposer({
   escapeBlocked?: boolean
   terminalFocused?: boolean
   disableEscapeStop?: boolean
-  employeePanel?: boolean
+  employeePanel?: EmployeeCheckout
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
@@ -461,6 +462,7 @@ function EditableComposer({
       setStopping(false)
     }
   }
+  const inEmployeePanel = !!employeePanel
   const stopAction = useRef(stopCurrent)
   stopAction.current = stopCurrent
   useEffect(() => {
@@ -474,7 +476,7 @@ function EditableComposer({
       const event = raw as unknown as KeyboardEvent
       if (
         event.key !== 'Escape' ||
-        !!(event.target as HTMLElement | null)?.closest?.('[data-employee-chat-panel]') !== employeePanel ||
+        !!(event.target as HTMLElement | null)?.closest?.('[data-employee-chat-panel]') !== inEmployeePanel ||
         event.repeat ||
         event.defaultPrevented ||
         event.isComposing ||
@@ -502,7 +504,7 @@ function EditableComposer({
       document.removeEventListener('keydown', onEscape)
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, employeePanel, task.id])
+  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, inEmployeePanel, task.id])
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)
@@ -1526,7 +1528,9 @@ function EditableComposer({
       </div>
       {usageLive !== undefined && (
         <div className={footer.footer}>
-          {client?.connected && (
+          {client?.connected && employeePanel ? (
+            <EmployeeWorkspace client={client} task={task} checkout={employeePanel} project={draftDirectory.name} />
+          ) : client?.connected && (
             <ComposerProject
               key={JSON.stringify([task.id, task.project_id])}
               client={client}
@@ -1544,7 +1548,7 @@ function EditableComposer({
               onError={setSendError}
             />
           )}
-          {workspaceTarget && client?.connected && (
+          {!employeePanel && workspaceTarget && client?.connected && (
             <ComposerWorkspace
               key={JSON.stringify([task.id, workspaceTarget.path])}
               client={client}

@@ -3909,6 +3909,11 @@
     "ja": "チャット",
     "zh-CN": "聊天"
   },
+  "project.choose_project": {
+    "en": "Choose a project",
+    "ja": "プロジェクトを選択",
+    "zh-CN": "选择项目"
+  },
   "project.your_project": {
     "en": "your project",
     "ja": "あなたのプロジェクト",
@@ -5108,6 +5113,11 @@
     "en": "Remove %{name}",
     "ja": "%{name} を削除",
     "zh-CN": "移除 %{name}"
+  },
+  "branches.detached_head": {
+    "en": "Detached HEAD",
+    "ja": "Detached HEAD",
+    "zh-CN": "游离 HEAD"
   },
   "branches.create_hint": {
     "en": "Press Return to create · Esc to cancel",

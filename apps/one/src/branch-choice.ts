@@ -22,7 +22,7 @@ export function branchBusy(status: AgentSession['status']) {
   return ['connecting', 'working', 'waiting', 'background'].includes(status)
 }
 
-export function branchSelection(task: AgentSession, snapshot: BranchMetadata) {
+export function branchSelection(task: AgentSession, snapshot: BranchMetadata, detached = 'Detached HEAD') {
   const workspace = task.workspace
   const planned = workspace?.kind === 'newWorktree'
   const reset = picksWorktreeBase(task)
@@ -38,12 +38,26 @@ export function branchSelection(task: AgentSession, snapshot: BranchMetadata) {
         ? (snapshot.current ?? base ?? snapshot.detached_head)
         : workspace?.kind === 'worktree'
           ? (snapshot.current ?? workspace.branch ?? snapshot.detached_head)
-          : head) ?? 'Detached HEAD'
+          : head) ?? detached
   return {
     mode: planned ? ('plan' as const) : reset ? ('reset' as const) : ('checkout' as const),
     selected,
     label: !snapshot.current && base && base !== selected ? selected + ' (' + base + ')' : selected,
   }
+}
+
+// A missing snapshot may still be loading. Only a confirmed non-repository hides the label.
+export function employeeBranchLabel(
+  task: AgentSession,
+  snapshot: BranchMetadata | null | undefined,
+  detached: string,
+) {
+  if (snapshot === null) return null
+  if (snapshot) return branchSelection(task, snapshot, detached).label
+  const workspace = task.workspace
+  if (workspace?.kind === 'worktree') return workspace.branch ?? workspace.baseBranch ?? detached
+  if (workspace?.kind === 'newWorktree') return workspace.baseBranch ?? detached
+  return detached
 }
 
 export function branchRows(

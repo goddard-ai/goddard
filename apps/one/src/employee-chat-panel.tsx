@@ -23,6 +23,7 @@ import type { SavedTranscript } from './transcript-data'
 import { TranscriptView } from './transcript-view'
 import { transcriptLanding } from './transcript-landing'
 import { TranscriptAnnotationOffer } from './annotation-offer'
+import type { EmployeeCheckout } from './employee-workspace'
 import { Composer } from './composer'
 import type { EmployeeRoute } from './employee-route'
 import { employeeLanding, saveEmployeePosition, type EmployeeTab } from './employee-panel'
@@ -44,6 +45,7 @@ type Props = Pick<
 > & {
   answers: Map<string, InputDraft>
   watchQueue(id: string): RemoteQueue | null
+  checkout: EmployeeCheckout
   tab: EmployeeTab
   client: WakuClient
   task?: AgentSession
@@ -54,6 +56,7 @@ type Props = Pick<
 
 export function EmployeeChatPanel({
   tab,
+  checkout,
   answers,
   watchQueue,
   client,
@@ -307,7 +310,7 @@ export function EmployeeChatPanel({
               employeeRoute={{ ...route, supportsSteer: active.supportsSteer }}
               usageLive={live}
               savedTranscript={data}
-              employeePanel
+              employeePanel={checkout}
               focusRequest={focus}
               escapeBlocked={!!(input || permission || request)}
               pick={(valid) => pickMacAttachments(client, () => current() && valid())}
