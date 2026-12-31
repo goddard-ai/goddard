@@ -1,5 +1,6 @@
 //! Desktop presentation of a durable Guided QA review.
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use uuid::Uuid;
 
@@ -22,6 +23,7 @@ pub(super) struct Attempt {
     pub check: CheckKey,
 }
 
+#[derive(Clone)]
 pub(super) struct Check {
     pub key: CheckKey,
     pub group: String,
@@ -30,6 +32,7 @@ pub(super) struct Check {
     pub has_report: bool,
     pub has_draft: bool,
     pub state: CheckState,
+    pub result_detail: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,7 @@ impl StartKind {
     }
 }
 
+#[derive(Clone)]
 pub(super) enum CheckState {
     Runnable(StartKind),
     Deferred(String),
@@ -83,17 +87,18 @@ impl CheckState {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Promotion {
     pub destination: String,
-    pub expected_ready: String,
     pub proof: String,
 }
 
 pub(super) struct Snapshot {
     pub scope: ReviewScope,
-    pub checks: Vec<Check>,
+    pub checks: Rc<[Check]>,
     pub phase: Phase,
     pub notice: Option<String>,
     pub destination: String,
     pub promotion: Option<Promotion>,
+    pub ready_base: Option<String>,
+    pub ref_outcomes: Vec<String>,
     pub can_refresh: bool,
 }
 
@@ -120,7 +125,7 @@ pub(super) enum Phase {
     PromotionRecovery {
         operation: Uuid,
         reason: String,
-        retryable: bool,
+        can_review_again: bool,
     },
     Verified {
         receipt: String,
@@ -296,6 +301,7 @@ mod tests {
             has_draft: false,
             instruction: String::new(),
             state,
+            result_detail: None,
         }
     }
 
@@ -306,11 +312,13 @@ mod tests {
                 revision: "tested".into(),
                 manifest: Some("loaded checklist".into()),
             },
-            checks,
+            checks: checks.into(),
             phase,
             notice: None,
             destination: "local ready".into(),
             promotion: None,
+            ready_base: None,
+            ref_outcomes: Vec::new(),
             can_refresh: false,
         }
     }

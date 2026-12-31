@@ -6,7 +6,7 @@ use super::*;
 use checklist::QueueRow;
 use std::rc::Rc;
 
-use gpui::{AnyView, EventEmitter, FocusHandle, ListAlignment, ListState};
+use gpui::{AnyView, EventEmitter, FocusHandle, ListAlignment, ListState, list};
 
 #[derive(Clone)]
 pub(super) enum Action {
@@ -20,6 +20,7 @@ pub(super) enum Action {
     VerifyManualSetup(Attempt),
     RetryRecovery,
     RetryPromotion(Uuid),
+    ReviewPromotionAgain(Uuid),
     Done(Attempt),
     ReportIssue(Attempt),
     Later(Attempt),
@@ -47,9 +48,10 @@ pub(super) struct GuidedShell {
     selected: Option<usize>,
     completed_open: bool,
     rows: Rc<[QueueRow]>,
-    group_progress: Vec<String>,
+    group_progress: Rc<[String]>,
     selectable: Vec<usize>,
     list: ListState,
+    results_list: ListState,
     list_focus: FocusHandle,
     detail_focus: FocusHandle,
     passed: usize,
@@ -69,9 +71,10 @@ impl GuidedShell {
             selected: None,
             completed_open: false,
             rows: Rc::from([]),
-            group_progress: Vec::new(),
+            group_progress: Rc::from([]),
             selectable: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(280.)),
+            results_list: ListState::new(0, ListAlignment::Top, px(280.)),
             list_focus: cx.focus_handle(),
             detail_focus: cx.focus_handle(),
             passed: 0,
@@ -82,6 +85,7 @@ impl GuidedShell {
             report: None,
         };
         shell.rebuild_queue();
+        shell.sync_results_list(true);
         shell
     }
 
@@ -143,6 +147,7 @@ impl GuidedShell {
         }
         self.generation = self.generation.wrapping_add(1);
         self.rebuild_queue();
+        self.sync_results_list(!same_scope || !same_phase);
         if let Landing::Select(index) = landing {
             self.selected = Some(index);
             self.reveal_selection();
@@ -384,40 +389,83 @@ impl GuidedShell {
             }))
     }
 
-    fn results(&self, t: Theme) -> Div {
+    fn sync_results_list(&self, reset: bool) {
+        let count = 1 + self.group_progress.len() + self.snapshot.checks.len();
+        if reset || self.results_list.item_count() != count {
+            self.results_list.reset(count);
+        }
+    }
+
+    fn results(&self, t: Theme, status: Option<String>) -> AnyElement {
+        let ready_base = self.snapshot.ready_base.clone();
+        let revision = self.snapshot.scope.revision.clone();
+        let destination = self.destination().to_owned();
+        let manifest_loaded = self.snapshot.scope.manifest.is_some();
+        let outcomes = self.snapshot.ref_outcomes.clone();
+        let groups = self.group_progress.clone();
+        let checks = self.snapshot.checks.clone();
         div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(format!("Tested revision {}", self.snapshot.scope.revision))
-            .child(format!("Destination {}", self.destination()))
-            .children(self.snapshot.promotion.as_ref().map(|promotion| {
-                div().child(format!(
-                    "Expected ready revision {}",
-                    promotion.expected_ready
-                ))
-            }))
-            .when(
-                self.snapshot.checks.is_empty() && self.has_results(),
-                |results| results.child("No manual checks in this verified snapshot"),
-            )
-            .children(self.group_progress.iter().cloned().map(|summary| {
-                div()
-                    .ui_text(TextRole::Detail)
-                    .text_color(t.text_secondary)
-                    .child(summary)
-            }))
-            .children(self.snapshot.checks.iter().filter_map(|check| {
-                let reason = check.state.unresolved_reason()?;
-                Some(
+            .id("guided-qa-results")
+            .track_focus(&self.detail_focus)
+            .flex_1()
+            .min_h_0()
+            .child(
+                list(self.results_list.clone(), move |index, _, _| {
+                    if index == 0 {
+                        return div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.))
+                            .children(status.clone())
+                            .children(ready_base.as_ref().map(|base| {
+                                div()
+                                    .child("Reviewed commit range")
+                                    .child(div().child(format!("Ready base {base}")))
+                                    .child(div().child(format!("Tested revision {revision}")))
+                            }))
+                            .child(format!("Destination {destination}"))
+                            .children(outcomes.iter().cloned().map(|line| div().child(line)))
+                            .when(manifest_loaded, |header| {
+                                header.child(if checks.is_empty() {
+                                    "No manual checks are required for this range"
+                                } else {
+                                    "Required verification"
+                                })
+                            })
+                            .into_any_element();
+                    }
+                    if let Some(summary) = groups.get(index - 1) {
+                        return div()
+                            .ui_text(TextRole::Detail)
+                            .text_color(t.text_secondary)
+                            .child(summary.clone())
+                            .into_any_element();
+                    }
+                    let Some(check) = checks.get(index - 1 - groups.len()) else {
+                        return div().into_any_element();
+                    };
                     div()
                         .border_b(hairline())
                         .border_color(t.border_strong)
                         .py(px(8.))
                         .child(check.title.clone())
-                        .child(div().text_color(t.text_secondary).child(reason.to_owned())),
-                )
-            }))
+                        .child(div().child(check.instruction.clone()))
+                        .children(
+                            check
+                                .result_detail
+                                .as_deref()
+                                .or_else(|| check.state.unresolved_reason())
+                                .map(|evidence| {
+                                    div()
+                                        .text_color(t.text_secondary)
+                                        .child(evidence.to_owned())
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .size_full(),
+            )
+            .into_any_element()
     }
 }
 
@@ -602,7 +650,6 @@ impl Render for GuidedShell {
                 "Check passed"
             }
             Phase::Results => {
-                detail = detail.child(self.results(t));
                 let mut buttons = div().flex().flex_wrap().gap(px(8.));
                 if self.has_results()
                     && let Some(promotion) = &self.snapshot.promotion
@@ -667,16 +714,20 @@ impl Render for GuidedShell {
             }
             Phase::PromotionRecovery {
                 operation,
-                reason,
-                retryable,
+                can_review_again,
+                ..
             } => {
-                detail = detail.child(self.results(t)).child(reason.clone());
-                let mut buttons = div().flex().flex_wrap().gap(px(8.));
-                if *retryable {
+                let mut buttons = div().flex().flex_wrap().gap(px(8.)).child(action(
+                    "guided-qa-retry-promotion",
+                    "Retry promotion",
+                    Action::RetryPromotion(*operation),
+                    cx,
+                ));
+                if *can_review_again {
                     buttons = buttons.child(action(
-                        "guided-qa-retry-promotion",
-                        "Retry promotion",
-                        Action::RetryPromotion(*operation),
+                        "guided-qa-review-promotion-again",
+                        "Refresh for fresh review",
+                        Action::ReviewPromotionAgain(*operation),
                         cx,
                     ));
                 }
@@ -691,11 +742,10 @@ impl Render for GuidedShell {
                 "Promotion needs attention"
             }
             Phase::Verified {
-                receipt,
                 newer_commits,
                 cleanup_pending,
+                ..
             } => {
-                detail = detail.child(receipt.clone());
                 let mut buttons = div().flex().flex_wrap().gap(px(8.));
                 if *cleanup_pending {
                     buttons = buttons.child(action(
@@ -724,17 +774,32 @@ impl Render for GuidedShell {
                 "Promotion verified"
             }
         };
-        let body = if matches!(self.snapshot.phase, Phase::Checklist) {
-            self.checklist(t, cx)
-        } else {
-            div()
+        let body = match &self.snapshot.phase {
+            Phase::Checklist => self.checklist(t, cx),
+            Phase::Results => self.results(t, None),
+            Phase::PromotionRecovery {
+                reason,
+                can_review_again,
+                ..
+            } => {
+                let status = if *can_review_again {
+                    reason.clone()
+                } else {
+                    format!(
+                        "{reason}\nA ref may already have advanced. Retry checks the original delivery. If a ref or destination has moved, inspect the recorded outcomes before resolving it in Git."
+                    )
+                };
+                self.results(t, Some(status))
+            }
+            Phase::Verified { receipt, .. } => self.results(t, Some(receipt.clone())),
+            _ => div()
                 .id("guided-qa-detail")
                 .track_focus(&self.detail_focus)
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .child(detail)
-                .into_any_element()
+                .into_any_element(),
         };
         div()
             .flex()

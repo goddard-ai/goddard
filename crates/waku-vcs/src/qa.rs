@@ -539,6 +539,7 @@ mod tests {
         assert!(!denied.verified);
         assert!(denied.problem.unwrap().contains("hook rejected"));
         assert_eq!(denied.origin_ready, Some(RefObservation::Missing));
+        assert!(denied.can_review_again);
         fs::remove_file(&remote_hook).unwrap();
 
         let local_hook = f.repo.join(".git/hooks/reference-transaction");
@@ -546,6 +547,8 @@ mod tests {
         let interrupted =
             qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
         assert!(!interrupted.verified);
+        assert!(!interrupted.can_review_again);
+        assert!(qa_promotion::supersede_rejected(&f.repo, &journal, id).is_err());
         assert_eq!(
             interrupted.origin_ready,
             Some(RefObservation::At(revision.clone()))
@@ -574,6 +577,70 @@ mod tests {
         assert!(resumed.verified, "{resumed:?}");
         assert_eq!(resumed.local_ready, RefObservation::At(revision.clone()));
         assert_eq!(resumed.origin_ready, Some(RefObservation::At(revision)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejected_origin_write_can_be_superseded_after_destination_drift() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let f = fixture();
+        let (checkout, _) = empty_batch(&f, true);
+        let (candidate, _) = qa_promotion::review_candidate(&f.repo, &checkout).unwrap();
+        let journal = f.root.join("journal");
+        let id = Uuid::new_v4();
+        let hook = f.remote.join("hooks/pre-receive");
+        fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o700)).unwrap();
+        let rejected =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(rejected.can_review_again, "{rejected:?}");
+
+        // Model a restart with a journal that recorded the attempt but no
+        // result. A subsequent rejection cannot erase that earlier uncertainty.
+        let uncertain_id = Uuid::new_v4();
+        qa_promotion::deliver(&f.repo, &journal, uncertain_id, &candidate, approve_fixture)
+            .unwrap();
+        let repository_journal = fs::read_dir(&journal)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let path = repository_journal.join(format!("{uncertain_id}.json"));
+        let mut interrupted: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        interrupted
+            .as_object_mut()
+            .unwrap()
+            .remove("origin_rejected");
+        fs::write(&path, serde_json::to_vec(&interrupted).unwrap()).unwrap();
+        let uncertain =
+            qa_promotion::deliver(&f.repo, &journal, uncertain_id, &candidate, approve_fixture)
+                .unwrap();
+        assert!(!uncertain.can_review_again);
+        assert!(qa_promotion::supersede_rejected(&f.repo, &journal, uncertain_id).is_err());
+
+        let second = f.root.join("another.git");
+        git(&f.repo, &["clone", "--bare", ".", second.to_str().unwrap()]);
+        git(
+            &f.repo,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                second.to_str().unwrap(),
+            ],
+        );
+        let stale =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(stale.problem.unwrap().contains("Origin changed"));
+        assert!(qa_promotion::supersede_unstarted(&f.repo, &journal, id).is_ok_and(|safe| !safe));
+        qa_promotion::supersede_rejected(&f.repo, &journal, id).unwrap();
+        assert!(qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).is_err());
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), checkout.base_sha);
+        assert_eq!(git(&second, &["rev-parse", "next"]), checkout.base_sha);
     }
 
     #[test]

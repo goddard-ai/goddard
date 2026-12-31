@@ -353,6 +353,9 @@ pub enum GuidedQaAction {
     RetryPromotion {
         operation: Uuid,
     },
+    ReviewPromotionAgain {
+        operation: Uuid,
+    },
     RetryCleanup {
         operation: Uuid,
     },
@@ -381,4 +384,19 @@ pub struct GuidedQaDelivery {
     pub verified: bool,
     pub cleanup_pending: bool,
     pub problem: Option<String>,
+    #[serde(default)]
+    pub local_ready: RefObservation,
+    /// Absent for local-only promotion.
+    #[serde(default)]
+    pub origin_ready: Option<RefObservation>,
+    #[serde(default)]
+    pub can_review_again: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum RefObservation {
+    #[default]
+    Unchecked,
+    Missing,
+    At(String),
 }

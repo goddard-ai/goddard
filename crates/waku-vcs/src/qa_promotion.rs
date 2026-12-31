@@ -16,6 +16,7 @@ use waku_git::{
     process,
     worktree::{git_common_dir, is_worktree_of},
 };
+pub use waku_protocol::guided_qa::RefObservation;
 use waku_protocol::workspace::QaCheckout;
 
 use crate::git_commit::{git_capture, git_optional_stdout, git_stdout, git_success};
@@ -60,13 +61,6 @@ pub struct Approval {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RefObservation {
-    Unchecked,
-    Missing,
-    At(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Cleanup {
     AwaitingDelivery,
     Pending,
@@ -85,6 +79,8 @@ pub struct Receipt {
     pub verified: bool,
     pub problem: Option<String>,
     pub cleanup: Cleanup,
+    #[serde(skip)]
+    pub can_review_again: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +93,37 @@ struct Operation {
     local_confirmed: bool,
     #[serde(default)]
     superseded: bool,
+    // Missing on older journals. An attempted write without a durable rejection
+    // stays unresolved, including a crash between sending it and recording the result.
+    #[serde(default)]
+    origin_rejected: bool,
+    #[serde(default)]
+    local_rejected: bool,
+}
+
+impl Operation {
+    fn can_review_again(&self) -> bool {
+        let delivered = RefObservation::At(self.receipt.candidate.revision.clone());
+        !self.receipt.verified
+            && (self.origin_attempted || self.local_attempted)
+            && !self.origin_confirmed
+            && !self.local_confirmed
+            && (!self.origin_attempted || self.origin_rejected)
+            && (!self.local_attempted || self.local_rejected)
+            && self.receipt.origin_ready.as_ref() != Some(&delivered)
+            && self.receipt.local_ready != delivered
+    }
+
+    fn receipt(&self) -> Receipt {
+        let mut receipt = self.receipt.clone();
+        receipt.can_review_again = self.can_review_again();
+        receipt
+    }
+}
+
+enum RefWrite {
+    Accepted,
+    Rejected(anyhow::Error),
 }
 
 /// Mark the newly created worktree in Git's admin directory, outside the
@@ -241,12 +268,15 @@ pub fn deliver(
                 verified: false,
                 problem: None,
                 cleanup: Cleanup::AwaitingDelivery,
+                can_review_again: false,
             },
             origin_attempted: false,
             local_attempted: false,
             origin_confirmed: false,
             local_confirmed: false,
             superseded: false,
+            origin_rejected: false,
+            local_rejected: false,
         };
         waku_base::fs_ext::create_private_dir_all(journal_dir)?;
         if let Some(parent) = journal_dir.parent() {
@@ -268,10 +298,10 @@ pub fn receipt(project: &Path, journal_dir: &Path, operation_id: Uuid) -> Result
         &repo,
         operation_id,
     )?
-    .map(|operation| operation.receipt))
+    .map(|operation| operation.receipt()))
 }
 
-/// Supersede an authorization only if its journal proves no ref write was attempted.
+/// Supersede an unstarted authorization or reconcile an already superseded one.
 pub fn supersede_unstarted(project: &Path, journal_dir: &Path, operation_id: Uuid) -> Result<bool> {
     let repo = repository(project)?;
     let _lock = repo.lock()?;
@@ -279,12 +309,30 @@ pub fn supersede_unstarted(project: &Path, journal_dir: &Path, operation_id: Uui
     let Some(mut operation) = load(&path, &repo, operation_id)? else {
         return Ok(true);
     };
+    if operation.superseded {
+        return Ok(true);
+    }
     if operation.origin_attempted || operation.local_attempted || operation.receipt.verified {
         return Ok(false);
     }
     operation.superseded = true;
     save(&path, &operation)?;
     Ok(true)
+}
+
+/// Close a rejected authorization without writing or reversing any refs.
+pub fn supersede_rejected(project: &Path, journal_dir: &Path, operation_id: Uuid) -> Result<()> {
+    let repo = repository(project)?;
+    let _lock = repo.lock()?;
+    let path = journal_path(journal_dir, &repo, operation_id)?;
+    let mut operation =
+        load(&path, &repo, operation_id)?.context("QA promotion receipt missing")?;
+    ensure!(
+        operation.can_review_again(),
+        "Delivery may have advanced a ref. Reconcile the recorded operation before refreshing"
+    );
+    operation.superseded = true;
+    save(&path, &operation)
 }
 
 /// Retry cleanup after delivery. The handler must authorize receipt access
@@ -351,7 +399,7 @@ fn complete_delivery(repo: &Repository, path: &Path, operation: &mut Operation) 
         .err()
         .map(|error| error.to_string());
     save(path, operation)?;
-    Ok(operation.receipt.clone())
+    Ok(operation.receipt())
 }
 
 fn advance(repo: &Repository, path: &Path, operation: &mut Operation) -> Result<()> {
@@ -416,7 +464,10 @@ fn advance(repo: &Repository, path: &Path, operation: &mut Operation) -> Result<
             local_ready(repo, &candidate)? == base,
             "Local ready moved. Review the results again"
         );
+        pending_tip(repo, &candidate)?;
+        let previous_uncertain = operation.origin_attempted && !operation.origin_rejected;
         operation.origin_attempted = true;
+        operation.origin_rejected = false;
         operation.receipt.origin_ready = Some(RefObservation::Unchecked);
         save(path, operation)?;
         let push = remote.push(repo, &ready, expected_ready.as_deref(), &candidate.revision);
@@ -425,8 +476,15 @@ fn advance(repo: &Repository, path: &Path, operation: &mut Operation) -> Result<
             operation.receipt.origin_ready = Some(observation(observed));
         }
         if operation.receipt.origin_ready.as_ref() != Some(&delivered) {
-            push?;
-            bail!("Could not verify origin ready. Check promotion status before retrying");
+            match push? {
+                RefWrite::Rejected(error) => {
+                    operation.origin_rejected = !previous_uncertain;
+                    return Err(error);
+                }
+                RefWrite::Accepted => {
+                    bail!("Could not verify origin ready. Check promotion status before retrying");
+                }
+            }
         }
     }
 
@@ -460,15 +518,24 @@ fn advance(repo: &Repository, path: &Path, operation: &mut Operation) -> Result<
         );
         let pending = pending_tip(repo, &candidate)?;
         require_unoccupied_ready(repo, &candidate)?;
+        let previous_uncertain = operation.local_attempted && !operation.local_rejected;
         operation.local_attempted = true;
+        operation.local_rejected = false;
         operation.receipt.local_ready = RefObservation::Unchecked;
         save(path, operation)?;
         let update = update_local(repo, &candidate, &pending, &manifest.tip);
         operation.receipt.local_ready = local_ready(repo, &candidate)?;
         operation.local_confirmed = operation.receipt.local_ready == delivered;
+        if matches!(&update, Ok(RefWrite::Rejected(_))) {
+            operation.local_rejected = !previous_uncertain;
+        }
         save(path, operation)?;
         if operation.receipt.local_ready != delivered {
-            update.context("Local ready could not be updated. Check its current tip")?;
+            if let RefWrite::Rejected(error) =
+                update.context("Local ready could not be updated. Check its current tip")?
+            {
+                return Err(error);
+            }
             bail!("Could not verify local ready");
         }
     }
@@ -684,11 +751,11 @@ fn update_local(
     candidate: &Candidate,
     pending: &str,
     notes_tip: &str,
-) -> Result<()> {
+) -> Result<RefWrite> {
     // Git locks all three refs while checking the expected values, so a
     // competing pending or notes update can never silently invalidate the CAS.
     let commands = format!(
-        "verify {} {pending}\nverify {} {notes_tip}\nupdate {} {} {}\n",
+        "start\nverify {} {pending}\nverify {} {notes_tip}\nupdate {} {} {}\nprepare\ncommit\n",
         head(&candidate.pending_branch),
         notes(&candidate.pending_branch),
         head(&candidate.ready_branch),
@@ -715,11 +782,21 @@ fn update_local(
         OutputLimit::Prefix(process::MAX_DIAGNOSTIC_BYTES),
         Some(commands.as_bytes()),
     )?;
-    ensure!(
-        output.status.success(),
-        "Git declined the local ready ref transaction"
-    );
-    Ok(())
+    if output.status.success() {
+        return Ok(RefWrite::Accepted);
+    }
+    // A normal exit before prepare completes proves the transaction never
+    // reached commit. An interrupted process or a failed commit is ambiguous.
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if output.status.code().is_some()
+        && stdout.lines().any(|line| line == "start: ok")
+        && !stdout.lines().any(|line| line == "prepare: ok")
+    {
+        return Ok(RefWrite::Rejected(anyhow::anyhow!(
+            "Git declined the local ready ref transaction"
+        )));
+    }
+    bail!("Local ready write outcome is unknown. Check promotion status")
 }
 
 fn require_unoccupied_ready(repo: &Repository, candidate: &Candidate) -> Result<()> {
@@ -934,7 +1011,7 @@ impl Origin {
         ready: &str,
         base: Option<&str>,
         revision: &str,
-    ) -> Result<()> {
+    ) -> Result<RefWrite> {
         let args = self.args(&[
             "push",
             "--porcelain",
@@ -952,14 +1029,25 @@ impl Origin {
         if !output.status.success() {
             let status = String::from_utf8_lossy(&output.stdout);
             let detail = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
-            if status.contains("(stale info)") {
-                bail!("Origin ready moved. Review the results again");
-            }
-            if status.contains("hook declined)") || detail.contains("hook declined") {
-                bail!("A Git hook rejected delivery to origin ready");
-            }
-            if status.contains("(branch is currently checked out)") {
-                bail!("Origin ready is checked out on the remote");
+            // Only an explicit porcelain rejection for the authorized ref
+            // proves no update. Transport errors can arrive after a write.
+            if let Some(reason) = status.lines().find_map(|row| {
+                let (_, reason) = row
+                    .strip_prefix("!\t")?
+                    .split_once(&format!(":{ready}\t"))?;
+                (reason.starts_with("[rejected] ") || reason.starts_with("[remote rejected] "))
+                    .then_some(reason)
+            }) {
+                let message = if reason.contains("(stale info)") {
+                    "Origin ready moved. Review the results again"
+                } else if reason.contains("hook declined)") {
+                    "A Git hook rejected delivery to origin ready"
+                } else if reason.contains("(branch is currently checked out)") {
+                    "Origin ready is checked out on the remote"
+                } else {
+                    "Git rejected delivery to origin ready"
+                };
+                return Ok(RefWrite::Rejected(anyhow::anyhow!(message)));
             }
             if [
                 "permission denied",
@@ -976,7 +1064,7 @@ impl Origin {
             }
             bail!("Origin push failed. Check the connection and promotion status before retrying");
         }
-        Ok(())
+        Ok(RefWrite::Accepted)
     }
 }
 
