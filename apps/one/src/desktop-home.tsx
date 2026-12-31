@@ -7811,7 +7811,8 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
     let entry: DesktopLocation | null = null
-    if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
+    if (githubPage === 'inbox' && desktopPreferences.githubInbox) entry = { kind: 'inbox' }
+    else if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
     else if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
     else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
       entry = { kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity }
@@ -7836,10 +7837,12 @@ function DesktopWorkspace() {
     }
     refreshHistory((revision) => revision + 1)
   }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
-    browserProject?.remote?.identity, desktopPreferences.projectsPage, selectedTerminalId, historyLocalTask,
+    browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox,
+    selectedTerminalId, historyLocalTask,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, taskState])
 
   function historyTarget(entry: DesktopLocation) {
+    if (entry.kind === 'inbox') return desktopPreferences.githubInbox
     if (entry.kind === 'projects')
       return restoreProjectsTarget(entry, desktopPreferences.projectsPage, browserProjects)
     if (entry.kind === 'remote') {
@@ -7861,6 +7864,7 @@ function DesktopWorkspace() {
     }
     const entry = taskHistory.begin(direction, (target) => !!historyTarget(target))
     if (!entry) return
+    if (entry.kind === 'inbox') return openInbox()
     if (entry.kind === 'projects') {
       navigationVersion.current++
       if (!githubPage) githubReturnFocus.current = captureShortcutFocus()

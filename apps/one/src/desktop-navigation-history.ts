@@ -14,10 +14,12 @@ export function restoreProjectsTarget(entry: ProjectsLocation, enabled: boolean,
 
 export type DesktopLocation =
   | ProjectsLocation
+  | { kind: 'inbox' }
   | { kind: 'task' | 'terminal'; id: string }
   | { kind: 'remote'; id: string; hostId: string; identity: object }
 
 export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocation) {
+  if (first.kind === 'inbox' || second.kind === 'inbox') return first.kind === second.kind
   return first.kind === second.kind && first.id === second.id &&
     (first.kind !== 'projects' || (second.kind === 'projects' &&
       first.path === second.path && first.identity === second.identity)) &&
@@ -86,7 +88,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     // Rotation changes the address of a conversation, not its place in
     // history. Preserve both stacks, including an outstanding remote hop.
     rotateBoss(from: DesktopLocation, to: string) {
-      if (from.kind === 'terminal' || from.kind === 'projects' || from.id === to) return
+      if (from.kind === 'inbox' || from.kind === 'terminal' || from.kind === 'projects' || from.id === to) return
       const replace = (entry: DesktopLocation) =>
         sameDesktopLocation(entry, from) ? { ...entry, id: to } : entry
       back = back.map(replace)

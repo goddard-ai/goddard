@@ -1,0 +1,1 @@
+- Back and Forward now revisit GitHub Inbox and skip it when disabled.

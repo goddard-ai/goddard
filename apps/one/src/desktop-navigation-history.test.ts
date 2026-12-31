@@ -104,3 +104,33 @@ test('rotation keeps pending remote hops cancellable and leaves other owners and
     history.visit(entry)
   }
 })
+
+test('Inbox participates in back and forward without persisting a synthetic task', () => {
+  const history = createDesktopNavigationHistory()
+  const inbox = { kind: 'inbox' } as const
+  const shell = { kind: 'terminal', id: 'pty' } as const
+  history.visit(task('inbox'))
+  history.visit(shell)
+  history.visit(inbox)
+  history.visit({ kind: 'inbox' })
+  expect(history.begin(-1, available)).toEqual(shell)
+  history.visit(shell)
+  expect(history.snapshot(available)).toEqual({ back: ['inbox'], forward: [] })
+  expect(history.begin(1, available)).toEqual(inbox)
+  history.visit(inbox)
+  history.visit(task('inbox'))
+  expect(history.begin(-1, available)).toEqual(inbox)
+  history.visit(inbox)
+  expect(history.begin(-1, available)).toEqual(shell)
+})
+
+test('disabled Inbox is skipped when restoring a remote task from Projects', () => {
+  const history = createDesktopNavigationHistory()
+  const remote = { kind: 'remote', hostId: 'host', identity: {}, id: 'session' } as const
+  history.visit(remote)
+  history.visit({ kind: 'inbox' })
+  history.visit({ kind: 'projects', id: 'repo', path: '/repo' })
+  expect(history.begin(-1, entry => entry.kind !== 'inbox')).toEqual(remote)
+  history.visit(remote)
+  expect(history.begin(1, available)?.kind).toBe('projects')
+})
