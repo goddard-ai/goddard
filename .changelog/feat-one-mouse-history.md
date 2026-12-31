@@ -1,0 +1,1 @@
+- Use mouse Back and Forward buttons to navigate task and Settings history in One on macOS, including over fullscreen panels.

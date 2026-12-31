@@ -162,6 +162,10 @@ async function verifyPreview(archive: string) {
     await run('/usr/bin/xcrun', 'stapler', 'validate', app)
     await run('/usr/sbin/spctl', '--assess', '--type', 'execute', '--verbose=2', app)
   }
+  const pointerCheck = join(fixture, 'check-pointer-navigation')
+  await run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-framework', 'AppKit',
+    fileURLToPath(new URL('smoke-pointer-navigation.m', import.meta.url)), '-o', pointerCheck)
+  await run(pointerCheck, app)
   const microphone = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'NSMicrophoneUsageDescription', 'raw', '-o', '-', plist,
   ])

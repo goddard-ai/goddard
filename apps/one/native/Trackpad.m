@@ -7,11 +7,48 @@
 
 @implementation GoddardTrackpad
 static GoddardTrackpad *recognizer;
+static id mouseMonitor;
 
 + (void)load {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    [center addObserver:self selector:@selector(startMouse:) name:@"GoddardMouseStart" object:nil];
+    [center addObserver:self selector:@selector(stopMouse:) name:@"GoddardMouseStop" object:nil];
     [center addObserver:self selector:@selector(start:) name:@"GoddardTrackpadStart" object:nil];
     [center addObserver:self selector:@selector(stop:) name:@"GoddardTrackpadStop" object:nil];
+}
+
+// Some mouse drivers deliver navigation buttons as completed swipe events.
+// Consume only the navigation press so child views cannot navigate twice.
++ (NSEvent *)routeMouse:(NSEvent *)event inWindow:(NSWindow *)window {
+    if (!window || event.window != window || !window.isKeyWindow) return event;
+    NSString *name = nil;
+    if (event.type == NSEventTypeOtherMouseDown) {
+        if (event.buttonNumber == 3) name = @"GoddardNavigateBack";
+        if (event.buttonNumber == 4) name = @"GoddardNavigateForward";
+    } else if (event.type == NSEventTypeSwipe && event.phase == NSEventPhaseEnded) {
+        if (event.deltaX > 0) name = @"GoddardNavigateBack";
+        if (event.deltaX < 0) name = @"GoddardNavigateForward";
+    }
+    if (!name) return event;
+    [NSNotificationCenter.defaultCenter postNotificationName:name object:nil];
+    return nil;
+}
+
++ (void)startMouse:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (mouseMonitor) return;
+        mouseMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskOtherMouseDown | NSEventMaskSwipe
+            handler:^NSEvent *(NSEvent *event) {
+                return [self routeMouse:event inWindow:NSApp.mainWindow];
+            }];
+    });
+}
+
++ (void)stopMouse:(NSNotification *)note {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (mouseMonitor) [NSEvent removeMonitor:mouseMonitor];
+        mouseMonitor = nil;
+    });
 }
 
 + (void)attach:(NSNotification *)note {

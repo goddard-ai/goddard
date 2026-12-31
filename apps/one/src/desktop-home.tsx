@@ -9,7 +9,7 @@ import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
 import { watchGitShortcutScope } from './git-shortcuts'
 import { readSettingsPage, writeSettingsPage, removeSettingsPage, type SettingsHistory } from './settings-history'
-import { useTrackpadNavigation } from './use-trackpad-navigation.macos'
+import { usePointerNavigation } from './use-pointer-navigation.macos'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
@@ -8690,7 +8690,7 @@ function DesktopWorkspace() {
   }
 
   const settingsMove = useRef<((direction: -1 | 1) => void) | null>(null)
-  useTrackpadNavigation(desktopPreferences.threeFingerSwipeNavigation, direction => {
+  usePointerNavigation(desktopPreferences.threeFingerSwipeNavigation, direction => {
     if (rushPage) return
     if (daemonSettings) return settingsMove.current?.(direction)
     if (desktopSelectionReady && connectedClient && taskState) moveHistory(direction)
