@@ -124,6 +124,34 @@ func (s *LiveSessions) EnqueueBossReport(ctx context.Context, a *ManagedStableAt
 		}
 		return a.enqueueAttachedPrompt(ctx, report.ID, report.Content, EmployeeInput{}, now, commit, nil, &report)
 	}
+	return s.enqueueDormantBossMessage(ctx, report, now, commit)
+}
+
+// EnqueueCounselInstruction uses the recommendation ID for both the queue
+// entry and subsequent transcript message. The stable adapter must interrupt
+// an active Boss turn only after the durable mirror has committed.
+func (s *LiveSessions) EnqueueCounselInstruction(ctx context.Context, a *ManagedStableAttachment, msg BossReport, now uint64, commit func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+	if commit == nil || msg.Target == msg.Sender || msg.Sender == "" || msg.ID == "" || msg.Content == "" || len(msg.Trigger) > 0 {
+		return nil, errors.New("invalid Counsel instruction")
+	}
+	if a == nil {
+		return s.enqueueDormantBossMessage(ctx, msg, now, commit)
+	}
+	if a.taskID != msg.Target {
+		return nil, ErrAgentPromptScheduleUnavailable
+	}
+	interrupt, err := wireuuid.New()
+	if err != nil {
+		return nil, err
+	}
+	queue, err := a.EnqueueComposerPrompt(ctx, msg.ID, msg.Content, EmployeeInput{Sender: &msg.Sender, InterruptID: interrupt}, now, commit)
+	if err == nil {
+		err = a.ResumeAgentQueueAfterUserSteer()
+	}
+	return queue, err
+}
+
+func (s *LiveSessions) enqueueDormantBossMessage(ctx context.Context, report BossReport, now uint64, commit func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, report.Target)
 	if err != nil {
 		return nil, err

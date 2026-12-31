@@ -229,6 +229,10 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 	}
 	var notifyErr error
 	notify := func(prompt storage.SubmittedPrompt) {
+		// The worker may have checked the mirror before the host accepted it.
+		if expected.counselQueue != nil && prompt.SentByTask != nil && len(prompt.ReportTrigger) == 0 && b.Start != nil && b.Start.CounselDelivered != nil {
+			b.Start.CounselDelivered()
+		}
 		payload, e := json.Marshal(map[string]any{"message": prompt.Message, "turnId": prompt.TurnID, "messageId": prompt.MessageID, "sentByTask": prompt.SentByTask, "hidden": prompt.Hidden, "reportTrigger": prompt.ReportTrigger, "referenceContext": prompt.ReferenceContext})
 		if e != nil {
 			notifyErr = e
@@ -275,6 +279,12 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report storage.BossReport, commit func(context.Context, *sql.Conn) error) error {
 	return b.commitManagedQueue(ctx, report.Target, func(owner *storage.ManagedStableAttachment) ([]json.RawMessage, error) {
 		return b.Sessions.EnqueueBossReport(ctx, owner, report, uint64(time.Now().Unix()), commit)
+	})
+}
+
+func (b *StableRuntimeBackend) DeliverCounselInstruction(ctx context.Context, msg storage.BossReport, commit func(context.Context, *sql.Conn) error) error {
+	return b.commitManagedQueue(ctx, msg.Target, func(owner *storage.ManagedStableAttachment) ([]json.RawMessage, error) {
+		return b.Sessions.EnqueueCounselInstruction(ctx, owner, msg, uint64(time.Now().Unix()), commit)
 	})
 }
 

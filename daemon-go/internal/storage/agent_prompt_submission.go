@@ -121,7 +121,8 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 	}
 	// Ordinary managed input needs a receipt bound to its sender. The report path
 	// must never authorize unrelated agent messages on a managed task.
-	if len(prompt.ReportTrigger) == 0 && report != nil && authorize == nil && !prompt.counselResume {
+	counselMessage := counsel != nil && authorize == nil && len(prompt.ReportTrigger) == 0 && (prompt.counselResume || prompt.SentByTask != nil)
+	if len(prompt.ReportTrigger) == 0 && report != nil && authorize == nil && !counselMessage {
 		return false, nil
 	}
 	delivery := StableSubmission{MessageID: prompt.MessageID}
@@ -189,7 +190,8 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 			}
 			return nil
 		}
-	} else if prompt.counselResume {
+	} else if counselMessage {
+		prompt.counselInstruction = prompt.SentByTask != nil
 		check = func(ctx context.Context, conn *sql.Conn) error {
 			ok, err := counsel(ctx, conn, a.taskID, prompt)
 			if err != nil {
@@ -252,7 +254,7 @@ func validateAgentQueueSubmission(prompt SubmittedPrompt, queue, turns []map[str
 	if prompt.Presentation != nil || len(prompt.Attachments) != 0 || len(prompt.ReferenceContext) != 0 {
 		return invalid
 	}
-	if len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "interrupted" && jsonString(turns[len(turns)-1]["interruption"]) == "you" {
+	if !prompt.counselInstruction && len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "interrupted" && jsonString(turns[len(turns)-1]["interruption"]) == "you" {
 		return errAgentPromptNotReady
 	}
 	var first map[string]any

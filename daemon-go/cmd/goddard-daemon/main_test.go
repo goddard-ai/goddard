@@ -102,6 +102,9 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+        elif 'Human-approved Counsel recommendation: Verify history' in text and 'Inspect the first prompt' in text:
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'fixture Boss received advice'})
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif 'The human approved recommendation ' in text and 'at revision 2.' in text and '<goddard-counsel>' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'fixture approval received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
@@ -1797,6 +1800,23 @@ func testCandidate(t *testing.T, host string) {
 			}
 			if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=?`, firstChat, card.ID).Scan(&delivered); err != nil || delivered != 0 {
 				t.Fatalf("early delivery=%d %v", delivered, err)
+			}
+			if _, err := planCommand(adviser, "boss", "counsel", "send", card.ID, "--revision", "3"); err == nil {
+				t.Fatal("Counsel substituted bookkeeping revision for human approval")
+			}
+			if out, err := planCommand(adviser, "boss", "counsel", "send", card.ID, "--revision", "2"); err != nil {
+				t.Fatalf("send: %v %.300s", err, out)
+			}
+			waitOutput(firstChat, "fixture Boss received advice")
+			waitOutput(adviser, "Sent to [Boss](goddard://task/"+firstChat+"): Verify history\n\nInspect the first prompt")
+			if out, err := planCommand(adviser, "boss", "counsel", "send", card.ID, "--revision", "2"); err != nil {
+				t.Fatalf("replay: %v %.240s", err, out)
+			}
+			if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND sent_by_task=? AND content LIKE 'Human-approved Counsel recommendation:%'`, firstChat, adviser).Scan(&delivered); err != nil || delivered != 1 {
+				t.Fatalf("deliveries=%d %v", delivered, err)
+			}
+			if out, err := planCommand(adviser, "boss", "counsel", "complete", card.ID, "--revision", "5", "--evidence", "Fixture acknowledged"); err != nil {
+				t.Fatalf("complete: %v %.240s", err, out)
 			}
 			disabled["boss_experiment_enabled"] = json.RawMessage("true")
 			disabled["counsel_experiment_enabled"] = json.RawMessage("false")

@@ -121,10 +121,12 @@ func (s *LiveSessions) CounselQueueReady(ctx context.Context, task string, row s
 	if json.Unmarshal(row["turns"], &turns) != nil {
 		return false, nil
 	}
+	stopped := false
 	if n := len(turns); n > 0 {
 		last := turns[n-1]
 		status := jsonString(last["status"])
-		if status == "running" || status == "interrupted" && jsonString(last["interruption"]) == "you" {
+		stopped = status == "interrupted" && jsonString(last["interruption"]) == "you"
+		if status == "running" {
 			return false, nil
 		}
 	}
@@ -133,15 +135,20 @@ func (s *LiveSessions) CounselQueueReady(ctx context.Context, task string, row s
 		return false, err
 	}
 	first, ok := decodeQueuedMessage(queue[0])
-	if !ok || first["hidden"] != true || first["report_trigger"] != nil {
+	if !ok || first["report_trigger"] != nil {
 		return false, nil
 	}
 	source, _ := first["source"].(map[string]any)
 	agent, _ := source["agent"].(map[string]any)
-	if agent == nil || agent["sentBy"] != nil {
+	if agent == nil {
 		return false, nil
 	}
-	prompt := SubmittedPrompt{MessageID: first["id"].(string), Message: first["content"].(string), Hidden: true}
+	prompt := SubmittedPrompt{MessageID: first["id"].(string), Message: first["content"].(string), Hidden: first["hidden"] == true}
+	if sender, ok := agent["sentBy"].(string); ok {
+		prompt.SentByTask = &sender
+	} else if stopped || !prompt.Hidden {
+		return false, nil
+	}
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return false, err

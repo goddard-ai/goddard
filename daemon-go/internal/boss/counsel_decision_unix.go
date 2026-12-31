@@ -136,6 +136,9 @@ func AuthorizeCounselQueue(ctx context.Context, conn *sql.Conn, task string, pro
 	if err != nil || len(raw) == 0 {
 		return false, err
 	}
+	if prompt.SentByTask != nil {
+		return checkBossInstruction(raw, task, prompt)
+	}
 	counsel, err := CounselState(raw, "")
 	if err != nil {
 		return false, err

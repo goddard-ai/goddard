@@ -16,6 +16,7 @@ import (
 // provider. Callers must serialize task lifecycle operations and implement the
 // runtime's durable command identity and cancellation gate before dispatch.
 type SubmittedPrompt struct {
+	counselInstruction              bool // human-approved delivery can supersede a prior stop
 	Message, TurnID, MessageID      string
 	SentByTask                      *string
 	Hidden                          bool

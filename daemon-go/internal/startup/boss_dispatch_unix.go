@@ -91,6 +91,19 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if !counselEnabled() {
 			return false, nil
 		}
+		if prompt.SentByTask != nil {
+			lease, err := gate.TryObserve()
+			if errors.Is(err, boss.ErrPromptAuthorityBusy) {
+				return false, storage.ErrAgentQueueRetry
+			}
+			if err != nil {
+				return false, err
+			}
+			defer lease.Close()
+			if err = lease.EnsureCoordinatorInTransaction(ctx, conn, task); err != nil {
+				return false, err
+			}
+		}
 		return boss.AuthorizeCounselQueue(ctx, conn, task, prompt)
 	}
 	runtime.Start.CounselAccess = func(ctx context.Context, task string) (bool, error) {
@@ -391,6 +404,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	workerCtx, stop := context.WithCancel(ctx)
 	var worker *boss.QueueWorker
 	wake := func() { worker.Wake() }
+	runtime.Start.CounselDelivered = wake
 	// Dispatch may also have been explicitly enabled at startup without a
 	// settings key. An explicit disable takes effect on subsequent requests.
 	enabled := func(context.Context) bool {
@@ -786,7 +800,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return state, err
 	}
 	readAdvisoryState := func(ctx context.Context, caller, denied string) (json.RawMessage, error) {
-		if backend.IsCounselRead(ctx, caller) {
+		if backend.IsCounselIngress(ctx, caller) {
 			raw, err := readState(ctx)
 			if err != nil {
 				return nil, err
@@ -853,6 +867,14 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	runtime.Fallback = &backend.BossViewBackend{
 		CounselRecommendation: func(ctx context.Context, caller string, action map[string]json.RawMessage) (json.RawMessage, error) {
+			if string(action["type"]) == `"send"` {
+				result, err := gate.SendCounsel(ctx, db, caller, action, runtime.DeliverCounselInstruction)
+				if err != nil {
+					return nil, err
+				}
+				wake()
+				return result, nil
+			}
 			if string(action["type"]) == `"decide"` {
 				result, err := gate.DecideCounsel(ctx, db, caller, action, func(task string) error {
 					row, err := runtime.Sessions.Hydrate(ctx, task)
@@ -1187,6 +1209,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			if err = gate.DeliverPlanBlockers(ctx, db, raw, runtime.Sessions, runtime.DeliverBossReport); err != nil {
 				fmt.Fprintln(stderr, "Boss plan blocker delivery:", err)
+			}
+			if roster.Counsel.SessionID != "" && counselEnabled() {
+				if _, err = gate.ReconcileCounselDelivery(ctx, db, raw, runtime.CommitCounselNote); err != nil && !errors.Is(err, boss.ErrPromptAuthorityBusy) {
+					fmt.Fprintln(stderr, "Counsel delivery confirmation:", err)
+				}
 			}
 			if cfg.ReadSettings != nil && roster.Counsel.SessionID != "" {
 				if err = runtime.ResumeBossReport(ctx, roster.Counsel.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {

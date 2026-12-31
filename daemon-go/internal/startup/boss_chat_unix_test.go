@@ -555,4 +555,50 @@ func TestCounselDecisionTransaction(t *testing.T) {
 	if strings.Count(string(row["messages"]), "Saved for later") != 1 || strings.Count(string(row["messages"]), "Approved") != 1 {
 		t.Fatal("wrong decision history")
 	}
+	// Send uses the approval revision even though the record itself has advanced.
+	send := func(caller string, revision int, ok bool) json.RawMessage {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]any{"type": "send", "id": card, "expectedRevision": revision})
+		var action map[string]json.RawMessage
+		if err := json.Unmarshal(payload, &action); err != nil {
+			t.Fatal(err)
+		}
+		saved, err := gate.SendCounsel(ctx, state.DB, caller, action, runtime.DeliverCounselInstruction)
+		if (err == nil) != ok {
+			t.Fatalf("send revision %d: %v", revision, err)
+		}
+		return saved
+	}
+	send("", 2, false)
+	send(source, 2, false)
+	send(advisor, 3, false)
+	pending := send(advisor, 2, true)
+	if !strings.Contains(string(pending), `"status":"deliveryPending"`) {
+		t.Fatal("missing delivery marker")
+	}
+	send(advisor, 2, true)
+	loaded, err := storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := loaded.Hydrate(ctx, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queue []struct{ ID, Content string }
+	if err = json.Unmarshal(target["queued_messages"], &queue); err != nil || len(queue) != 1 || queue[0].ID != card || !strings.Contains(queue[0].Content, "Read the plan") {
+		t.Fatalf("saved mirror: %+v %v", queue, err)
+	}
+	if ready, err := loaded.CounselQueueReady(ctx, source, target, boss.AuthorizeCounselQueue); err != nil || !ready {
+		t.Fatalf("approved queue unavailable: %v", err)
+	}
+	target["queued_messages"] = json.RawMessage(strings.ReplaceAll(string(target["queued_messages"]), "Read the plan", "Replace the plan"))
+	if ready, err := loaded.CounselQueueReady(ctx, source, target, boss.AuthorizeCounselQueue); err != nil || ready {
+		t.Fatalf("modified instruction accepted: %v", err)
+	}
+	reconciled, err := gate.ReconcileCounselDelivery(ctx, state.DB, pending, runtime.CommitCounselNote)
+	if err != nil || !strings.Contains(string(reconciled), `"status":"deliveryPending"`) {
+		t.Fatal("parking falsely reported delivery")
+	}
+
 }

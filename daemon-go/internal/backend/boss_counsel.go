@@ -24,6 +24,8 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	}
 	keys := []string{"type"}
 	switch kind {
+	case "send":
+		keys = append(keys, "id", "expectedRevision")
 	case "decide":
 		keys = append(keys, "id", "expectedRevision", "decision")
 	case "propose":
@@ -48,7 +50,10 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	if !settings.Counsel {
 		return nil, errors.New("Counsel is disabled by the experiment setting")
 	}
-	recommendation := kind == "propose" || kind == "complete"
+	if kind == "send" && (agent == "" || !IsCounselIngress(ctx, agent)) {
+		return nil, errors.New("only Counsel can deliver an approved recommendation")
+	}
+	recommendation := kind == "propose" || kind == "complete" || kind == "send"
 	if agent != "" {
 		if kind == "decide" {
 			return nil, errors.New("only the human can approve, defer, or dismiss Counsel recommendations")
@@ -56,7 +61,7 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 		if kind == "open" {
 			return nil, errors.New("only the human can open Counsel")
 		}
-		if (kind != "view" && !recommendation) || (b.FenceCaller == nil && !IsCounselRead(ctx, agent)) {
+		if (kind != "view" && !recommendation) || (b.FenceCaller == nil && !IsCounselIngress(ctx, agent)) {
 			return nil, errors.New("only the human can change Counsel's identity")
 		}
 		if b.FenceCaller != nil {
@@ -103,12 +108,12 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	return bossOperationResult(map[string]any{"type": "counsel", "state": state}, err)
 }
 
-type counselReadKey struct{}
+type counselIngressKey struct{}
 
-// IsCounselRead identifies only requests that passed the scoped ingress
+// IsCounselIngress identifies only requests that passed the scoped ingress
 // checks. Recheck the current roster before returning the requested data.
-func IsCounselRead(ctx context.Context, task string) bool {
-	return task != "" && ctx.Value(counselReadKey{}) == task
+func IsCounselIngress(ctx context.Context, task string) bool {
+	return task != "" && ctx.Value(counselIngressKey{}) == task
 }
 
 // Keep Counsel on its own allowlist, including after the runtime reattaches.
@@ -119,7 +124,7 @@ type counselIngress struct {
 }
 
 func (c counselIngress) Handle(ctx context.Context, req transport.Request, agent string) (json.RawMessage, error) {
-	denied := errors.New("Counsel can only inspect work through approved commands")
+	denied := errors.New("this command is unavailable to Counsel")
 	if !req.StableIngress || agent != c.task || req.SessionID != c.task || req.RuntimeID != c.runtime {
 		return nil, denied
 	}
@@ -151,7 +156,7 @@ func (c counselIngress) Handle(ctx context.Context, req transport.Request, agent
 			}
 			if string(op["type"]) == `"counsel"` {
 				switch string(action["type"]) {
-				case `"view"`, `"propose"`, `"complete"`:
+				case `"view"`, `"propose"`, `"complete"`, `"send"`:
 				default:
 					return nil, denied
 				}
@@ -171,5 +176,5 @@ func (c counselIngress) Handle(ctx context.Context, req transport.Request, agent
 	if !ok {
 		return nil, denied
 	}
-	return c.backend.Handle(context.WithValue(ctx, counselReadKey{}, agent), req, agent)
+	return c.backend.Handle(context.WithValue(ctx, counselIngressKey{}, agent), req, agent)
 }
