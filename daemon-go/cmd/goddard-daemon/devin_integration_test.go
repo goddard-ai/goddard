@@ -38,7 +38,18 @@ func testSupervisedACP(t *testing.T, provider string, readonly bool) {
 		t.Fatal(err)
 	}
 	raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
+	helper := ""
 	if readonly {
+		helper = os.Getenv("GODDARD_AGENT_CLI_BINARY")
+		if helper != "" {
+			// Runtime credentials are published after host admission. Check the
+			// child environment on spawn and the private descriptor on each turn.
+			raw = bytes.Replace(raw, []byte(`assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)`), []byte(`keys = {k for k in os.environ if k.startswith(("GODDARD_", "WAKU_"))}
+assert keys == {"GODDARD_RUNTIME_INGRESS", "GODDARD_TASK_ID"}
+assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`), 1)
+			raw = bytes.Replace(raw, []byte("prompt_count += 1"), []byte(`assert Path(os.environ["GODDARD_RUNTIME_INGRESS"]).is_file()
+        prompt_count += 1`), 1)
+		}
 		raw = bytes.Replace(raw, []byte(`"title": "controlled tool"`), []byte(`"title": "controlled tool", "kind":"execute", "rawInput":{"command":"goddard-agent read task"}`), 1)
 	}
 	if err = os.WriteFile(binary, raw, 0700); err != nil {
@@ -47,7 +58,7 @@ func testSupervisedACP(t *testing.T, provider string, readonly bool) {
 	runtimeRoot := filepath.Join(root, "host")
 	for key, value := range map[string]string{
 		"HOME": home, "SHELL": "/bin/sh", "GODDARD_DEV_DATA_DIR": root, "GODDARD_DAEMON_TOKEN": "isolated-acp", "WAKU_RUNTIME_HOST_BIN": host,
-		"WAKU_STABLE_RUNTIME_ROOT": runtimeRoot, "WAKU_RUNTIME_" + strings.ToUpper(provider) + "_BINARY": binary, "GODDARD_AGENT_CLI_BINARY": "", "GODDARD_TEST_BOSS_AGENT_HELPER": "",
+		"WAKU_STABLE_RUNTIME_ROOT": runtimeRoot, "WAKU_RUNTIME_" + strings.ToUpper(provider) + "_BINARY": binary, "GODDARD_AGENT_CLI_BINARY": helper, "GODDARD_TEST_BOSS_AGENT_HELPER": "",
 	} {
 		t.Setenv(key, value)
 	}
