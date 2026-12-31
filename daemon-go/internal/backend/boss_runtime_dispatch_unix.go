@@ -480,3 +480,25 @@ func (b *StableRuntimeBackend) anchorBossDispatchReservation(ctx context.Context
 	}
 	return owner.AnchorBossDispatchReservation(ctx, broker, b.Start.Root, reservation)
 }
+
+// CheckBossAdoptionInTransaction validates the summoner's target before any
+// new shell is committed. Dispatch repeats ownership and checkout checks under
+// both lifecycle locks since the source can revive while this ticket waits.
+func CheckBossAdoptionInTransaction(ctx context.Context, conn *sql.Conn, owner, projectID, project, requested string) error {
+	if _, err := boss.ExpiredWorktreeOwnerInTransaction(ctx, conn, owner); err != nil {
+		return err
+	}
+	var raw []byte
+	if err := conn.QueryRowContext(ctx, `SELECT workspace FROM sessions WHERE id=? AND project_id=? AND boss_managed=1 AND json_extract(workspace,'$.kind')='worktree'`, owner, projectID).Scan(&raw); err != nil {
+		return fmt.Errorf("Boss adoption requires a managed checkout in this project: %w", err)
+	}
+	checkout, err := savedRegisteredWorkspace(ctx, raw, project, project)
+	if err != nil {
+		return err
+	}
+	path, err := canonicalExisting(requested)
+	if err != nil || checkout != path {
+		return errors.New("Boss worktree changed before admission")
+	}
+	return nil
+}

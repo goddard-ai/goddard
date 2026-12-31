@@ -152,6 +152,24 @@ func TestBossWorktreeAdoptionPreservesCheckoutAndCommitsBothOwners(t *testing.T)
 	}
 	defer lease.Close()
 	backend := StableRuntimeBackend{Sessions: live}
+	check := func(projectID, path string) error {
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+			return err
+		}
+		defer conn.ExecContext(ctx, "ROLLBACK")
+		return CheckBossAdoptionInTransaction(ctx, conn, fixtureID, projectID, project, path)
+	}
+	if err = check(fixtureProject, created.Path); err != nil {
+		t.Fatal(err)
+	}
+	if check(recipient, created.Path) == nil || check(fixtureProject, project) == nil {
+		t.Fatal("admission accepted another project or checkout")
+	}
 	denied := errors.New("fixture denied adoption")
 	if _, err = backend.AdoptBossWorkspace(ctx, lease, fixtureID, recipient, project, created.Path, func(context.Context, *sql.Conn) error { return denied }); !errors.Is(err, denied) {
 		t.Fatalf("adoption bypassed authorization: %v", err)
@@ -166,6 +184,9 @@ func TestBossWorktreeAdoptionPreservesCheckoutAndCommitsBothOwners(t *testing.T)
 		if err != nil || name != "former employee" {
 			t.Fatalf("adoption name=%q err=%v", name, err)
 		}
+	}
+	if check(fixtureProject, created.Path) == nil {
+		t.Fatal("admission accepted a forwarded checkout")
 	}
 	from, err := live.Get(fixtureID)
 	if err != nil || !strings.Contains(string(from["workspace"]), recipient) {

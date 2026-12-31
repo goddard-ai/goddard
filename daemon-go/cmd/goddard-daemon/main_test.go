@@ -522,6 +522,7 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
 		}
+		var delegatedRepo string
 		if helper := os.Getenv("GODDARD_AGENT_CLI_BINARY"); helper != "" {
 			previous := runtime
 			// Leave the recipient idle. The durable queue must start it without a desktop.
@@ -585,6 +586,7 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatalf("child did not inherit access, group or sender: count %d: %v", n, err)
 			}
 			repo := filepath.Join(t.TempDir(), "fixture-project")
+			delegatedRepo = repo
 			if err := os.Mkdir(repo, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -856,7 +858,14 @@ func testCandidate(t *testing.T, host string) {
 
 		if helper != "" {
 			reportBlocker("fixture-blocker", "blocker received", 2)
-			args := []string{"boss", "act", "--title", "Delegated fixture", "--text", "Delegated review", "--purpose", "helping", "--project", projectDir, "--new-outcome-json", `{"outcome":"Review delegated task"}`, "--permissions-json", `{"integrationIds":["other","fixture-only"],"computerUse":true}`, "--output", "json"}
+			project := projectDir
+			if delegatedRepo != "" {
+				project = delegatedRepo
+			}
+			args := []string{"boss", "act", "--title", "Delegated fixture", "--text", "Delegated review", "--purpose", "helping", "--project", project, "--new-outcome-json", `{"outcome":"Review delegated task"}`, "--permissions-json", `{"integrationIds":["other","fixture-only"],"computerUse":true}`, "--output", "json"}
+			if delegatedRepo != "" {
+				args = append(args, "--workspace", "worktree", "--base-branch", "main")
+			}
 			if _, err := employeeCommand(append(args, "--boss-authority")...); err == nil {
 				t.Fatal("employee minted Boss authority")
 			}
@@ -869,11 +878,23 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatal("missing delegated employee ID")
 			}
 			waitOutput(child.ID, "before")
+			var checkout, delegatedOutcome string
+			if delegatedRepo != "" {
+				if err = db.QueryRowContext(ctx, `SELECT json_extract(workspace,'$.path') FROM sessions WHERE id=? AND json_extract(workspace,'$.kind')='worktree' AND json_extract(workspace,'$.baseBranch')='main'`, child.ID).Scan(&checkout); err != nil {
+					t.Fatal("missing delegated checkout", err)
+				}
+				if _, err = os.Stat(filepath.Join(checkout, "provider-starts.txt")); err != nil || checkout == delegatedRepo {
+					t.Fatal("delegated provider ran outside its worktree", err)
+				}
+				if out, err := employeeCommand("boss", "act", "--title", "Invalid takeover", "--text", "review", "--purpose", "helping", "--project", delegatedRepo, "--workspace", "adopt", "--adopt-worktree", checkout, "--new-outcome-json", `{"outcome":"Invalid takeover"}`); err == nil || !strings.Contains(string(out), "still active") {
+					t.Fatalf("live worktree adoption: %s %v", out, err)
+				}
+			}
 			raw, _, err := boss.ReadSnapshot(ctx, db)
 			var roster struct {
 				Employees []struct {
 					SessionID, SupervisorID string
-					Ticket                  struct{ Provider, Model string }
+					Ticket                  struct{ Provider, Model, OutcomeID string }
 					Permissions             struct {
 						ComputerUse    bool
 						IntegrationIDs []string
@@ -886,6 +907,7 @@ func testCandidate(t *testing.T, host string) {
 			verified := false
 			for _, e := range roster.Employees {
 				if e.SessionID == child.ID {
+					delegatedOutcome = e.Ticket.OutcomeID
 					verified = e.Ticket.Provider == "codex" && e.Ticket.Model == "fixture" && e.SupervisorID == bossReply.Result.SessionID && !e.Permissions.ComputerUse && len(e.Permissions.IntegrationIDs) == 1 && e.Permissions.IntegrationIDs[0] == "fixture-only"
 				}
 			}
@@ -893,6 +915,26 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatal("delegation exceeded supervisor grants")
 			}
 			send("20000000-0000-4000-8000-000000000885", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "stop"}}})
+			if checkout != "" {
+				note := filepath.Join(checkout, "prior-work.txt")
+				if err = os.WriteFile(note, []byte("keep"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				out, err = employeeCommand("boss", "act", "--title", "Take over", "--text", "Delegated review", "--purpose", "helping", "--project", delegatedRepo, "--workspace", "adopt", "--adopt-worktree", checkout, "--outcome-id", delegatedOutcome, "--output", "json")
+				var successor struct{ ID string }
+				if err != nil || json.Unmarshal(out, &successor) != nil || successor.ID == "" {
+					t.Fatalf("adopt expired checkout: %s %v", out, err)
+				}
+				waitOutput(successor.ID, "before")
+				var adoptedBy, path string
+				if err = db.QueryRowContext(ctx, `SELECT json_extract(old.workspace,'$.adoptedBy'),json_extract(next.workspace,'$.path') FROM sessions old, sessions next WHERE old.id=? AND next.id=?`, child.ID, successor.ID).Scan(&adoptedBy, &path); err != nil || adoptedBy != successor.ID || path != checkout {
+					t.Fatal("worktree ownership did not transfer", err)
+				}
+				if data, err := os.ReadFile(note); err != nil || string(data) != "keep" {
+					t.Fatal("adoption changed uncommitted work", err)
+				}
+				send("20000000-0000-4000-8000-000000000887", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": successor.ID, "action": map[string]string{"type": "stop"}}})
+			}
 
 		}
 		send("20000000-0000-4000-8000-000000000886", map[string]any{"type": "boss", "operation": map[string]any{

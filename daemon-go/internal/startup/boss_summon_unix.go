@@ -39,19 +39,42 @@ type bossSummonState struct {
 	}
 }
 
-// BossSummon admits local Boss assignments through
+// BossSummon admits Boss assignments through
 // the shared transaction and verifies their project using daemon policy.
 func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, wake func(), validatePath func(string) (string, error)) *backend.BossSummonBackend {
 	var mu sync.Mutex
 	return &backend.BossSummonBackend{Enabled: func(context.Context) bool { return true }, Submit: func(ctx context.Context, caller string, input backend.BossSummonRequest) (backend.BossSummonResult, error) {
 		var result backend.BossSummonResult
 		assistant := input.WorkGoal == "assistant"
-		if (!assistant && input.WorkGoal != "actor") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
-			(input.Workspace != nil && *input.Workspace != "local") {
-			return result, errors.New("Boss summon requires a local assignment")
+		if (!assistant && input.WorkGoal != "actor") || input.GroupID != nil {
+			return result, errors.New("Boss summon requires an individual Actor or Assistant")
+		}
+		workspace := "local"
+		if input.Workspace != nil {
+			workspace = *input.Workspace
+		}
+		if workspace != "adopt" && input.AdoptWorktree != nil {
+			return result, errors.New("adoptWorktree only applies to adopt workspaces")
+		}
+		switch workspace {
+		case "local":
+		case "worktree":
+			if input.BaseBranch == nil {
+				return result, errors.New("worktree requires a base branch")
+			}
+			base := strings.TrimSpace(*input.BaseBranch)
+			if base == "" || strings.HasPrefix(base, "-") || strings.ContainsRune(base, 0) {
+				return result, errors.New("invalid worktree base branch")
+			}
+		case "adopt":
+			if input.AdoptWorktree == nil || !filepath.IsAbs(*input.AdoptWorktree) {
+				return result, errors.New("adopt requires an absolute worktree path")
+			}
+		default:
+			return result, errors.New("unknown Boss workspace")
 		}
 		if assistant {
-			if input.Plan != nil || input.Item != nil || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
+			if workspace != "local" || input.Plan != nil || input.Item != nil || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
 				input.FinishesOutcome || input.AfterSuccess != nil || len(input.Prerequisites) > 0 {
 				return result, errors.New("Boss Assistant requires local read-only Codex without an outcome")
 			}
@@ -248,6 +271,13 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err != nil {
 			return result, err
 		}
+		var adoptionSource string
+		if workspace == "adopt" {
+			adoptionSource, err = runtime.ResolveBossAdoptionOwner(id, *input.AdoptWorktree)
+			if err != nil {
+				return result, err
+			}
+		}
 		identity, cursor, err := boss.NextEmployeeIdentity(raw, id)
 		if err != nil {
 			return result, err
@@ -295,6 +325,15 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			employee["requestId"], employee["requestFingerprint"] = *input.RequestID, fingerprint
 		}
 		ticket := map[string]any{"resources": resources, "generation": 1, "provider": *input.Provider, "model": *input.Model, "project": projectPath, "prompt": input.Prompt, "allowBurst": input.AllowBurst}
+		if input.Workspace != nil {
+			ticket["workspace"] = workspace
+		}
+		if workspace == "worktree" {
+			ticket["baseBranch"] = strings.TrimSpace(*input.BaseBranch)
+		}
+		if workspace == "adopt" {
+			ticket["adoptWorktree"] = *input.AdoptWorktree
+		}
 		if assistant {
 			conn, err := db.Conn(ctx)
 			if err != nil {
@@ -363,6 +402,9 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			path, err := validatePath(path)
 			if err != nil || path != projectPath {
 				return errors.New("Boss summon project changed")
+			}
+			if adoptionSource != "" {
+				return backend.CheckBossAdoptionInTransaction(ctx, conn, adoptionSource, projectID, projectPath, *input.AdoptWorktree)
 			}
 			return nil
 		})
