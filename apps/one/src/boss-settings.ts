@@ -46,6 +46,7 @@ export function bossRows(
   return (
     [
       ['enabled', 'experiments.boss_title', 'experiments.boss_description'],
+      ['panel', 'boss.employee_chats_in_panel', 'boss.employee_chats_in_panel_description'],
       ['groups', 'boss.employee_groups', 'boss.employee_groups_description'],
       ['style', 'boss.avatar_style', 'boss.avatar_style_description'],
       ['days', 'experiments.employee_search_window', 'boss.employee_search_description'],

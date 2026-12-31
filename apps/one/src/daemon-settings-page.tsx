@@ -955,14 +955,16 @@ export function DaemonSettingsPage({
           {bossMatches.map(({ id, ...card }) => {
             if (id === 'enabled')
               return <SettingsSwitch key={id} switches={switches} field="boss_experiment_enabled" />
-            if (id === 'groups')
-              return <SwitchCard key={id} {...card} icon={appearanceIcons.panelLeft(16)}
-                enabled={displayPreferences.sidebarEmployeeGroups}
+            if (id === 'groups' || id === 'panel') {
+              const field = id === 'groups' ? 'sidebarEmployeeGroups' : 'employeeChatsInBossPanel'
+              return <SwitchCard key={id} {...card}
+                icon={id === 'groups' ? appearanceIcons.panelLeft(16) : appearanceIcons.employeeChat(16)}
+                enabled={displayPreferences[field]}
                 error="Could not save this setting. Retry"
-                retry={appearanceError?.field === 'sidebarEmployeeGroups'
-                  ? () => changeAppearance('sidebarEmployeeGroups', appearanceError.value) : undefined}
-                toggle={() => changeAppearance('sidebarEmployeeGroups', String(!displayPreferences.sidebarEmployeeGroups))}
+                retry={appearanceError?.field === field ? () => changeAppearance(field, appearanceError.value) : undefined}
+                toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
               />
+            }
             const avatar = id === 'style'
             return (
               <SwitchCard key={id} {...card}

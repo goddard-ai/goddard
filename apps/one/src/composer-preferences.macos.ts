@@ -49,6 +49,7 @@ export function readMacDesktopPreferences(): {
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
+  employeeChatsInBossPanel: boolean
   sidebarEmployeeGroups: boolean
   sidebarGroupRelatedTasks: boolean
   guidedReading: ReturnType<typeof importedGuidedReading>
@@ -107,6 +108,7 @@ export function readMacDesktopPreferences(): {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
+    employeeChatsInBossPanel: true,
     sidebarEmployeeGroups: true,
     sidebarGroupRelatedTasks: false,
     guidedReading: importedGuidedReading({}),
@@ -180,6 +182,7 @@ export function readMacDesktopPreferences(): {
       starred_completion_sound?: unknown
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
+      employee_chats_in_boss_panel?: unknown
       sidebar_employee_groups?: unknown
       sidebar_group_related_tasks?: unknown
       transcript_compact_on_send?: unknown
@@ -255,6 +258,7 @@ export function readMacDesktopPreferences(): {
       starredCompletionSound: value.starred_completion_sound !== false,
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
+      employeeChatsInBossPanel: value.employee_chats_in_boss_panel !== false,
       sidebarEmployeeGroups: value.sidebar_employee_groups !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
       guidedReading: importedGuidedReading(settings),

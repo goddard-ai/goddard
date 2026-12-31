@@ -29,6 +29,7 @@ export type PanelTab = {
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & (
+  | { kind: 'employee'; taskId: string; messageId?: string; visit: string }
   | { kind: 'bossGoals' }
   | { kind: 'bossResources' }
   | { kind: 'bossCommits' }

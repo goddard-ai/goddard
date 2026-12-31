@@ -114,6 +114,7 @@ export function RemoteTranscript({
   closeFind,
   resetFind,
   onFinderDraft,
+  openRemoteTask,
   onWorkspaceFileLink,
   pullControl,
   onEnvironmentCommit,
@@ -155,6 +156,7 @@ export function RemoteTranscript({
   closeFind: () => void
   resetFind: () => void
   positionNamespace: string | null
+  openRemoteTask: (target: ReturnType<typeof remoteTaskVisit>, messageId?: string) => Promise<boolean>
   onWorkspaceFileLink: (file: TranscriptFileLink) => void
   pullControl?: import('react').ReactNode
   onWork(runtimeId:string,item:WorkItem):void
@@ -640,13 +642,7 @@ export function RemoteTranscript({
                 return
               }
               setTaskLinkError(null)
-              void selection.select(remoteTaskVisit(hostId, identity, linked), link.messageId).catch(() => {
-                const selected = selection.state
-                if (selected.hostId === hostId && selected.sessionId === sessionId &&
-                    workspace.remotes.identityFor(hostId) === identity) {
-                  setTaskLinkError('Could not open the linked task.')
-                }
-              })
+              void openRemoteTask(remoteTaskVisit(hostId, identity, linked), link.messageId)
             }}
             data={data}
             live={live ?? undefined}

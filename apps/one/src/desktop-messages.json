@@ -5719,6 +5719,16 @@
     "ja": "タスク",
     "zh-CN": "任务"
   },
+  "right_panel.side_chat_unavailable": {
+    "en": "Side chat unavailable",
+    "ja": "サイドチャットを利用できません",
+    "zh-CN": "侧聊不可用"
+  },
+  "right_panel.side_chat_unavailable_description": {
+    "en": "The chat was deleted with its parent task or closed from this tab",
+    "ja": "チャットは親タスクとともに削除されたか、このタブから閉じられました",
+    "zh-CN": "该聊天已随其父任务删除，或已在此标签页中关闭"
+  },
   "terminal.localhost_detected": {
     "en": "%{url} is live",
     "ja": "%{url} が稼働しています",
@@ -8593,6 +8603,16 @@
     "en": "boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history",
     "ja": "Boss 従業員 ペルソナ 計画セッション アバタースタイル サイドバー グループ グループ化 成果 用事 待機 検索 履歴",
     "zh-CN": "Boss 员工 角色 规划会话 头像样式 侧边栏 分组 成果 杂务 等待 搜索 历史"
+  },
+  "boss.employee_chats_in_panel": {
+    "en": "Open employee chats in the right panel",
+    "ja": "従業員チャットを右パネルで開く",
+    "zh-CN": "在右侧面板中打开员工聊天"
+  },
+  "boss.employee_chats_in_panel_description": {
+    "en": "Show employee chats next to their Boss. Turn off to open each chat separately in navigation history.",
+    "ja": "従業員チャットを Boss の隣に表示します。オフにすると、チャットは個別に開き、移動履歴に追加されます。",
+    "zh-CN": "在 Boss 聊天旁显示员工聊天。关闭后，每个聊天将单独打开并添加到导航历史。"
   },
   "boss.employee_groups": {
     "en": "Group employees in sidebar",

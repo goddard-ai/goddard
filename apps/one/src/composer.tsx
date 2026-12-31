@@ -151,6 +151,7 @@ function EditableComposer({
   escapeBlocked: overlayBlocked = false,
   terminalFocused = false,
   disableEscapeStop = false,
+  employeePanel = false,
   onSetIncognito,
   capturePasteAdvance,
   openPastedText,
@@ -205,6 +206,7 @@ function EditableComposer({
   escapeBlocked?: boolean
   terminalFocused?: boolean
   disableEscapeStop?: boolean
+  employeePanel?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
@@ -472,6 +474,7 @@ function EditableComposer({
       const event = raw as unknown as KeyboardEvent
       if (
         event.key !== 'Escape' ||
+        !!(event.target as HTMLElement | null)?.closest?.('[data-employee-chat-panel]') !== employeePanel ||
         event.repeat ||
         event.defaultPrevented ||
         event.isComposing ||
@@ -499,7 +502,7 @@ function EditableComposer({
       document.removeEventListener('keydown', onEscape)
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, task.id])
+  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, employeePanel, task.id])
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)

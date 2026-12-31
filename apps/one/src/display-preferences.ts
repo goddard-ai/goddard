@@ -10,6 +10,7 @@ export type DisplayPreferences = {
   showResponseTokenSpeed: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: (typeof draftColors)[number]
+  employeeChatsInBossPanel: boolean
   sidebarEmployeeGroups: boolean
   sidebarGroupRelatedTasks: boolean
   sidebarDayStartHour: number
@@ -61,6 +62,7 @@ export function restoreDisplayPreferences(
     showResponseTokenSpeed: base.showResponseTokenSpeed,
     sidebarComposerDrafts: base.sidebarComposerDrafts,
     sidebarDraftPreviewColor: base.sidebarDraftPreviewColor,
+    employeeChatsInBossPanel: base.employeeChatsInBossPanel,
     sidebarEmployeeGroups: base.sidebarEmployeeGroups,
     sidebarGroupRelatedTasks: base.sidebarGroupRelatedTasks,
     sidebarDayStartHour: base.sidebarDayStartHour,

@@ -89,7 +89,7 @@ const pages = [
 // Use the same title as the destination's search field. Only include settings
 // backed by a rendered control in One.
 const titles = {
-  boss: ['experiments.boss_title', 'boss.avatar_style', 'boss.employee_groups', 'experiments.employee_search_window'],
+  boss: ['experiments.boss_title', 'boss.avatar_style', 'boss.employee_chats_in_panel', 'boss.employee_groups', 'experiments.employee_search_window'],
   appearance: Object.values(appearanceTitles),
   general: [
     'settings.default_workspace',

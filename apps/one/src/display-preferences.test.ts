@@ -16,6 +16,7 @@ const base: DisplayPreferences = {
   showResponseTokenSpeed: false,
   sidebarComposerDrafts: false,
   sidebarDraftPreviewColor: 'accent',
+  employeeChatsInBossPanel: true,
   sidebarEmployeeGroups: true,
   sidebarGroupRelatedTasks: true,
   sidebarDayStartHour: 4,
@@ -49,6 +50,7 @@ test('explicit language stays fixed across system changes and System follows the
 
 test('hidden preview colors and explicit false values survive independently of damaged settings', () => {
   const { save, read, values } = fixture()
+  save('employeeChatsInBossPanel', 'false')
   save('sidebarEmployeeGroups', 'false')
   save('sidebarGroupRelatedTasks', 'false')
   save('sidebarComposerDrafts', 'true')
@@ -68,6 +70,7 @@ test('hidden preview colors and explicit false values survive independently of d
   expect(read()).toEqual({
     ...base,
     locale: 'zh-CN',
+    employeeChatsInBossPanel: false,
     sidebarEmployeeGroups: false,
     sidebarGroupRelatedTasks: false,
     sidebarDraftPreviewColor: 'loud',

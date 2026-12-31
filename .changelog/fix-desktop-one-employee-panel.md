@@ -1,0 +1,1 @@
+- Open employee conversations beside Boss in One, with a setting to keep opening them as standalone tasks.

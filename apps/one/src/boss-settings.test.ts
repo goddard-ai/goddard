@@ -37,7 +37,7 @@ test('Boss follows General and shares the experiment gate across search and brow
   expect(sessionExperiments('counsel', true)).toEqual(['counsel_experiment_enabled'])
   for (const locale of ['en', 'ja', 'zh-CN'] as const) {
     const rows = bossRows(locale, '', true, true)
-    expect(rows.map((r) => r.id)).toEqual(['enabled', 'groups', 'style', 'days'])
+    expect(rows.map((r) => r.id)).toEqual(['enabled', 'panel', 'groups', 'style', 'days'])
     expect(bossRows(locale, rows[1].label, true, true)).toContainEqual(rows[1])
   }
 })
