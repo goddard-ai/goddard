@@ -149,6 +149,7 @@ import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
 import { readMacDraftHosts } from './remote-hosts.macos'
 import { importLegacySavedDrafts } from './legacy-saved-drafts'
+import { seedWindowPlacement } from './window-placement.macos'
 import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { cleanupDraftCheckout } from './draft-worktree-cleanup'
@@ -1932,6 +1933,7 @@ function DesktopWorkspace() {
     } catch {
       scriptHistory.current = []
     }
+    void seedWindowPlacement(legacyState, () => visitWindow.current).catch(() => {})
     setChatIntros(readChatIntros(desktopPreferencesOwner, legacyState, localStorage))
     const legacy = () => legacyState
     setSidebarLayout(readDesktopSidebarLayout(localStorage, selectionScope, legacy))

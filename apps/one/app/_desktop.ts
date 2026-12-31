@@ -13,6 +13,8 @@ export default defineDesktop({
       route: '/',
       title: 'Goddard',
       size: [1380, 880],
+      minSize: [980, 680],
+      restore: true,
     },
   },
 })
