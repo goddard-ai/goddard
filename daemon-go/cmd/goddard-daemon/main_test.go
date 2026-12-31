@@ -77,6 +77,11 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		provider = filepath.Join(root, "codex-fixture")
+		// A provider-side tool can complete without an answer from this
+		// controller. The transcript still needs its terminal activity.
+		script = []byte(strings.Replace(string(script), "request(77,'item/tool/call')", `notice('item/started',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'inProgress'}})
+            notice('item/completed',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'completed','success':True,'contentItems':[]}})
+            request(77,'item/tool/call')`, 1))
 		if err := os.WriteFile(provider, script, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -478,6 +483,10 @@ func testCandidate(t *testing.T, host string) {
 			"turnId": "20000000-0000-4000-8000-000000000025", "messageId": "20000000-0000-4000-8000-000000000026",
 		})
 		waitOutput(task, "abandoned")
+		var toolCount, completed int
+		if err := db.QueryRowContext(ctx, `SELECT count(*),coalesce(sum(json_extract(compact,'$.complete')),0) FROM transcript_entries WHERE session_id=? AND kind='activity' AND json_extract(compact,'$.source_id')='native-probe'`, task).Scan(&toolCount, &completed); err != nil || toolCount != 1 || completed != 1 {
+			t.Fatalf("dynamic tool rows %d completed %d: %v", toolCount, completed, err)
+		}
 		received, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
 		if err != nil || strings.Count(string(received), `"method": "turn/interrupt"`) != 1 {
 			t.Fatalf("surviving provider did not receive exactly one interrupt: %v", err)

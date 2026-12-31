@@ -904,6 +904,7 @@ fn receive(
     {
         return;
     }
+    let mut tool_completion = None;
     let event =
         if let Some(id) = value.get("id") {
             if !(id.is_string() || id.is_i64()) {
@@ -975,6 +976,19 @@ fn receive(
                     && resolution == answer_digest(item))
                 .then(|| key.clone())
             });
+            // The activity is visible even when the provider completed a tool
+            // without confirming our particular answer. Keep contentItems
+            // out of the journal after checking the original answer digest.
+            if let Some(turn) = state.turn.as_ref() {
+                let mut delta = value.clone();
+                if let Some(item) = delta["params"]["item"].as_object_mut() {
+                    item.remove("contentItems");
+                }
+                tool_completion = Some(ProviderEvent::TurnDelta {
+                    turn_id: turn.id,
+                    delta,
+                });
+            }
             key.map(|key| {
                 state.requests.remove(&key);
                 ProviderEvent::RequestAnswered { request_id: key }
@@ -1066,11 +1080,12 @@ fn receive(
         fail(shared, sink, child, "Codex intake capacity exhausted");
         return;
     }
-    if let Some(event) = event
-        && sink.try_send(event).is_err()
-    {
-        drop(state);
-        fail(shared, sink, child, "Codex intake capacity exhausted");
+    for notice in event.into_iter().chain(tool_completion) {
+        if sink.try_send(notice).is_err() {
+            drop(state);
+            fail(shared, sink, child, "Codex intake capacity exhausted");
+            return;
+        }
     }
 }
 fn fail(

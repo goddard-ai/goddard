@@ -304,6 +304,22 @@ fn original_pipe_callbacks_survive_25_controller_transfers_and_deduplicate() {
             .count(),
         1
     );
+    let completions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.event {
+            ProviderEvent::TurnDelta { turn_id, delta }
+                if *turn_id == turn
+                    && delta["method"] == "item/completed"
+                    && delta["params"]["item"]["type"] == "dynamicToolCall" =>
+            {
+                Some(&delta["params"]["item"])
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completions.len(), 1);
+    assert_eq!(completions[0]["id"], "call");
+    assert!(completions[0].get("contentItems").is_none());
     assert!(events.iter().any(|e|matches!(&e.event,ProviderEvent::TurnDelta {delta,..} if delta["method"]=="turn/started" && delta["params"]["turn"]["id"]=="native-turn")));
     let received = fs::read_to_string(rig.root.join("received.jsonl")).unwrap();
     let messages: Vec<Value> = received
