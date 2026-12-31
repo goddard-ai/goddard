@@ -65,6 +65,7 @@ export function TerminalView({
   floating = false,
   escapeDeadline,
   terminalActions,
+  workspaceFollowers,
   focusRequest,
   onServer,
   onOpenServer,
@@ -109,6 +110,7 @@ export function TerminalView({
   floating?: boolean
   escapeDeadline: number
   terminalActions: Map<string, TerminalActions>
+  workspaceFollowers?: Map<string, () => boolean>
   focusRequest: number
   onServer?: (url: string) => void
   onOpenServer?: (inTab: boolean) => void
@@ -311,6 +313,7 @@ export function TerminalView({
     let bridge: TerminalBridge | undefined
     let history: ReturnType<typeof createTerminalHistoryBinding> | undefined
     let messages = Promise.resolve()
+    let reading = 0
     let tailTimer: ReturnType<typeof setTimeout> | undefined
     let tailVersion = 0
     let lastTailAt = 0
@@ -447,12 +450,14 @@ export function TerminalView({
         syncCommand ? 'sync-base' : commandTerminal ? 'terminal-command' : undefined,
       )
       currentBridge.current = bridge
+      workspaceFollowers?.set(id, () => !reading && !!bridge?.canFollowWorkspace)
       await controller.addName(
         {
           userContentControllerDidReceive: (_controller, message) => {
             // Capture before waiting for earlier clipboard work or reading this
             // message's frame and body, which can outlive a daemon connection.
             const epoch = bridge?.inputEpoch ?? null
+            reading++
             messages = messages
               .then(async () => {
                 if (disposed || !(await (await message.frameInfo).isMainFrame)) return
@@ -618,6 +623,7 @@ export function TerminalView({
                     cause instanceof Error ? cause.message : 'Terminal message failed.',
                   )
               })
+              .finally(() => { reading-- })
           },
         },
         'terminal',
@@ -641,6 +647,7 @@ export function TerminalView({
         )
     })
     return () => {
+      workspaceFollowers?.delete(id)
       currentBridge.current = null
       disposed = true
       shellRestore.abort()

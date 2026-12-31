@@ -413,7 +413,7 @@ import { commandLabel, commandResult, launchSavedCommand } from './custom-comman
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
-import { reconcileTerminalOwnership } from './terminal-ownership'
+import { movedTerminal, movePaneGroups, moveTerminalTabs, moveTaskTerminalSelection, reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork'
@@ -931,6 +931,7 @@ function DesktopWorkspace() {
   }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task' | 'incognito'>(false)
+  const workspaceFollowers = useRef(new Map<string, () => boolean>())
   const terminalActions = useRef(new Map<string, TerminalActions>())
   const terminalCommandReviews = useRef<TerminalCommandReviews>(new Map())
   useEffect(() => {
@@ -2208,7 +2209,36 @@ function DesktopWorkspace() {
             : (projectPaths.get(task.project_id) ?? null),
       ]),
     )
-    setTerminals((current) => reconcileTerminalOwnership(current, workspaces))
+    const moved = new Map<string, DesktopTerminal>()
+    if (connectedClient?.connected && !terminalDrag.current && !terminalLayoutReadOnly.current) {
+      const owners = new Set(taskState.sessions.filter(task =>
+        task.archived_at == null && !task.friend_peer_id && !task.boss_managed,
+      ).map(task => task.id))
+      for (const pane of terminals) {
+        if (!pane.owner || !owners.has(pane.owner)) continue
+        if (terminalCloseIntents.current.has(pane.id) || terminalToClose?.includes(pane.id)) continue
+        const next = movedTerminal(pane, workspaces, () => !!workspaceFollowers.current.get(pane.id)?.())
+        if (!next) continue
+        // Let TerminalView finish any outstanding open before it closes the old
+        // PTY. The replacement uses a different ID, even in the same split.
+        terminalCloseIntents.current.add(pane.id)
+        if (!terminalCloseQueue.stage(pane.id))
+          setWorkspaceError('Could not save the pending terminal close; keep the app open until it reconnects.')
+        moved.set(pane.id, next)
+      }
+    }
+    setTerminals((current) => reconcileTerminalOwnership(
+      moved.size ? current.map(item => moved.get(item.id) ?? item) : current, workspaces,
+    ))
+    if (!moved.size) return
+    const update = (id: string | null) => id ? moved.get(id)?.id ?? id : null
+    setPaneGroups(groups => movePaneGroups(groups, moved))
+    setSelectedTerminalId(update)
+    setStandaloneDock(update)
+    setPaneZoom(update)
+    setPaneFocus(update)
+    setTerminalByTask(current => moveTaskTerminalSelection(current, paneGroups, moved))
+    setPanelTabs(current => moveTerminalTabs(current, moved))
   }, [taskState])
   const projectlessProjects = projects.filter((project) =>
     isProjectlessPath(project.path, taskState?.projectlessRoot),
@@ -7299,6 +7329,8 @@ function DesktopWorkspace() {
   }, [pageScope])
   useEffect(() => {
     if (remoteSelected || !sideTerminalScopes.has(pageScope) || !selectedTaskId || !gitCwd) return
+    // Wait for the ownership pass to replace the old pane IDs before syncing tabs.
+    if (terminals.some(pane => pane.owner === selectedTaskId && terminalCloseIntents.current.has(pane.id))) return
     const rows = sidebarTerminals.filter(({ anchor }) =>
       anchor.owner === selectedTaskId && !anchor.detached && anchor.cwd === gitCwd,
     ).map(({ anchor, members }) => ({
@@ -9718,6 +9750,7 @@ function DesktopWorkspace() {
                   groupBusy={!selectedTerminalId && terminalIsVisible(terminal) && dockEscape.busy}
                   escapeDeadline={terminalIsVisible(terminal) && !selectedTerminalId ? dockEscape.deadline : 0}
                   terminalActions={terminalActions.current}
+                  workspaceFollowers={workspaceFollowers.current}
                   focusRequest={terminalFocusRequest}
                   onFocusChange={(focused) => {
                     if (focused && selectedTerminalId && terminalIsVisible(terminal)) setPaneFocus(terminal.id)

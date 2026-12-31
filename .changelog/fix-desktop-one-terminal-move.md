@@ -1,0 +1,1 @@
+- Untouched task terminals now follow checkout moves while terminals with entered commands or unfinished input stay in their original workspace.

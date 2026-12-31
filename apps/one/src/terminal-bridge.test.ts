@@ -1480,3 +1480,33 @@ test('an SSH renderer replacement continues a drained command marker without rer
     await next.close()
   }
 })
+
+test('only an uninterrupted new shell without queued input can follow the task checkout', async () => {
+  for (const mode of ['idle', 'input', 'paste', 'resume', 'disconnect']) {
+    let connection!: (state: string) => void
+    const client = {
+      connected: true,
+      subscribe: () => () => {},
+      subscribeConnectionState(listener: typeof connection) {
+        connection = listener
+        return () => {}
+      },
+      request: async () => ({ type: 'ack' }),
+      notify: async () => {},
+    } as unknown as WakuClient
+    const bridge = new TerminalBridge(client, 'terminal', 'task', '/repo', {
+      write: async () => {}, title() {}, exit() {}, error() {},
+    }, mode === 'resume')
+    expect(bridge.canFollowWorkspace).toBe(false)
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await Bun.sleep(0)
+    if (mode === 'input' || mode === 'paste') bridge.receive({ type: mode, data: 'unfinished' })
+    if (mode === 'disconnect') {
+      connection('disconnected')
+      connection('connected')
+    }
+    expect(bridge.canFollowWorkspace).toBe(mode === 'idle')
+    await bridge.close()
+    expect(bridge.canFollowWorkspace).toBe(false)
+  }
+})

@@ -20,6 +20,7 @@ export class TerminalBridge {
   private output = Promise.resolve()
   private readonly checkout: TerminalCheckout
   private inputRevision = 0
+  private pristine: boolean
   private exited = false
   private ready = false
   private disposed = false
@@ -62,6 +63,7 @@ export class TerminalBridge {
   ) {
     // SSH can replace the entire renderer after the daemon drained the
     // original begin and cwd markers. Keep the pane's last known state.
+    this.pristine = !resume && !command && !launchAction
     this.checkout = new TerminalCheckout(client, shell)
     if (resume) this.events.shellEvent?.({ type: 'disconnected' })
     // A PTY can close after reporting status, or replay the marker on reconnect.
@@ -86,6 +88,7 @@ export class TerminalBridge {
       if (this.disposed) return
       if (event.type === 'title') this.events.title(event.title)
       else {
+        if (event.type === 'begin') this.pristine = false
         const observed = this.checkout.observe(event)
         if (observed.completed) {
           completed = true
@@ -164,6 +167,7 @@ export class TerminalBridge {
             if (!this.disposed) events.missingOnRestore?.()
           }),
         disconnected: () => {
+          this.pristine = false
           this.checkout.invalidate()
           if (!this.disposed) this.events.shellEvent?.({ type: 'disconnected' })
         },
@@ -351,6 +355,13 @@ export class TerminalBridge {
     // The caller owns the error display. Keep the queue usable for fresh input.
     this.operations = result.then(() => {}, () => {})
     return result
+  }
+
+  // A restored or interrupted connection can have missed shell markers.
+  // Count even queued input so moving a task cannot erase an unfinished line.
+  get canFollowWorkspace() {
+    return this.pristine && this.ready && !this.disposed && !this.exited &&
+      this.inputRevision === 0 && this.inputEpoch !== null
   }
 
   get inputEpoch() {
