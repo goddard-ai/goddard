@@ -3,11 +3,14 @@
 package boss
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
@@ -41,6 +44,17 @@ func TestBossFiles(t *testing.T) {
 		raw, _ := json.Marshal(out)
 		return string(raw)
 	}
+	lease, err := gate.TryObserve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := gate.FileOperation(blocked, db, "", "writeFile", "plans/test.md", "cancelled", fresh); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled write: %v", err)
+	}
+	timer := time.AfterFunc(30*time.Millisecond, lease.Close)
+	defer timer.Stop()
 	if out := run("", "listFiles", "personas", "", true); !strings.Contains(out, "personas/p") {
 		t.Fatal(out)
 	}

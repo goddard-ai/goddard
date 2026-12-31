@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"strings"
 	"time"
 
@@ -79,18 +78,7 @@ func (g *PromptAuthorityGate) CaptureInstructionCandidate(ctx context.Context, d
 			return nil
 		}
 	}
-	var lease *PromptAuthorityLease
-	for {
-		lease, err = g.TryObserve()
-		if !errors.Is(err, ErrPromptAuthorityBusy) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-	}
+	lease, err := g.observe(ctx)
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
@@ -73,6 +74,25 @@ func (g *PromptAuthorityGate) TryObserve() (*PromptAuthorityLease, error) {
 		return nil, err
 	}
 	return &PromptAuthorityLease{owner: g.owner, journal: journal, continuity: continuity, release: release}, nil
+}
+
+// observe waits only before acquiring any other lock or starting a write.
+// Runtime callbacks that already hold a route must use TryObserve instead.
+func (g *PromptAuthorityGate) observe(ctx context.Context) (*PromptAuthorityLease, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		lease, err := g.TryObserve()
+		if !errors.Is(err, ErrPromptAuthorityBusy) {
+			return lease, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
 }
 
 func (l *PromptAuthorityLease) Close() {

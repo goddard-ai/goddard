@@ -12,6 +12,7 @@ import (
 	pathpkg "path"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -105,7 +106,14 @@ func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, cal
 	if err != nil {
 		return nil, err
 	}
-	lease, err := g.TryObserve()
+	// The approval handoff may still own the roster when the app refreshes
+	// its preview. Bound the wait independently of the file operation.
+	wait, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	lease, err := g.observe(wait)
+	cancel()
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, ErrPromptAuthorityBusy
+	}
 	if err != nil {
 		return nil, err
 	}
