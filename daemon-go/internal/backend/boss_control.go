@@ -13,6 +13,8 @@ import (
 
 // BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
+	SetModel       func(context.Context, string, string, string, string, *string) error
+	SetWorkspace   func(context.Context, string, string, string, *string) error
 	Prompt         func(context.Context, string, boss.ControlPrompt) error
 	SetResources   func(context.Context, string, string, json.RawMessage) error
 	SetPermissions func(context.Context, string, string, json.RawMessage) error
@@ -111,6 +113,10 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 		keys = append(keys, "prompt", "delivery")
 	case "steer":
 		keys = append(keys, "prompt", "jobTitle")
+	case "setModel":
+		keys = append(keys, "provider", "model", "reasoningEffort")
+	case "setWorkspace":
+		keys = append(keys, "workspace", "baseBranch")
 	case "setResources":
 		keys = append(keys, "resources")
 	case "setPermissions":
@@ -155,6 +161,22 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 			return nil, errors.New("invalid employee prompt delivery")
 		}
 		return bossOperationResult(map[string]string{"type": "saved"}, b.Prompt(ctx, id, input))
+	}
+	if kind == "setModel" {
+		var provider, model string
+		var effort *string
+		if b.SetModel == nil || json.Unmarshal(action["provider"], &provider) != nil || provider == "" || json.Unmarshal(action["model"], &model) != nil || model == "" || action["reasoningEffort"] != nil && json.Unmarshal(action["reasoningEffort"], &effort) != nil {
+			return nil, errors.New("invalid employee model selection")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetModel(ctx, agent, id, provider, model, effort))
+	}
+	if kind == "setWorkspace" {
+		var workspace string
+		var base *string
+		if b.SetWorkspace == nil || json.Unmarshal(action["workspace"], &workspace) != nil || action["baseBranch"] != nil && json.Unmarshal(action["baseBranch"], &base) != nil {
+			return nil, errors.New("invalid employee workspace selection")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetWorkspace(ctx, agent, id, workspace, base))
 	}
 	if kind == "setResources" {
 		if b.SetResources == nil {

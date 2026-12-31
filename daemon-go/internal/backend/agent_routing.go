@@ -184,11 +184,19 @@ func (b *StableRuntimeBackend) ResolveBossSelection(ctx context.Context, supervi
 	if err = storage.ValidateStableProviderMode(child.Provider, child.Mode); err != nil {
 		return child, err
 	}
-	models, _, _ := providers.FallbackCatalog(child.Provider, nil)
-	if settings != nil && settings.PlanProviders != nil && settings.PlanProviders.Config.CacheDir != "" {
-		models = providers.SelectCachedModels(settings.PlanProviders.Config.CacheDir, child.Provider, models)
+	return resolveBossTraits(child, request, b.employeeModels(child.Provider))
+}
+
+func (b *StableRuntimeBackend) employeeModels(provider string) []providers.Model {
+	var settings *CandidateSettingsBackend
+	if b.createAgentTask != nil {
+		settings = b.createAgentTask.settings
 	}
-	return resolveBossTraits(child, request, models)
+	models, _, _ := providers.FallbackCatalog(provider, nil)
+	if settings != nil && settings.PlanProviders != nil && settings.PlanProviders.Config.CacheDir != "" {
+		models = providers.SelectCachedModels(settings.PlanProviders.Config.CacheDir, provider, models)
+	}
+	return models
 }
 
 func resolveBossTraits(child storage.AgentChild, request BossSummonRequest, models []providers.Model) (storage.AgentChild, error) {

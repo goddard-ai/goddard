@@ -34,52 +34,59 @@ func (g *PromptAuthorityGate) editEmployee(ctx context.Context, db *sql.DB, call
 	}
 	defer conn.Close()
 	return queueAttemptTransaction(ctx, conn, func() error {
-		raw, revision, err := ReadSnapshotInTransaction(ctx, conn)
+		return lease.editEmployeeInTransaction(ctx, conn, caller, task, edit)
+	})
+}
+
+func (lease *PromptAuthorityLease) editEmployeeInTransaction(ctx context.Context, conn *sql.Conn, caller, task string, edit func(*sql.Conn, planFields, planFields) error) error {
+	if err := lease.owner.ValidateBossConnection(ctx, conn); err != nil {
+		return err
+	}
+	raw, revision, err := ReadSnapshotInTransaction(ctx, conn)
+	if err != nil {
+		return err
+	}
+	state, err := continuityObject(raw)
+	if err != nil {
+		return err
+	}
+	for _, group := range []string{"employees", "retiredEmployees"} {
+		employees, err := continuityArray(state, group)
 		if err != nil {
 			return err
 		}
-		state, err := continuityObject(raw)
-		if err != nil {
-			return err
-		}
-		for _, group := range []string{"employees", "retiredEmployees"} {
-			employees, err := continuityArray(state, group)
+		for i, entry := range employees {
+			employee, err := continuityObject(entry)
 			if err != nil {
 				return err
 			}
-			for i, entry := range employees {
-				employee, err := continuityObject(entry)
-				if err != nil {
-					return err
-				}
-				id, err := continuityUUID(employee, "sessionId")
-				if err != nil {
-					return err
-				}
-				if id != task {
-					continue
-				}
-				if caller != "" {
-					if err = lease.requireControl(ctx, conn, state, employee, caller); err != nil {
-						return err
-					}
-				}
-				if err = edit(conn, state, employee); err != nil {
-					return err
-				}
-				employees[i], err = json.Marshal(employee)
-				if err != nil {
-					return err
-				}
-				state[group], err = json.Marshal(employees)
-				if err != nil {
-					return err
-				}
-				return saveRosterObservation(ctx, lease, conn, state, revision)
+			id, err := continuityUUID(employee, "sessionId")
+			if err != nil {
+				return err
 			}
+			if id != task {
+				continue
+			}
+			if caller != "" {
+				if err = lease.requireControl(ctx, conn, state, employee, caller); err != nil {
+					return err
+				}
+			}
+			if err = edit(conn, state, employee); err != nil {
+				return err
+			}
+			employees[i], err = json.Marshal(employee)
+			if err != nil {
+				return err
+			}
+			state[group], err = json.Marshal(employees)
+			if err != nil {
+				return err
+			}
+			return saveRosterObservation(ctx, lease, conn, state, revision)
 		}
-		return errors.New("not a Boss employee")
-	})
+	}
+	return errors.New("not a Boss employee")
 }
 
 func (l *PromptAuthorityLease) requireControl(ctx context.Context, conn *sql.Conn, state, target planFields, caller string) error {

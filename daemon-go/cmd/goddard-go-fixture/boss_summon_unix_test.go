@@ -120,6 +120,54 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 		},
 	}
 	press := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + response.Payload.Result.SessionID + `","action":{"type":"startNow"}}}`)}
+	control.SetModel = func(ctx context.Context, caller, task, provider, model string, effort *string) error {
+		return runtime.SetQueuedBossModel(ctx, gate, caller, task, provider, model, effort)
+	}
+	control.SetWorkspace = func(ctx context.Context, caller, task, workspace string, base *string) error {
+		return gate.SetQueuedWorkspace(ctx, db, caller, task, workspace, base)
+	}
+	edit := func(action, caller string) error {
+		req := transport.Request{Command: json.RawMessage(strings.Replace(string(press.Command), `{"type":"startNow"}`, action, 1))}
+		_, err := control.Handle(ctx, req, caller)
+		return err
+	}
+	const change = `{"type":"setModel","provider":"codex","model":"gpt-5.5-extra-high"}`
+	const worktree = `{"type":"setWorkspace","workspace":"worktree","baseBranch":"main"}`
+	for _, invalid := range []string{`{"type":"setWorkspace","workspace":"adopt"}`, `{"type":"setWorkspace","workspace":"worktree","baseBranch":"--help"}`, `{"type":"setModel","provider":"codex","model":"gpt-5.5","reasoningEffort":"bad"}`} {
+		if edit(invalid, "") == nil {
+			t.Fatal("invalid edit accepted", invalid)
+		}
+	}
+	if edit(change, response.Payload.Result.SessionID) == nil || edit(worktree, response.Payload.Result.SessionID) == nil {
+		t.Fatal("employee edited its own ticket")
+	}
+	if _, err = db.Exec(`CREATE TRIGGER reject_ticket BEFORE UPDATE ON boss_records WHEN NEW.collection='employees' BEGIN SELECT RAISE(ABORT,'ticket rejected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = edit(change, ""); err == nil || !strings.Contains(err.Error(), "ticket rejected") {
+		t.Fatal("expected roster rollback", err)
+	}
+	var model string
+	if err = db.QueryRow(`SELECT model FROM sessions WHERE id=?`, response.Payload.Result.SessionID).Scan(&model); err != nil || model != "fixture" {
+		t.Fatal("shell escaped rollback", model, err)
+	}
+	if _, err = db.Exec("DROP TRIGGER reject_ticket"); err != nil {
+		t.Fatal(err)
+	}
+	if err = edit(change, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = edit(worktree, ""); err != nil {
+		t.Fatal(err)
+	}
+	row, err := live.Get(response.Payload.Result.SessionID)
+	if err != nil || string(row["model"]) != `"gpt-5.5"` || string(row["reasoning_effort"]) != `"xhigh"` {
+		t.Fatal("live shell disagrees with model edit", err)
+	}
+	var count int
+	if err = db.QueryRow(`SELECT count(*) FROM sessions s JOIN boss_records r ON s.id=json_extract(r.data,'$.sessionId') WHERE r.collection='employees' AND s.id=? AND s.model=json_extract(r.data,'$.ticket.model') AND s.reasoning_effort=json_extract(r.data,'$.ticket.reasoningEffort') AND json_extract(r.data,'$.ticket.baseBranch')='main' AND json_extract(r.data,'$.ticket.workspace')='worktree' AND json_extract(r.data,'$.ticket.humanInteraction')=0 AND s.workspace IS NULL`, response.Payload.Result.SessionID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("ticket and shell differ", count, err)
+	}
 	result, err := control.Handle(ctx, press, "")
 	if err != nil || !strings.Contains(string(result), `"forceStart":true`) || !strings.Contains(string(result), `"queuePosition":1`) {
 		t.Fatalf("start now result=%s err=%v", result, err)

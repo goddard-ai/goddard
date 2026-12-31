@@ -531,6 +531,21 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return err
 	}
 	control := &backend.BossControlBackend{
+		SetModel: func(ctx context.Context, caller, task, provider, model string, effort *string) error {
+			if err := runtime.SetQueuedBossModel(ctx, gate, caller, task, provider, model, effort); err != nil {
+				return err
+			}
+			wake()
+			return nil
+		},
+		SetWorkspace: func(ctx context.Context, caller, task, workspace string, base *string) error {
+			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			if err != nil {
+				return err
+			}
+			defer release()
+			return gate.SetQueuedWorkspace(ctx, db, caller, task, workspace, base)
+		},
 		SetResources: func(ctx context.Context, caller, task string, raw json.RawMessage) error {
 			release, err := runtime.LockBossTaskLifecycles(ctx, task)
 			if err != nil {
