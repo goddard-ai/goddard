@@ -1633,8 +1633,8 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
   let host: AutomationHost | undefined
   let failed = false
   const current = () => host
-  const stop = watchAutomations(client, state => {
-    host = state ? { key: 'local', client, state } : undefined
+  const stop = watchAutomations({ key: 'local', identity: {}, client }, document => {
+    host = document ?? undefined
   }, () => { failed = true })
   async function waitFor(count: number, name?: string) {
     const deadline = Date.now() + 5000
@@ -3674,7 +3674,15 @@ async function runSmoke() {
     } finally {
       await daemon.stop()
     }
-    if (automationsOnly) return
+    if (automationsOnly) {
+      if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
+        const { task } = prepareNewTask(newTask(project.id), 'SSH automation fixture')
+        task.status = 'idle'
+        task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+        await checkSshRemote(resolve(bundle), task, project, 'missing')
+      }
+      return
+    }
   }
   if (archiveOnly || !focused) {
     const home = join(data, 'archive-settings-home')

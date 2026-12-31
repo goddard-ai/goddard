@@ -7,7 +7,11 @@ import type { RemoteChatHost } from './remote-managed-chats'
 import { automationDraft, triggerLabel, type AutomationDraft } from './automation-editor'
 import { AutomationDialog, type AutomationCatalog } from './automation-dialog'
 import {
+  automationDetail,
   automationRunRows,
+  detailOwner,
+  type AutomationDetail,
+  type AutomationSource,
   changeAutomation,
   nextAutomationRun,
   saveAutomation,
@@ -54,24 +58,24 @@ type Props = {
   close(): void
 }
 
-type Source = { key: string; client: WakuClient; remote?: RemoteChatHost }
-type Document = AutomationHost & { connection: object }
-type Edit = { owner: Document; draft: AutomationDraft; original?: Automation }
+type Source = AutomationSource & { remote?: RemoteChatHost }
+type Edit = { owner: AutomationHost; draft: AutomationDraft; original?: Automation }
 
 function useDocuments(props: Props) {
   const sources = useMemo(() => {
     const rows: Source[] = []
-    if (props.client) rows.push({ key: 'local', client: props.client })
+    if (props.client) rows.push({ key: 'local', identity: props.view, client: props.client })
     for (const remote of props.remotes)
-      rows.push({ key: 'remote:' + remote.hostId, client: remote.client, remote })
+      rows.push({ key: 'remote:' + remote.hostId, identity: remote.identity, client: remote.client, remote })
     return rows
-  }, [props.client, props.remotes])
+  }, [props.client, props.remotes, props.view])
   const feeds = useRef(
     new Map<
       string,
       {
         client: WakuClient
-        document?: Document
+        identity: object
+        document?: AutomationHost
         failed: boolean
         stop(): void
       }
@@ -88,21 +92,31 @@ function useDocuments(props: Props) {
   useLayoutEffect(() => {
     const active = feeds.current
     for (const [key, feed] of active) {
-      if (sources.some((source) => source.key === key && source.client === feed.client)) continue
+      if (
+        sources.some(
+          (source) =>
+            source.key === key && source.client === feed.client && source.identity === feed.identity,
+        )
+      )
+        continue
       feed.stop()
       active.delete(key)
     }
-    for (const { key, client } of sources) {
+    for (const { key, identity, client } of sources) {
       if (active.has(key)) continue
-      const feed = { client, failed: false, document: undefined as Document | undefined, stop: () => {} }
+      const feed = {
+        client,
+        identity,
+        failed: false,
+        document: undefined as AutomationHost | undefined,
+        stop: () => {},
+      }
       active.set(key, feed)
       feed.stop = watchAutomations(
-        client,
-        (state) => {
+        { key, identity, client },
+        (document) => {
           feed.failed = false
-          feed.document = state
-            ? { key, client, state, connection: feed.document?.connection ?? {} }
-            : undefined
+          feed.document = document ?? undefined
           update((value) => value + 1)
         },
         () => {
@@ -116,14 +130,19 @@ function useDocuments(props: Props) {
     () =>
       sources.flatMap((source) => {
         const doc = feeds.current.get(source.key)?.document
-        return doc?.client === source.client ? [doc] : []
+        return doc?.client === source.client && doc.identity === source.identity ? [doc] : []
       }),
     [sources, revision],
   )
   function live(key: string) {
     const source = sources.find((s) => s.key === key)
     const doc = feeds.current.get(key)?.document
-    return source && doc?.client === source.client && props.current(source.remote) ? doc : undefined
+    return source &&
+      doc?.client === source.client &&
+      doc.identity === source.identity &&
+      props.current(source.remote)
+      ? doc
+      : undefined
   }
   return {
     documents,
@@ -215,7 +234,7 @@ export function AutomationsPage(props: Props) {
   const { documents, live, remote, failed } = useDocuments(props)
   const shortcuts = useGitShortcuts('AutomationsPage', props.client)
   const { tab, query } = useSnapshot(props.view)
-  const [detail, setDetail] = useState<{ key: string; id: string; client: WakuClient }>()
+  const [detail, setDetail] = useState<AutomationDetail>()
   const [edit, setEdit] = useState<Edit>()
   const [remove, setRemove] = useState<ScheduleRow>()
   const [now, setNow] = useState(Date.now)
@@ -228,14 +247,14 @@ export function AutomationsPage(props: Props) {
   )
   const runs = useMemo(() => {
     if (!detail) return tab === 'runs' ? automationRunRows(documents, query, locale) : []
-    const host = documents.find((doc) => doc.key === detail.key && doc.client === detail.client)
+    const host = detailOwner(documents, detail)
     if (!host) return []
     const name = host.state.automations.find((a) => a.id === detail.id)?.name ?? ''
     return host.state.runs.filter((run) => run.automationId === detail.id).map((run) => ({ host, name, run }))
   }, [documents, detail, query, locale, tab])
   const multiple = documents.some((doc) => doc.key !== 'local' && doc.state.automations.length)
   const local = documents.find((doc) => doc.key === 'local')
-  const owner = detail && documents.find((doc) => doc.key === detail.key && doc.client === detail.client)
+  const owner = detail && detailOwner(documents, detail)
   const selected = owner?.state.automations.find((a) => a.id === detail?.id)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000)
@@ -264,7 +283,7 @@ export function AutomationsPage(props: Props) {
       setRemove(undefined)
     }
   }
-  function start(owner: Document, original?: Automation) {
+  function start(owner: AutomationHost, original?: Automation) {
     if (live(owner.key) !== owner) return props.notify(unavailable)
     setEdit({
       owner,
@@ -320,7 +339,7 @@ export function AutomationsPage(props: Props) {
         >
           <span className={switches.thumb} />
         </button>
-        <Row onClick={() => setDetail({ key: host.key, id: a.id, client: host.client })}>
+        <Row onClick={() => setDetail(automationDetail(host, a.id))}>
           <span className={styles.name}>{a.name}</span>
           <span className={styles.trigger}>{triggerLabel(a, locale)}</span>
           <span className={styles.next}>{nextAutomationRun(a, now, locale)}</span>
@@ -341,7 +360,7 @@ export function AutomationsPage(props: Props) {
         : '—')
     return (
       <div className={styles.line}>
-        <Row onClick={() => setDetail({ key: host.key, id: run.automationId, client: host.client })}>
+        <Row onClick={() => setDetail(automationDetail(host, run.automationId))}>
           {status(run.status, !detail)}
           {!detail && <span className={styles.runName}>{name}</span>}
           <span className={styles.when}>{sidebarAge(run.scheduledFor * 1000, now, locale)}</span>
@@ -357,7 +376,7 @@ export function AutomationsPage(props: Props) {
         {sessionId && (
           <Button
             onClick={() => {
-              if (live(host.key)?.client !== host.client) return props.notify(unavailable)
+              if (live(host.key)?.connection !== host.connection) return props.notify(unavailable)
               props.openTask(remote(host.key), sessionId)
             }}
           >
@@ -379,7 +398,7 @@ export function AutomationsPage(props: Props) {
       />
     )
   }
-  function overview(host: Document, a: Automation) {
+  function overview(host: AutomationHost, a: Automation) {
     const row = { host, automation: a }
     const task =
       a.sessionId && props.catalog(remote(host.key))?.sessions.find((task) => task.id === a.sessionId)

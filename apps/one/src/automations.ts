@@ -1,36 +1,58 @@
 import type { Automation, AutomationInput, AutomationRun, AutomationsState, WakuClient } from '@waku/client'
 import { desktopText, type DesktopLocale } from './desktop-language'
 
-export type AutomationHost = {
-  key: string
-  client: WakuClient
+// A saved host retains its identity across SSH reconnects. Replacing its
+// transport gives it a new identity even when the sidebar ID stays the same.
+export type AutomationSource = { key: string; identity: object; client: WakuClient }
+export type AutomationHost = AutomationSource & {
+  connection: object
   state: AutomationsState
 }
 
 export type ScheduleRow = { host: AutomationHost; automation: Automation }
 export type RunRow = { host: AutomationHost; name: string; run: AutomationRun }
 
+export type AutomationDetail = Pick<AutomationSource, 'key' | 'identity'> & { id: string }
+
+export function automationDetail(host: AutomationHost, id: string): AutomationDetail {
+  return { key: host.key, identity: host.identity, id }
+}
+
+export function detailOwner(hosts: readonly AutomationHost[], detail: AutomationDetail) {
+  return hosts.find(host => host.key === detail.key && host.identity === detail.identity)
+}
+
+function ownsConnection(owner: AutomationHost, live: AutomationHost | undefined): live is AutomationHost {
+  return !!live && owner.key === live.key && owner.identity === live.identity &&
+    owner.client === live.client && owner.connection === live.connection && owner.client.connected
+}
+
 // Each broadcast replaces the full document. A delayed read from the same
 // connection must not undo a broadcast, even if that read failed.
 export function watchAutomations(
-  client: WakuClient,
-  publish: (state: AutomationsState | null) => void,
+  { key, identity, client }: AutomationSource,
+  publish: (host: AutomationHost | null) => void,
   failed: () => void,
 ) {
   let revision = 0
+  let connection = {}
+  function accept(state: AutomationsState) {
+    publish({ key, identity, client, connection, state })
+  }
   const stopUpdates = client.subscribeAutomations(state => {
     if (!client.connected) return
     revision++
-    publish(state)
+    accept(state)
   })
-  const stopConnection = client.subscribeConnectionState(connection => {
+  const stopConnection = client.subscribeConnectionState(phase => {
     const read = ++revision
+    connection = {}
     publish(null)
-    if (connection !== 'connected') return
+    if (phase !== 'connected') return
     void client.request({ type: 'getAutomations' }).then(
       reply => {
         if (revision !== read) return
-        if (reply.type === 'automations') publish(reply.state)
+        if (reply.type === 'automations') accept(reply.state)
         else failed()
       },
       () => {
@@ -110,7 +132,7 @@ export async function changeAutomation(
   const { host, automation } = row
   const { client } = host
   const live = current(host.key)
-  if (!client.connected || live?.client !== client || !live.state.automations.includes(automation))
+  if (!ownsConnection(host, live) || !live.state.automations.includes(automation))
     throw new Error(desktopText(locale, 'automations.daemon_unreachable'))
   const automationId = automation.id
   // Never replay a manual run on reconnect. The next document carries its result.
@@ -145,7 +167,7 @@ export async function saveAutomation(
   live: AutomationHost | undefined,
   locale: DesktopLocale,
 ) {
-  if (!live || live.client !== owner.client || live.key !== owner.key || !owner.client.connected)
+  if (!ownsConnection(owner, live))
     throw new Error(desktopText(locale, 'automations.daemon_unreachable'))
   const latest = live.state.automations.find(a => a.id === input.id)
   if ((original?.id ?? null) !== input.id || (original && (!latest ||

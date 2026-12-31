@@ -1,0 +1,1 @@
+- In One, an open automation refreshes after its SSH host reconnects. Edits and confirmations from the previous connection cannot change it.

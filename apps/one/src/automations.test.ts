@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { Automation, AutomationRun, AutomationsState, WakuClient, WakuConnectionState } from '@waku/client'
 import {
   automationInput, automationPreference, automationsPreferenceKey, nextAutomationRun, saveAutomation,
-  automationRunRows, changeAutomation, scheduleRows, watchAutomations, type AutomationHost,
+  automationDetail, detailOwner, automationRunRows, changeAutomation, scheduleRows, watchAutomations, type AutomationHost,
 } from './automations'
 
 function schedule(name: string): Automation {
@@ -34,7 +34,7 @@ function host(key: string, name: string, runs: AutomationRun[] = []) {
       return { type: 'ack' }
     },
   } as unknown as WakuClient
-  return { key, client, requests, state: { automations: [schedule(name)], runs } }
+  return { key, identity: {}, connection: {}, client, requests, state: { automations: [schedule(name)], runs } }
 }
 
 test('schedules and run history search different fields and resolve names on the originating daemon', () => {
@@ -110,7 +110,7 @@ test('a newer document wins over a late seed, failed read, disconnect or unmount
     },
   } as unknown as WakuClient
   const events: (AutomationsState | null | 'error')[] = []
-  const stop = watchAutomations(client, state => events.push(state), () => events.push('error'))
+  const stop = watchAutomations({ key: 'local', identity: {}, client }, doc => events.push(doc?.state ?? null), () => events.push('error'))
   const fresh = { automations: [schedule('Fresh')], runs: [] }
   const stale = { type: 'automations', state: { automations: [], runs: [] } }
   broadcast(fresh)
@@ -174,4 +174,52 @@ test('an open editor rejects changed definitions, deleted rows and switched clie
   }
   await save({ ...owner, state: { automations: [{ ...original, lastRunAt: 25 }], runs: [run(25)] } })
   expect(owner.requests).toEqual([{ type: 'upsertAutomation', input }])
+})
+
+test('automation details follow the configured host through reconnect but never follow a reused host ID', async () => {
+  const first = host('remote:east', 'Report', [run(10)])
+  const selected = automationDetail(first, 'same')
+  const local = host('local', 'Local', [run(20)])
+  const replaced = host('remote:east', 'Other machine', [run(30)])
+  expect(detailOwner([local], selected)).toBeUndefined()
+  expect(detailOwner([local, replaced], selected)).toBeUndefined()
+  const next = { ...host('remote:east', 'Reconnected', [run(40)]), identity: first.identity }
+  expect(detailOwner([local, next], selected)).toBe(next)
+  const row = scheduleRows([first], '')[0]!
+  for (const action of ['remove', 'pause', 'run'] as const)
+    await expect(changeAutomation(row, action, () => next, 'en')).rejects.toThrow()
+  expect(first.requests).toEqual([])
+  expect(next.requests).toEqual([])
+  expect(local.requests).toEqual([])
+})
+
+test('a reused client gets a new write boundary after reconnect, even with unchanged definitions', async () => {
+  const source = host('east', 'Same schedule')
+  const listeners = new Set<(phase: WakuConnectionState) => void>()
+  source.client.subscribeConnectionState = listener => {
+    listeners.add(listener)
+    listener('connected')
+    return () => listeners.delete(listener)
+  }
+  source.client.subscribeAutomations = () => () => {}
+  source.client.request = async command => {
+    source.requests.push(command)
+    return { type: 'automations', state: source.state }
+  }
+  const documents: AutomationHost[] = []
+  const stop = watchAutomations(source, doc => { if (doc) documents.push(doc) }, () => {})
+  await Promise.resolve()
+  for (const listener of listeners) {
+    listener('disconnected')
+    listener('connected')
+  }
+  await Promise.resolve()
+  stop()
+  const [before, after] = documents
+  expect(before!.connection).not.toBe(after!.connection)
+  expect(detailOwner([after!], automationDetail(before!, 'same'))).toBe(after!)
+  const automation = source.state.automations[0]!
+  await expect(saveAutomation(before!, automation, automationInput(automation), after, 'en')).rejects.toThrow()
+  await expect(changeAutomation({ host: before!, automation }, 'remove', () => after, 'en')).rejects.toThrow()
+  expect(source.requests).toEqual([{ type: 'getAutomations' }, { type: 'getAutomations' }])
 })

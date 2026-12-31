@@ -12,6 +12,7 @@ import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
 import { TerminalSession } from '../src/terminal-session'
+import { stageSshAutomation } from './smoke-automations'
 import { stageLinkedDraft } from './smoke-drafts'
 import { checkReclaimSpace } from './smoke-reclaim-space'
 
@@ -447,6 +448,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         const identity = registry.identityFor(host.id)
         const scope = identity && await registry.terminalScopeFor(host.id, identity)
         if (!identity || !scope) throw new Error('Missing SSH terminal identity.')
+        const resumeAutomation = await stageSshAutomation(original, 'remote:' + host.id, identity, directory)
         const resume = await startSshTerminal(original, task.id, directory)
         const resumeExited = await startSshTerminal(original, task.id, directory, true)
         const stopped = await system.run('/usr/bin/ssh', [
@@ -472,6 +474,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         await writeFile(join(directory, 'release-shell'), '')
         await resume(next)
         await resumeExited(next)
+        await resumeAutomation(next, registry.identityFor(host.id)!)
       } finally {
         await registry.stop()
       }
