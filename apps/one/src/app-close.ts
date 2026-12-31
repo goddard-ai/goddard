@@ -5,6 +5,21 @@ import { desktopText, type DesktopLocale } from './desktop-language'
 export type CloseIntent = 'quit' | 'hide'
 export type CloseWarning = { intent: CloseIntent; sessions: number; terminals: number }
 
+// Closing the last macOS window hides the application. AppKit hiding and
+// minimizing a One window are independent, so an external visit may need both.
+export async function restoreDesktopWindow(
+  application: () => PromiseLike<{
+    isHidden: boolean | PromiseLike<boolean>
+    unhide(sender: null): unknown
+  }>,
+  current: () => { state: { mode: string }; focus(): unknown } | null,
+) {
+  const app = await application()
+  if ((await app.isHidden) && current()) await app.unhide(null)
+  const window = current()
+  if (window?.state.mode === 'minimized') await window.focus()
+}
+
 // The primary catalog does not contain SSH tasks. Attached daemons, friend
 // watches and remote PTYs survive the desktop process.
 export function closeWarning(

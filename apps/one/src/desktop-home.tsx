@@ -83,7 +83,8 @@ import {
   panelFile, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
-import { NSWorkspace } from 'one/macos/AppKit'
+import { NSApplication, NSWorkspace } from 'one/macos/AppKit'
+import { restoreDesktopWindow } from './app-close'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
@@ -178,7 +179,7 @@ import { One, useCommand } from 'one'
 import { ContextMenu } from 'one/ui'
 import { AppCloseDialog } from './app-close-dialog.macos'
 import { TerminalCloseDialog } from './terminal-close-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ComputerOverlay } from './computer-overlay'
 import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
@@ -445,6 +446,16 @@ export default function Home() {
 }
 
 function DesktopWorkspace() {
+  const desktopWindow = useWindow()
+  const visitWindow = useRef<typeof desktopWindow | null>(desktopWindow)
+  useLayoutEffect(() => {
+    visitWindow.current = desktopWindow
+    return () => { visitWindow.current = null }
+  }, [desktopWindow])
+  const revealVisit = useCallback(() => {
+    // A failure to restore the window must not drop navigation or a draft.
+    void restoreDesktopWindow(() => NSApplication.shared, () => visitWindow.current).catch(() => {})
+  }, [])
   const localHomePath = useRef<string | null>(null)
   useEffect(() => {
     localHomePath.current = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path ?? null
@@ -1178,10 +1189,11 @@ function DesktopWorkspace() {
       return
     }
     if (!taskState.sessions.some((task) => task.id === notificationTarget.taskId)) return
+    revealVisit()
     void openTaskVisit(notificationTarget.taskId)
     One.Notifications.acknowledgeResponse(notificationTarget.identifier)
     setNotificationTarget(null)
-  }, [notificationTarget, connectedClient, taskState])
+  }, [notificationTarget, connectedClient, taskState, revealVisit])
   useEffect(() => {
     const remote = notificationTarget?.remote
     if (!remote || !remoteWorkspace) return
@@ -1216,6 +1228,7 @@ function DesktopWorkspace() {
         (row) => row.id === notificationTarget.taskId,
       )
       if (task) {
+        revealVisit()
         setFocusedProjectId(null)
         selectRemoteTask(remoteTaskVisit(remote.hostId, identity, task))
       } else setWorkspaceError('The notified remote task is unavailable.')
@@ -1225,7 +1238,7 @@ function DesktopWorkspace() {
       if (active) acknowledge()
     })
     return () => { active = false }
-  }, [notificationTarget, remoteWorkspace])
+  }, [notificationTarget, remoteWorkspace, revealVisit])
 
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
@@ -4356,9 +4369,11 @@ function DesktopWorkspace() {
     : undefined
   const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
+    if (!link) return
+    revealVisit()
     const destination = linkSelection.current
-    if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link, destination ?? undefined))
-  }, [])
+    setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link, destination ?? undefined))
+  }, [revealVisit])
   useEffect(() => desktopLinks.listen(One.Linking, handleDesktopURL), [handleDesktopURL])
   const desktopOpenURL = useMemo(() => desktopLinks.desktopCallback(handleDesktopURL), [handleDesktopURL])
   useAppEvent('openURL', desktopOpenURL)
@@ -7139,7 +7154,6 @@ function DesktopWorkspace() {
       }} />
   }
 
-  const desktopWindow = useWindow()
   useCommand('closeSurface', () => {
     const remote = !!remoteSelected && !selectedTerminalId
     const pane = remote ? remoteTerminalFocused.current :

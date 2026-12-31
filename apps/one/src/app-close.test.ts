@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   handleWindowClose,
+  restoreDesktopWindow,
   closeMessage,
   closeRequests,
   closeWarning,
@@ -138,4 +139,42 @@ test('window close always vetoes teardown and hides only on approval or idle', a
   expect(hidden).toBe(1)
   expect(await handleWindowClose(gate.ask(null), hideWindow)).toBe(false)
   expect(hidden).toBe(2)
+})
+
+test('desktop visits restore only the hidden and minimized parts of a window', async () => {
+  for (const hidden of [false, true]) {
+    for (const mode of ['normal', 'minimized', 'fullscreen']) {
+      const events: string[] = []
+      await restoreDesktopWindow(
+        async () => ({ isHidden: hidden, unhide: () => events.push('unhide') }),
+        () => ({ state: { mode }, focus: () => events.push('focus') }),
+      )
+      expect(events).toEqual([
+        ...(hidden ? ['unhide'] : []),
+        ...(mode === 'minimized' ? ['focus'] : []),
+      ])
+    }
+  }
+})
+
+test('closing a workspace during a native call cancels the remaining restoration', async () => {
+  for (const cancelAt of ['lookup', 'unhide']) {
+    const events: string[] = []
+    let active = true
+    const window = { state: { mode: 'minimized' }, focus: () => events.push('focus') }
+    await restoreDesktopWindow(
+      async () => ({
+        isHidden: Promise.resolve().then(() => {
+          if (cancelAt === 'lookup') active = false
+          return true
+        }),
+        unhide() {
+          events.push('unhide')
+          active = false
+        },
+      }),
+      () => active ? window : null,
+    )
+    expect(events).toEqual(cancelAt === 'lookup' ? [] : ['unhide'])
+  }
 })

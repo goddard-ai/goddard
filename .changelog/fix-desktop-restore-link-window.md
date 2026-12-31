@@ -1,0 +1,1 @@
+- Opening a task notification or a Goddard link restores a hidden or minimized desktop window.

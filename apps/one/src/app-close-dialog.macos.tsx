@@ -13,6 +13,7 @@ import type { AgentSession } from '@waku/client'
 import {
   closeMessage,
   handleWindowClose,
+  restoreDesktopWindow,
   closeRequests,
   closeWarning,
   type CloseIntent,
@@ -71,15 +72,12 @@ export function AppCloseDialog(props: {
   useEffect(() => {
     if (warning?.intent !== 'quit') return
     let active = true
-    void NSApplication.shared
-      .then(async (app) => {
-        if ((await app.isHidden) && active) await app.unhide(null)
-        if (active && current.current.desktop.state.mode === 'minimized')
-          await current.current.desktop.focus()
-      })
-      .catch(() => {
-        if (active && requests.answer(warning, false)) dismiss()
-      })
+    void restoreDesktopWindow(
+      () => NSApplication.shared,
+      () => active ? current.current.desktop : null,
+    ).catch(() => {
+      if (active && requests.answer(warning, false)) dismiss()
+    })
     return () => {
       active = false
     }
