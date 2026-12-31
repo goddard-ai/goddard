@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { CustomCommand, WakuClient } from '@waku/client'
-import { planRemoteTerminalMove, persistRemoteTerminalMove } from './remote-terminal-move'
+import {
+  forgetRemoteDock,
+  persistRemoteTerminalMove,
+  planRemoteTerminalMove,
+  rememberRemoteDock,
+  remoteDockMoveOnVisit,
+} from './remote-terminal-move'
 import { remoteDock } from './remote-terminals'
 import { readTerminalLayout, type Layout } from './terminal-layout'
 import { paneIds } from './terminal-panes'
@@ -154,4 +160,35 @@ test('failed layout writes and duplicate IDs cannot retire remote panes', () => 
       readTerminalLayout(f.storage, f.scope, { owner: 'task', cwd: '/old' }, () => false).terminals,
     ).toHaveLength(4)
   }
+})
+
+test('returning to a moved SSH task recovers the original split without retiring unmounted shells', () => {
+  const f = fixture()
+  expect(remoteDockMoveOnVisit(f.to)).toBeUndefined()
+  rememberRemoteDock(f.from)
+  f.source.followers.clear()
+  rememberRemoteDock({ ...f.from, task: 'other' })
+  expect(remoteDockMoveOnVisit(f.from)).toBeUndefined()
+  const move = remoteDockMoveOnVisit(f.to)!
+  expect(move.retire).toEqual([])
+  expect(move.detached.map((pane) => pane.id)).toEqual([f.a, f.b, f.c, f.d])
+  expect(move.groups).toEqual(f.source.state.groups)
+  persistRemoteTerminalMove(f.storage, 'desktop', empty, [], move)
+  move.commit()
+  rememberRemoteDock(f.to)
+  expect(remoteDockMoveOnVisit(f.to)).toBeUndefined()
+  expect(f.source.state.panes).toHaveLength(0)
+  expect(f.destination.state.panes).toHaveLength(0)
+})
+
+test('remembered SSH docks cannot transfer across clients, edited hosts or a private visit', () => {
+  const { from, to } = fixture()
+  rememberRemoteDock(from)
+  const client = { connected: true } as WakuClient
+  expect(remoteDockMoveOnVisit({ ...to, client })).toBeUndefined()
+  expect(remoteDockMoveOnVisit({ ...to, identity: {} })).toBeUndefined()
+  expect(remoteDockMoveOnVisit({ ...to, task: 'other' })).toBeUndefined()
+  expect(remoteDockMoveOnVisit(to)?.retire).toHaveLength(2)
+  forgetRemoteDock(from.client, from.task)
+  expect(remoteDockMoveOnVisit(to)).toBeUndefined()
 })

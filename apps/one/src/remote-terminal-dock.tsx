@@ -8,6 +8,7 @@ import dockStyles from './remote-terminal-dock.style'
 import { TerminalCloseDialog } from './terminal-close-dialog'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useContext, useEffect, useLayoutEffect, useState } from 'react'
+import { forgetRemoteDock, rememberRemoteDock } from './remote-terminal-move'
 import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
@@ -49,8 +50,8 @@ export function RemoteTerminalToggle({
 const restoredDocks = new WeakSet<RemoteDock>()
 const privateDocks = new WeakSet<RemoteDock>()
 
-export function canMoveRemoteDock(dock: RemoteDock) {
-  return restoredDocks.has(dock) && !privateDocks.has(dock)
+export function isPrivateRemoteDock(dock: RemoteDock) {
+  return privateDocks.has(dock)
 }
 
 export function PersistedRemoteTerminalDock({
@@ -90,6 +91,7 @@ export function PersistedRemoteTerminalDock({
     async function setup() {
       if (git.task.incognito) privateDocks.add(dock)
       if (privateDocks.has(dock)) {
+        forgetRemoteDock(git.client, git.task.id)
         if (!cancelled && git.current()) setReady(true)
         return
       }
@@ -127,6 +129,13 @@ export function PersistedRemoteTerminalDock({
           () => dock.saveLayout(localStorage, scope),
           () => queue!.setClient(git.client),
         )
+        rememberRemoteDock({
+          identity,
+          client: git.client,
+          host: { hostId, transport },
+          task: git.task.id,
+          cwd: git.target.cwd,
+        })
         setCloseState({ queue, scope })
         setReady(true)
       } catch {

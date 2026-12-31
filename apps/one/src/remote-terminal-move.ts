@@ -18,6 +18,25 @@ export type RemoteTerminalLocation = {
   cwd: string
 }
 
+// A task switch unmounts the transcript, but its dock and PTYs survive.
+// Remember only successfully restored docks, for the lifetime of this client.
+const restoredLocations = new WeakMap<WakuClient, Map<string, RemoteTerminalLocation>>()
+
+export function rememberRemoteDock(location: RemoteTerminalLocation) {
+  let tasks = restoredLocations.get(location.client)
+  if (!tasks) restoredLocations.set(location.client, (tasks = new Map()))
+  tasks.set(location.task, location)
+}
+
+export function forgetRemoteDock(client: WakuClient, task: string) {
+  restoredLocations.get(client)?.delete(task)
+}
+
+export function remoteDockMoveOnVisit(to: RemoteTerminalLocation) {
+  const from = restoredLocations.get(to.client)?.get(to.task)
+  if (from) return planRemoteTerminalMove(from, to)
+}
+
 // Sample the old bridge before WebKit tears it down. A pane with uncertain
 // input or a command is always reattached by ID, never launched from its script.
 export function planRemoteTerminalMove(from: RemoteTerminalLocation, to: RemoteTerminalLocation) {

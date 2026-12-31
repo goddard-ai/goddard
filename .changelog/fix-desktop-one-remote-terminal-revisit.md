@@ -1,0 +1,1 @@
+- Returning to an SSH task that changed checkouts while another task was open keeps its previous shells available in Terminals.

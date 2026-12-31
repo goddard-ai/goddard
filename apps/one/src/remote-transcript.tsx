@@ -29,11 +29,11 @@ import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPos
 import { desktopTaskCanRestore } from './desktop-task-selection'
 import {
   PersistedRemoteTerminalDock,
-  canMoveRemoteDock,
+  isPrivateRemoteDock,
   RemoteTerminalToggle,
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
-import { planRemoteTerminalMove, type RemoteTerminalMove } from './remote-terminal-move'
+import { forgetRemoteDock, remoteDockMoveOnVisit, type RemoteTerminalMove } from './remote-terminal-move'
 import { remoteDock } from './remote-terminals'
 import { FpsCounter } from './fps-counter'
 import { TaskPanelToggles } from './git-panel-toggle'
@@ -177,24 +177,20 @@ export function RemoteTranscript({
   const findOpen = findRequest !== null
   const [focus, setFocus] = useState<number>()
   const git = useRemoteGit(workspace)
-  const previousGit = useRef(git)
   const pendingMove = useRef<RemoteTerminalMove | undefined>(undefined)
   useLayoutEffect(() => {
-    const prior = previousGit.current
-    previousGit.current = git
     pendingMove.current = undefined
-    if (!prior || !git || prior.target.cwd === git.target.cwd ||
-        prior.task.incognito || git.task.incognito || prior.task.boss_managed || git.task.boss_managed)
+    if (!git || !git.current()) return
+    const { identity, client, hostId, task, target } = git
+    if (task.incognito || task.boss_managed || isPrivateRemoteDock(remoteDock(identity, task.id, target.cwd))) {
+      forgetRemoteDock(client, task.id)
       return
-    const transport = workspace.remotes.knownTerminalScope(prior.hostId, prior.identity)
-    if (!transport || transport !== workspace.remotes.knownTerminalScope(git.hostId, git.identity)) return
-    const source = remoteDock(prior.identity, prior.task.id, prior.target.cwd)
-    if (!canMoveRemoteDock(source)) return
-    const location = (visit: typeof prior) => ({
-      identity: visit.identity, client: visit.client, host: { hostId: visit.hostId, transport },
-      task: visit.task.id, cwd: visit.target.cwd,
+    }
+    const transport = workspace.remotes.knownTerminalScope(hostId, identity)
+    if (!transport) return
+    pendingMove.current = remoteDockMoveOnVisit({
+      identity, client, host: { hostId, transport }, task: task.id, cwd: target.cwd,
     })
-    pendingMove.current = planRemoteTerminalMove(location(prior), location(git))
   }, [workspace, git?.identity, git?.client, git?.task.id, git?.task.incognito,
       git?.task.boss_managed, git?.target.cwd])
   useEffect(() => {
