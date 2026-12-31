@@ -106,6 +106,7 @@ func configureLocalAgents(ctx context.Context, state *startup.State, runtime *ba
 	cfg.LocalAgent = func(task string) *storage.StableAgentLaunch {
 		return &storage.StableAgentLaunch{
 			HelperPath: helper, DescriptorDir: filepath.Join(state.Owner.Root(), "agent-ingress", task),
+			ParentTask:            state.Live.SideChatParent(task),
 			DeveloperInstructions: "Use the scoped goddard-agent CLI for task operations. Run goddard-agent --help for available commands.",
 			ReconcileClaims:       storage.BrokerAgentClaims(broker), AllowExistingWithoutAgent: true,
 		}

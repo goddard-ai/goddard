@@ -79,22 +79,25 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if json.Unmarshal(fields["computerUseEnabled"], &computer) != nil || computer == nil {
 		return opts, errors.New("invalid runtime start options")
 	}
+	// Like the Rust stable host, the local helper is provisioned for every
+	// ordinary task when available. Transcript access is decided at read
+	// time from the authenticated task and its saved parent, never this flag.
 	var readTranscript bool
 	if v, ok := fields["readOwnTranscript"]; ok && (bytes.Equal(bytes.TrimSpace(v), []byte("null")) || json.Unmarshal(v, &readTranscript) != nil) {
 		return opts, errors.New("invalid runtime start options")
 	}
 	opts.ComputerUse = *computer
-	if readTranscript {
-		return opts, errors.New("runtime start feature is not yet supported")
+	if v := bytes.TrimSpace(fields["agentPreset"]); len(v) > 0 && !bytes.Equal(v, []byte("null")) {
+		return opts, errors.New("stable runtime provider presets are not supported")
 	}
-	for _, name := range []string{"serviceTier", "contextWindow", "agentPreset"} {
+	for _, name := range []string{"serviceTier", "contextWindow"} {
 		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			return opts, errors.New("runtime start feature is not yet supported")
+			return opts, errors.New("stable runtime service tier/context window options are not supported")
 		}
 	}
 	if v := bytes.TrimSpace(fields["providerCursor"]); len(v) != 0 && !bytes.Equal(v, []byte("null")) {
 		if opts.Provider != "codex" {
-			return opts, errors.New("runtime start feature is not yet supported")
+			return opts, errors.New("the stable runtime cannot resume a legacy provider session")
 		}
 		opts.ResumeCursor = fields["providerCursor"]
 	}

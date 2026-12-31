@@ -130,6 +130,13 @@ func (s *LiveSessions) HasSession(id string) bool {
 	return s.sessions[id] != nil
 }
 
+// SideChatParent reads the list column without copying transcript contents.
+func (s *LiveSessions) SideChatParent(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return metadataString(s.sessions[id], "side_chat_of")
+}
+
 // Get returns a detached snapshot, or nil if the session is absent.
 func (s *LiveSessions) Get(id string) (map[string]json.RawMessage, error) {
 	id, err := wireuuid.Normalize(id)

@@ -315,7 +315,7 @@ func testCandidate(t *testing.T, host string) {
 				"created_at": 1, "updated_at": 2, "messages": []map[string]any{{"id": "21000000-0000-4000-8000-000000000004", "role": "user", "content": "prior message", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 			})
 			save["sessions"] = append(save["sessions"].([]map[string]any), map[string]any{
-				"id": clientRecipient, "project_id": project, "title": "Desktop recipient", "provider": "codex", "model": "fixture", "runtime_mode": "ask", "status": "idle",
+				"id": clientRecipient, "side_chat_of": task, "project_id": project, "title": "Desktop recipient", "provider": "codex", "model": "fixture", "runtime_mode": "ask", "status": "idle",
 				"created_at": 1, "updated_at": 2, "messages": []map[string]any{{"id": "21000000-0000-4000-8000-000000000017", "role": "user", "content": "saved desktop prompt", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 			})
 			send("21000000-0000-4000-8000-000000000005", save)
@@ -380,7 +380,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		startCommand := map[string]any{
 			"type": "start", "options": map[string]any{
-				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": true, "model": "fixture",
+				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": true, "readOwnTranscript": true, "model": "fixture",
 			},
 		}
 		if err := os.WriteFile(filepath.Join(projectDir, "probe.go"), []byte("package probe\nfunc checkProjectMap() {}\n"), 0600); err != nil {
@@ -557,6 +557,10 @@ func testCandidate(t *testing.T, host string) {
 			runtime = previous
 			send("21000000-0000-4000-8000-000000000016", map[string]any{"type": "agentPrompt", "taskId": clientRecipient, "prompt": "assistant-answer"}, "00000000-0000-0000-0000-000000000000")
 			waitOutput(clientRecipient, "assistant done")
+			env, err := os.ReadFile(filepath.Join(projectDir, "provider-environment.json"))
+			if err != nil || !strings.Contains(string(env), "GODDARD_PARENT_TASK_ID") {
+				t.Fatalf("side chat missing its parent task: %s %v", env, err)
+			}
 		}
 		for _, tc := range []struct {
 			requestID, promptID, sender, mode string
