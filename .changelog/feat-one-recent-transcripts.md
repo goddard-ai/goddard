@@ -1,0 +1,1 @@
+- Choose how many recent task transcripts One keeps in memory across local and remote sessions. The default is three, including the current task.

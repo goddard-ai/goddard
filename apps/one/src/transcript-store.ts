@@ -7,6 +7,7 @@ import {
   readTranscriptAround,
   type SavedTranscript,
 } from './transcript-data'
+import { createRecentTranscripts, type RecentTranscripts } from './recent-transcripts'
 import { utf8Length } from './utf8'
 import { missingTranscriptEntry, type TranscriptPosition } from './transcript-position'
 import { readActivityPatch } from './reasoning-payload'
@@ -42,6 +43,7 @@ type TranscriptState = {
     field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ): Promise<void>
   retry(client: WakuClient): Promise<void>
+  retain(recent: RecentTranscripts): void
   clear(): void
 }
 
@@ -50,7 +52,8 @@ export function createTranscriptStore() {
   let owner: WakuClient | null = null
   let targetMessage: string | FindMatch | undefined
   let missingHandler: (() => void) | undefined
-  const cache = new Map<string, SavedTranscript>()
+  let cache = createRecentTranscripts()
+  let visit: ReturnType<RecentTranscripts['visit']> | undefined
   const state$ = proxy<TranscriptState>({
     taskId: null,
     targetMessage: null,
@@ -66,16 +69,23 @@ export function createTranscriptStore() {
     moreMessage,
     moreActivity,
     retry,
+    retain,
     clear,
   })
 
+  function retain(recent: RecentTranscripts) {
+    cache = recent
+    if (owner && state$.taskId) visit = cache.visit(owner, state$.taskId)
+  }
+
+  function leave() {
+    visit?.leave(targetMessage ? null : state$.data)
+    visit = undefined
+  }
+
   function clear() {
     generation++
-    if (state$.taskId && state$.data && !targetMessage) {
-      cache.delete(state$.taskId)
-      cache.set(state$.taskId, state$.data)
-      if (cache.size > 8) cache.delete(cache.keys().next().value!)
-    }
+    leave()
     targetMessage = undefined
     missingHandler = undefined
     state$.taskId = null
@@ -91,7 +101,6 @@ export function createTranscriptStore() {
   async function retry(client: WakuClient) {
     const taskId = state$.taskId
     if (!taskId || state$.loading) return
-    if (state$.data && owner === client && !targetMessage) cache.set(taskId, state$.data)
     await open(client, taskId, targetMessage, missingHandler)
   }
 
@@ -102,14 +111,14 @@ export function createTranscriptStore() {
     onMissing?: () => void,
   ) {
     const request = ++generation
-    if (owner !== client) {
-      cache.clear()
-      owner = client
-    }
+    const current = owner === client && state$.taskId === taskId && !targetMessage ? state$.data : null
+    leave()
+    owner = client
+    visit = cache.visit(client, taskId)
     missingHandler = onMissing
     targetMessage = target
     const messageId = typeof target === 'string' ? target : target?.entryId
-    const saved = messageId ? null : (cache.get(taskId) ?? null)
+    const saved = messageId ? null : (current ?? visit.data)
     state$.taskId = taskId
     state$.targetMessage = messageId ?? null
     state$.data = saved

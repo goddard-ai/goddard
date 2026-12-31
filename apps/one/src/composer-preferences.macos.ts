@@ -1,3 +1,4 @@
+import { defaultRecentLimit, recentLimit } from './recent-transcripts'
 import { importedGuidedReading } from './guided-reading'
 import { routingMode, type RoutingMode } from './routing-defaults'
 import { favoriteSlots, type FavoriteSlot } from './model-favorites'
@@ -49,6 +50,7 @@ export function readMacDesktopPreferences(): {
   starredCompletionSound: boolean
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
+  recentTranscriptLimit: number
   sidebarDayStartHour: number
   employeeChatsInBossPanel: boolean
   sidebarEmployeeGroups: boolean
@@ -112,6 +114,7 @@ export function readMacDesktopPreferences(): {
     starredCompletionSound: true,
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
+    recentTranscriptLimit: defaultRecentLimit,
     sidebarDayStartHour: 4,
     employeeChatsInBossPanel: true,
     sidebarEmployeeGroups: true,
@@ -214,6 +217,7 @@ export function readMacDesktopPreferences(): {
       github_browser_enabled?: unknown
       github_activity_enabled?: unknown
       dormant_after_days?: unknown
+      recent_transcript_limit?: unknown
       sidebar_day_start_hour?: unknown
     }
     const delay = value.task_read_delay_seconds
@@ -322,6 +326,7 @@ export function readMacDesktopPreferences(): {
               value.dormant_after_days <= 0xffffffff
             ? value.dormant_after_days
             : defaults.dormantAfterDays,
+      recentTranscriptLimit: recentLimit(value.recent_transcript_limit),
       sidebarDayStartHour:
         typeof value.sidebar_day_start_hour === 'number' &&
         Number.isInteger(value.sidebar_day_start_hour)

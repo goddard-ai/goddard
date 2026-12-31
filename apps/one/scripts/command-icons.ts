@@ -19,6 +19,7 @@ export function appearanceIcons() {
     {
       appearance: 'appearance',
       hourglass: 'hourglass',
+      folderClock: 'folder-clock',
       keyboard: 'keyboard',
       type: 'type',
       file: 'file',

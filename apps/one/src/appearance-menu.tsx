@@ -46,6 +46,7 @@ export function AppearanceMenu({
           field === 'markdown' ||
           field === 'compactOnSend'
         }
+        data-count={field === 'recentTranscriptLimit'}
         data-day={field === 'sidebarDayStartHour' || field === 'dormantAfterDays'}
       >
         {selected}

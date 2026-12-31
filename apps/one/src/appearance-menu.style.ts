@@ -13,6 +13,7 @@ export default {
     borderRadius: '8px',
     fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
     '&[data-font=true]': { width: '180px' },
+    '&[data-count=true]': { width: '100px' },
     '&[data-day=true]': { width: '220px' },
     '&[data-wide=true]': { width: '160px' },
     _focusVisible: { outline: '2px solid var(--accent)' },

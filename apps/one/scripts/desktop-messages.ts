@@ -780,6 +780,8 @@ const keys = [
   'language.title',
   'language.system',
   'language.description',
+  'settings.recent_transcript_limit',
+  'settings.recent_transcript_limit_description',
   'settings.sidebar_day_start',
   'settings.sidebar_day_start_description',
   'settings.sidebar_day_start_midnight',

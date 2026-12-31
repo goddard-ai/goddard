@@ -394,6 +394,7 @@ import { ambientGitCheckout, captureTaskCheckout, paletteGit, paletteGitTargets,
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
+import { createRecentTranscripts, defaultRecentLimit } from './recent-transcripts'
 import { SidebarShortcutTags } from './sidebar-shortcut-tags'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import type { RushForkVisit } from './rush-fork'
@@ -611,6 +612,7 @@ function DesktopWorkspace() {
     starredCompletionSound: true,
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
+    recentTranscriptLimit: defaultRecentLimit,
     sidebarDayStartHour: 4,
     employeeChatsInBossPanel: true,
     sidebarEmployeeGroups: true,
@@ -1467,7 +1469,27 @@ function DesktopWorkspace() {
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
   }, [])
 
+  const recentTranscripts = useMemo(() => createRecentTranscripts(), [])
+  const remoteTranscript = remoteWorkspace?.catalogs.selection.transcript
+  useEffect(() => {
+    recentTranscripts.resize(desktopPreferences.recentTranscriptLimit)
+    transcript$.retain(recentTranscripts)
+    remoteTranscript?.retain(recentTranscripts)
+  }, [recentTranscripts, desktopPreferences.recentTranscriptLimit, transcript$, remoteTranscript])
+
   const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
+  useEffect(() => {
+    if (connectedClient && taskState) recentTranscripts.observe(connectedClient, taskState.sessions)
+  }, [recentTranscripts, connectedClient, taskState])
+  useEffect(() => {
+    const catalogs = remoteWorkspace?.catalogs
+    if (!catalogs) return
+    for (const [id, host] of Object.entries(catalogs.hosts)) {
+      const client = catalogs.clientFor(id)
+      if (client && host.catalog && 'type' in host.catalog && host.catalog.type === 'taskState')
+        recentTranscripts.observe(client, host.catalog.sessions)
+    }
+  }, [recentTranscripts, remoteWorkspace, allRemoteRows])
   useEffect(() => {
     setSidebarNow(Date.now())
   }, [

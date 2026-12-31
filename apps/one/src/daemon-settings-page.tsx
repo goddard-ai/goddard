@@ -592,7 +592,7 @@ export function DaemonSettingsPage({
   const markdown = useSnapshot(markdownPreview)
   const { terminalFontSize } = fonts
   const { saved: theme } = useSnapshot(desktopTheme)
-  const sidebarRows = sidebarSettings(locale, query, nextUnreadHint)
+  const sidebarRows = sidebarSettings(locale, query, nextUnreadHint, displayPreferences.recentTranscriptLimit)
   const appearance = appearanceRows(locale, query, fonts, displayPreferences.sidebarComposerDrafts)
   const guided = useSnapshot(guidedReading)
   type SettingField = Dial | AppearanceField | keyof DisplayPreferences
@@ -808,7 +808,8 @@ export function DaemonSettingsPage({
                     key={field}
                     label={label}
                     description={description}
-                    icon={row.options.length ? appearanceIcons.hourglass(16)
+                    icon={field === 'recentTranscriptLimit' ? appearanceIcons.folderClock(16)
+                      : row.options.length ? appearanceIcons.hourglass(16)
                       : field === 'starredIdleBeforeUnseen' || field === 'preferStarredWhenNothingUnread' ? commandIcons.star(16)
                       : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
                       : field === 'sidebarShortcutTags' ? appearanceIcons.keyboard(16)

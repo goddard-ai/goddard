@@ -3294,6 +3294,16 @@
     "ja": "再試行",
     "zh-CN": "重试"
   },
+  "settings.recent_transcript_limit": {
+    "en": "Keep recent task transcripts in memory",
+    "ja": "最近のタスクの会話履歴をメモリに保持",
+    "zh-CN": "在内存中保留最近任务的会话记录"
+  },
+  "settings.recent_transcript_limit_description": {
+    "en": "Reopen recent tasks faster and keep their running transcripts updated. Includes the current task; 0 disables recent-task retention. Higher values use more memory.",
+    "ja": "最近のタスクをすばやく開き、進行中の会話履歴を最新の状態に保ちます。現在のタスクも含まれます。0 にすると最近のタスクを保持しません。値を大きくするとメモリ使用量が増えます。",
+    "zh-CN": "更快地重新打开最近的任务，并让这些任务的会话记录保持更新。包括当前任务。设为 0 将关闭保留功能。数值越大，占用的内存越多。"
+  },
   "providers.coding_agents": {
     "en": "Coding agents",
     "ja": "コーディングエージェント",

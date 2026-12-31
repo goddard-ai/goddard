@@ -32,6 +32,7 @@ const base: DisplayPreferences = {
   employeeChatsInBossPanel: true,
   sidebarEmployeeGroups: true,
   sidebarGroupRelatedTasks: true,
+  recentTranscriptLimit: 3,
   sidebarDayStartHour: 4,
 }
 function fixture() {
@@ -123,8 +124,8 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(12)
-      expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
+      expect(rows).toHaveLength(13)
+      expect(rows[1]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
         expect(link?.query).toBeTruthy()
@@ -270,4 +271,23 @@ test('sidebar tags default on and disabling them stays local to the profile', ()
   for (const locale of ['en', 'ja', 'zh-CN'] as const) {
     expect(sidebarSettings(locale, '⌘1–⌘9').map((row) => row.field)).toEqual(['sidebarShortcutTags'])
   }
+})
+
+test('recent transcript options include an imported non-preset count in sorted order', () => {
+  const { save, read } = fixture()
+  const options = sidebarSettings('en', '', undefined, 43)[0]!.options
+  expect(options.map((o) => Number(o.value))).toEqual([
+    ...Array.from({ length: 21 }, (_, i) => i),
+    43,
+    50,
+    100,
+  ])
+  expect(sidebarSettings('en', '')[0]!.options.length).toBe(23)
+  for (const count of [0, 1, 17, 50, 100]) {
+    save('recentTranscriptLimit', String(count))
+    expect(read().recentTranscriptLimit).toBe(count)
+  }
+  for (const value of ['101', '-1', '', '03', 'false'])
+    expect(() => save('recentTranscriptLimit', value)).toThrow()
+  expect(read('b').recentTranscriptLimit).toBe(3)
 })

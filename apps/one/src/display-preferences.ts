@@ -23,6 +23,7 @@ export type DisplayPreferences = {
   employeeChatsInBossPanel: boolean
   sidebarEmployeeGroups: boolean
   sidebarGroupRelatedTasks: boolean
+  recentTranscriptLimit: number
   sidebarDayStartHour: number
 }
 export function languagePreference(value: unknown): Language {
@@ -63,6 +64,9 @@ function edit(field: keyof DisplayPreferences, value: string): Partial<DisplayPr
     }
     case 'pasteSubmitWords':
       return { pasteSubmitWords: value.trim() }
+    case 'recentTranscriptLimit':
+      if (/^(0|[1-9][0-9]?|100)$/.test(value)) return { recentTranscriptLimit: Number(value) }
+      break
     case 'sidebarDayStartHour':
       if (/^[0-6]$/.test(value)) return { sidebarDayStartHour: Number(value) }
       break
@@ -94,6 +98,7 @@ export function restoreDisplayPreferences(
     employeeChatsInBossPanel: base.employeeChatsInBossPanel,
     sidebarEmployeeGroups: base.sidebarEmployeeGroups,
     sidebarGroupRelatedTasks: base.sidebarGroupRelatedTasks,
+    recentTranscriptLimit: base.recentTranscriptLimit,
     sidebarDayStartHour: base.sidebarDayStartHour,
   }
   for (const field of Object.keys(next) as (keyof DisplayPreferences)[]) {
@@ -119,6 +124,7 @@ export function saveDisplayPreference(
 }
 
 export const sidebarTitles = {
+  recentTranscriptLimit: 'settings.recent_transcript_limit',
   sidebarDayStartHour: 'settings.sidebar_day_start',
   sidebarGroupRelatedTasks: 'settings.sidebar_group_related_tasks',
   taskReadDelaySeconds: 'settings.task_read_delay',
@@ -132,7 +138,12 @@ export const sidebarTitles = {
   pasteSubmitWords: 'settings.composer_paste_submit_word',
   keepScrollOnSend: 'settings.transcript_keep_scroll_on_send',
 } as const
-export function sidebarSettings(locale: DesktopLocale, query: string, nextUnreadHint?: string) {
+export function sidebarSettings(
+  locale: DesktopLocale,
+  query: string,
+  nextUnreadHint?: string,
+  recentLimit = 3,
+) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const unread = t('command_palette.go_to_next_unread_completion')
   const action = nextUnreadHint ? `${unread} (${nextUnreadHint})` : unread
@@ -148,6 +159,9 @@ export function sidebarSettings(locale: DesktopLocale, query: string, nextUnread
       : desktopText(locale, 'settings.dormant_after_days', { count: value })
   }
   const terms = query.trim().toLowerCase().split(/\s+/)
+  const limits = [...new Set([...Array.from({ length: 21 }, (_, index) => index), 50, 100, recentLimit])]
+    .sort((a, b) => a - b)
+    .map((value) => ({ value: String(value), label: String(value) }))
   const dayOptions = Array.from({ length: 7 }, (_, hour) => ({
     value: String(hour),
     label:
@@ -170,9 +184,11 @@ export function sidebarSettings(locale: DesktopLocale, query: string, nextUnread
             value: String(value),
             label: formatValue(String(value)),
           }))
-        : field === 'sidebarDayStartHour'
-          ? dayOptions
-          : []
+        : field === 'recentTranscriptLimit'
+          ? limits
+          : field === 'sidebarDayStartHour'
+            ? dayOptions
+            : []
       return {
         field,
         label: t(title),
