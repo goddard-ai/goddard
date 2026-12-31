@@ -5,16 +5,18 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
 )
 
 // A grant follows one live employee ticket. Mutable composer receipts are
 // deliberately excluded from the identity so an ordinary steer cannot revoke it.
-type employeeComputerGrant struct {
+type employeeAssignment struct {
 	supervisor, reservation string
 	generation              uint64
 }
 
-func readComputerGrant(raw json.RawMessage, task string) (*employeeComputerGrant, error) {
+func permissionEmployee(raw json.RawMessage, task string) (map[string]json.RawMessage, error) {
 	role, _, err := decodePromptRoles(raw, [2]string{task, task})
 	if err != nil {
 		return nil, err
@@ -44,12 +46,20 @@ func readComputerGrant(raw json.RawMessage, task string) (*employeeComputerGrant
 			continue
 		}
 		if current != nil {
-			return nil, errors.New("ambiguous employee computer permission")
+			return nil, errors.New("ambiguous employee permission")
 		}
 		current = employee
 	}
 	if current == nil || !continuityPresent(current["permissions"]) {
 		return nil, nil
+	}
+	return current, nil
+}
+
+func readComputerGrant(raw json.RawMessage, task string) (*employeeAssignment, error) {
+	current, err := permissionEmployee(raw, task)
+	if err != nil || current == nil {
+		return nil, err
 	}
 	permissions, err := continuityObject(current["permissions"])
 	if err != nil {
@@ -63,6 +73,10 @@ func readComputerGrant(raw json.RawMessage, task string) (*employeeComputerGrant
 	if err != nil || goal == "assistant" {
 		return nil, err
 	}
+	return activeEmployeeAssignment(current)
+}
+
+func activeEmployeeAssignment(current map[string]json.RawMessage) (*employeeAssignment, error) {
 	lifecycle, err := planStringDefault(current, "state", "working")
 	if err != nil || lifecycle != "working" && lifecycle != "dispatching" {
 		return nil, err
@@ -81,7 +95,7 @@ func readComputerGrant(raw json.RawMessage, task string) (*employeeComputerGrant
 	if err != nil {
 		return nil, err
 	}
-	return &employeeComputerGrant{supervisor, ticket.Reservation, ticket.Generation}, nil
+	return &employeeAssignment{supervisor, ticket.Reservation, ticket.Generation}, nil
 }
 
 // EmployeeComputerAuthority captures the assignment from the launch snapshot
@@ -101,5 +115,53 @@ func EmployeeComputerAuthority(db *sql.DB, raw json.RawMessage, task string) (fu
 			return errors.New("employee computer permission is no longer active")
 		}
 		return nil
+	}, nil
+}
+
+func integrationAssignment(raw json.RawMessage, task string) (string, []string, error) {
+	employee, err := permissionEmployee(raw, task)
+	if err != nil || employee == nil {
+		return "ungranted", nil, err
+	}
+	if !continuityPresent(employee["permissions"]) {
+		return "ungranted", nil, nil
+	}
+	permissions, err := continuityObject(employee["permissions"])
+	if err != nil {
+		return "", nil, err
+	}
+	if !continuityPresent(permissions["integrationIds"]) {
+		return "ungranted", nil, nil
+	}
+	ids, err := continuityRequired[[]string](permissions, "integrationIds")
+	if err != nil || len(ids) == 0 {
+		return "ungranted", nil, err
+	}
+	assignment, err := activeEmployeeAssignment(employee)
+	if err != nil || assignment == nil {
+		return "ungranted", nil, err
+	}
+	key := assignment.supervisor + "/" + assignment.reservation + "/" + strconv.FormatUint(assignment.generation, 10)
+	return key, ids, nil
+}
+
+// EmployeeIntegrations binds the launch whitelist to a single assignment.
+// The proxy also checks the live roster, so revocations apply between calls.
+func EmployeeIntegrations(ctx context.Context, db *sql.DB, task string) (string, []string, func(context.Context, string) bool, error) {
+	raw, _, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	key, ids, err := integrationAssignment(raw, task)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	return key, ids, func(ctx context.Context, id string) bool {
+		snapshot, _, err := ReadSnapshot(ctx, db)
+		if err != nil {
+			return false
+		}
+		current, grants, err := integrationAssignment(snapshot, task)
+		return err == nil && current == key && slices.Contains(ids, id) && slices.Contains(grants, id)
 	}, nil
 }

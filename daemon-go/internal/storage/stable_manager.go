@@ -353,6 +353,10 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		initial := cloneStableSessionOptions(opts.sessionOptions())
 		handle.appliedOptions = &initial
 	}
+	if opts != nil && opts.ScopedMCP != nil && opts.BossAuthorize != nil && !stopCompleted {
+		opts.ScopedMCP.Bind(row.RuntimeInstance, row.RuntimeSessionID)
+		opts.ScopedMCP.Activate()
+	}
 	m.attachments[id] = handle
 	return handle, nil
 }

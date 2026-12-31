@@ -2,6 +2,7 @@ package boss
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -53,5 +54,39 @@ func TestEmployeeComputerAuthority(t *testing.T) {
 	}
 	if err = check(ctx); err == nil {
 		t.Fatal("reticketed employee retained old kernel")
+	}
+}
+
+func TestEmployeeIntegrationsFollowActiveTicket(t *testing.T) {
+	const task = "10000000-0000-4000-8000-000000000001"
+	const supervisor = "10000000-0000-4000-8000-000000000002"
+	const raw = `{"revision":1,"identity":{"id":"` + supervisor + `"},"employees":[{"sessionId":"` + task + `","supervisorId":"` + supervisor + `","permissions":{"integrationIds":["remote"]},"state":"dispatching","ticket":{"generation":1,"reservation":"10000000-0000-4000-8000-000000000003"}}]}`
+	db, ctx := testDB(t), t.Context()
+	rev, err := SaveSnapshot(ctx, db, nil, json.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, ids, allowed, err := EmployeeIntegrations(ctx, db, task)
+	if err != nil || len(ids) != 1 || !allowed(ctx, "remote") || allowed(ctx, "other") {
+		t.Fatalf("initial permissions: %v", err)
+	}
+	_, ids, principal, err := EmployeeIntegrations(ctx, db, supervisor)
+	if err != nil || len(ids) != 0 || principal(ctx, "remote") {
+		t.Fatalf("principal permissions: %v", err)
+	}
+	for i, change := range []string{
+		strings.Replace(raw, "dispatching", "working", 1),
+		strings.Replace(raw, "remote", "other", 1),
+		strings.Replace(raw, "dispatching", "expired", 1),
+		strings.Replace(raw, `"generation":1`, `"generation":2`, 1),
+	} {
+		change = strings.Replace(change, `"revision":1`, `"revision":`+strconv.Itoa(i+2), 1)
+		rev, err = SaveSnapshot(ctx, db, &rev, json.RawMessage(change))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if allowed(ctx, "remote") != (i == 0) || allowed(ctx, "other") {
+			t.Fatalf("incorrect grant after update %d", i)
+		}
 	}
 }

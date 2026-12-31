@@ -23,8 +23,9 @@ type Upstream struct {
 }
 
 type grant struct {
-	task string
-	ids  map[string]struct{}
+	scope *ManagedMCP
+	task  string
+	ids   map[string]struct{}
 }
 
 // Proxy forwards requests after checking the install or task-scoped token.
@@ -86,17 +87,31 @@ func (p *Proxy) RevokeTask(task string) {
 }
 
 func (p *Proxy) permits(token, id string) bool {
+	return p.authorized(context.Background(), token, id)
+}
+
+func (p *Proxy) authorized(ctx context.Context, token, id string) bool {
 	if token == p.master {
 		return true
 	}
 	p.mu.RLock()
-	defer p.mu.RUnlock()
 	item, ok := p.grants[token]
+	p.mu.RUnlock()
 	if !ok {
 		return false
 	}
-	_, ok = item.ids[id]
-	return ok
+	if _, ok = item.ids[id]; !ok {
+		return false
+	}
+	if item.scope != nil {
+		if !item.scope.current(ctx, id) {
+			return false
+		}
+		p.mu.RLock()
+		defer p.mu.RUnlock()
+		return p.grants[token].scope == item.scope
+	}
+	return true
 }
 
 var skipHeaders = map[string]bool{"authorization": true, "connection": true, "content-length": true, "host": true, "keep-alive": true, "proxy-authenticate": true, "proxy-authorization": true, "te": true, "trailer": true, "transfer-encoding": true, "upgrade": true}
@@ -127,7 +142,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	authorization := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(authorization, "Bearer ")
-	if !ok || !p.permits(token, id) {
+	if !ok || !p.authorized(r.Context(), token, id) {
 		writeError(w, http.StatusUnauthorized, "missing token or integration not granted")
 		return
 	}

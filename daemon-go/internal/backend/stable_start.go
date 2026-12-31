@@ -20,6 +20,7 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
+	ManagedMCP            func(context.Context, string, string, bool) (storage.ScopedMCP, error)
 	EmployeeComputer      func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) error, error)
 	launchComputer        func(context.Context, string) (*computerKernel, string, error)
 	LaunchSubagents       func(string) (subagents.Choices, error)
@@ -246,7 +247,20 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 			opts.Subagents = nil
 		}
 	}
-	if cfg.LaunchMCP != nil {
+	if opts.BossAuthorize != nil && cfg.ManagedMCP != nil {
+		opts.ScopedMCP, err = cfg.ManagedMCP(ctx, task, opts.Provider, opts.BossCoordinator)
+		if err != nil {
+			return nil, err
+		}
+		if opts.ScopedMCP == nil {
+			return nil, errors.New("missing managed integration scope")
+		}
+		defer func() {
+			if opts.ScopedMCP != nil {
+				opts.ScopedMCP.Revoke()
+			}
+		}()
+	} else if cfg.LaunchMCP != nil {
 		opts.MCP, err = cfg.LaunchMCP(opts.Provider, opts.BossAuthorize != nil || opts.BossCoordinator)
 		if err != nil {
 			return nil, err
@@ -341,6 +355,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
+	route.scopedMCP, opts.ScopedMCP = opts.ScopedMCP, nil
 	if computer != nil {
 		b.bindComputer(cfg.Context, task, route, computer)
 		computer = nil

@@ -21,6 +21,7 @@ import (
 // product features must be declared by the caller and are refused until their
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
+	ScopedMCP                                                       ScopedMCP
 	Provider, Mode, CWD, Binary                                     string
 	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset *string
 	EnsureOpenCode                                                  func(context.Context) error
@@ -36,6 +37,14 @@ type StableAdmissionOptions struct {
 	BossCoordinator   bool
 	AutomationNewTask bool
 	agentPrepared     *runtimeipc.AgentProvisioning
+}
+
+// ScopedMCP delays credential activation until the managed launch fence
+// has committed. The route owner releases it on startup failure or retirement.
+type ScopedMCP interface {
+	Bind(instance, session string) MCPLaunch
+	Activate()
+	Revoke()
 }
 
 // MCPLaunch is the authorized per-launch integration configuration.
@@ -471,9 +480,14 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		}
 		opts.agentPrepared = &prepared
 	}
-	launch, err := stableLaunchPayload(opts, snapshot, columns)
-	if err != nil {
-		return nil, err
+	var launch json.RawMessage
+	if opts.ScopedMCP == nil {
+		launch, err = stableLaunchPayload(opts, snapshot, columns)
+		if err != nil {
+			return nil, err
+		}
+	} else if opts.BossAuthorize == nil || opts.MCP.Configured() {
+		return nil, errors.New("invalid managed MCP admission")
 	}
 	check, err := m.live.db.Conn(ctx)
 	if err != nil {
@@ -499,6 +513,14 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	owner, err := m.controllers.Get(ctx, root, credential, hello)
 	if err != nil {
 		return nil, err
+	}
+	namespace, instance := owner.Identity()
+	if opts.ScopedMCP != nil {
+		opts.MCP = opts.ScopedMCP.Bind(instance, attempt)
+		launch, err = stableLaunchPayload(opts, snapshot, columns)
+		if err != nil {
+			return nil, err
+		}
 	}
 	stream, err := owner.OpenStream(ctx)
 	if err != nil {
@@ -530,7 +552,6 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		_ = stream.Close()
 		return nil, err
 	}
-	namespace, instance := owner.Identity()
 	if err = validateAdmissionInventory(inventory, owner.Grant().Epoch, instance, attempt); err != nil {
 		_ = stream.Close()
 		return nil, err
@@ -563,6 +584,9 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		_ = conn.Close()
 		return nil, err
+	}
+	if opts.ScopedMCP != nil {
+		opts.ScopedMCP.Activate()
 	}
 	receipt, err := owner.Execute(ctx, attempt, nil, action)
 	if err != nil {

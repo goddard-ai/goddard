@@ -235,15 +235,6 @@ func (b *StableRuntimeBackend) WaitComputerShutdown() {
 	b.computerWorkers.Wait()
 }
 
-// Reject new work synchronously with route removal. Pipe teardown and
-// process reaping stay off the backend lock.
-func (r *stableStopRoute) retire() {
-	if r.computer != nil {
-		r.computer.invalidate()
-	}
-	close(r.retired)
-}
-
 // A private REPL caches app and task approvals. Discard its state when
 // access is revoked, even if the next request arrives after re-enabling.
 func (b *StableRuntimeBackend) updateComputerAccess(before, after []byte) {

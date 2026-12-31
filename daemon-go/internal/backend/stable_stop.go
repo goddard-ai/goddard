@@ -20,6 +20,7 @@ type stableStopper interface {
 	StopCurrentAndNotify(context.Context, string, uint64, storage.StopLabels, func() (string, error), func(error)) (runtimeipc.CommandReceipt, error)
 }
 type stableStopRoute struct {
+	scopedMCP    storage.ScopedMCP
 	mu           sync.Mutex
 	settingsGate chan struct{}
 	retired      chan struct{}
@@ -86,6 +87,18 @@ type StableRuntimeBackend struct {
 
 // StableStopBackend retains the earlier experimental name.
 type StableStopBackend = StableRuntimeBackend
+
+// Reject new work synchronously with route removal. Pipe teardown and
+// process reaping stay off the backend lock.
+func (r *stableStopRoute) retire() {
+	if r.computer != nil {
+		r.computer.invalidate()
+	}
+	if r.scopedMCP != nil {
+		r.scopedMCP.Revoke()
+	}
+	close(r.retired)
+}
 
 // Bind installs the task's current daemon runtime and sequences its events.
 // Replacement waits for an in-flight Stop on the previous route.

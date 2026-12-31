@@ -377,6 +377,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 		var integrationAddress, integrationToken string
 		var files *integrations.FileDelivery
+		var integrationProxy *integrations.Proxy
 		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
 			credentials := &integrations.CredentialManager{Store: secretStore}
 			settings.ConnectIntegration = func(ctx context.Context, current []byte, id, variant, key string, providers json.RawMessage) (json.RawMessage, error) {
@@ -425,6 +426,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			}
 			defer listener.Close()
 			defer proxy.Close()
+			var ok bool
+			integrationProxy, ok = proxy.Handler.(*integrations.Proxy)
+			if !ok {
+				return errors.New("missing integration proxy authority")
+			}
 			integrationAddress, integrationToken = listener.Addr().String(), token
 			files = &integrations.FileDelivery{
 				Goose:    slices.Contains(capabilities.Capabilities, "goose-mcp-v1"),
@@ -514,6 +520,21 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					fmt.Fprintf(stderr, "runtime event pump: %v\n", exit.Err)
 				}
 			},
+		}
+		if files != nil {
+			runtime.Start.ManagedMCP = func(ctx context.Context, task, provider string, coordinator bool) (storage.ScopedMCP, error) {
+				assignment := "coordinator"
+				var ids []string
+				authorize := func(context.Context, string) bool { return false }
+				if !coordinator {
+					var err error
+					assignment, ids, authorize, err = boss.EmployeeIntegrations(ctx, state.DB, task)
+					if err != nil {
+						return nil, err
+					}
+				}
+				return files.Managed(integrationProxy, task, provider, assignment, ids, codexStdio, authorize)
+			}
 		}
 		runtime.Start.ConfigureComputerUse(metadata.Blobs)
 		if err := configureLocalAgents(runtimeCtx, state, runtime, settings, home, executable, *agentHelper, stderr); err != nil {

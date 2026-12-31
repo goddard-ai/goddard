@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -31,6 +32,59 @@ func TestStableStartWebSocketAdmitsAndSupervisesRustRuntime(t *testing.T) {
 	}
 	t.Run("activation failure", func(t *testing.T) { testStableStartWebSocket(t, "codex", true, false, "") })
 	t.Run("agent admission", func(t *testing.T) { testStableStartWebSocket(t, "codex", false, true, "") })
+}
+
+type recordedMCP struct {
+	storage.ScopedMCP
+	token string
+}
+
+func (m *recordedMCP) Bind(instance, session string) storage.MCPLaunch {
+	launch := m.ScopedMCP.Bind(instance, session)
+	m.token = launch.ProxyToken
+	return launch
+}
+
+func fixtureMCP(t *testing.T, backend *StableRuntimeBackend, db *sql.DB) func(int) string {
+	t.Helper()
+	files := &integrations.FileDelivery{Home: t.TempDir(), Address: "127.0.0.1:12345", Token: "fixture-master", Read: func() ([]byte, error) {
+		return []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"remote","transport":"http","url":"https://example.invalid"}]}`), nil
+	}}
+	proxy, err := integrations.NewProxy(files.Token, func(context.Context, string) (*integrations.Upstream, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scope *recordedMCP
+	backend.Start.ManagedMCP = func(ctx context.Context, task, provider string, coordinator bool) (storage.ScopedMCP, error) {
+		assignment, ids, authorize := "ticket", []string{"remote"}, func(context.Context, string) bool { return !coordinator }
+		if db != nil {
+			var err error
+			assignment, ids, authorize, err = boss.EmployeeIntegrations(ctx, db, task)
+			if err != nil {
+				return nil, err
+			}
+		}
+		m, err := files.Managed(proxy, task, provider, assignment, ids, true, authorize)
+		if err != nil {
+			return nil, err
+		}
+		scope = &recordedMCP{ScopedMCP: m}
+		return scope, nil
+	}
+	return func(status int) string {
+		t.Helper()
+		if scope == nil || scope.token == "" || scope.token == files.Token {
+			t.Fatal("missing scoped launch token")
+		}
+		req := httptest.NewRequest("POST", "/mcp/remote", nil)
+		req.Header.Set("Authorization", "Bearer "+scope.token)
+		rec := httptest.NewRecorder()
+		proxy.ServeHTTP(rec, req)
+		if rec.Code != status {
+			t.Fatalf("proxy returned %d, want %d", rec.Code, status)
+		}
+		return scope.token
+	}
 }
 
 func TestStableBossDispatchThroughRustRuntime(t *testing.T) {
@@ -218,17 +272,20 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	if bossPath != "" {
 		const runtime = "00000000-0000-4000-8000-000000000042"
 		const supervisor = "00000000-0000-4000-8000-000000000012"
+		checkScope := fixtureMCP(t, backend, nil)
 		rejected := errors.New("fixture denied Boss authority")
 		opts := storage.StableAdmissionOptions{Provider: provider, Binary: "/fixture/provider", CWD: t.TempDir(), Mode: "ask"}
 		opts.BossAuthorize = func(context.Context, *sql.Conn) error { return rejected }
 		if err = backend.StartBossRuntime(ctx, fixtureID, runtime, opts); !errors.Is(err, rejected) {
 			t.Fatalf("launch fence bypassed authorization: %v", err)
 		}
+		checkScope(401)
 		authorize := func(context.Context, *sql.Conn) error { return nil }
 		opts.BossAuthorize = authorize
 		if err = backend.StartBossRuntime(ctx, fixtureID, runtime, opts); err != nil {
 			t.Fatal(err)
 		}
+		checkScope(404) // Authorized, with no upstream in this fixture.
 		if _, err = backend.SubmitBossDispatchPrompt(ctx, fixtureID, runtime, "rejected dispatch", supervisor, storage.BossDispatchIdentity{Generation: 1}, func(context.Context, *sql.Conn) error { return rejected }); !errors.Is(err, rejected) {
 			t.Fatalf("prompt fence bypassed authorization: %v", err)
 		}
@@ -257,6 +314,8 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		if _, err = storage.FindBossDispatchSubmission(ctx, conn, fixtureID, changed); err == nil {
 			t.Fatal("reticketed generation reused an earlier submission")
 		}
+		backend.Unbind(fixtureID, runtime)
+		checkScope(401)
 
 		return
 	}
@@ -1349,6 +1408,12 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 		t.Fatal(err)
 	}
 	raw := json.RawMessage(`{"revision":1,"identity":{"id":"` + supervisor + `"},"employees":[{"sessionId":"` + fixtureID + `","supervisorId":"` + supervisor + `","state":"queued","jobTitle":"Fixture dispatch","ticket":{"generation":1,"sequence":1,"provider":"codex","model":"fixture","project":` + string(projectJSON) + `,"prompt":"scheduler launch"}}]}`)
+	var checkScope func(int) string
+	var originalToken string
+	if restart {
+		raw = json.RawMessage(strings.Replace(string(raw), `"state":"queued"`, `"permissions":{"integrationIds":["remote"]},"state":"queued"`, 1))
+		checkScope = fixtureMCP(t, backend, db)
+	}
 	if computer {
 		raw = json.RawMessage(strings.Replace(string(raw), `"state":"queued"`, `"permissions":{"computerUse":true},"state":"queued"`, 1))
 		settings := evaluationFixture(t, `{"computer_use_enabled":true,"computer_use_experiment_enabled":true}`)
@@ -1453,7 +1518,9 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 			if route == nil {
 				t.Fatal("fixture has no runtime to reconnect")
 			}
+			originalToken = checkScope(404)
 			backend.Unbind(fixtureID, completed.acceptance.Runtime)
+			checkScope(401)
 			owner := route.owner.(*storage.ManagedStableAttachment)
 			if err = owner.Close(); err != nil {
 				t.Fatal(err)
@@ -1470,6 +1537,7 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 			start.Manager = storage.NewStableRuntimeManager(live, &runtimeipc.ControllerRegistry{})
 			backend = &StableRuntimeBackend{Hub: hub, Sessions: live, Start: &start}
 			start.IngressBackend = backend
+			checkScope = fixtureMCP(t, backend, db)
 			model := "fixture"
 			opts = &storage.StableAdmissionOptions{Provider: "codex", Mode: "ask", CWD: project, Binary: "/fixture/provider", Model: &model,
 				BossAuthorize: func(context.Context, *sql.Conn) error { return nil }}
@@ -1510,6 +1578,9 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 	stored, revision, err := boss.ReadSnapshot(ctx, db)
 	if err != nil || !strings.Contains(string(stored), `"state":"working"`) {
 		t.Fatalf("Boss dispatch was not confirmed: %s %v", stored, err)
+	}
+	if restart && checkScope(404) != originalToken {
+		t.Fatal("recovery changed provider credential")
 	}
 	if computer {
 		backend.mu.Lock()
