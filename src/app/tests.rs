@@ -18153,37 +18153,83 @@ mod live_employee_approvals {
         )));
     }
 
+    fn append_long_boss_answer(waku: &mut Waku, ids: &TwoEmployees, request: Uuid) {
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let key = waku.transcript_boss_chat_key().unwrap();
+        let state = waku.boss_ui.states.get_mut(&key).unwrap();
+        let id = Uuid::new_v4();
+        state.chat_events.push(Event {
+            id,
+            request_id: request,
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Answer { intent: None, text: "Details.\n\n".repeat(50) },
+        });
+        state.chat_timeline.events.insert(id);
+        state.chat_appearances.push(Appearance {
+            id, event_id: id, group_id: id, repeated_context: false,
+            priority_after: None, priority_before: None,
+        });
+        state.revision += 1;
+        waku.state.boss_chat_seen_events.insert(id);
+        waku.index_boss_chat_rows();
+    }
+
+    #[gpui::test]
+    fn boss_chat_backward_scroll_crosses_a_short_prompt_evenly(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        use waku_protocol::boss_chat::RequestStatus;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (request, _) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
+        let list = update_app(vcx, &view, |waku, _, cx| {
+            let key = waku.transcript_boss_chat_key().unwrap();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            state.chat_requests.last_mut().unwrap().status = RequestStatus::Completed;
+            append_long_boss_answer(waku, &ids, request);
+            waku.pin_transcript_for_disclosure();
+            let list = waku.active_transcript_rows().clone();
+            list.scroll_to(ListOffset { item_ix: 2, offset_in_item: Pixels::ZERO });
+            cx.notify();
+            list
+        });
+        vcx.run_until_parked();
+        // The prompt text leaves the window before its request card. A
+        // spurious "Show more" would push the answer down, then pull it back.
+        let start = list.bounds_for_item(2).unwrap().top();
+        let height = list.measured_heights(1..2)[0].unwrap();
+        for step in 1..=(f32::from(height) / 2.) as usize {
+            vcx.simulate_event(ScrollEvent {
+                position: list.viewport_bounds().center(),
+                delta: ScrollDelta::Pixels(point(Pixels::ZERO, px(2.))),
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+            let movement = list.bounds_for_item(2).unwrap().top() - start;
+            assert!(
+                (movement - px(2. * step as f32)).abs() < px(1.),
+                "step {step} moved {movement:?}",
+            );
+        }
+    }
+
     #[gpui::test]
     fn boss_chat_scrolls_evenly_past_a_request_split_by_a_quote(
         cx: &mut gpui::TestAppContext,
     ) {
         use gpui::{ScrollDelta, ScrollEvent};
-        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+        use waku_protocol::boss_chat::Appearance;
 
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         let (request, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
         let list = update_app(vcx, &view, |waku, _, cx| {
-            let key = waku.transcript_boss_chat_key().unwrap();
-            let state = waku.boss_ui.states.get_mut(&key).unwrap();
-            let id = Uuid::new_v4();
-            state.chat_events.push(Event {
-                id,
-                request_id: request,
-                created_at: 1,
-                project_id: Some(ids.project.id),
-                task_id: Some(ids.first),
-                outcome_id: None,
-                parent_id: None,
-                content: EventContent::Answer { intent: None, text: "Details.\n\n".repeat(50) },
-            });
-            state.chat_timeline.events.insert(id);
-            state.chat_appearances.push(Appearance {
-                id, event_id: id, group_id: id, repeated_context: false,
-                priority_after: None, priority_before: None,
-            });
-            state.revision += 1;
-            waku.state.boss_chat_seen_events.insert(id);
-            waku.index_boss_chat_rows();
+            append_long_boss_answer(waku, &ids, request);
             waku.pin_transcript_for_disclosure();
             let list = waku.active_transcript_rows().clone();
             list.scroll_to(ListOffset { item_ix: 1, offset_in_item: Pixels::ZERO });

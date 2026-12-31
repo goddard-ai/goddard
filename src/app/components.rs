@@ -1592,10 +1592,9 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                                                 body.max_h(px(viewport_max))
                                             })
                                             // Track, don't scroll: the handle
-                                            // still reports `max_offset` under
-                                            // `overflow_hidden`, which both the
-                                            // overflow probe and transcript
-                                            // search's set_offset reveal use.
+                                            // exposes the body bounds for the
+                                            // overflow probe and lets search
+                                            // reveal matches inside the clip.
                                             .when_some(user_message_viewport, |body, viewport| {
                                                 body.track_scroll(&viewport.scroll_handle)
                                             })
@@ -1613,7 +1612,12 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                                         body.child(
                                             canvas(
                                                 move |_, _, cx| {
-                                                    let clipped = scroll.max_offset().y > px(0.5);
+                                                    // GPUI's scroll extent can include the gap to
+                                                    // y=0 when the body is above the window. Compare
+                                                    // heights so scrolling cannot add "Show more".
+                                                    let clipped = scroll.bounds_for_item(0).is_some_and(|body| {
+                                                        body.size.height > scroll.bounds().size.height + px(0.5)
+                                                    });
                                                     if overflowing.replace(clipped) != clipped {
                                                         cx.notify(owner);
                                                     }
