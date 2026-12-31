@@ -5287,6 +5287,74 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "captureTarget"
+            },
+            "observation": {
+              "$ref": "#/definitions/QaReportObservation"
+            }
+          },
+          "required": [
+            "type",
+            "observation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "putMedia"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/definitions/QaReportMediaKind"
+            },
+            "dataBase64": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision",
+            "kind",
+            "dataBase64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "dropMedia"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/definitions/QaReportMediaKind"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision",
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "discardDraft"
             },
             "id": {
@@ -5331,6 +5399,9 @@
             },
             "id": {
               "type": "string"
+            },
+            "abandonUnsentRevision": {
+              "type": "integer"
             }
           },
           "required": [
@@ -5358,6 +5429,16 @@
             "repair"
           ],
           "additionalProperties": false
+        }
+      ]
+    },
+    "QaReportMediaKind": {
+      "anyOf": [
+        {
+          "const": "screenshot"
+        },
+        {
+          "const": "recording"
         }
       ]
     },
@@ -5655,6 +5736,25 @@
           "required": [
             "type",
             "routing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "qaReportCaptureTarget"
+            },
+            "processGroups": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "processGroups"
           ],
           "additionalProperties": false
         },
