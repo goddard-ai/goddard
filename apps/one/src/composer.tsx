@@ -19,6 +19,8 @@ import type { TerminalAccess } from './terminal-shortcuts'
 import { AccessCommandHost, type AccessCommand } from './workspace-keyboard-picker'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
+import type { ComposerDictation } from './composer-dictation'
+import { DictationChip } from './dictation-chip'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
 import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
@@ -151,6 +153,7 @@ function EditableComposer({
   client,
   focusRequest,
   promptHandle,
+  dictation,
   composerKeys,
   onFirstPromptResolved,
   onSubmittedPrompt,
@@ -209,6 +212,7 @@ function EditableComposer({
   draftProjectId?: string
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
+  dictation?: ComposerDictation
   composerKeys?: ReturnType<typeof import('./composer-type-focus').composerRouting>
   onFirstPromptResolved?: (taskId: string) => void
   onSubmittedPrompt?: (draft: ComposerDraft) => void
@@ -307,7 +311,12 @@ function EditableComposer({
     !promptBlocked &&
     !transitioning &&
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline')
-  useEffect(() => {
+  const showDictation = dictation && promptHandle && editable && !sending && !sendBlocked && !uncertain
+  useLayoutEffect(() => {
+    if (!showDictation) return
+    return dictation.bind(visitKey, text => promptHandle.current?.insert(text) ?? false)
+  }, [dictation, showDictation, visitKey, promptHandle])
+  useLayoutEffect(() => {
     if (!promptHandle) return
     const handle: ComposerPromptHandle = {
       taskId: task.id,
@@ -1490,6 +1499,7 @@ function EditableComposer({
               }}
             />
           )}
+          {showDictation && <DictationChip dictation={dictation} />}
           <div className={footer.spacer} />
           <SendButton
             type="button"

@@ -2,9 +2,9 @@ import { fontResources } from './bundled-fonts'
 import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { writeCuaSkill } from '../../../scripts/cua-api'
 import { previewLinkScheme } from '../src/desktop-deep-link'
@@ -63,6 +63,11 @@ run(
   ['scripts/one.ts', 'build', '--target', 'macos', '--signing-identity', identity, ...oneArgs],
   appDirectory,
 )
+run('/usr/bin/plutil', [
+  '-replace', 'NSMicrophoneUsageDescription', '-string',
+  'Goddard records speech when you start composer dictation and transcribes it locally on this Mac.',
+  join(bundle, 'Contents/Info.plist'),
+])
 // Desktop links are commands for the workspace, so keep them out of One's route table.
 run('/usr/bin/plutil', [
   '-insert', 'CFBundleURLTypes', '-json',
@@ -138,8 +143,17 @@ if (bundledSandbox && identity !== '-')
     '--entitlements', join(repository, 'scripts/shuru.entitlements'),
     '--identifier', 'ai.goddard.desktop.shuru', bundledSandbox,
   ])
-// One supplies the app entitlements during its initial signature.
-run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
+// Keep One's existing grants. Only the foreground client records dictation.
+const signing = mkdtempSync(join(tmpdir(), 'one-signing-'))
+try {
+  const entitlements = join(signing, 'app.entitlements')
+  writeFileSync(entitlements, execFileSync('/usr/bin/codesign',
+    ['--display', '--entitlements', '-', '--xml', bundle], { stdio: ['ignore', 'pipe', 'inherit'] }))
+  run('/usr/bin/plutil', ['-replace', 'com\\.apple\\.security\\.device\\.audio-input', '-bool', 'YES', entitlements])
+  run('codesign', [...signingFlags, '--preserve-metadata=requirements,flags', '--entitlements', entitlements, bundle])
+} finally {
+  rmSync(signing, { recursive: true, force: true })
+}
 // Helpers in Resources are sealed by the outer signature as resources.
 // Verify their executable signatures independently as well.
 for (const helper of [daemon, agent, host, repl]) {

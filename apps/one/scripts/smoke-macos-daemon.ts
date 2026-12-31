@@ -3892,6 +3892,9 @@ async function runSmoke() {
 
   const daemon = makeDaemon()
   const first = await connect(daemon)
+  const whistle = await first.request({ type: 'getWhistleStatus' })
+  if (whistle.type !== 'whistleStatus' || !whistle.available || whistle.downloaded)
+    throw new Error('Expected a bundled Whistle engine and an empty model directory in the preview fixture.')
   await checkComputerUse(bundle, data)
   if (legacy && checkQueue) {
     await checkQueue(first)

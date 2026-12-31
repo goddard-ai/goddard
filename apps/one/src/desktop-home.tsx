@@ -325,6 +325,8 @@ import { PromptPosition } from './use-prompt-landing'
 import { ResponseSpeed } from './message-footer'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { restoreActionJournal } from './action-journal-storage.macos'
+import { createComposerDictation } from './composer-dictation'
+import { dictationMicrophone } from './dictation-microphone.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { notificationOverrides, saveNotificationEdit, type NotificationEdit } from './notification-settings'
 import { createTaskNotifications } from './task-notifications.macos'
@@ -620,6 +622,8 @@ function DesktopWorkspace() {
     worktreeManagement: false,
     projectsPage: false,
     reviewQueue: false,
+    dictationExperiment: false,
+    dictationEnabled: true,
     automationsEnabled: false,
     friendsEnabled: false,
     githubInbox: false,
@@ -717,6 +721,14 @@ function DesktopWorkspace() {
   const focusedProject =
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
+  const [dictation] = useState(() => createComposerDictation(dictationMicrophone))
+  const localDictation = daemonConfig.kind === 'unconfigured' && desktopPreferences.dictationExperiment
+  const canDictate = localDictation && desktopPreferences.dictationEnabled
+  useLayoutEffect(() => {
+    dictation.connect(localDictation ? connectedClient : null, desktopPreferences.locale)
+    if (!canDictate) dictation.reset()
+  }, [dictation, localDictation, canDictate, connectedClient, desktopPreferences.locale])
+  useLayoutEffect(() => () => dictation.reset(), [dictation])
   const terminalClient = useRef<WakuClient | null>(null)
   if (connectedClient) terminalClient.current = connectedClient
   const maintenanceClient = terminalClient.current
@@ -1421,6 +1433,10 @@ function DesktopWorkspace() {
     try {
       preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
       Object.assign(terminalPreferences, readTerminalPreferences(desktopPreferencesOwner, preferences.terminal, localStorage))
+      for (const field of ['dictationExperiment', 'dictationEnabled'] as const) {
+        const saved = localStorage.getItem('one.' + field + '.' + desktopPreferencesOwner)
+        if (saved === '1' || saved === '0') preferences[field] = saved === '1'
+      }
       preferences.automationsEnabled = automationPreference(
         localStorage.getItem(automationsPreferenceKey(desktopPreferencesOwner)), preferences.automationsEnabled,
       )
@@ -10627,6 +10643,7 @@ function DesktopWorkspace() {
           >
           <Composer
             promptHandle={localPrompt}
+            dictation={canDictate && connectedClient ? dictation : undefined}
             composerKeys={composerKeys}
             onFirstPromptResolved={openStartedTask}
             onSubmittedPrompt={recordLocalPrompt}
@@ -11639,6 +11656,17 @@ function DesktopWorkspace() {
               setDaemonSettings(null)
             },
             notify: pushNotice,
+          }}
+          dictation={dictation}
+          dictationPreferences={daemonConfig.kind === 'unconfigured' ? desktopPreferences : null}
+          changeDictation={(field, enabled) => {
+            try {
+              localStorage.setItem('one.' + field + '.' + desktopPreferencesOwner, enabled ? '1' : '0')
+              setDesktopPreferences(current => ({ ...current, [field]: enabled }))
+              return true
+            } catch {
+              return false
+            }
           }}
           automationsEnabled={desktopPreferences.automationsEnabled}
           changeAutomations={enabled => {

@@ -59,6 +59,8 @@ export function readMacDesktopPreferences(): {
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
+  dictationExperiment: boolean
+  dictationEnabled: boolean
   automationsEnabled: boolean
   friendsEnabled: boolean
   workspace: import('./workspace-picker').WorkspacePreferences
@@ -118,6 +120,8 @@ export function readMacDesktopPreferences(): {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
+    dictationExperiment: false,
+    dictationEnabled: true,
     automationsEnabled: development,
     friendsEnabled: development,
     workspace: { accent: true, syncDefault: false, syncBranches: [] },
@@ -144,6 +148,8 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      composer_dictation_experiment_enabled?: unknown
+      composer_dictation_enabled?: unknown
       title_rewrites_enabled?: boolean
       local_workspace_accent?: unknown
       default_workspace?: unknown
@@ -261,6 +267,8 @@ export function readMacDesktopPreferences(): {
       employeeChatsInBossPanel: value.employee_chats_in_boss_panel !== false,
       sidebarEmployeeGroups: value.sidebar_employee_groups !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      dictationExperiment: value.composer_dictation_experiment_enabled === true,
+      dictationEnabled: value.composer_dictation_enabled !== false,
       guidedReading: importedGuidedReading(settings),
       compactOnSend: value.transcript_compact_on_send === true,
       keepScrollOnSend: value.transcript_keep_scroll_on_send === true,

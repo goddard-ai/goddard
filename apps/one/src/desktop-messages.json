@@ -2824,6 +2824,96 @@
     "ja": "過去のターンを読んでいる間は、プロンプトを送信してもスクロール位置を維持します。最新のターンを表示している場合は、新しいメッセージに移動します",
     "zh-CN": "发送提示词时，阅读较早轮次会保持滚动位置；查看最新轮次时会跳转到新消息"
   },
+  "settings.composer_dictation": {
+    "en": "Composer dictation",
+    "ja": "コンポーザーの音声入力",
+    "zh-CN": "编辑器语音听写"
+  },
+  "settings.composer_dictation_description": {
+    "en": "Record a short phrase with the microphone control and insert the offline transcription at the composer caret",
+    "ja": "マイクで短く話すと、Whistle がオフラインで文字起こしし、カーソル位置に挿入します",
+    "zh-CN": "使用麦克风录制短句，Whistle 会离线转写并插入到光标位置"
+  },
+  "settings.composer_dictation_downloading": {
+    "en": "Downloading…",
+    "ja": "ダウンロード中…",
+    "zh-CN": "正在下载…"
+  },
+  "settings.composer_dictation_model_ready": {
+    "en": "Whistle model ready",
+    "ja": "Whistle モデルの準備完了",
+    "zh-CN": "Whistle 模型已就绪"
+  },
+  "settings.composer_dictation_download": {
+    "en": "Download model",
+    "ja": "モデルをダウンロード",
+    "zh-CN": "下载模型"
+  },
+  "settings.composer_dictation_unavailable": {
+    "en": "Whistle dictation is unavailable on this Mac",
+    "ja": "この Mac では Whistle 音声入力を利用できません",
+    "zh-CN": "此 Mac 无法使用 Whistle 语音听写"
+  },
+  "settings.composer_dictation_download_failed": {
+    "en": "Whistle model download failed",
+    "ja": "Whistle モデルをダウンロードできませんでした",
+    "zh-CN": "Whistle 模型下载失败"
+  },
+  "settings.composer_dictation_download_error": {
+    "en": "Could not download Whistle model: %{error}",
+    "ja": "Whistle モデルをダウンロードできませんでした: %{error}",
+    "zh-CN": "无法下载 Whistle 模型：%{error}"
+  },
+  "composer.dictation_start": {
+    "en": "Start dictation",
+    "ja": "音声入力を開始",
+    "zh-CN": "开始听写"
+  },
+  "composer.dictation_stop": {
+    "en": "Stop dictation",
+    "ja": "音声入力を停止",
+    "zh-CN": "停止听写"
+  },
+  "composer.dictation_recording": {
+    "en": "Recording",
+    "ja": "録音中",
+    "zh-CN": "正在录音"
+  },
+  "composer.dictation_transcribing": {
+    "en": "Transcribing",
+    "ja": "文字起こし中",
+    "zh-CN": "正在转写"
+  },
+  "composer.dictation_downloading": {
+    "en": "Downloading model",
+    "ja": "モデルをダウンロード中",
+    "zh-CN": "正在下载模型"
+  },
+  "composer.dictation_mic_denied": {
+    "en": "Microphone access is disabled. Enable it in System Settings to dictate.",
+    "ja": "マイクへのアクセスが無効です。音声入力するにはシステム設定で有効にしてください。",
+    "zh-CN": "麦克风访问已关闭。请在系统设置中启用后再使用语音听写。"
+  },
+  "composer.dictation_capture_failed": {
+    "en": "Could not start microphone capture.",
+    "ja": "マイクを起動できませんでした。",
+    "zh-CN": "无法启动麦克风录音。"
+  },
+  "composer.dictation_no_audio": {
+    "en": "No audio was captured. Try speaking after recording starts.",
+    "ja": "音声を録音できませんでした。録音開始後に話してください。",
+    "zh-CN": "未录到音频。开始录音后请再讲话。"
+  },
+  "composer.dictation_not_recognized": {
+    "en": "No speech was recognized.",
+    "ja": "音声を認識できませんでした。",
+    "zh-CN": "未识别到语音。"
+  },
+  "composer.dictation_unexpected_response": {
+    "en": "Daemon returned an unexpected transcription response.",
+    "ja": "デーモンから予期しない文字起こし応答がありました。",
+    "zh-CN": "守护进程返回了意外的转写响应。"
+  },
   "settings.sidebar_draft_preview_color": {
     "en": "Draft preview color",
     "ja": "下書きプレビューの色",
@@ -8658,6 +8748,16 @@
     "en": "Integrations",
     "ja": "連携",
     "zh-CN": "集成"
+  },
+  "composer.dictation_retry": {
+    "en": "Activate the microphone to retry the saved recording.",
+    "ja": "マイクをオンにして、保存された録音を再試行します。",
+    "zh-CN": "激活麦克风以重试已保存的录音。"
+  },
+  "composer.dictation_return_to_retry": {
+    "en": "Return to the original chat and activate the microphone to retry the saved recording.",
+    "ja": "元のチャットに戻り、マイクをオンにして保存された録音を再試行してください。",
+    "zh-CN": "返回原聊天并激活麦克风，以重试已保存的录音。"
   },
   "boss.plan_retry": {
     "en": "Retry plan delivery",

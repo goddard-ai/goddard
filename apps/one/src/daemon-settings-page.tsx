@@ -37,6 +37,8 @@ import { notificationCards, type NotificationEdit } from './notification-setting
 import type { TaskNotificationPreferences } from './task-notification-observer'
 import { workspaceSettings, workspaceModes, syncBranchNames, type WorkspaceEdit } from './workspace-settings'
 import type { WorkspacePreferences } from './workspace-picker'
+import type { ComposerDictation } from './composer-dictation'
+import { MicrophoneIcon } from './dictation-chip'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { generalGitCards } from './general-git-settings'
 import { ProcessInfo } from 'one/macos/Foundation'
@@ -257,8 +259,10 @@ function SwitchCard({
   options,
   narrow,
   control,
+  afterControl,
   children,
 }: {
+  afterControl?: React.ReactNode
   control?: React.ReactNode
   children?: React.ReactNode
   narrow?: boolean
@@ -328,6 +332,7 @@ function SwitchCard({
             <span className={styles.thumb} />
           </button>
         ))}
+      {afterControl}
     </section>
   )
 }
@@ -339,6 +344,9 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  dictation,
+  dictationPreferences,
+  changeDictation,
   automationsEnabled,
   changeAutomations,
   selectedProvider,
@@ -374,6 +382,9 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  dictation: ComposerDictation
+  dictationPreferences: { dictationExperiment: boolean; dictationEnabled: boolean } | null
+  changeDictation(field: 'dictationExperiment' | 'dictationEnabled', enabled: boolean): boolean
   automationsEnabled: boolean
   changeAutomations(enabled: boolean): boolean
   selectedProvider?: ProviderKind
@@ -494,6 +505,21 @@ export function DaemonSettingsPage({
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
+  const model = useSnapshot(dictation.state)
+  const dictationCard = {
+    label: desktopText(locale, 'settings.composer_dictation'),
+    description: desktopText(locale, 'settings.composer_dictation_description'),
+    icon: <MicrophoneIcon size={16} />,
+  }
+  const [dictationFailed, setDictationFailed] = useState<string | null>(null)
+  const toggleDictation = (field: 'dictationExperiment' | 'dictationEnabled') => {
+    if (dictationPreferences)
+      setDictationFailed(changeDictation(field, !dictationPreferences[field]) ? null : field)
+  }
+  const experimentMatch = dictationPreferences && acknowledged &&
+    matchesExperiment(query, 'Sessions & agents', dictationCard)
+  const dictationMatch = dictationPreferences?.dictationExperiment &&
+    matchesExperiment(query, desktopText(locale, 'settings.group_sessions'), dictationCard)
   const automationExperiment = {
     label: desktopText(locale, 'experiments.automations_title'),
     description: desktopText(locale, 'experiments.automations_description'),
@@ -509,7 +535,7 @@ export function DaemonSettingsPage({
   )
   const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friends.rows).some(Boolean) ||
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
-  const experimentsVisible = branchVisible || automationCard || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
+  const experimentsVisible = !!experimentMatch || branchVisible || automationCard || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerGroups = computer ? computerResults(query, !external) : []
   const computerVisible = computerGroups.length > 0
@@ -615,7 +641,7 @@ export function DaemonSettingsPage({
       bossHost.refresh?.()
     }
   }
-  const pages = { boss: !query.trim() || bossCards.length > 0, git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { boss: !query.trim() || bossCards.length > 0, git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!dictationMatch || !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -684,6 +710,7 @@ export function DaemonSettingsPage({
     if (!searching && source !== 'setting') break
     const belongs = (row: { label: string; description?: string }, group?: string) =>
       settingSource(terms, row, group) === source
+    const showDictation = dictationMatch && belongs(dictationCard, sessions)
     const sidebarCards = sidebarRows.filter(row => belongs(row, sessions))
     const mode = workspace.mode && belongs(workspace.mode, sessions) ? workspace.mode : null
     const base = workspace.base && belongs(workspace.base, gitGroup) ? workspace.base : null
@@ -693,12 +720,12 @@ export function DaemonSettingsPage({
       .map((group) => group.filter((row) => belongs(row, notificationGroup)))
       .filter((group) => group.length)
     const hasGit = !!base || !!sync || gitRows.length > 0
-    if (shows('general') && (mode || sidebarCards.length || hasGit || cards.length))
+    if (shows('general') && (showDictation || mode || sidebarCards.length || hasGit || cards.length))
       add(
         'general',
         source,
         <>
-          {(mode || sidebarCards.length > 0) && (
+          {(showDictation || mode || sidebarCards.length > 0) && (
             <section className={styles.group}>
               <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_sessions')}</h2>
               <div className={styles.cards}>
@@ -726,6 +753,25 @@ export function DaemonSettingsPage({
                     </select>
                   }
                 />}
+                {showDictation && (
+                  <SwitchCard
+                    {...dictationCard}
+                    enabled={dictationPreferences?.dictationEnabled}
+                    toggle={() => toggleDictation('dictationEnabled')}
+                    retry={dictationFailed === 'dictationEnabled' ? () => toggleDictation('dictationEnabled') : undefined}
+                    error="Could not save this setting. Retry"
+                    afterControl={
+                      <button type="button" className={styles.downloadModel}
+                        disabled={!client?.connected || model.downloading}
+                        onClick={() => void dictation.download()}>
+                        {desktopText(locale, model.downloading ? 'settings.composer_dictation_downloading'
+                          : model.downloaded ? 'settings.composer_dictation_model_ready' : 'settings.composer_dictation_download')}
+                      </button>
+                    }
+                  >
+                    {model.downloadError && <div role="alert" className={styles.retry}>{model.downloadError}</div>}
+                  </SwitchCard>
+                )}
                 {sidebarCards.map(row => {
                   const { field, label, description } = row
                   const failed = appearanceError?.field === field ? appearanceError : null
@@ -946,6 +992,7 @@ export function DaemonSettingsPage({
           ))}
         </div>,
       )
+    const showDictationExperiment = experimentMatch && belongs(dictationCard, 'Sessions & agents')
     const showAutomations = automationCard && belongs(automationExperiment, 'Sessions & agents')
     const bossMatches = bossCards.filter(row => belongs(row))
     if (shows('boss') && (!searching || bossMatches.length)) {
@@ -999,7 +1046,7 @@ export function DaemonSettingsPage({
     const showBranch = branchVisible && belongs(branchCard, 'Git & review')
     const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
     const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
-    if (showExperimentsPage && (!searching || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
+    if (showExperimentsPage && (!searching || showDictationExperiment || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
       add(
         'experiments',
         source,
@@ -1013,7 +1060,7 @@ export function DaemonSettingsPage({
                   can be turned off at any time.
                 </div>
               )}
-              {(showAutomations || agentRows.length > 0) && (
+              {(showDictationExperiment || showAutomations || agentRows.length > 0) && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
                   <div className={styles.cards}>
@@ -1027,6 +1074,15 @@ export function DaemonSettingsPage({
                         enabled={automationsEnabled}
                         toggle={toggleAutomations}
                         retry={automationFailed ? toggleAutomations : undefined}
+                        error="Could not save this setting. Retry"
+                      />
+                    )}
+                    {showDictationExperiment && (
+                      <SwitchCard
+                        {...dictationCard}
+                        enabled={dictationPreferences?.dictationExperiment}
+                        toggle={() => toggleDictation('dictationExperiment')}
+                        retry={dictationFailed === 'dictationExperiment' ? () => toggleDictation('dictationExperiment') : undefined}
                         error="Could not save this setting. Retry"
                       />
                     )}

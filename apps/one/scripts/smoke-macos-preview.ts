@@ -157,18 +157,25 @@ async function verifyPreview(archive: string) {
     await run('/usr/bin/xcrun', 'stapler', 'validate', app)
     await run('/usr/sbin/spctl', '--assess', '--type', 'execute', '--verbose=2', app)
   }
-  if (existsSync(sandbox)) {
+  const microphone = Bun.spawnSync([
+    '/usr/bin/plutil', '-extract', 'NSMicrophoneUsageDescription', 'raw', '-o', '-', plist,
+  ])
+  if (microphone.exitCode !== 0 || !microphone.stdout.toString().trim())
+    throw new Error('The preview is missing its microphone permission explanation.')
+  function requireEntitlement(path: string, name: string) {
     const signature = Bun.spawnSync([
-      '/usr/bin/codesign', '--display', '--entitlements', '-', '--xml', sandbox,
+      '/usr/bin/codesign', '--display', '--entitlements', '-', '--xml', path,
     ])
     const entitlements = Bun.spawnSync(
       ['/usr/bin/plutil', '-convert', 'json', '-o', '-', '-'],
       { stdin: signature.stdout },
     )
     if (signature.exitCode !== 0 || entitlements.exitCode !== 0 ||
-        JSON.parse(entitlements.stdout.toString())?.['com.apple.security.virtualization'] !== true)
-      throw new Error('The bundled sandbox runner is missing its virtualization entitlement.')
+        JSON.parse(entitlements.stdout.toString())?.[name] !== true)
+      throw new Error(`Missing ${name} entitlement for ${path}.`)
   }
+  requireEntitlement(app, 'com.apple.security.device.audio-input')
+  if (existsSync(sandbox)) requireEntitlement(sandbox, 'com.apple.security.virtualization')
   const agent = Bun.spawnSync([join(app, 'Contents/Resources/goddard-agent'), '--help'], {
     env: { HOME: fixture, PATH: '/usr/bin:/bin' },
   })

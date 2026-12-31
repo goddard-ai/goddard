@@ -1,0 +1,1 @@
+- In the One Mac preview, turn on Composer dictation in Settings → Experiments to insert speech at the cursor. The first recording downloads the Whistle model, then the bundled daemon transcribes speech locally.
