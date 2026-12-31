@@ -1,0 +1,1 @@
+- Restarting One reopens the last Settings section over the workspace without replaying searches or opening an Add form.

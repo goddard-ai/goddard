@@ -345,6 +345,7 @@ export function DaemonSettingsPage({
   gitPreferences,
   changeGitPreference,
   initial,
+  rememberPage,
   leave,
   routingMode,
   changeRoutingMode,
@@ -378,6 +379,7 @@ export function DaemonSettingsPage({
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
   initial: SettingsVisit & { history?: SettingsHistory }
+  rememberPage(page: SettingsPage): void
   leave(history: SettingsHistory): void
   routingMode: RoutingMode
   changeRoutingMode(mode: RoutingMode): boolean
@@ -394,6 +396,7 @@ export function DaemonSettingsPage({
   const [query, setQuery] = useState(initial.page === 'experiments' ? '' : initial.query ?? '')
   const [history, setHistory] = useState(() => initial.history ?? startSettings(initial.page))
   const page = history.current.page
+  useEffect(() => rememberPage(page), [page, rememberPage])
   const content = useRef<HTMLDivElement>(null)
   const beforeSearch = useRef(0)
   const keys = useRef<ReturnType<typeof taskNavigationMatcher> | null>(null)

@@ -3,7 +3,7 @@ import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
 import { watchGitShortcutScope } from './git-shortcuts'
-import { removeSettingsPage, type SettingsHistory } from './settings-history'
+import { readSettingsPage, writeSettingsPage, removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
@@ -1147,7 +1147,10 @@ function DesktopWorkspace() {
       managedListener ? subscribe(managedListener.state, notify) : () => {}, [managedListener]),
     () => managedListener ? listenerMode(managedListener.state, !!connectedClient) : null,
   )
-  const [daemonSettings, setDaemonSettings] = useState<(SettingsVisit & { history?: SettingsHistory }) | null>(null)
+  const [daemonSettings, setDaemonSettings] = useState<(SettingsVisit & { history?: SettingsHistory; restored?: true }) | null>(null)
+  function dismissRestoredSettings() {
+    setDaemonSettings(current => current?.restored ? null : current)
+  }
   const [settingsReturn, setSettingsReturn] = useState<SettingsHistory | null>(null)
   const [watch, setWatch] = useState<WatchList>()
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
@@ -1229,6 +1232,7 @@ function DesktopWorkspace() {
     }
     if (!connectedClient || !taskState?.sessions.some((task) => task.id === notificationTarget.taskId)) return
     revealVisit()
+    dismissRestoredSettings()
     void openTaskVisit(notificationTarget.taskId)
     finishVisit(notificationTarget)
   }, [notificationTarget, connectedClient, taskState, revealVisit, visits, finishVisit])
@@ -1265,6 +1269,7 @@ function DesktopWorkspace() {
       )
       if (task) {
         revealVisit()
+        dismissRestoredSettings()
         setFocusedProjectId(null)
         selectRemoteTask(remoteTaskVisit(remote.hostId, identity, task))
       } else setWorkspaceError('The notified remote task is unavailable.')
@@ -2038,6 +2043,14 @@ function DesktopWorkspace() {
         if (page.kind === 'projects') setBrowserProjectId(page.id)
         setGithubPage(page.kind)
       }
+      if (!daemonSettings && !notificationTarget && !pendingDesktopLinks.length) {
+        try {
+          const settings = readSettingsPage(localStorage, selectionScope, legacy)
+          if (settings) setDaemonSettings(current => current ?? { page: settings, restored: true })
+        } catch {
+          setWorkspaceError('Could not restore the Settings section.')
+        }
+      }
       const remote = readRemoteDesktopSelection(localStorage, selectionScope)
       if (remote) {
         setRemoteSelectionToRestore(remote)
@@ -2052,6 +2065,18 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not restore the last selected task.')
     }
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, selectedTaskId, remoteSelected])
+
+  const rememberSettingsPage = useCallback((page: SettingsVisit['page'] | null) => {
+    if (!desktopSelectionReady || !selectionScope) return
+    try {
+      writeSettingsPage(localStorage, selectionScope, page)
+    } catch {
+      setWorkspaceError('Could not save the Settings section.')
+    }
+  }, [desktopSelectionReady, selectionScope])
+  useEffect(() => {
+    if (!daemonSettings) rememberSettingsPage(null)
+  }, [daemonSettings, rememberSettingsPage])
 
   useEffect(() => {
     if (!remoteSelectionToRestore || !remoteWorkspace) return
@@ -4570,6 +4595,8 @@ function DesktopWorkspace() {
         !remoteWorkspace && !remoteStartupFailed &&
         !taskState.sessions.some((task) => task.id === pendingDesktopLink.taskId)) return
     processingDesktopLink.current = pendingDesktopLink
+    // A launch URL may arrive after the saved overlay has already mounted.
+    dismissRestoredSettings()
     const lookup = pendingDesktopLink.kind === 'task' ? new AbortController() : null
     desktopLookup.current = lookup
     void (async () => {
@@ -10851,6 +10878,7 @@ function DesktopWorkspace() {
           external={daemonConfig.kind === 'external'}
           resolveAlert={resolveFriendAlert}
           initial={daemonSettings}
+          rememberPage={rememberSettingsPage}
           leave={history => {
             setSettingsReturn(history)
             setDaemonSettings(null)

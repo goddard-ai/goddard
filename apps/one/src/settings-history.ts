@@ -1,4 +1,39 @@
 import type { SettingsPage } from './palette-settings'
+import { settingsPageOrder } from './settings-search'
+
+type SettingsStorage = Pick<Storage, 'getItem' | 'setItem'>
+const settingsKey = (scope: string) => 'goddard.one.settings-page.v1:' + encodeURIComponent(scope)
+
+// The workspace underneath Settings is restored independently. Only remember
+// the section, never a search, scroll history, or an Add action from the palette.
+export function readSettingsPage(storage: SettingsStorage, scope: string, legacy?: () => unknown) {
+  const saved = storage.getItem(settingsKey(scope))
+  if (saved !== null) return settingsPageOrder.find((page) => page === saved)
+  const state = legacy?.()
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    !('app_state_version' in state) ||
+    state.app_state_version !== 1 ||
+    !('settings_page' in state)
+  )
+    return
+  const page = state.settings_page
+  if (page === 'computer_use') return 'computer'
+  if (page === 'memory') return 'general'
+  return settingsPageOrder.find((candidate) => candidate === page)
+}
+
+export function writeSettingsPage(
+  storage: SettingsStorage,
+  scope: string,
+  page: SettingsPage | null,
+) {
+  const key = settingsKey(scope)
+  // An explicit close must supersede the imported Rust selection on the next launch.
+  const value = page ?? ''
+  if (storage.getItem(key) !== value) storage.setItem(key, value)
+}
 
 type Entry = { page: SettingsPage; offset: number }
 export type SettingsHistory = { current: Entry; back: Entry[]; forward: Entry[] }
