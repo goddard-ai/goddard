@@ -241,3 +241,14 @@ func TestBossAvatarStyleHumanOnly(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 }
+
+func TestBossPlanApprovalHumanOnly(t *testing.T) {
+	b := BossViewBackend{FinalizePlan: func(context.Context, map[string]json.RawMessage) (any, error) {
+		t.Fatal("scoped approval reached storage")
+		return nil, nil
+	}}
+	req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"finalizePlan","planFile":"demo.md"}}`)}
+	if _, err := b.Handle(t.Context(), req, "20000000-0000-4000-8000-000000000001"); err == nil || !strings.Contains(err.Error(), "user-only") {
+		t.Fatal(err)
+	}
+}

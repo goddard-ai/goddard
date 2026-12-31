@@ -199,3 +199,89 @@ func TestCreateBossPlanPreservesSeedOnLaunchFailure(t *testing.T) {
 		t.Fatalf("sessions=%d %v", count, err)
 	}
 }
+
+func TestBossPlanApprovalIsAtomic(t *testing.T) {
+	ctx := t.Context()
+	state, err := OpenState(ctx, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	gate, err := boss.NewPromptAuthorityGate(state.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &backend.StableRuntimeBackend{Hub: hub, Sessions: state.Live}
+	if _, _, err := createBossChat(ctx, state.DB, state.Owner, runtime, gate, "codex", nil, "ask", ""); err != nil {
+		t.Fatal(err)
+	}
+	p := boss.PlanRequest{Title: "Draft", PlanFile: "draft.md", Prompt: "Write a plan"}
+	if err = p.Prepare(state.Owner.Root()); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = createBossSession(ctx, state.DB, state.Owner, runtime, gate, *p.Provider, p.Model, "ask", "", "", &p, nil); err == nil || err.Error() != "planning session is unavailable" {
+		t.Fatal(err)
+	}
+	if _, err = gate.FileOperation(ctx, state.DB, "", "writeFile", p.PlanFile, "exact bytes", nil); err != nil {
+		t.Fatal(err)
+	}
+	preview, err := gate.FileOperation(ctx, state.DB, "", "previewPlan", p.PlanFile, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed, err := json.Marshal(preview.(map[string]any)["reviewed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := map[string]json.RawMessage{"planFile": json.RawMessage(`"draft.md"`), "reviewed": reviewed}
+	before, rev, err := boss.ReadSnapshot(ctx, state.DB)
+	var roster boss.CoordinatorRoster
+	if err != nil || json.Unmarshal(before, &roster) != nil || len(roster.Planning) != 1 {
+		t.Fatal(err)
+	}
+	if _, err = state.DB.Exec(`CREATE TRIGGER reject_approval BEFORE INSERT ON boss_payloads BEGIN SELECT RAISE(ABORT,'approval failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = gate.FinalizePlan(ctx, state.DB, state.Live, op); err == nil || !strings.Contains(err.Error(), "approval failed") {
+		t.Fatalf("approval rollback: %v", err)
+	}
+	if _, next, err := boss.ReadSnapshot(ctx, state.DB); err != nil || rev != next {
+		t.Fatalf("rollback changed roster: %v", err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		reloaded, err := storage.LoadLiveSessions(ctx, state.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, live := range []*storage.LiveSessions{state.Live, reloaded} {
+			chat, err := live.Hydrate(ctx, roster.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue := string(chat["queued_messages"])
+			if (strings.Count(queue, "planFinalized") == 1 && strings.Contains(queue, `"hidden":true`)) != want {
+				t.Fatalf("handoff want=%v: %s", want, queue)
+			}
+			plan, err := live.Hydrate(ctx, roster.Planning[0].SessionID)
+			if err != nil || strings.Contains(string(plan["planning"]), "finalizedAt") != want {
+				t.Fatalf("approval marker want=%v: %s %v", want, plan["planning"], err)
+			}
+		}
+	}
+	check(false)
+	if _, err = state.DB.Exec("DROP TRIGGER reject_approval"); err != nil {
+		t.Fatal(err)
+	}
+	if _, target, err := gate.FinalizePlan(ctx, state.DB, state.Live, op); err != nil || target != roster.SessionID {
+		t.Fatalf("handoff target %s %v", target, err)
+	}
+	if _, _, err := gate.FinalizePlan(ctx, state.DB, state.Live, op); err == nil {
+		t.Fatal("approved twice")
+	}
+	check(true)
+}

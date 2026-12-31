@@ -738,6 +738,26 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			return boss.ProjectWorkDigest(raw, projects, sessions, uint64(time.Now().Unix()), len(doc.Definitions))
 		},
+		FinalizePlan: func(ctx context.Context, op map[string]json.RawMessage) (any, error) {
+			var result any
+			var chat string
+			err := runtime.WithTaskStateSave(func(_ map[string]string, commit func([]string, func() error) error) error {
+				return commit(nil, func() error {
+					var err error
+					result, chat, err = gate.FinalizePlan(ctx, db, runtime.Sessions, op)
+					return err
+				})
+			})
+			if err != nil {
+				return nil, err
+			}
+			runtime.Hub.BroadcastTaskStateChanged(nil)
+			if chat != "" {
+				_ = runtime.ScheduleAgentPrompt(chat)
+				wake()
+			}
+			return result, nil
+		},
 		CreatePlan: func(ctx context.Context, caller string, p boss.PlanRequest) (any, any, error) {
 			if err := p.Prepare(owner.Root()); err != nil {
 				return nil, nil, err

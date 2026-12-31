@@ -1091,6 +1091,31 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("planner context missing: %v", err)
 		}
 		send("20000000-0000-4000-8000-000000000872", map[string]any{"type": "closeSession"}, planner)
+		writeDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "writeFile", "path": "plans/design.md", "content": "Reviewed design"}}
+		send("20000000-0000-4000-8000-000000000873", writeDesign)
+		previewDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "previewPlan", "plan": "design.md"}}
+		var preview struct {
+			Result struct{ Reviewed json.RawMessage }
+		}
+		if err = json.Unmarshal(send("20000000-0000-4000-8000-000000000874", previewDesign), &preview); err != nil {
+			t.Fatal(err)
+		}
+		approve := map[string]any{"type": "boss", "operation": map[string]any{"type": "finalizePlan", "planFile": "design.md", "reviewed": preview.Result.Reviewed, "items": []string{"Build the design"}}}
+		frozen := send("20000000-0000-4000-8000-000000000875", approve)
+		if !strings.Contains(string(frozen), planner) || !strings.Contains(string(frozen), "planFinalized") {
+			t.Fatalf("approval: %s", frozen)
+		}
+		sendChecking("this plan is finalized — its document is frozen", "20000000-0000-4000-8000-000000000876", writeDesign)
+		var badge int64
+		if err = db.QueryRowContext(ctx, `SELECT json_extract(planning,'$.finalizedAt') FROM sessions WHERE id=?`, planner).Scan(&badge); err != nil || badge == 0 {
+			t.Fatalf("approval marker %d: %v", badge, err)
+		}
+		if err = os.WriteFile(filepath.Join(root, "boss", "files", "plans", "design.md"), []byte("External change"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if saved := send("20000000-0000-4000-8000-000000000877", previewDesign); !strings.Contains(string(saved), "Reviewed design") || strings.Contains(string(saved), "External change") {
+			t.Fatalf("approved snapshot: %s", saved)
+		}
 		paused := send("20000000-0000-4000-8000-000000000050", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "automation", "action": map[string]any{"type": "pause", "automationId": "20000000-0000-4000-8000-000000000099"},

@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	FinalizePlan      func(context.Context, map[string]json.RawMessage) (any, error)
 	CreatePlan        func(context.Context, string, boss.PlanRequest) (any, any, error)
 	InstructionPins   func(context.Context, string, json.RawMessage) (any, error)
 	PersonaDefaults   func(context.Context, string) (any, error)
@@ -68,6 +69,30 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "finalizePlan":
+		if agent != "" {
+			return nil, errors.New("plan finalization is user-only — use the approve control in the app")
+		}
+		if b.FinalizePlan == nil {
+			return nil, errors.New("plan approval is unavailable")
+		}
+		op, err := bossOperationFields(fields["operation"], "type", "planFile", "items", "reviewed")
+		if err != nil {
+			return nil, err
+		}
+		if review := op["reviewed"]; review != nil && string(review) != "null" {
+			if _, err = bossOperationFields(review, "ownerId", "planId", "contentDigest"); err != nil {
+				return nil, err
+			}
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		result, err := b.FinalizePlan(ctx, op)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
 	case "createPlan":
 		if b.CreatePlan == nil {
 			return nil, errors.New("planning sessions are unavailable")
