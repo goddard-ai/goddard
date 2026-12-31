@@ -3106,17 +3106,63 @@ async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof pre
     throw new Error('The legacy task or its saved message did not survive the daemon switch.')
 }
 
+// Keep expectations independent of both daemon snapshots. A rollback can
+// restore the right draft while silently dropping or duplicating queued work.
+function upgradeQueue(task: AgentSession) {
+  const seed: QueuedMessage = {
+    id: crypto.randomUUID(), content: 'Queued by GPUI', source: 'user',
+    created_at: Math.floor(Date.now() / 1000) - 1,
+  }
+  const discard = { ...seed, id: crypto.randomUUID(), content: 'Remove in One' }
+  task.queued_messages = [seed, discard]
+  const expected = task.queued_messages.map(({ id, content }) => ({ id, content }))
+  return async (client: WakuClient, action?: 'append' | 'remove') => {
+    const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+    queue.setClient(client)
+    try {
+      await queue.refresh(task.id)
+      const messages = queue.queues[task.id] ?? []
+      if (messages.length !== expected.length || expected.some(({ id, content }, index) => {
+        const message = messages[index]
+        return message?.id !== id || message.content !== content
+      })) throw new Error('The saved follow-up queue changed across a daemon switch.')
+      if (action === 'remove') {
+        // GPUI releases before setDesktopQueuedPrompt save the hydrated session.
+        const view = await client.request({ type: 'hydrateSession', sessionId: task.id })
+        if (view.type !== 'session' || !view.session) throw new Error('Missing rollback task.')
+        const session = view.session
+        session.queued_messages = session.queued_messages?.filter(row => row.id !== seed.id)
+        const saved = await client.request({
+          type: 'saveTaskState', projects: [], liveSessionIds: [task.id], sessions: [session], sessionTails: [],
+        })
+        if (saved.type !== 'taskStateSaved') throw new Error('Could not save the rollback queue.')
+        expected.shift()
+      } else if (action) {
+        const content = 'Queued by One\nKeep café intact.'
+        expected.push({ id: await queue.enqueue(task, content), content })
+        // Exercise removal of an old client-owned row beside a durable one.
+        await queue.remove(task.id, discard.id)
+        expected.splice(1, 1)
+      }
+    } finally {
+      queue.setClient(null)
+    }
+  }
+}
+
 // Simulate losing the first preview process after its first acknowledged
 // draft edit. Keep the client attached and give the daemon no shutdown hook.
 async function checkInterruptedUpgrade(
   previousExecutable: string,
   legacy: ReturnType<typeof prepareNewTask>,
+  checkQueue: ReturnType<typeof upgradeQueue>,
 ) {
   let child: ReturnType<typeof spawnDaemon> | undefined
   const preview = makeDaemon(data, executable, process => { child = process })
   const client = await connect(preview)
   await checkLegacyTask(client, legacy)
   await checkUpgradeSettings(client, legacy.task, legacyTaskDraft)
+  await checkQueue(client, 'append')
   await saveTaskDraft(client, legacy.task, { text: interruptedDraft })
   if (!child || !children.has(child)) throw new Error('The preview exited before interruption.')
   child.kill('SIGKILL')
@@ -3129,6 +3175,7 @@ async function checkInterruptedUpgrade(
   const previous = await connect(rollback)
   await checkLegacyTask(previous, legacy)
   await checkUpgradeSettings(previous, legacy.task, interruptedDraft)
+  await checkQueue(previous, 'remove')
   await saveTaskDraft(previous, legacy.task, { text: recoveredTaskDraft })
   await checkUpgradeSettings(previous, legacy.task, recoveredTaskDraft)
   previous.disconnect()
@@ -3325,8 +3372,10 @@ async function runSmoke() {
   const legacy = previousExecutable
     ? prepareNewTask(newTask(project.id), 'Task saved by the GPUI daemon')
     : null
-  if (previousExecutable && legacy) {
-    legacy.task.status = 'idle'
+  const checkQueue = legacy && upgradeQueue(legacy.task)
+  if (previousExecutable && legacy && checkQueue) {
+    // Failed tasks retain follow-ups without dispatching them to a provider.
+    legacy.task.status = 'failed'
     legacy.task.turns = legacy.task.turns.map((turn) => ({
       ...turn, status: 'completed', completed_at: project.created_at,
     }))
@@ -3341,6 +3390,7 @@ async function runSmoke() {
     })
     if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
       throw new Error('The GPUI daemon did not save the upgrade fixture.')
+    await checkQueue(previous)
     await seedUpgradeServers(previous)
     await setFixtureDrafts(previous, true)
     await saveTaskDraft(previous, legacy.task, { text: legacyTaskDraft })
@@ -3350,13 +3400,14 @@ async function runSmoke() {
     await checkUpgradeSettings(previous, legacy.task, legacyTaskDraft)
     previous.disconnect()
     await previousDaemon.stop()
-    await checkInterruptedUpgrade(previousExecutable, legacy)
+    await checkInterruptedUpgrade(previousExecutable, legacy, checkQueue)
   }
 
   const daemon = makeDaemon()
   const first = await connect(daemon)
   await checkComputerUse(bundle, data)
-  if (legacy) {
+  if (legacy && checkQueue) {
+    await checkQueue(first)
     await checkUpgradeSettings(first, legacy.task, recoveredTaskDraft)
     await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })
   } else await setFixtureDrafts(first, true)
@@ -3651,10 +3702,11 @@ async function runSmoke() {
   await checkReclaimSpace(third, project.id, reclaimCheckout, data)
   third.disconnect()
   await afterRewind.stop()
-  if (previousExecutable && legacy) {
+  if (previousExecutable && legacy && checkQueue) {
     const rollback = makeDaemon(data, previousExecutable)
     const previous = await connect(rollback)
     await checkLegacyTask(previous, legacy)
+    await checkQueue(previous)
     await checkLandingHistory(previous)
     await verifyRecovery(previous)
     await checkUpgradeSettings(previous, legacy.task, updatedTaskDraft)
@@ -3678,6 +3730,8 @@ async function runSmoke() {
     if (!reopened.checkedRewindAvailable || !reopened.responseForkReceiptsAvailable)
       throw new Error('The preview daemon did not negotiate recovery after rollback.')
     await checkLegacyTask(reopened, legacy)
+    await checkQueue(reopened)
+    console.log('The follow-up queue preserved order through interruption and retained only the surviving prompt after rollback.')
     await checkUpgradeSettings(reopened, legacy.task, rollbackDraft)
     await checkLandingHistory(reopened)
     await verifyRecovery(reopened)

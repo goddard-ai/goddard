@@ -309,3 +309,44 @@ test('changed content prevents removing a stale Boss queue chip', async () => {
   await expect(f.store.remove('next', 'carried')).rejects.toThrow('changed')
   expect(f.saves).toHaveLength(0)
 })
+
+test('ordinary GPUI follow-ups can be removed without dropping newer durable entries', async () => {
+  const f = fixture()
+  f.task.boss_managed = false
+  f.task.status = 'failed'
+  const newer = { ...prompt, id: 'newer', durable: true }
+  f.task.queued_messages = [{ ...prompt, source: undefined }, newer]
+  await f.store.refresh('next')
+  await f.store.remove('next', 'carried')
+  expect(f.saves).toHaveLength(1)
+  expect(f.saves[0]!.queued_messages).toEqual([newer])
+  expect(f.task.queued_messages).toEqual([newer])
+  f.store.setClient(null)
+})
+
+test('removing a legacy follow-up refuses changed content or ownership', async () => {
+  for (const patch of [{ content: 'edited' }, { durable: true }, { hidden: true }]) {
+    const f = fixture()
+    f.task.boss_managed = false
+    f.task.status = 'failed'
+    await f.store.refresh('next')
+    Object.assign(f.task.queued_messages![0]!, patch)
+    await expect(f.store.remove('next', 'carried')).rejects.toThrow('changed')
+    expect(f.saves).toHaveLength(0)
+    f.store.setClient(null)
+  }
+})
+
+test('editing a legacy prompt removes the original after the draft is restored', async () => {
+  const f = fixture()
+  f.task.boss_managed = false
+  f.task.status = 'failed'
+  await f.store.refresh('next')
+  await f.store.edit('next', 'carried', async (remove) => {
+    expect(f.saves).toHaveLength(0)
+    await remove()
+  })
+  expect(f.saves).toHaveLength(1)
+  expect(f.task.queued_messages).toEqual([])
+  f.store.setClient(null)
+})

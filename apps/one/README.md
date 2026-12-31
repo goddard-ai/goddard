@@ -99,15 +99,18 @@ GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/sm
 ```
 
 The check starts the installed daemon in a temporary profile and creates
-a task, two drafts, and two disabled MCP server configurations. It stops
-the preview daemon abruptly after it acknowledges a draft edit, then
-checks that the installed daemon can read and edit that draft. Both
-daemons must preserve the MCP settings and provider assignments.
+a task, two queued follow-ups, two drafts, and two disabled MCP server
+configurations. The preview queues a new prompt and removes one of the
+original follow-ups. The test stops the preview daemon abruptly after
+it acknowledges a draft edit. The installed daemon must read and edit
+that draft, see both remaining follow-ups in order, and remove the first
+one. Both daemons must preserve the MCP settings and provider assignments.
 One then edits the task draft again and runs the smoke checks.
 The older daemon then opens the same profile, reads the transcript and
 landing history, and edits the draft again. On the final restart, One must
-read that edit, the untouched new-task draft, the saved rewind draft with
-its attachment, and the fork and landing history.
+read that edit, only the remaining follow-up, the untouched new-task
+draft, the saved rewind draft with its attachment, and the fork and
+landing history.
 
 To check an existing release-profile archive with the same rollback test,
 run this from the repository root with the path to your ZIP.

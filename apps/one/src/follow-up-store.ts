@@ -1010,20 +1010,20 @@ export function createFollowUpStore(
     }
     const listed = state$.queues[taskId]?.find(item => item.id === id)
     if (listed && !listed.durable) {
-      if ((mutations.get(taskId) ?? 0) > 1) throw new Error('Wait for the Boss queue to finish updating.')
+      if ((mutations.get(taskId) ?? 0) > 1) throw new Error('Wait for the queue to finish updating.')
       const binding = generation
       const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
       const selected = latest.type === 'session' && latest.session
       if (!selected || selected.id !== taskId || binding !== generation)
         throw new Error('Could not check the queued task.')
-      // Parked Continue and Counsel requests predate durable desktop queue
-      // writes. A full session save is how the Rust client cancels them.
+      // Older GPUI versions also saved ordinary follow-ups on the session.
+      // Only managed conversations need a roster check before removal.
       const continuation = isQueueContinuation(listed)
-      if (!continuation) await checkManagedQueue(current, selected, 'remove')
+      if (selected.boss_managed && !continuation) await checkManagedQueue(current, selected, 'remove')
       // Removal replaces the client-owned queue. Read it after the roster
       // check, immediately before saving, to retain intervening edits.
       const task = await loadComposerTarget(current, selected)
-      if ((!continuation && !task.boss_managed) || task.incognito || task.planning ||
+      if (!!selected.boss_managed !== !!task.boss_managed || task.incognito || task.planning ||
         task.quarantined || task.detail_loaded === false || task.messages.some(row => row.id === id))
         throw new Error('The queued conversation changed.')
       const item = task.queued_messages?.find(entry => entry.id === id)

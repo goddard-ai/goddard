@@ -1,0 +1,1 @@
+- You can remove queued follow-ups from older desktop versions after upgrading, including prompts saved before rollback.
