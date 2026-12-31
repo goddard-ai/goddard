@@ -169,6 +169,7 @@ struct Bridge {
     executable: PathBuf,
     mode: String,
     resume: Option<String>,
+    fast: bool,
 }
 struct Shared {
     bridge: Option<Bridge>,
@@ -342,7 +343,20 @@ impl AdapterFactory for AcpFactory {
                     })
                     .transpose()?
             };
+            let fast = if self.provider == "amp" {
+                match payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("serviceTier"))
+                {
+                    None => false,
+                    Some(Value::String(tier)) if tier == "fast" => true,
+                    _ => return Err(SpawnError("invalid Amp service tier".into())),
+                }
+            } else {
+                false
+            };
             Some(Bridge {
+                fast,
                 executable: executable.clone(),
                 mode: mode.to_owned(),
                 resume,
@@ -817,6 +831,9 @@ async fn run_owned(
             ]);
             if let Some(id) = &bridge.resume {
                 provider_args.push(id.clone());
+            }
+            if bridge.fast {
+                provider_args.push("--fast".into());
             }
         }
         "droid" => provider_args.extend(["exec".into(), "--output-format".into(), "acp".into()]),

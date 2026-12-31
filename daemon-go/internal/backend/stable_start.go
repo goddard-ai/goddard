@@ -66,7 +66,7 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 			return opts, errors.New("invalid runtime start options")
 		}
 	}
-	for name, dest := range map[string]**string{"model": &opts.Model, "reasoningEffort": &opts.ReasoningEffort} {
+	for name, dest := range map[string]**string{"model": &opts.Model, "reasoningEffort": &opts.ReasoningEffort, "serviceTier": &opts.ServiceTier, "contextWindow": &opts.ContextWindow} {
 		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
 			var value string
 			if json.Unmarshal(v, &value) != nil {
@@ -90,13 +90,11 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if v := bytes.TrimSpace(fields["agentPreset"]); len(v) > 0 && !bytes.Equal(v, []byte("null")) {
 		return opts, errors.New("stable runtime provider presets are not supported")
 	}
-	for _, name := range []string{"serviceTier", "contextWindow"} {
-		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
-			if name == "contextWindow" && opts.Provider == "claude" && json.Unmarshal(v, &opts.ContextWindow) == nil && opts.ContextWindow != nil && (*opts.ContextWindow == "1m" || *opts.ContextWindow == "200k") {
-				continue
-			}
-			return opts, errors.New("stable runtime service tier/context window options are not supported")
-		}
+	if tier := opts.ServiceTier; tier != nil && (opts.Provider != "amp" || (*tier != "fast" && *tier != "default")) {
+		return opts, errors.New("unsupported stable runtime service tier")
+	}
+	if window := opts.ContextWindow; window != nil && (opts.Provider != "claude" || (*window != "1m" && *window != "200k")) {
+		return opts, errors.New("unsupported stable runtime context window")
 	}
 	opts.ResumeCursor, err = storage.LaunchCursor(opts.Provider, fields["providerCursor"])
 	if err != nil {

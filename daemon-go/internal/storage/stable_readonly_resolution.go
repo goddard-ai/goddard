@@ -189,7 +189,7 @@ func (a *ManagedStableAttachment) resolveAutomaticApprovals(ctx context.Context,
 		if savedMode != mode {
 			return nil, errors.New("ACP access mode changed during approval")
 		}
-		if err := validateStableLaunch(inventory, a.attachment.row, provider, mode); err != nil {
+		if err := validateStableLaunch(inventory, a.attachment.row, provider, mode, false); err != nil {
 			return nil, err
 		}
 	}

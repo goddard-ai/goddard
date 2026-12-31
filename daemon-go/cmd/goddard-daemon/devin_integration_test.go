@@ -326,13 +326,16 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for read() != id {
 		}
 	}
-	var windowChoice any
+	var windowChoice, serviceTier any
+	if provider == "amp" && savedCursor != nil {
+		serviceTier = "fast"
+	}
 	if provider == "claude" && mode == "auto" {
 		windowChoice = "1m"
 		savedCursor = map[string]string{"provider": "claude", "sessionId": "41111111-0000-4000-8000-000000000001"}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "service_tier": serviceTier, "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
@@ -340,7 +343,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"sessionId": task, "provider": provider, "enabled": false,
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "providerCursor": savedCursor, "contextWindow": windowChoice}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
 	send(start)
 	if provider == "amp" {
 		for i, prompt := range []string{"first", "second", "failure"} {

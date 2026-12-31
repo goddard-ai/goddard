@@ -106,6 +106,11 @@ func nativeStableModel(provider string, model, window *string) *string {
 	return model
 }
 
+func validStableTier(provider string, tier *string) bool {
+	return tier == nil || (provider == "amp" && oneOf(*tier, "default", "fast"))
+}
+func fastTier(tier *string) bool { return tier != nil && *tier == "fast" }
+
 func validStableWindow(provider string, model, window *string) bool {
 	return window == nil || (provider == "claude" && oneOf(*window, "200k", "1m") && (*window != "1m" || (model != nil && strings.TrimSpace(*model) != "")))
 }
@@ -177,7 +182,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if err != nil {
 		return false, err
 	}
-	if opts.ServiceTier != nil || !validStableWindow(provider, opts.Model, opts.ContextWindow) {
+	if !validStableTier(provider, opts.ServiceTier) || !validStableWindow(provider, opts.Model, opts.ContextWindow) {
 		return false, nil
 	}
 	if stableACPProvider(provider) && ValidateStableProviderMode(provider, opts.Mode) != nil {
@@ -192,7 +197,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if err = reconcileStableInventory(inventory, attachment.epoch, attachment.row, provider, nil, nil, true, &details, attachment.agentEvidence); err != nil {
 		return false, err
 	}
-	if err = validateStableLaunch(inventory, attachment.row, provider, opts.Mode); err != nil {
+	if err = validateStableLaunch(inventory, attachment.row, provider, opts.Mode, fastTier(opts.ServiceTier)); err != nil {
 		return false, nil
 	}
 	conn, err = live.db.Conn(ctx)
@@ -500,7 +505,7 @@ func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opt
 	if err = reconcileStableInventory(inventory, attachment.epoch, *row, provider, nil, nil, true, &details, attachment.agentEvidence); err != nil {
 		return false, false, err
 	}
-	if err = validateStableLaunch(inventory, *row, provider, opts.Mode); err != nil {
+	if err = validateStableLaunch(inventory, *row, provider, opts.Mode, fastTier(opts.ServiceTier)); err != nil {
 		return false, false, err
 	}
 	reached, matches, err := stableEffectiveActivation(provider, opts, details.Effective, wait.revision)

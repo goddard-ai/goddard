@@ -17,6 +17,10 @@ type ampSession struct {
 }
 
 func RunAmp(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	fast := len(args) > 4 && args[len(args)-1] == "--fast"
+	if fast {
+		args = args[:len(args)-1]
+	}
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) || args[1] != "fullAccess" {
 		return errors.New("Amp requires a pinned executable and Full Access")
 	}
@@ -34,6 +38,9 @@ func RunAmp(ctx context.Context, args []string, stdin io.Reader, stdout io.Write
 	}
 	if args[3] != "" {
 		flags = append(flags, "--effort", args[3])
+	}
+	if fast {
+		flags = append(flags, "--fast")
 	}
 	id, err := wireuuid.New()
 	if err != nil {

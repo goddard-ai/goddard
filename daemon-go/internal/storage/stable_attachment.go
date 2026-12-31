@@ -123,12 +123,12 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 	if err = reconcileStableInventoryState(inventory, epoch, row, columns.Provider, &acknowledged, &gate, allowHeld, &details, terminated, evidence...); err != nil {
 		return nil, err
 	}
-	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"])); err != nil {
+	if err = validateStableLaunch(inventory, row, columns.Provider, jsonString(snapshot["runtime_mode"]), jsonString(snapshot["service_tier"]) == "fast"); err != nil {
 		return nil, err
 	}
 	initialConfirmed := false
 	if opts != nil {
-		initial := StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow}
+		initial := opts.sessionOptions()
 		initial.Model = nativeStableModel(columns.Provider, initial.Model, initial.ContextWindow)
 		initialConfirmed, err = stableConfigurationConfirmed(columns.Provider, initial, details)
 		if err != nil {
@@ -386,7 +386,7 @@ func reconcileStableInventoryState(raw json.RawMessage, epoch uint64, row Stable
 
 // validateStableLaunch refuses to relabel a surviving provider's immutable
 // permission policy. Inventory identity and uniqueness are validated first.
-func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, mode string) error {
+func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, mode string, fast bool) error {
 	fields, err := strictFields(inventory, "sessions")
 	if err != nil {
 		return errors.New("invalid runtime inventory")
@@ -411,12 +411,15 @@ func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, m
 		if id != row.RuntimeSessionID {
 			continue
 		}
-		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox", "accessMode", "runtimeMode")
+		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox", "accessMode", "runtimeMode", "serviceTier")
 		if err != nil {
 			return errors.New("surviving runtime launch permissions are unavailable")
 		}
 		if oneOf(provider, "fx", "antigravity", "claude", "amp") && (ValidateStableProviderMode(provider, mode) != nil || jsonString(launch["runtimeMode"]) != mode) {
 			return errors.New("surviving runtime has different permissions; confirmed stop is required")
+		}
+		if provider == "amp" && (jsonString(launch["serviceTier"]) == "fast") != fast {
+			return errors.New("surviving Amp runtime has a different service tier")
 		}
 		if provider == "droid" {
 			desired, err := droidAccessMode(mode)

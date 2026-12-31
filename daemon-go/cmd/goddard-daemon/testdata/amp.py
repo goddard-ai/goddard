@@ -5,7 +5,7 @@ import sys
 
 assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)
 assert sys.argv[1:] == ["--execute", "--no-archive-after-execute", "--stream-json-thinking",
-                       "--stream-json-input", "--dangerously-allow-all", "--mode", "model-a"]
+                       "--stream-json-input", "--dangerously-allow-all", "--mode", "model-a"] + (["--fast"] if sys.argv[1]=="threads" else [])
 
 def send(kind, **fields):
     print(json.dumps(dict(type=kind, session_id="T-fixture", **fields)), flush=True)

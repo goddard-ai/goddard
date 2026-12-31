@@ -2537,7 +2537,7 @@ func TestStableReattachmentChecksSurvivingLaunchPolicy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"` + row.RuntimeSessionID + `"},"launch":` + tc.launch + `}]}`)
-			err := validateStableLaunch(inventory, row, tc.provider, tc.mode)
+			err := validateStableLaunch(inventory, row, tc.provider, tc.mode, false)
 			if (err == nil) != tc.valid {
 				t.Fatalf("policy validation: %v", err)
 			}

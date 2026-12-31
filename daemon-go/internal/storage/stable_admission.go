@@ -18,7 +18,7 @@ import (
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
-	Model, ReasoningEffort, ContextWindow                                         *string
+	Model, ReasoningEffort, ContextWindow, ServiceTier                            *string
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
 	ResumeCursor                                                                  json.RawMessage
@@ -65,6 +65,10 @@ type StableAgentLaunch struct {
 
 type StableAgentClaims func(context.Context, *runtimeipc.Client, uint64, string, string, runtimeipc.SessionRef, runtimeipc.AgentProvisioning, bool) ([]string, error)
 
+func (opts StableAdmissionOptions) sessionOptions() StableSessionOptions {
+	return StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow, ServiceTier: opts.ServiceTier}
+}
+
 func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.RawMessage, columns SessionColumns) (json.RawMessage, error) {
 	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
 		return nil, errors.New("stable runtime launch does not match the task")
@@ -85,10 +89,15 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if !validStableWindow(opts.Provider, columns.Model, opts.ContextWindow) || !sameOptionalString(savedWindow, opts.ContextWindow) {
 		return nil, errors.New("stable runtime context window is unsupported or does not match the task")
 	}
-	for _, name := range []string{"agent_preset", "service_tier"} {
-		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-			return nil, errors.New("stable runtime launch feature is not yet supported")
-		}
+	var savedTier *string
+	if saveNonNull(session["service_tier"]) && json.Unmarshal(session["service_tier"], &savedTier) != nil {
+		return nil, errors.New("invalid saved service tier")
+	}
+	if !validStableTier(opts.Provider, opts.ServiceTier) || !sameOptionalString(savedTier, opts.ServiceTier) {
+		return nil, errors.New("stable runtime service tier is unsupported or does not match the task")
+	}
+	if saveNonNull(session["agent_preset"]) {
+		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
 	saved, err := LaunchCursor(opts.Provider, session["provider_cursor"])
 	if err != nil {
@@ -153,6 +162,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if opts.Provider == "amp" && fastTier(opts.ServiceTier) {
+			launch["serviceTier"] = "fast"
+		}
 		if opts.Provider == "amp" && resume != "" {
 			launch["resumeThreadId"] = resume
 		}
@@ -521,7 +533,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	_ = stream.Close()
 	stream = owner.TaskStream()
 	attachment.host = stream
-	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow})
+	initial := cloneStableSessionOptions(opts.sessionOptions())
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial, freshAdmission: true}
 	m.attachments[id] = handle
 	return handle, nil

@@ -348,7 +348,7 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		handle.switchStopCommand = stopIntent.Command
 	}
 	if opts != nil && attachment.initialConfigurationConfirmed {
-		initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow})
+		initial := cloneStableSessionOptions(opts.sessionOptions())
 		handle.appliedOptions = &initial
 	}
 	m.attachments[id] = handle

@@ -108,7 +108,7 @@ func TestNativeACPLaunchPermissionsSurviveReattachment(t *testing.T) {
 			}
 			inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"` + row.RuntimeSessionID + `"},"launch":` + string(launch) + `}]}`)
 			for _, desired := range []string{"ask", "autoAcceptEdits", "auto", "fullAccess"} {
-				if err := validateStableLaunch(inventory, row, provider, desired); (err == nil) != (mode == desired) {
+				if err := validateStableLaunch(inventory, row, provider, desired, false); (err == nil) != (mode == desired) {
 					t.Fatalf("mode %s reattached as %s: %v", mode, desired, err)
 				}
 			}
@@ -192,5 +192,16 @@ func TestStableLaunchAmpRequiresFullAccessAndSavedThread(t *testing.T) {
 	launch, err := stableLaunchPayload(opts, session, columns)
 	if err != nil || !strings.Contains(string(launch), `"resumeThreadId":"T-one"`) {
 		t.Fatalf("resume: %s %v", launch, err)
+	}
+}
+
+func TestStableAmpReattachmentPreservesTier(t *testing.T) {
+	row := StableLink{RuntimeSessionID: "40000000-0000-4000-8000-000000000001"}
+	inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"` + row.RuntimeSessionID + `"},"launch":{"runtimeMode":"fullAccess","serviceTier":"fast"}}]}`)
+	if err := validateStableLaunch(inventory, row, "amp", "fullAccess", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateStableLaunch(inventory, row, "amp", "fullAccess", false); err == nil {
+		t.Fatal("reattached a standard session to a fast runtime")
 	}
 }
