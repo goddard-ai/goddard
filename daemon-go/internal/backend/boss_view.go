@@ -88,11 +88,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
-		result, err := b.FinalizePlan(ctx, op)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
+		return bossOperationResult(b.FinalizePlan(ctx, op))
 	case "createPlan":
 		if b.CreatePlan == nil {
 			return nil, errors.New("planning sessions are unavailable")
@@ -253,11 +249,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
-		result, err := b.FileOperation(ctx, agent, kind, *name, body)
-		if err != nil {
-			return nil, err
-		}
-		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
+		return bossOperationResult(b.FileOperation(ctx, agent, kind, *name, body))
 	}
 	if kind == "setResourcePolicy" {
 		if _, err = bossOperationFields(fields["operation"], "type", "expectedRevision", "modelLimits", "host"); err != nil {
@@ -589,4 +581,17 @@ func (b *BossViewBackend) enabledSettings() (bossViewSettings, error) {
 		return settings, errors.New("Boss is disabled by the experiment setting")
 	}
 	return settings, nil
+}
+
+// Plan contract failures carry a typed rejection in a successful RPC, so
+// clients can refresh a stale preview without treating it as a transport error.
+func bossOperationResult(result any, err error) (json.RawMessage, error) {
+	if err != nil {
+		var rejection *boss.PlanBindingError
+		if !errors.As(err, &rejection) {
+			return nil, err
+		}
+		result = map[string]any{"type": "planRejected", "error": rejection}
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
 }

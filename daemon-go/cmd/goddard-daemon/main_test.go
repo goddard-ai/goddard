@@ -1068,7 +1068,25 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Failing Assistant summon produced no task: %s, %v", failedReply, err)
 		}
 		waitRetired(bossReply.Result.SessionID, "failed")
-		created := send("20000000-0000-4000-8000-000000000871", map[string]any{"type": "boss", "operation": map[string]any{"type": "createPlan", "planFile": "design.md", "title": " Design ", "prompt": "Plan a fixture", "model": "fixture"}})
+		planCommand := func(task string, args ...string) ([]byte, error) {
+			command := exec.CommandContext(ctx, helper, append(args, "--output", "json")...)
+			command.Dir = bossWorkspace
+			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", task, "ingress.json")}
+			return command.CombinedOutput()
+		}
+		var created json.RawMessage
+		if helper != "" {
+			out, err := planCommand(firstChat, "boss", "plan", "create", "--plan-file", "design.md", "--title", " Design ", "--text", "Plan a fixture", "--model", "fixture")
+			if err != nil {
+				t.Fatalf("scoped plan create: %v %s", err, out)
+			}
+			created, err = json.Marshal(map[string]json.RawMessage{"result": out})
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			created = send("20000000-0000-4000-8000-000000000871", map[string]any{"type": "boss", "operation": map[string]any{"type": "createPlan", "planFile": "design.md", "title": " Design ", "prompt": "Plan a fixture", "model": "fixture"}})
+		}
 		var planning struct {
 			Result struct {
 				Session struct {
@@ -1090,9 +1108,16 @@ func testCandidate(t *testing.T, host string) {
 		if received, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl")); err != nil || !strings.Contains(string(received), "your role is product designer. Draft and revise the design doc at plans/design.md") {
 			t.Fatalf("planner context missing: %v", err)
 		}
-		send("20000000-0000-4000-8000-000000000872", map[string]any{"type": "closeSession"}, planner)
 		writeDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "writeFile", "path": "plans/design.md", "content": "Reviewed design"}}
-		send("20000000-0000-4000-8000-000000000873", writeDesign)
+		if helper != "" {
+			if out, err := planCommand(planner, "boss", "file", "write", "plans/design.md", "--text", "Reviewed design"); err != nil {
+				t.Fatalf("scoped planning write: %v %s", err, out)
+			}
+		} else {
+			send("20000000-0000-4000-8000-000000000873", writeDesign)
+		}
+		send("20000000-0000-4000-8000-000000000872", map[string]any{"type": "closeSession"}, planner)
+
 		previewDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "previewPlan", "plan": "design.md"}}
 		var preview struct {
 			Result struct{ Reviewed json.RawMessage }
@@ -1101,6 +1126,21 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		approve := map[string]any{"type": "boss", "operation": map[string]any{"type": "finalizePlan", "planFile": "design.md", "reviewed": preview.Result.Reviewed, "items": []string{"Build the design"}}}
+		for i, op := range []map[string]any{
+			{"type": "finalizePlan", "planFile": "design.md"},
+			{"type": "finalizePlan", "planFile": "design.md", "reviewed": preview.Result.Reviewed},
+		} {
+			if i == 1 {
+				if err = os.WriteFile(filepath.Join(root, "boss", "files", "plans", "design.md"), []byte("Changed after review"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rejected := send([]string{"20000000-0000-4000-8000-000000000878", "20000000-0000-4000-8000-000000000879"}[i], map[string]any{"type": "boss", "operation": op})
+			if !strings.Contains(string(rejected), `"type":"planRejected"`) || !strings.Contains(string(rejected), `"kind":"contentChanged"`) {
+				t.Fatalf("stale review: %s", rejected)
+			}
+		}
+		send("20000000-0000-4000-8000-000000000880", writeDesign)
 		frozen := send("20000000-0000-4000-8000-000000000875", approve)
 		if !strings.Contains(string(frozen), planner) || !strings.Contains(string(frozen), "planFinalized") {
 			t.Fatalf("approval: %s", frozen)

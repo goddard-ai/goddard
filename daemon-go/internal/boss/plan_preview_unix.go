@@ -58,7 +58,7 @@ func findPlan(plans []json.RawMessage, reference string) (int, map[string]json.R
 			}
 		}
 	}
-	return -1, nil, fmt.Errorf("unknown plan %s", reference)
+	return -1, nil, planFailure("missingPlan", "plan is missing; select a plan")
 }
 
 func (g fileGrant) previewPlan(root string, state map[string]json.RawMessage, reference string) (any, error) {
