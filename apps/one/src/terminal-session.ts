@@ -19,6 +19,9 @@ export class TerminalSession {
   private closing: Promise<void> | undefined
   private unsubscribeConnection: (() => void) | undefined
   private initialClaim = false
+  // A reconnect can still be the first successful lookup of a saved shell.
+  // Once the PTY responds, losing it means exit, never a replacement.
+  private restorePending = false
   private disconnected = false
   private claimError?: string
   // SSH reconnect can replace the entire client and renderer for the same
@@ -103,6 +106,7 @@ export class TerminalSession {
     }
     this.size = { cols, rows }
     this.initialClaim = this.resume
+    this.restorePending = this.resume && !this.command
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
       if (this.disposed || this.exited) return
       if (event.event.kind === 'terminalOutput') {
@@ -112,6 +116,7 @@ export class TerminalSession {
           const raw = atob(payload.data)
           const bytes = new Uint8Array(raw.length)
           for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+          this.restorePending = false
           if (this.replayBuffer) this.replayBuffer.push(bytes)
           else {
             const replay = this.initialClaim
@@ -155,6 +160,7 @@ export class TerminalSession {
               ? 'The daemon did not confirm terminal reconnection.'
               : 'The daemon did not confirm terminal startup.',
           )
+        this.restorePending = false
         if (openingEpoch === this.connectionEpoch) this.attachedEpoch = openingEpoch
         if (!this.resume && this.command && !this.disposed) this.events.commandStarted?.()
       })
@@ -162,7 +168,7 @@ export class TerminalSession {
         if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
         if (this.resume) {
-          if (this.handleMissingTerminal(cause, true)) return
+          if (this.handleMissingTerminal(cause)) return
           this.claimError = cause instanceof Error ? cause.message : 'Terminal failed.'
           // A lost restore reply can still be followed by the drained tail
           // and live output. Keep listening through the next connection.
@@ -261,7 +267,7 @@ export class TerminalSession {
     this.unsubscribe = undefined
   }
 
-  private handleMissingTerminal(cause: unknown, initial = false): boolean {
+  private handleMissingTerminal(cause: unknown): boolean {
     // The daemon currently has no typed error code for a vanished PTY.
     if (
       !(cause instanceof WakuRpcError) ||
@@ -270,7 +276,7 @@ export class TerminalSession {
       return false
     if (!this.exited) {
       this.exited = true
-      if (initial && this.events.missingOnRestore) this.events.missingOnRestore()
+      if (this.restorePending && this.events.missingOnRestore) this.events.missingOnRestore()
       else this.events.exit()
     }
     return true
@@ -308,6 +314,7 @@ export class TerminalSession {
       )
       if (response.type !== 'ack') throw new Error('The daemon could not reconnect the terminal.')
       if (this.disposed || this.connectionEpoch !== epoch) return
+      this.restorePending = false
       const { reset, skip } = this.replay.consume(buffer.find((frame) => typeof frame !== 'string'))
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return

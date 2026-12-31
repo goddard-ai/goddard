@@ -91,6 +91,65 @@ test('only an exact missing-PTY response on initial attach triggers recovery and
   }
 })
 
+test('a lost initial restore stays eligible only until the PTY acknowledges or produces output', async () => {
+  for (const mode of ['timeout', 'interrupted', 'output', 'attached', 'command']) {
+    const calls: string[] = []
+    let connection!: (state: 'connected' | 'disconnected') => void
+    let receive!: (event: unknown) => void
+    const client = {
+      connected: true,
+      subscribe: (_id: string, _runtime: string, listener: typeof receive) => {
+        receive = listener
+        return () => {}
+      },
+      subscribeConnectionState: (listener: typeof connection) => {
+        connection = listener
+        return () => {}
+      },
+      async request({ type }: { type: string }) {
+        calls.push(type)
+        if (calls.length === 1) {
+          if (mode === 'attached') return { type: 'ack' }
+          if (mode === 'interrupted') connection('disconnected')
+          throw new Error('timeout')
+        }
+        throw new WakuRpcError('daemon terminal old is not running')
+      },
+      notify: async () => calls.push('input'),
+    } as unknown as WakuClient
+    const session = new TerminalSession(
+      client,
+      'old',
+      'task',
+      '/work',
+      {
+        output() {},
+        error: () => calls.push('error'),
+        exit: () => calls.push('exit'),
+        missingOnRestore: () => calls.push('restore'),
+      },
+      true,
+      mode === 'command' ? ({ name: 'Build' } as DesktopTerminal['command']) : undefined,
+    )
+    const opening = session.open(80, 24)
+    if (mode === 'attached') await opening
+    else await expect(opening).rejects.toThrow('timeout')
+    if (mode === 'output')
+      receive({ event: { kind: 'terminalOutput', payload: { data: btoa('prompt') } } })
+    if (mode !== 'interrupted') connection('disconnected')
+    connection('connected')
+    await session.write(Uint8Array.of(13))
+    connection('disconnected')
+    connection('connected')
+    expect(calls).toEqual([
+      'resizeTerminal',
+      'resizeTerminal',
+      mode === 'timeout' || mode === 'interrupted' ? 'restore' : 'exit',
+    ])
+    session.detach()
+  }
+})
+
 test('a deleted working directory falls back to the workspace but transport loss does not', async () => {
   const client = {
     connected: true,

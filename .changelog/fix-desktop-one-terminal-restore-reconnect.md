@@ -1,0 +1,1 @@
+- Saved shell tabs can recover after a connection drops during startup, without rerunning commands or forwarding queued keystrokes.
