@@ -296,6 +296,14 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
+		const recipient = "21000000-0000-4000-8000-000000000003"
+		if os.Getenv("GODDARD_AGENT_CLI_BINARY") != "" {
+			save["sessions"] = append(save["sessions"].([]map[string]any), map[string]any{
+				"id": recipient, "project_id": project, "title": "Prompt recipient", "provider": "codex", "model": "fixture", "runtime_mode": "ask", "status": "idle",
+				"created_at": 1, "updated_at": 2, "messages": []map[string]any{{"id": "21000000-0000-4000-8000-000000000004", "role": "user", "content": "prior message", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
+			})
+			send("21000000-0000-4000-8000-000000000005", save)
+		}
 		send("20000000-0000-4000-8000-000000000816", map[string]any{"type": "indexSession"})
 		matches := send("20000000-0000-4000-8000-000000000817", map[string]any{"type": "searchSessionMessages", "query": "first prompt", "limit": 1, "sessionIds": []string{task}})
 		if !strings.Contains(string(matches), `"message_id":"20000000-0000-4000-8000-000000000016"`) {
@@ -382,6 +390,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		defer db.Close()
 		waitOutput := func(session, content string) {
+			t.Helper()
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for {
@@ -395,7 +404,7 @@ func testCandidate(t *testing.T, host string) {
 				}
 				select {
 				case <-ctx.Done():
-					t.Fatal("provider output was not persisted")
+					t.Fatalf("provider output %q was not persisted for %s", content, session)
 				case <-ticker.C:
 				}
 			}
@@ -452,6 +461,30 @@ func testCandidate(t *testing.T, host string) {
 		starts, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
 		if err != nil || len(strings.Fields(string(starts))) != 1 {
 			t.Fatalf("provider relaunched across restart: starts=%q, err=%v", starts, err)
+		}
+		if helper := os.Getenv("GODDARD_AGENT_CLI_BINARY"); helper != "" {
+			previous := runtime
+			runtime = "21000000-0000-4000-8000-000000000006"
+			send("21000000-0000-4000-8000-000000000007", startCommand, recipient)
+			const promptID = "21000000-0000-4000-8000-000000000008"
+			cmd := exec.CommandContext(ctx, helper, "prompt", recipient, "--text", "assistant-answer", "--delivery", "queue")
+			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_REQUEST_ID=" + promptID, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", task, "ingress.json")}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("agent prompt: %s %v", out, err)
+			}
+			// The sender attribution prefix takes the fixture's general tool-call path.
+			waitOutput(recipient, "before")
+			var input string
+			if err := db.QueryRowContext(ctx, `SELECT json_extract(submission_json,'$.Input') FROM go_stable_submission_intents WHERE task_id=? AND message_id=?`, recipient, promptID).Scan(&input); err != nil || !strings.Contains(input, task) || !strings.HasSuffix(input, "\n\nassistant-answer") {
+				t.Fatalf("missing attributed agent input: %v", err)
+			}
+			var n int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=? AND role='user' AND content='assistant-answer'`, recipient, promptID).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("agent message count %d: %v", n, err)
+			}
+			send("21000000-0000-4000-8000-000000000010", map[string]any{"type": "cancel"}, recipient)
+			send("21000000-0000-4000-8000-000000000009", map[string]any{"type": "closeSession"}, recipient)
+			runtime = previous
 		}
 		openCommand := map[string]any{
 			"type": "boss", "operation": map[string]any{
