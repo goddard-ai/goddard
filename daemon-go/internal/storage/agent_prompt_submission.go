@@ -147,6 +147,7 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		if prompt.SentByTask == nil {
 			return false, errors.New("employee report has no sender")
 		}
+		prompt.yieldToUser = authorize == nil && !metadataPresent(snapshot, "planning") && reportKind != "planFinalized"
 		authorizeReport := check
 		check = func(ctx context.Context, conn *sql.Conn) error {
 			if err := authorizeReport(ctx, conn); err != nil {
@@ -226,6 +227,10 @@ func validateAgentQueueSubmission(prompt SubmittedPrompt, queue, turns []map[str
 		decoded, ok := decodeQueuedMessage(raw)
 		if !ok {
 			return invalid
+		}
+		if prompt.yieldToUser && decoded["source"] == nil {
+			// Removing a follow-up need not produce a runtime event.
+			return ErrAgentQueueRetry
 		}
 		if decoded["id"] == prompt.MessageID {
 			duplicates++

@@ -196,25 +196,35 @@ func readyBossReport(row sessionFields) (string, string) {
 	if err != nil {
 		return "", ""
 	}
+	var sender, kind string
+	userWaiting := false
 	for _, item := range items {
 		entry, ok := decodeQueuedMessage(item.raw)
 		if !ok {
 			return "", ""
 		}
 		if entry["source"] == nil {
+			userWaiting = true
+			continue
+		}
+		// Later daemon entries cannot overtake the first. Keep scanning
+		// for user follow-ups anywhere in the durable queue.
+		if sender != "" {
 			continue
 		}
 		origin, _ := entry["source"].(map[string]any)
 		agent, _ := origin["agent"].(map[string]any)
 		trigger, _ := entry["report_trigger"].(map[string]any)
-		sender, _ := agent["sentBy"].(string)
-		kind, _ := trigger["kind"].(string)
-		if entry["hidden"] == true && sender != "" && trigger["employee"] == sender && trigger["eventId"] == item.id && trigger["boundary"] == "opening" {
-			return sender, kind
+		sender, _ = agent["sentBy"].(string)
+		kind, _ = trigger["kind"].(string)
+		if entry["hidden"] != true || sender == "" || trigger["employee"] != sender || trigger["eventId"] != item.id || trigger["boundary"] != "opening" {
+			return "", ""
 		}
+	}
+	if userWaiting && kind != "planFinalized" {
 		return "", ""
 	}
-	return "", ""
+	return sender, kind
 }
 
 // Check before launching an offline recipient. The attached queue also

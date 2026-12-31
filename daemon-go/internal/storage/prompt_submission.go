@@ -22,6 +22,7 @@ type SubmittedPrompt struct {
 	ReportTrigger, ReferenceContext json.RawMessage
 	Attachments                     []json.RawMessage
 	Presentation                    *PromptPresentation
+	yieldToUser                     bool // Boss notifications wait for all human follow-ups
 	planningSeed                    bool // the creator already committed this first turn
 	agentQueue                      bool // internal drain of the oldest daemon-owned agent entry
 }

@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, Boss waits for your queued follow-ups before opening employee notifications.
