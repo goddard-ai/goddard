@@ -120,7 +120,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	}
 	var launch map[string]any
 	switch opts.Provider {
-	case "devin", "goose", "droid", "fx":
+	case "devin", "goose", "droid", "fx", "kimi":
 		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
@@ -193,7 +193,9 @@ func StableProviderSupported(provider string) bool {
 	return provider == "codex" || stableACPProvider(provider)
 }
 
-func stableACPProvider(provider string) bool { return oneOf(provider, "devin", "goose", "droid", "fx") }
+func stableACPProvider(provider string) bool {
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi")
+}
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
 // creating its task or checkout. Admission still checks the saved selection.
@@ -210,8 +212,11 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "droid":
 		_, err := droidAccessMode(mode)
 		return err
-	case "devin", "goose":
+	case "devin", "goose", "kimi":
 		if mode != "ask" {
+			if provider == "kimi" {
+				return errors.New("stable Kimi requires supervised mode")
+			}
 			if provider == "goose" {
 				return errors.New("stable Goose requires supervised mode")
 			}

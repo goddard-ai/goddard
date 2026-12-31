@@ -25,7 +25,7 @@ func StableApprovalResolution(provider, optionID string) (json.RawMessage, error
 	switch provider {
 	case "codex":
 		value = map[string]any{"decision": optionID}
-	case "devin", "goose", "droid", "fx":
+	case "devin", "goose", "droid", "fx", "kimi":
 		value = map[string]any{"optionId": optionID}
 	default:
 		return nil, errors.New("unsupported stable approval provider")
@@ -46,7 +46,7 @@ func StableInputResolution(provider string, schema json.RawMessage, answers []St
 			values[answer.QuestionID] = map[string]any{"answers": append([]string{}, answer.Answers...)}
 		}
 		return json.Marshal(map[string]any{"answers": values})
-	case "devin", "goose", "droid", "fx":
+	case "devin", "goose", "droid", "fx", "kimi":
 		var schemaObject struct {
 			Properties map[string]struct {
 				Type string `json:"type"`

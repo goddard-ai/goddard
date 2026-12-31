@@ -14,6 +14,14 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+kimi = Path(sys.argv[0]).name == "kimi"
+if kimi:
+    config[1]["id"] = "thinking"
+    config[1].pop("category")
+    wire = Path(os.environ["KIMI_CODE_HOME"]) / "sessions/workspace/original/agents/main/wire.jsonl"
+    wire.parent.mkdir(parents=True, exist_ok=True)
+    wire.write_text(json.dumps({"type":"turn.ended","reason":"failed","error":{"message":"stale"}}) + "\n")
+
 fx = Path(sys.argv[0]).name == "fx"
 if fx:
     config.insert(0, {"id":"provider", "name":"Provider", "category":"model", "type":"select", "currentValue":"subscription", "options":[{"value":"subscription","name":"Subscription"},{"value":"gateway","name":"Gateway"}]})
@@ -82,6 +90,14 @@ for raw in sys.stdin:
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         pending = request
+        if kimi and request["params"]["prompt"][0]["text"] == "silent-failure":
+            import time
+            reply(pending, {"stopReason":"end_turn"})
+            pending = None
+            time.sleep(0.08)
+            with wire.open("a") as log:
+                log.write(json.dumps({"type":"turn.ended","reason":"failed","error":{"message":"fixture quota exhausted"}}) + "\n")
+            continue
         if droid and request["params"]["prompt"][0]["text"] == "change-mode":
             send({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": "original",

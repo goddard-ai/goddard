@@ -146,6 +146,7 @@ mod unix {
                     ),
                     ("droid", "WAKU_RUNTIME_DROID_BINARY", AcpFactory::droid),
                     ("fx", "WAKU_RUNTIME_FX_BINARY", AcpFactory::fx),
+                    ("kimi", "WAKU_RUNTIME_KIMI_BINARY", AcpFactory::kimi),
                 ] {
                     let binary = std::env::var_os(key).map(PathBuf::from).or_else(|| {
                         std::env::split_paths(&std::env::var_os("PATH")?)

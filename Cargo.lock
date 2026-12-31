@@ -11763,6 +11763,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "waku-kimi-wire"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
+ "serde_json",
+]
+
+[[package]]
 name = "waku-localization"
 version = "0.1.0"
 dependencies = [
@@ -11859,6 +11867,7 @@ dependencies = [
  "serde_json",
  "smol",
  "uuid",
+ "waku-kimi-wire",
  "waku-runtime",
 ]
 
@@ -11923,6 +11932,7 @@ dependencies = [
  "uuid",
  "waku-base",
  "waku-exec",
+ "waku-kimi-wire",
  "waku-localization",
  "waku-protocol",
 ]

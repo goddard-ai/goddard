@@ -38,7 +38,7 @@ func automaticApproval(provider, mode string, opening json.RawMessage) (string, 
 			return "", nil, false
 		}
 		return *id, json.RawMessage(`{"decision":"accept"}`), true
-	case "devin", "goose", "droid", "fx":
+	case "devin", "goose", "droid", "fx", "kimi":
 		var tool map[string]json.RawMessage
 		if json.Unmarshal(subject["toolCall"], &tool) != nil || tool == nil {
 			return "", nil, false

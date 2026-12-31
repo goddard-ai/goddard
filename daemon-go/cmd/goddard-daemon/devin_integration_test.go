@@ -24,6 +24,11 @@ func TestCandidateDevinACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
 }
 
+func TestCandidateKimiACP(t *testing.T) {
+	t.Run("manual", func(t *testing.T) { testACP(t, "kimi", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "kimi", "ask", true) })
+}
+
 func TestCandidateGooseACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "goose", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "goose", "ask", true) })
@@ -66,6 +71,10 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
             import time
             time.sleep(1)
         prompt_count += 1`), 1)
+	}
+	if provider == "kimi" {
+		t.Setenv("KIMI_CODE_HOME", filepath.Join(home, ".kimi-code"))
+		effortID = "thinking"
 	}
 	nextModel := "model-b"
 	if provider == "fx" {
@@ -128,6 +137,11 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	sequence := 10
 	var permission string
 	var finished, uncertain int
+	var providerError string
+	var settlement struct {
+		Success bool
+		Summary string
+	}
 	read := func() string {
 		t.Helper()
 		var msg struct {
@@ -165,10 +179,17 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			permission = card.RequestID
 		case "error":
 			var detail string
-			if json.Unmarshal(msg.Event.Payload, &detail) == nil && detail == "runtime answer acceptance is uncertain" {
-				uncertain++
+			if json.Unmarshal(msg.Event.Payload, &detail) == nil {
+				if detail == "runtime answer acceptance is uncertain" {
+					uncertain++
+				} else {
+					providerError = detail
+				}
 			}
 		case "turnFinished":
+			if err := json.Unmarshal(msg.Event.Payload, &settlement); err != nil {
+				t.Fatal(err)
+			}
 			finished++
 		}
 		return ""
@@ -277,6 +298,16 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
 	if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
+	}
+	if provider == "kimi" && !readonly {
+		send(map[string]any{"type": "prompt", "prompt": "silent-failure", "runtimeMode": mode,
+			"turnId": "40000000-0000-4000-8000-000000000102", "messageId": "40000000-0000-4000-8000-000000000202"})
+		for finished < 3 {
+			read()
+		}
+		if settlement.Success || settlement.Summary != "" || providerError != "fixture quota exhausted" {
+			t.Fatalf("expected the current Kimi wire failure, got %+v %q", settlement, providerError)
+		}
 	}
 	if mode == "ask" && !readonly {
 		send(map[string]any{"type": "boss", "operation": map[string]any{

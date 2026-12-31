@@ -1,0 +1,10 @@
+[package]
+name = "waku-kimi-wire"
+version = "0.1.0"
+edition = "2024"
+description = "Kimi native turn failure records shared by the driver and runtime host"
+license = "GPL-3.0-only"
+
+[dependencies]
+dirs = "6.0"
+serde_json = "1.0"

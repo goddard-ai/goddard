@@ -1,4 +1,4 @@
-//! ACP sessions for Devin, Goose and Droid, owned by the stable host.
+//! ACP sessions for Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -46,6 +46,12 @@ impl AcpFactory {
     pub fn new(binary: PathBuf) -> Self {
         Self {
             provider: "devin",
+            binary,
+        }
+    }
+    pub fn kimi(binary: PathBuf) -> Self {
+        Self {
+            provider: "kimi",
             binary,
         }
     }
@@ -767,6 +773,8 @@ fn config_option<'a>(
     }
     let names: &[&str] = if model {
         &["model", "models"]
+    } else if provider == "kimi" {
+        &["thinking"]
     } else if provider == "droid" {
         &["reasoning_effort"]
     } else {
@@ -951,7 +959,9 @@ fn initial_config(
         model: current(SessionConfigOptionCategory::Model, &["model", "models"]),
         effort: current(
             SessionConfigOptionCategory::ThoughtLevel,
-            if provider == "droid" {
+            if provider == "kimi" {
+                &["thinking"]
+            } else if provider == "droid" {
                 &["reasoning_effort"]
             } else {
                 &["thought_level"]
@@ -987,14 +997,14 @@ async fn connection(
                     }
                     return Ok(());
                 }
-                if shared.provider == "fx" && let Some(turn) = state.turn.as_mut() {
+                if let Some(turn) = state.turn.as_mut() {
                     let kind = delta.get("sessionUpdate").and_then(Value::as_str);
-                    if !turn.produced_content && kind == Some("agent_message_chunk")
+                    if shared.provider == "fx" && !turn.produced_content && kind == Some("agent_message_chunk")
                         && delta.pointer("/content/text").and_then(Value::as_str)
                             .is_some_and(|text| text.starts_with("[context] ") || text.starts_with("skill discovery warning: ")) {
                         return Ok(());
                     }
-                    if matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")) {
+                    if matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")) {
                         turn.produced_content = true;
                     }
                 }
@@ -1098,16 +1108,39 @@ async fn connection(
                 if shared.stopping.load(Ordering::Acquire) || shared.overflow.load(Ordering::Acquire) { break; }
                 match command {
                     Command::Prompt { turn_id, delivery_id, text } => {
+                        let kimi_session = (shared.provider == "kimi").then(|| session_id.to_string());
+                        let wire = if let Some(native) = kimi_session {
+                            Some(smol::unblock(move || {
+                                let offset = waku_kimi_wire::wire_offset(&native);
+                                (native, offset)
+                            }).await)
+                        } else { None };
                         let sent = connection.send_request(PromptRequest::new(session_id.clone(), vec![ContentBlock::Text(TextContent::new(text))]));
                         let callback = shared.clone();
                         sent.on_receiving_result(async move |result| {
+                            // Kimi sometimes flushes a failed turn after an empty
+                            // end_turn response. Never block the SDK or hold the
+                            // adapter state lock while waiting for that record.
+                            let mut native_failure = None;
+                            if let Some((native, offset)) = wire
+                                && result.as_ref().is_ok_and(|r| r.stop_reason == StopReason::EndTurn)
+                                && callback.state.lock().unwrap().turn.as_ref().is_some_and(|t| t.id == turn_id && !t.produced_content)
+                            {
+                                native_failure = smol::unblock(move || waku_kimi_wire::turn_failure(&native, offset)).await;
+                            }
                             let mut state = callback.state.lock().unwrap();
                             if state.turn.as_ref().is_none_or(|t| t.id != turn_id || t.delivery != delivery_id) { return Ok(()); }
                             if result.is_ok() { callback.started(&mut state); }
                             let turn = state.turn.take().unwrap();
                             match result {
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
-                                Ok(response) if response.stop_reason == StopReason::EndTurn => callback.emit(ProviderEvent::TurnCompleted { turn_id, result: serde_json::to_value(response)? }),
+                                Ok(response) if response.stop_reason == StopReason::EndTurn => {
+                                    let result = match native_failure.filter(|_| !turn.produced_content) {
+                                        Some(detail) => serde_json::json!({"status":"failed","nativeFailure":detail}),
+                                        None => serde_json::to_value(response)?,
+                                    };
+                                    callback.emit(ProviderEvent::TurnCompleted { turn_id, result });
+                                }
                                 other => {
                                     let detail = match other {
                                         Ok(response) => match response.stop_reason {
