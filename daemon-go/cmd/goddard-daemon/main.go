@@ -546,7 +546,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtime.Fallback = backend.ExposureBackend{Set: exposure.set, Fallback: runtime.Fallback}
 	terminalCount, tryTerminalCount, stopTerminals := installTerminals(runtime, root)
 	defer stopTerminals()
+	connection := &transport.ExperimentalConnection{}
 	stats := &backend.DaemonStatsBackend{
+		Pools:    &connection.Pools,
 		Fallback: runtime.Fallback,
 		Runtime:  runtime, TryTerminalCount: tryTerminalCount,
 		Report: func(err error) { fmt.Fprintf(stderr, "daemon stats: %v\n", err) },
@@ -624,7 +626,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}()
 	}
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime, ManagesTerminalStart: true}
-	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
+	connection.Dispatcher, connection.Runtime = dispatch, transport.NewRuntimeQueues(dispatch)
 	if parentSet {
 		connection.Shutdown = cancel
 		connection.IdleGate = automations.IdleGate

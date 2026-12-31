@@ -24,17 +24,17 @@ import (
 const statsFileCap = 16 << 20
 
 type daemonStatsSample struct {
-	At            int64                   `json:"at"`
-	ProbeDeferred bool                    `json:"probeDeferred"`
-	DaemonRSS     *uint64                 `json:"daemonRssMb"`
-	ChildrenRSS   *uint64                 `json:"childrenRssMb"`
-	Runtimes      int                     `json:"runtimes"`
-	Terminals     int                     `json:"terminals"`
-	Children      []daemonStatsChild      `json:"children"`
-	SessionsTotal int                     `json:"sessionsTotal"`
-	Sessions      []storage.SessionSample `json:"sessions"`
-	Subprocesses  map[string]any          `json:"subprocesses"`
-	RequestPools  map[string]any          `json:"requestPools"`
+	At            int64                                  `json:"at"`
+	ProbeDeferred bool                                   `json:"probeDeferred"`
+	DaemonRSS     *uint64                                `json:"daemonRssMb"`
+	ChildrenRSS   *uint64                                `json:"childrenRssMb"`
+	Runtimes      int                                    `json:"runtimes"`
+	Terminals     int                                    `json:"terminals"`
+	Children      []daemonStatsChild                     `json:"children"`
+	SessionsTotal int                                    `json:"sessionsTotal"`
+	Sessions      []storage.SessionSample                `json:"sessions"`
+	Subprocesses  map[string]any                         `json:"subprocesses"`
+	RequestPools  map[string]transport.RequestPoolSample `json:"requestPools"`
 }
 
 type daemonStatsChild struct {
@@ -46,6 +46,7 @@ type daemonStatsChild struct {
 }
 
 type DaemonStatsBackend struct {
+	Pools            *transport.RequestPools
 	Fallback         transport.RequestBackend
 	Runtime          *StableRuntimeBackend
 	TryTerminalCount func() (int, bool)
@@ -124,7 +125,7 @@ func (b *DaemonStatsBackend) Handle(ctx context.Context, request transport.Reque
 }
 
 func (b *DaemonStatsBackend) probe(ctx context.Context) (daemonStatsSample, bool) {
-	sample := daemonStatsSample{Children: []daemonStatsChild{}, Sessions: []storage.SessionSample{}, Subprocesses: map[string]any{}, RequestPools: map[string]any{}}
+	sample := daemonStatsSample{Children: []daemonStatsChild{}, Sessions: []storage.SessionSample{}, Subprocesses: map[string]any{}}
 	r := b.Runtime
 	if !r.mu.TryLock() {
 		return sample, false
@@ -165,6 +166,7 @@ func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
 		}
 		sample.ProbeDeferred = true
 	}
+	sample.RequestPools = b.Pools.Snapshot()
 	sample.At = time.Now().Unix()
 	b.current = &sample
 	b.mu.Unlock()

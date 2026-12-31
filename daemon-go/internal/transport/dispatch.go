@@ -44,6 +44,13 @@ type DispatchResult struct {
 	Outcome  json.RawMessage
 	Respond  bool
 	Executed bool
+	Failed   bool
+}
+
+func cachedDispatch(raw json.RawMessage) DispatchResult {
+	var envelope struct{ Status string }
+	_ = json.Unmarshal(raw, &envelope)
+	return DispatchResult{Outcome: raw, Respond: true, Failed: envelope.Status == "error"}
 }
 
 func isAgentCommand(kind string) bool {
@@ -92,7 +99,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 	notification := request.RequestID == nilRequestID
 	if admission.AgentTask != "" && !isAgentCommand(kind) {
 		raw := json.RawMessage(`{"status":"error","error":{"message":"an agent credential may only run agent commands"}}`)
-		return DispatchResult{Outcome: raw, Respond: !notification}, nil
+		return DispatchResult{Outcome: raw, Respond: !notification, Failed: true}, nil
 	}
 	exposure := kind == "setDaemonExposure"
 	// A request ID may recur after credential rotation. Keep secrets out of
@@ -100,7 +107,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 	cacheable := !notification && !exposure && kind != "getInferenceCredential"
 	if exposure && !admission.Primary {
 		raw := json.RawMessage(`{"status":"error","error":{"message":"daemon exposure requires the primary authentication token"}}`)
-		return DispatchResult{Outcome: raw, Respond: !notification}, nil
+		return DispatchResult{Outcome: raw, Respond: !notification, Failed: true}, nil
 	}
 	if kind == "agentAsk" && !notification {
 		pending, leader, cached, err := d.beginAgentAskDispatch(request, admission)
@@ -108,7 +115,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 			return DispatchResult{}, err
 		}
 		if cached != nil {
-			return DispatchResult{Outcome: cached, Respond: true}, nil
+			return cachedDispatch(cached), nil
 		}
 		if !leader {
 			select {
@@ -124,7 +131,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		defer func() { d.finishAgentAskDispatch(request.RequestID, pending, result, dispatchErr) }()
 	} else if cacheable {
 		if cached, ok := d.Cache.Lookup(request.RequestID); ok {
-			return DispatchResult{Outcome: cached, Respond: true}, nil
+			return cachedDispatch(cached), nil
 		}
 	}
 	starts := kind == "start" || (!d.ManagesTerminalStart && (kind == "openTerminal" || kind == "openCommandTerminal"))
@@ -176,5 +183,5 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 	} else if starts {
 		d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)
 	}
-	return DispatchResult{Outcome: append(json.RawMessage(nil), outcome...), Respond: !notification, Executed: true}, nil
+	return DispatchResult{Outcome: append(json.RawMessage(nil), outcome...), Respond: !notification, Executed: true, Failed: envelope.Status == "error"}, nil
 }

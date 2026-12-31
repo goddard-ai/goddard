@@ -3,16 +3,16 @@ package transport
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
-// ExperimentalConnection connects the Go transport pieces for isolated
-// integration testing. It does not implement the Rust worker pools, control
-// messages for all client versions, queue overload notifications or full command validation; it must
-// not be used as a production daemon connection.
+// ExperimentalConnection shares independent request budgets and runtime
+// mailboxes across all clients of a daemon.
 type ExperimentalConnection struct {
+	Pools      RequestPools
 	Dispatcher *Dispatcher
 	Runtime    *RuntimeQueues
 	// Shutdown is set only when the daemon has a supervising parent.
@@ -185,20 +185,35 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 				}
 			}(request.RequestID)
 		} else {
-			go func(request Request) {
-				defer func() { <-inflight }()
-				response, err := c.Dispatcher.Dispatch(workCtx, request, admission)
-				release()
-				if err != nil {
-					if request.RequestID != nilRequestID {
-						deliver(errorReply(request.RequestID, err.Error()))
-					}
-					return
+			name, label := requestClass(command.Type, request.Command, admission.AgentTask != "")
+			finish := sync.OnceFunc(func() { release(); <-inflight })
+			reject := func(message string) {
+				finish()
+				if request.RequestID != nilRequestID {
+					deliver(errorReply(request.RequestID, message))
 				}
+			}
+			run := func() string {
+				response, err := c.Dispatcher.Dispatch(workCtx, request, admission)
+				if err != nil {
+					reject(err.Error())
+					return "error"
+				}
+				finish()
 				if response.Respond {
 					deliver(connectionReply{Type: "response", RequestID: request.RequestID, Outcome: response.Outcome})
 				}
-			}(request)
+				if response.Failed {
+					return "error"
+				}
+				return "ok"
+			}
+			if name == "" {
+				// Approvals and checkpoint captures own separate admission.
+				go run()
+			} else {
+				c.Pools.pool(name).submit(&poolJob{timing: requestTiming{Operation: label}, bytes: len(payload), run: run, reject: reject})
+			}
 		}
 	}
 }
