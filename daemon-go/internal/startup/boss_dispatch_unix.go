@@ -1006,6 +1006,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		Snapshot: readState,
 		Fallback: control,
 	}
+	var nextRetirement time.Time
 	scheduler = backend.BossSchedulerConfig{
 		Enabled: enabled,
 		DB:      db, Gate: gate, Broker: broker,
@@ -1103,6 +1104,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				if err = runtime.ResumeBossReport(ctx, roster.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {
 					// A missing chat provider must not strand unrelated employee dispatch.
 					fmt.Fprintln(stderr, "Boss report recovery:", err)
+				}
+			}
+			if now := time.Now(); !now.Before(nextRetirement) {
+				if err = gate.RetireExpired(ctx, db, raw, uint64(now.Unix())); err != nil {
+					fmt.Fprintln(stderr, "Boss employee retirement:", err)
+				} else {
+					nextRetirement = now.Add(time.Minute)
 				}
 			}
 			return stopErr
