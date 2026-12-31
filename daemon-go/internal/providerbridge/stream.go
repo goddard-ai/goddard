@@ -63,8 +63,8 @@ type control struct {
 }
 
 type modelChange struct {
-	id              any
-	nativeID, model string
+	id                      any
+	nativeID, model, effort string
 }
 
 type streamSession struct {
@@ -212,9 +212,11 @@ func (c *streamSession) host(m object) error {
 		return errors.New("provider session mismatch")
 	}
 	switch m["method"] {
+	case "session/set_model":
+		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
 	case "session/set_config_option":
 		if c.cop != nil {
-			return errors.New("Copilot configuration requires a new session")
+			return errors.New("Copilot requires a combined model and effort change")
 		}
 		if c.pi != nil {
 			return c.piChange(m["id"], str(params["configId"]), str(params["value"]))

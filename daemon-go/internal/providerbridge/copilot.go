@@ -127,9 +127,29 @@ func (c *streamSession) copilotFinish(failure string) error {
 	return c.reply(id, result)
 }
 
+func (c *streamSession) copilotSwitch(id any, model, effort string) error {
+	if c.cop == nil || id == nil || model == "" || c.change != nil || c.prompt != nil {
+		return errors.New("invalid Copilot model change")
+	}
+	// Creation and resume already sent the launch settings.
+	if model == c.model && effort == c.effort {
+		return c.reply(id, object{"modelId": model})
+	}
+	params := object{"sessionId": c.session, "modelId": model, "requireAvailable": true}
+	if effort != "" {
+		params["reasoningEffort"] = effort
+	}
+	c.change = &modelChange{id: id, model: model, effort: effort}
+	return c.copilotCall("session.model.switchTo", params)
+}
+
 func (c *streamSession) copilotResponse(m object) error {
 	s := c.cop
-	id := int(tokenCount(m["id"]))
+	rawID, numeric := m["id"].(float64)
+	id := int(rawID)
+	if !numeric || float64(id) != rawID {
+		return nil
+	}
 	method, ok := s.calls[id]
 	if !ok {
 		return nil
@@ -153,6 +173,17 @@ func (c *streamSession) copilotResponse(m object) error {
 	}
 	result := obj(m["result"])
 	switch method {
+	case "session.model.switchTo":
+		change := c.change
+		model := str(result["modelId"])
+		status := result["status"]
+		if change == nil || model == "" || (model != change.model && change.model != "auto") ||
+			(result["deferred"] != nil && result["deferred"] != false) || result["confirmation"] != nil ||
+			(status != nil && status != "completed" && status != "applied" && status != "unchanged") {
+			return errors.New("Copilot model settings deferred or unconfirmed")
+		}
+		c.model, c.effort, c.change = change.model, change.effort, nil
+		return c.reply(change.id, object{"modelId": c.model, "reasoningEffort": c.effort})
 	case "connect", "ping":
 		if result == nil || (method == "connect" && (result["ok"] != true || result["protocolVersion"] == nil)) || (result["protocolVersion"] != nil && tokenCount(result["protocolVersion"]) != 3) {
 			return errors.New("unsupported Copilot protocol")

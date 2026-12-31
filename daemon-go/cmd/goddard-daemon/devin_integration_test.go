@@ -384,6 +384,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	if provider == "copilot" {
 		for i, prompt := range []string{"first", "second", "failure"} {
 			permission = ""
+			if i == 1 {
+				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": "model-b", "reasoningEffort": "high"}})
+			}
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
 			if i < 2 {
 				for permission == "" {

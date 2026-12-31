@@ -37,3 +37,25 @@ func TestCopilotDelayedErrorCannotSettleNextTurn(t *testing.T) {
 		t.Fatal("stale response settled next turn")
 	}
 }
+
+func TestCopilotSwitchRequiresConfirmation(t *testing.T) {
+	for _, result := range []object{
+		{"modelId": "new", "deferred": true},
+		{"modelId": "new", "confirmation": object{}},
+		{"modelId": "new", "status": "confirmation_required"},
+		{"modelId": "other"},
+		{},
+	} {
+		var child, out bytes.Buffer
+		c := streamSession{model: "old", session: "session", out: json.NewEncoder(&out), cop: &copilotSession{in: &child, calls: map[int]string{}}}
+		if err := c.copilotSwitch("switch", "new", "high"); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.copilotResponse(object{"id": 1.5, "result": object{"modelId": "new"}}); err != nil || out.Len() != 0 {
+			t.Fatal("accepted incorrect response ID")
+		}
+		if err := c.copilotResponse(object{"id": float64(1), "result": result}); err == nil || out.Len() != 0 || c.model != "old" {
+			t.Fatalf("accepted unconfirmed switch: %v", result)
+		}
+	}
+}

@@ -649,8 +649,8 @@ impl AdapterHandle for AcpHandle {
                         "ACP configuration requires an idle session and newer revision",
                     );
                 }
-                if self.shared.provider == "grok" && target.model.is_none() {
-                    return refused("Grok requires a model when changing effort");
+                if matches!(self.shared.provider, "grok" | "copilot") && target.model.is_none() {
+                    return refused("provider requires a model when changing effort");
                 }
                 let native = native_target(self.shared.provider, &state.config, target);
                 if config_writes(self.shared.provider, &state.config, &native).is_err() {
@@ -1206,14 +1206,14 @@ fn config_writes(
     if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
         return Err("unsupported ACP configuration");
     }
-    if provider == "grok" {
+    if matches!(provider, "grok" | "copilot") {
         if target.model.as_deref().is_some_and(|m| m.trim().is_empty())
             || target
                 .effort
                 .as_deref()
                 .is_some_and(|e| e.trim().is_empty())
         {
-            return Err("empty Grok model or effort");
+            return Err("empty provider model or effort");
         }
         return Ok(Vec::new());
     }
@@ -1287,7 +1287,7 @@ async fn configure(
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
     let target = &native_target(provider, &options, target);
     config_writes(provider, &options, target).map_err(config_error)?;
-    if provider == "grok" {
+    if matches!(provider, "grok" | "copilot") {
         if let Some(model) = target.model.as_deref() {
             let mut params = serde_json::json!({"sessionId":session,"modelId":model});
             if let Some(effort) = target.effort.as_deref() {
@@ -1295,8 +1295,13 @@ async fn configure(
             }
             let request = UntypedMessage::new("session/set_model", params)?;
             let reply = smol::future::race(connection.send_request(request).block_task(), async {
-                smol::Timer::after(Duration::from_secs(10)).await;
-                Err(config_error("Grok model response deadline"))
+                smol::Timer::after(Duration::from_secs(if provider == "copilot" {
+                    30
+                } else {
+                    10
+                }))
+                .await;
+                Err(config_error("provider model response deadline"))
             })
             .await?;
             // A successful legacy setter can return an empty object. Reject
@@ -1313,7 +1318,9 @@ async fn configure(
                     .as_deref()
                     .is_some_and(|level| effort.is_some_and(|v| v != level))
             {
-                return Err(config_error("Grok did not acknowledge the requested model"));
+                return Err(config_error(
+                    "provider did not acknowledge the requested model",
+                ));
             }
         }
         return Ok(options);
@@ -1399,7 +1406,7 @@ fn initial_config(
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
     };
-    if provider == "grok" && requested.model.is_some() {
+    if matches!(provider, "grok" | "copilot") && requested.model.is_some() {
         effective.model = requested.model.clone();
         effective.effort = requested.effort.clone();
     }

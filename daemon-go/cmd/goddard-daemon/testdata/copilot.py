@@ -21,6 +21,7 @@ def finish():
     event("session.usage_info",currentTokens=42,tokenLimit=128000)
     event("session.idle",aborted=False)
 
+switched = False
 while True:
     header = sys.stdin.buffer.readline()
     if not header:
@@ -36,7 +37,13 @@ while True:
             assert params["sessionId"]==session
         assert params["model"]=="model-a" and params["streaming"] and params["requestPermission"] and params["requestUserInput"]
         send(id=req["id"],result={"sessionId":session})
+    elif method=="session.model.switchTo":
+        assert not switched and params=={"sessionId":session,"modelId":"model-b","reasoningEffort":"high","requireAvailable":True}
+        switched = True
+        send(id=req["id"]-1,result={"modelId":"stale"})
+        send(id=req["id"],result={"modelId":"model-b","status":"completed"})
     elif method=="session.send":
+        assert switched == (params["prompt"]!="first")
         assert params["sessionId"]==session
         send(id=req["id"],result={"messageId":"sent"})
         event("assistant.turn_start")
