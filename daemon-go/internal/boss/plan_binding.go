@@ -38,52 +38,9 @@ func ValidateEmployeePlanBinding(rawState, rawEmployee json.RawMessage, revival 
 	if err != nil {
 		return err
 	}
-	var attached string
-	if continuityPresent(employee["assignment"]) {
-		assignment, err := continuityObject(employee["assignment"])
-		if err != nil {
-			return err
-		}
-		outcomeID, err := continuityUUID(assignment, "outcomeId")
-		if err != nil {
-			return err
-		}
-		outcomes, err := continuityArray(state, "outcomes")
-		if err != nil {
-			return err
-		}
-		var outcome map[string]json.RawMessage
-		for _, raw := range outcomes {
-			entry, err := continuityObject(raw)
-			if err != nil {
-				return err
-			}
-			id, err := continuityUUID(entry, "id")
-			if err != nil {
-				return err
-			}
-			if id == outcomeID {
-				outcome = entry
-				break
-			}
-		}
-		if outcome == nil {
-			return planFailure("lifecycle", "assignment outcome is missing")
-		}
-		status, err := planStringDefault(outcome, "state", "open")
-		if err != nil {
-			return err
-		}
-		if status != "open" && status != "completed" && status != "cancelled" {
-			return errors.New("invalid Boss outcome state")
-		}
-		if !revival && status != "open" {
-			return planFailure("lifecycle", "assignment outcome is closed; reopen it before dispatch")
-		}
-		attached, err = optionalPlanUUID(outcome, "planId")
-		if err != nil {
-			return err
-		}
+	attached, err := attachedAssignmentPlan(state, employee, revival)
+	if err != nil {
+		return err
 	}
 	if !continuityPresent(employee["planBinding"]) {
 		if planID != "" || itemID != "" || attached != "" {
@@ -295,4 +252,55 @@ func approvedPlanContent(plan map[string]json.RawMessage, stateOwner, bindingPla
 	}
 
 	return content, nil
+}
+
+func attachedAssignmentPlan(state, employee map[string]json.RawMessage, revival bool) (string, error) {
+	var attached string
+	if continuityPresent(employee["assignment"]) {
+		assignment, err := continuityObject(employee["assignment"])
+		if err != nil {
+			return "", err
+		}
+		outcomeID, err := continuityUUID(assignment, "outcomeId")
+		if err != nil {
+			return "", err
+		}
+		outcomes, err := continuityArray(state, "outcomes")
+		if err != nil {
+			return "", err
+		}
+		var outcome map[string]json.RawMessage
+		for _, raw := range outcomes {
+			entry, err := continuityObject(raw)
+			if err != nil {
+				return "", err
+			}
+			id, err := continuityUUID(entry, "id")
+			if err != nil {
+				return "", err
+			}
+			if id == outcomeID {
+				outcome = entry
+				break
+			}
+		}
+		if outcome == nil {
+			return "", planFailure("lifecycle", "assignment outcome is missing")
+		}
+		status, err := planStringDefault(outcome, "state", "open")
+		if err != nil {
+			return "", err
+		}
+		if status != "open" && status != "completed" && status != "cancelled" {
+			return "", errors.New("invalid Boss outcome state")
+		}
+		if !revival && status != "open" {
+			return "", planFailure("lifecycle", "assignment outcome is closed; reopen it before dispatch")
+		}
+		attached, err = optionalPlanUUID(outcome, "planId")
+		if err != nil {
+			return "", err
+		}
+	}
+	return attached, nil
 }

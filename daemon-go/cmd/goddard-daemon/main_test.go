@@ -1208,6 +1208,9 @@ func testCandidate(t *testing.T, host string) {
 				case <-ticker.C:
 				}
 			}
+			send("20000000-0000-4000-8000-000000000883", map[string]any{"type": "boss", "operation": map[string]any{
+				"type": "control", "sessionId": actor, "action": map[string]any{"type": "setPlan", "plan": "design.md"},
+			}})
 			artifact := filepath.Join(root, "agent", actor, "approved-plans", attempt, "approved-plan.md")
 			if data, err := os.ReadFile(artifact); err != nil || string(data) != "Reviewed design" {
 				t.Fatal("incorrect plan artifact", err)

@@ -13,6 +13,7 @@ import (
 // BossControlBackend handles explicit queue priority changes through the
 // daemon's lifecycle owner.
 type BossControlBackend struct {
+	SetPlan    func(context.Context, string, string, map[string]json.RawMessage) error
 	SetPurpose func(context.Context, string, string, string) error
 	Enabled    func(context.Context) bool
 	Composer   func(ctx context.Context, task, submission, prompt, delivery string) error
@@ -99,10 +100,13 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	if err = json.Unmarshal(action["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "startNow" && kind != "stop" && kind != "setPurpose" {
+	if kind != "startNow" && kind != "stop" && kind != "setPurpose" && kind != "setPlan" {
 		return b.forward(ctx, request, agent)
 	}
 	keys := []string{"type"}
+	if kind == "setPlan" {
+		keys = append(keys, "plan", "item")
+	}
 	if kind == "setPurpose" {
 		keys = append(keys, "purpose")
 	}
@@ -119,6 +123,12 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "setPlan" {
+		if b.SetPlan == nil {
+			return nil, errors.New("Boss plan control is unavailable")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetPlan(ctx, agent, id, action))
 	}
 	if kind == "setPurpose" {
 		var purpose string

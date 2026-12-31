@@ -471,6 +471,22 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	var scheduler backend.BossSchedulerConfig
 	control := &backend.BossControlBackend{
+		SetPlan: func(ctx context.Context, caller, task string, action map[string]json.RawMessage) error {
+			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			if err != nil {
+				return err
+			}
+			defer release()
+			retire, err := gate.SetEmployeePlan(ctx, db, caller, task, action, &blockers)
+			if err != nil {
+				return err
+			}
+			defer wake()
+			if retire {
+				return runtime.StopBossProviderRuntime(ctx, task)
+			}
+			return nil
+		},
 		SetPurpose: func(ctx context.Context, caller, task, purpose string) error {
 			return gate.SetEmployeePurpose(ctx, db, caller, task, purpose)
 		},

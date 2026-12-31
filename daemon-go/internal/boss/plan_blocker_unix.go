@@ -186,6 +186,7 @@ func (p planBlocker) markReceiptBlocked(root string) error {
 		return errors.New("unexpected plan receipt while recording blocker")
 	}
 	cause := map[string]string{
+		"bindingChanged":        "Required-plan authority changed; existing work is retained. The next attempt redelivers the complete approved revision.",
 		"runtimeAuthentication": "plan runtime authentication failed: employee report",
 		"runtimeUnavailable":    "plan runtime unavailable: employee report",
 		"artifactInaccessible":  "plan artifact inaccessible: employee report",

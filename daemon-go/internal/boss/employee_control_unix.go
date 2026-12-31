@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"time"
 )
 
 func (g *PromptAuthorityGate) SetEmployeePurpose(ctx context.Context, db *sql.DB, caller, task, purpose string) error {
@@ -126,4 +127,159 @@ func (l *PromptAuthorityLease) requireControl(ctx context.Context, conn *sql.Con
 		return errors.New(denied)
 	}
 	return nil
+}
+
+// SetEmployeePlan reports whether a live runtime must be retired. The caller
+// holds the task lifecycle through retirement.
+func (g *PromptAuthorityGate) SetEmployeePlan(ctx context.Context, db *sql.DB, caller, task string, action planFields, blockers *PlanBlockers) (bool, error) {
+	retire := false
+	var blocked *planBlocker
+	err := g.editEmployee(ctx, db, caller, task, func(state, employee planFields) error {
+		var err error
+		retire, err = retagEmployeePlan(state, employee, action)
+		if err != nil || !retire {
+			return err
+		}
+		current, err := lookupAssignmentEmployee(state, task, false)
+		if err != nil {
+			return err
+		}
+		retire = current != nil && string(employee["state"]) != `"queued"`
+		if !retire || !continuityPresent(employee["planReadiness"]) {
+			return nil
+		}
+		var ready deliveryReadiness
+		if err = json.Unmarshal(employee["planReadiness"], &ready); err != nil {
+			return err
+		}
+		if ready.Phase != "delivered" || !ready.Delivered || ready.Failure != nil {
+			return nil
+		}
+		// Fence follow-ups in the same commit as the changed assignment. The
+		// provider stop happens after commit and may need recovery.
+		report := planBlocker{task: task, ready: ready, failure: PlanBindingError{Kind: "bindingChanged", Detail: "Implementation blocked: assignment authority changed. Resolve the binding or grants, then retry."}}
+		changed, err := report.apply(employee, time.Now().Unix())
+		if changed {
+			blocked = &report
+		}
+		return err
+	})
+	if err == nil && blocked != nil {
+		blockers.pending.Store(blocked.ready.Attempt, *blocked)
+	}
+	return retire && err == nil, err
+}
+
+func retagEmployeePlan(state, employee, action planFields) (bool, error) {
+	if string(employee["workGoal"]) == `"assistant"` {
+		return false, errors.New("an Assistant's workspace, permissions, provider, and plan are fixed")
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return false, err
+	}
+	expired, err := bossEmployeeExpired(employee)
+	if err != nil {
+		return false, err
+	}
+	kind, err := planStringDefault(employee, "assignmentKind", "implementation")
+	if err != nil {
+		return false, err
+	}
+	planID, err := optionalPlanUUID(employee, "planId")
+	if err != nil {
+		return false, err
+	}
+	previousItem, err := optionalPlanUUID(employee, "itemId")
+	if err != nil {
+		return false, err
+	}
+	var previous *PlanBinding
+	if continuityPresent(employee["planBinding"]) {
+		if err = json.Unmarshal(employee["planBinding"], &previous); err != nil {
+			return false, err
+		}
+	}
+	_, setPlan := action["plan"]
+	if setPlan {
+		planID = ""
+		ref, err := optionalPlanString(action, "plan")
+		if err != nil {
+			return false, err
+		}
+		if ref != nil {
+			plans, err := continuityArray(state, "planning")
+			if err != nil {
+				return false, err
+			}
+			_, plan, err := findPlan(plans, *ref)
+			if err != nil {
+				return false, err
+			}
+			planID, err = continuityUUID(plan, "id")
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	attached, err := attachedAssignmentPlan(state, employee, false)
+	if err != nil {
+		return false, err
+	}
+	if planID == "" {
+		planID = attached
+	}
+	itemID := previousItem
+	if _, ok := action["item"]; ok || setPlan {
+		itemID, err = optionalPlanUUID(action, "item")
+		if err != nil {
+			return false, err
+		}
+	}
+	if itemID != "" && planID == "" {
+		return false, errors.New("setPlan needs a plan before it can link an item")
+	}
+	optional := func(id string) *string {
+		if id == "" {
+			return nil
+		}
+		return &id
+	}
+	candidate := make(planFields, len(employee))
+	for key, value := range employee {
+		candidate[key] = value
+	}
+	candidate["planId"], _ = json.Marshal(optional(planID))
+	candidate["itemId"], _ = json.Marshal(optional(itemID))
+	validate := func() error {
+		entry, err := json.Marshal(candidate)
+		if err != nil {
+			return err
+		}
+		return ValidateEmployeePlanBinding(raw, entry, false)
+	}
+	binding := previous
+	// Only explicit intake can replace an expired binding. Item edits on a
+	// live assignment must not silently grant access to a newer approval.
+	if previous == nil || (expired && setPlan) {
+		if !expired && !setPlan && planID != "" {
+			if err = validate(); err != nil {
+				return false, err
+			}
+		}
+		binding, err = SelectPlanBinding(raw, optional(planID), optional(attached), optional(itemID), &kind)
+		if err != nil {
+			return false, err
+		}
+		candidate["planBinding"], _ = json.Marshal(binding)
+	}
+	if err = validate(); err != nil {
+		return false, err
+	}
+	for _, key := range []string{"planId", "itemId", "planBinding"} {
+		if candidate[key] != nil {
+			employee[key] = candidate[key]
+		}
+	}
+	return kind == "implementation" && binding != nil && (previous == nil || *previous != *binding || itemID != previousItem), nil
 }
