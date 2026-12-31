@@ -410,3 +410,78 @@ fn ssh_host_picker_accepts_unicode_comments_without_treating_comments_as_hosts()
     }
     assert_eq!(ssh_config_hosts(), ["work", "home"]);
 }
+
+#[test]
+fn bootstrap_installs_peer_transport_with_the_runtime_and_agent() {
+    let fixture = Fixture::new();
+    fixture.daemon(waku_client::PROTOCOL_VERSION);
+    let names = ["waku-runtime-host", "goddard-agent", "goddard-iroh"];
+    for name in names {
+        fixture.tool(name, "#!/bin/sh\nexit 0\n");
+    }
+    assert!(
+        Command::new("tar")
+            .current_dir(&fixture.root)
+            .args([
+                "-czf",
+                "release.tar.gz",
+                "bin/goddard-daemon",
+                "bin/waku-runtime-host",
+                "bin/goddard-agent",
+                "bin/goddard-iroh"
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::remove_file(fixture.root.join("bin/goddard-daemon")).unwrap();
+    fixture.tool(
+        "curl",
+        r#"#!/bin/sh
+case "$*" in
+ *.sha256) exit 22 ;;
+ *) /bin/cat "$HOME/release.tar.gz" ;;
+esac
+"#,
+    );
+    let result = fixture.bootstrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    for name in names {
+        let installed = fixture.root.join(".goddard/bin").join(name);
+        assert_eq!(
+            fs::read(&installed).unwrap(),
+            fs::read(fixture.root.join("bin").join(name)).unwrap()
+        );
+        assert_ne!(
+            fs::metadata(installed).unwrap().permissions().mode() & 0o111,
+            0
+        );
+    }
+}
+
+#[test]
+fn upload_includes_peer_transport_and_finds_the_app_agent() {
+    let fixture = Fixture::new();
+    let macos = fixture.root.join("MacOS");
+    let resources = fixture.root.join("Resources");
+    fs::create_dir(&macos).unwrap();
+    fs::create_dir(&resources).unwrap();
+    let daemon = macos.join("goddard-daemon");
+    fs::write(resources.join("goddard-agent"), "agent").unwrap();
+    assert!(daemon_companions(&daemon).unwrap().is_empty());
+    fs::write(macos.join("waku-runtime-host"), "runtime").unwrap();
+    fs::write(macos.join("goddard-iroh"), "peer").unwrap();
+    let names: Vec<_> = daemon_companions(&daemon)
+        .unwrap()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    assert_eq!(
+        names,
+        ["waku-runtime-host", "goddard-agent", "goddard-iroh"]
+    );
+}

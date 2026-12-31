@@ -151,7 +151,7 @@ install_daemon() {
     return 1
   fi
   mkdir -p "$bin_dir" || { rm -rf "$tmp"; return 1; }
-  for companion in waku-runtime-host goddard-agent; do
+  for companion in waku-runtime-host goddard-agent goddard-iroh; do
     if [ -f "$tmp/bin/$companion" ]; then
       install -m 755 "$tmp/bin/$companion" "$bin_dir/$companion" || { rm -rf "$tmp"; return 1; }
     fi
@@ -552,7 +552,7 @@ impl SshTransport {
         Ok((token, port))
     }
 
-    /// Push the app's daemon and optional runtime host to `~/.goddard/bin`. Only viable
+    /// Push the app's daemon and its optional helpers to `~/.goddard/bin`. Only viable
     /// when the remote shares this machine's OS and architecture.
     fn upload_daemon(&self, auth: SshAuth) -> anyhow::Result<()> {
         self.ensure_master(auth)?;
@@ -566,37 +566,7 @@ impl SshTransport {
             .context("could not locate the bundled goddard-daemon to upload")?;
         let mut daemon = std::fs::File::open(&binary)
             .with_context(|| format!("could not open {}", binary.display()))?;
-        let mut companions = Vec::new();
-        let runtime_path = binary.with_file_name("waku-runtime-host");
-        let runtime = match std::fs::File::open(&runtime_path) {
-            Ok(file) => Some(file),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => {
-                return Err(error)
-                    .with_context(|| format!("could not open {}", runtime_path.display()));
-            }
-        };
-        if let Some(runtime) = runtime {
-            companions.push(("waku-runtime-host", runtime));
-            let sibling = binary.with_file_name("goddard-agent");
-            let app_resource = binary
-                .parent()
-                .filter(|directory| directory.ends_with("MacOS"))
-                .map(|directory| directory.join("../Resources/goddard-agent"));
-            for path in std::iter::once(sibling).chain(app_resource) {
-                match std::fs::File::open(&path) {
-                    Ok(agent) => {
-                        companions.push(("goddard-agent", agent));
-                        break;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => {
-                        return Err(error)
-                            .with_context(|| format!("could not open {}", path.display()));
-                    }
-                }
-            }
-        }
+        let mut companions = daemon_companions(&binary)?;
         let script = format!(
             r#"set -eu
 bin_dir="$HOME/.goddard/bin"
@@ -605,7 +575,7 @@ staging=$(mktemp -d "$bin_dir/.upload.XXXXXX")
 trap 'rm -rf "$staging"' EXIT
 tar -xf - -C "$staging"
 chmod 755 "$staging/goddard-daemon"
-for companion in waku-runtime-host goddard-agent; do
+for companion in waku-runtime-host goddard-agent goddard-iroh; do
   if [ -f "$staging/$companion" ]; then
     chmod 755 "$staging/$companion"
     mv -f "$staging/$companion" "$bin_dir/$companion"
@@ -753,6 +723,38 @@ printf '%s' '{}' >"$bin_dir/.version"
             .stderr(Stdio::null())
             .status();
     }
+}
+
+/// A standalone Rust daemon needs no helpers. Go bundles place the runtime
+/// and peer transport beside the daemon, with the agent in app resources
+/// on macOS and beside the daemon in release archives.
+fn daemon_companions(binary: &Path) -> anyhow::Result<Vec<(&'static str, std::fs::File)>> {
+    let mut companions = Vec::new();
+    for name in ["waku-runtime-host", "goddard-agent", "goddard-iroh"] {
+        let sibling = binary.with_file_name(name);
+        let resource = binary
+            .parent()
+            .filter(|dir| name == "goddard-agent" && dir.ends_with("MacOS"))
+            .map(|dir| dir.join("../Resources").join(name));
+        for path in std::iter::once(sibling).chain(resource) {
+            match std::fs::File::open(&path) {
+                Ok(file) => {
+                    companions.push((name, file));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not open {}", path.display()));
+                }
+            }
+        }
+        if companions.is_empty() {
+            // No sibling runtime host means this is a standalone daemon.
+            break;
+        }
+    }
+    Ok(companions)
 }
 
 /// Whether the remote's `uname -sm` output matches this machine's platform
