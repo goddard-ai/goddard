@@ -67,7 +67,7 @@ func (a *ManagedStableAttachment) TakeRestoredRequests(ctx context.Context, nowS
 	if len(events) != len(openings) {
 		return nil, errors.New("restored runtime requests are inconsistent")
 	}
-	suppressed, err := a.resolveReadonlyApprovals(ctx, openings, newID)
+	suppressed, err := a.resolveAutomaticApprovals(ctx, openings, newID)
 	if err != nil {
 		a.attachment.stopped = true
 		return nil, err

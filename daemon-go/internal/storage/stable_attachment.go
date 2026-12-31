@@ -410,9 +410,15 @@ func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, m
 		if id != row.RuntimeSessionID {
 			continue
 		}
-		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox")
+		launch, err := strictFields(entry["launch"], "approvalPolicy", "sandbox", "accessMode")
 		if err != nil {
 			return errors.New("surviving runtime launch permissions are unavailable")
+		}
+		if provider == "droid" {
+			desired, err := droidAccessMode(mode)
+			if err != nil || jsonString(launch["accessMode"]) != desired {
+				return errors.New("surviving runtime has different permissions; confirmed stop is required")
+			}
 		}
 		if provider == "codex" {
 			approval, sandbox, err := stableCodexPolicy(mode)

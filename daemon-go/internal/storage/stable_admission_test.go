@@ -91,3 +91,20 @@ func TestLaunchIgnoresOnlyValidForeignProviderCursors(t *testing.T) {
 		}
 	}
 }
+
+func TestDroidLaunchPermissionsSurviveReattachment(t *testing.T) {
+	row := StableLink{RuntimeSessionID: "40000000-0000-4000-8000-000000000001"}
+	for mode, native := range map[string]string{"ask": "normal", "autoAcceptEdits": "auto-low", "auto": "auto-medium", "fullAccess": "auto-high"} {
+		opts := StableAdmissionOptions{Provider: "droid", Mode: mode, Binary: "/bin/droid", CWD: "/tmp/project"}
+		launch, err := stableLaunchPayload(opts, map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"` + mode + `"`)}, SessionColumns{Provider: "droid"})
+		if err != nil || !strings.Contains(string(launch), `"accessMode":"`+native+`"`) {
+			t.Fatalf("launch %s: %s %v", mode, launch, err)
+		}
+		inventory := json.RawMessage(`{"sessions":[{"session":{"sessionId":"` + row.RuntimeSessionID + `"},"launch":` + string(launch) + `}]}`)
+		for _, desired := range []string{"ask", "autoAcceptEdits", "auto", "fullAccess"} {
+			if err := validateStableLaunch(inventory, row, "droid", desired); (err == nil) != (mode == desired) {
+				t.Fatalf("mode %s reattached as %s: %v", mode, desired, err)
+			}
+		}
+	}
+}

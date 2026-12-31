@@ -117,6 +117,64 @@ fn goose_rejects_wrong_executable_and_provider_before_spawn() {
 }
 
 #[test]
+fn droid_requires_the_advertised_access_mode_before_session_live() {
+    for (mode, expected) in [
+        ("normal", "Normal"),
+        ("auto-low", "auto-low"),
+        ("auto-medium", "auto-medium"),
+        ("auto-high", "auto-high"),
+        ("normal", "rejected"),
+    ] {
+        let fixture = Fixture::new();
+        let binary = fixture.root.join("droid");
+        std::fs::rename(&fixture.binary, &binary).unwrap();
+        if expected == "rejected" {
+            std::fs::write(fixture.root.join("reject-mode"), "").unwrap();
+        }
+        let (sink, rx) = sync_channel(16);
+        let session = AcpFactory::droid(binary.canonicalize().unwrap()).spawn(SessionContext {
+            session_id: Uuid::new_v4(),
+            generation: 1,
+            namespace: "droid-test".into(),
+            adapter: "droid".into(),
+            launch: json!({"cwd":fixture.root,"binary":binary,"accessMode":mode}),
+            requested: RequestedConfig {
+                provider: Some("droid".into()),
+                ..Default::default()
+            },
+            sink,
+        });
+        let selected = std::fs::read_to_string(fixture.root.join("access-mode")).unwrap();
+        if expected == "rejected" {
+            assert_eq!(selected, "Normal");
+            assert!(session.is_err());
+            assert!(
+                !rx.try_iter()
+                    .any(|event| matches!(event, ProviderEvent::SessionLive))
+            );
+            assert!(!fixture.root.join("prompts").exists());
+        } else {
+            let mut handle = session.unwrap();
+            assert_eq!(selected, expected);
+            assert!(matches!(recv(&rx), ProviderEvent::SessionLive));
+            if mode == "normal" {
+                handle.dispatch(&submit("change-mode"));
+                assert!(matches!(recv(&rx), ProviderEvent::ConfigActivated { .. }));
+                let ProviderEvent::ProviderFailed { detail } = recv(&rx) else {
+                    panic!("Droid mode drift did not stop the session")
+                };
+                assert!(detail.contains("access mode changed"));
+                assert!(matches!(
+                    handle.dispatch(&submit("forbidden")),
+                    DispatchOutcome::Rejected { .. }
+                ));
+            }
+            handle.terminate();
+        }
+    }
+}
+
+#[test]
 fn turn_scoped_plan_and_echo_confirm_acceptance_but_usage_does_not() {
     for (prompt, kind) in [("plan-first", "plan"), ("echo-first", "user_message_chunk")] {
         let fixture = Fixture::new();

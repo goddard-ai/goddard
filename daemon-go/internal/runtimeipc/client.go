@@ -44,7 +44,7 @@ func AgentSteerGuardedHello() ClientHello {
 // HostExecutables carries trusted startup selections. A live host keeps
 // its existing providers and never adopts a new executable on reconnect.
 type HostExecutables struct {
-	Devin, Goose string
+	Devin, Goose, Droid string
 }
 
 type Hello struct {

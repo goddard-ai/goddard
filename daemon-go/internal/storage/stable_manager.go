@@ -464,7 +464,7 @@ func (a *ManagedStableAttachment) PollAndNotify(ctx context.Context, waitMS, now
 		waitMS = 0
 	}
 	result, err := a.attachment.poll(ctx, waitMS, nowSeconds, nowMillis, newID, notify, wantsSnapshot, func(ctx context.Context, openings []json.RawMessage) (autoApprovalResults, error) {
-		return a.resolveReadonlyApprovals(ctx, openings, newID)
+		return a.resolveAutomaticApprovals(ctx, openings, newID)
 	}, a.localHoldOldTurns())
 	if result.Committed {
 		err = errors.Join(err, a.afterCommittedPageLocked(ctx, result))

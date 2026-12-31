@@ -14,6 +14,12 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+droid = Path(sys.argv[0]).name == "droid"
+if droid:
+    assert sys.argv[1:] == ["exec", "--output-format", "acp"]
+    config[1]["id"] = "reasoning_effort"
+    config[1].pop("category")
+
 def send(message):
     print(json.dumps(message), flush=True)
 
@@ -29,7 +35,21 @@ for raw in sys.stdin:
     if method == "initialize":
         reply(request, {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}, "authMethods": []})
     elif method == "session/new":
-        reply(request, {"sessionId": "original", "configOptions": config})
+        session = {"sessionId": "original", "configOptions": config}
+        if droid:
+            session["modes"] = {
+                "currentModeId": "spec",
+                "availableModes": [{"id": name, "name": name} for name in
+                                   ["spec", "Normal", "auto-low", "auto-medium", "auto-high"]],
+            }
+        reply(request, session)
+    elif method == "session/set_mode":
+        assert droid and request["params"]["sessionId"] == "original"
+        Path("access-mode").write_text(request["params"]["modeId"])
+        if Path("reject-mode").exists():
+            send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": "mode refused"}})
+        else:
+            reply(request, {})
     elif method == "session/set_config_option":
         params = request["params"]
         Path("config-writes").open("a").write(json.dumps(params) + "\n")
@@ -41,9 +61,17 @@ for raw in sys.stdin:
                     option["currentValue"] = params["value"]
         reply(request, {"configOptions": config})
     elif method == "session/prompt":
+        if droid:
+            assert Path("access-mode").read_text() == "Normal"
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         pending = request
+        if droid and request["params"]["prompt"][0]["text"] == "change-mode":
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "original",
+                "update": {"sessionUpdate": "current_mode_update", "currentModeId": "auto-high"},
+            }})
+            continue
         if request["params"]["prompt"][0]["text"] in ("refusal", "max_tokens", "max_turn_requests"):
             reply(pending, {"stopReason": request["params"]["prompt"][0]["text"]})
             pending = None

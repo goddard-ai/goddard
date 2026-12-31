@@ -17,16 +17,24 @@ import (
 // Exercise the shipping ACP adapter with the runtime crate's deterministic
 // peer. No installed CLI, user profile, or service credentials are needed.
 func TestCandidateDevinACP(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testSupervisedACP(t, "devin", false) })
-	t.Run("readonly", func(t *testing.T) { testSupervisedACP(t, "devin", true) })
+	t.Run("manual", func(t *testing.T) { testACP(t, "devin", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
 }
 
 func TestCandidateGooseACP(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testSupervisedACP(t, "goose", false) })
-	t.Run("readonly", func(t *testing.T) { testSupervisedACP(t, "goose", true) })
+	t.Run("manual", func(t *testing.T) { testACP(t, "goose", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "goose", "ask", true) })
 }
 
-func testSupervisedACP(t *testing.T, provider string, readonly bool) {
+func TestCandidateDroidACP(t *testing.T) {
+	for _, mode := range []string{"autoAcceptEdits", "auto", "fullAccess"} {
+		t.Run(mode, func(t *testing.T) { testACP(t, "droid", mode, false) })
+	}
+	t.Run("manual", func(t *testing.T) { testACP(t, "droid", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "droid", "ask", true) })
+}
+
+func testACP(t *testing.T, provider, mode string, readonly bool) {
 	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
@@ -37,7 +45,14 @@ func testSupervisedACP(t *testing.T, provider string, readonly bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
+	effortID := "thought_level"
+	if provider == "droid" {
+		effortID = "reasoning_effort"
+		expected := map[string]string{"ask": "Normal", "autoAcceptEdits": "auto-low", "auto": "auto-medium", "fullAccess": "auto-high"}[mode]
+		raw = bytes.Replace(raw, []byte(`read_text() == "Normal"`), []byte(`read_text() == "`+expected+`"`), 1)
+	} else {
+		raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
+	}
 	helper := ""
 	if readonly {
 		helper = os.Getenv("GODDARD_AGENT_CLI_BINARY")
@@ -104,8 +119,8 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 		switch msg.Event.Kind {
 		case "permission", "userInputRequested":
-			if readonly && msg.Event.Kind == "permission" {
-				t.Fatal("read-only request reached client")
+			if (readonly || mode == "fullAccess") && msg.Event.Kind == "permission" {
+				t.Fatal("automatic request reached client")
 			}
 			var card struct{ RequestID string }
 			if err := json.Unmarshal(msg.Event.Payload, &card); err != nil || card.RequestID == "" {
@@ -133,25 +148,25 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider": provider, "model": "model-a", "runtime_mode": "ask", "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "model-a"}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a"}}
 	send(start)
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
 		cmd := map[string]any{"prompt": text, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)}
 		if i == 0 {
-			cmd["type"], cmd["runtimeMode"] = "prompt", "ask"
+			cmd["type"], cmd["runtimeMode"] = "prompt", mode
 		} else {
-			opts := map[string]any{"mode": "ask", "model": "model-b", "reasoningEffort": "high"}
+			opts := map[string]any{"mode": mode, "model": "model-b", "reasoningEffort": "high"}
 			send(map[string]any{"type": "applyOptions", "options": opts})
 			cmd["type"] = "promptWithConfiguration"
 			cmd["configuration"] = map[string]any{"provider": provider, "options": opts}
 		}
 		send(cmd)
-		if i == 0 && readonly {
+		if i == 0 && (readonly || mode == "fullAccess") {
 			for finished == 0 {
 				read()
 			}
@@ -201,7 +216,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"model": "model-b", "thought_level": "high"}
+	want := map[string]string{"model": "model-b", effortID: "high"}
 	for _, line := range bytes.Split(bytes.TrimSpace(writes), []byte("\n")) {
 		var update struct{ ConfigID, Value string }
 		if json.Unmarshal(line, &update) != nil || update.Value == "" || want[update.ConfigID] != update.Value {

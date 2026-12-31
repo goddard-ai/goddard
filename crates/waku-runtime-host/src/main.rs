@@ -137,22 +137,27 @@ mod unix {
                 }
                 // Resolve only from the host's startup environment. A controller
                 // cannot choose a different binary in an admission payload.
-                if let Some(binary) = std::env::var_os("WAKU_RUNTIME_GOOSE_BINARY")
-                    .map(PathBuf::from)
-                    .or_else(|| {
+                use waku_runtime_devin::AcpFactory;
+                for (provider, key, factory) in [
+                    (
+                        "goose",
+                        "WAKU_RUNTIME_GOOSE_BINARY",
+                        AcpFactory::goose as fn(PathBuf) -> AcpFactory,
+                    ),
+                    ("droid", "WAKU_RUNTIME_DROID_BINARY", AcpFactory::droid),
+                ] {
+                    let binary = std::env::var_os(key).map(PathBuf::from).or_else(|| {
                         std::env::split_paths(&std::env::var_os("PATH")?)
                             .filter(|dir| dir.is_absolute())
-                            .map(|dir| dir.join("goose"))
+                            .map(|dir| dir.join(provider))
                             .find(|path| path.is_file())
-                    })
-                    .filter(|path| path.is_absolute() && path.is_file())
-                    .and_then(|path| fs::canonicalize(path).ok())
-                {
-                    registry.register_versioned(
-                        "goose",
-                        "0.1.0",
-                        Arc::new(waku_runtime_devin::AcpFactory::goose(binary)),
-                    );
+                    });
+                    if let Some(binary) = binary
+                        .filter(|path| path.is_absolute() && path.is_file())
+                        .and_then(|path| fs::canonicalize(path).ok())
+                    {
+                        registry.register_versioned(provider, "0.1.0", Arc::new(factory(binary)));
+                    }
                 }
                 let host = RuntimeHost::open(
                     &root,

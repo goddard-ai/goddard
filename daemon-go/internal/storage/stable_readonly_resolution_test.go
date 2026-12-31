@@ -21,7 +21,7 @@ func TestStableReadonlyResolution(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			id, resolution, ok := stableReadonlyResolution(tc.provider, json.RawMessage(`{"event":`+tc.event+`}`))
+			id, resolution, ok := automaticApproval(tc.provider, "ask", json.RawMessage(`{"event":`+tc.event+`}`))
 			if tc.expected == "" {
 				if ok {
 					t.Fatalf("unexpected automatic approval: %s %s", id, resolution)

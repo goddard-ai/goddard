@@ -11,9 +11,10 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// stableReadonlyResolution only identifies the same explicit read-only
-// approval shapes as the Rust stable adapter; it never executes the command.
-func stableReadonlyResolution(provider string, opening json.RawMessage) (string, json.RawMessage, bool) {
+// Read-only agent commands always prefer a single use grant. Droid's
+// native review modes still send escalations to the user. Only its explicit
+// full access mode may automatically answer other tool approvals.
+func automaticApproval(provider, mode string, opening json.RawMessage) (string, json.RawMessage, bool) {
 	env, err := strictFields(opening, "event")
 	if err != nil {
 		return "", nil, false
@@ -37,31 +38,47 @@ func stableReadonlyResolution(provider string, opening json.RawMessage) (string,
 			return "", nil, false
 		}
 		return *id, json.RawMessage(`{"decision":"accept"}`), true
-	case "devin", "goose":
+	case "devin", "goose", "droid":
 		var tool map[string]json.RawMessage
-		if json.Unmarshal(subject["toolCall"], &tool) != nil || jsonString(tool["kind"]) != "execute" || json.Unmarshal(tool["rawInput"], &input) != nil || !stableReadonlyAgentInput(input) {
+		if json.Unmarshal(subject["toolCall"], &tool) != nil || tool == nil {
+			return "", nil, false
+		}
+		readonly := jsonString(tool["kind"]) == "execute" && json.Unmarshal(tool["rawInput"], &input) == nil && stableReadonlyAgentInput(input)
+		full := provider == "droid" && mode == "fullAccess"
+		if !readonly && !full {
 			return "", nil, false
 		}
 		var options []map[string]json.RawMessage
 		if json.Unmarshal(subject["options"], &options) != nil {
 			return "", nil, false
 		}
-		for _, option := range options {
-			if jsonString(option["kind"]) != "allow_once" {
-				continue
+		kinds := []string{"allow_once"}
+		if full {
+			if readonly {
+				kinds = append(kinds, "allow_always")
+			} else {
+				kinds = []string{"allow_always", "allow_once"}
 			}
-			idValue, exists := option["optionId"]
-			if !exists || !json.Valid(idValue) {
-				return "", nil, false
-			}
-			resolution, _ := json.Marshal(map[string]any{"optionId": idValue})
-			return *id, resolution, true
 		}
+		for _, kind := range kinds {
+			for _, option := range options {
+				if jsonString(option["kind"]) != kind {
+					continue
+				}
+				value := jsonString(option["optionId"])
+				if value == "" {
+					return "", nil, false
+				}
+				resolution, _ := json.Marshal(map[string]string{"optionId": value})
+				return *id, resolution, true
+			}
+		}
+
 	}
 	return "", nil, false
 }
 
-type readonlyOpening struct {
+type automaticOpening struct {
 	raw        json.RawMessage
 	resolution json.RawMessage
 }
@@ -69,10 +86,10 @@ type readonlyOpening struct {
 // A key suppresses the approval card. Its value is an optional host warning.
 type autoApprovalResults map[string]error
 
-// resolveReadonlyApprovals runs under the managed attachment and attachment
+// resolveAutomaticApprovals runs under the managed attachment and attachment
 // gates. The host's original opening and pending disposition are reconciled
 // before each automatic reply. Unknown outcomes stop the caller for recovery.
-func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, openings []json.RawMessage, newID func() (string, error)) (autoApprovalResults, error) {
+func (a *ManagedStableAttachment) resolveAutomaticApprovals(ctx context.Context, openings []json.RawMessage, newID func() (string, error)) (autoApprovalResults, error) {
 	if len(openings) == 0 {
 		return nil, nil
 	}
@@ -80,6 +97,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	live.mu.Lock()
 	track := live.updates[a.taskID]
 	provider := ""
+	mode := jsonString(live.sessions[a.taskID]["runtime_mode"])
 	if track != nil {
 		provider = track.columns.Provider
 	}
@@ -87,7 +105,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	if provider == "" {
 		return nil, errors.New("stable runtime task is unavailable")
 	}
-	candidates := make(map[string]readonlyOpening)
+	candidates := make(map[string]automaticOpening)
 	var order []string
 	settled := make(map[string]bool, len(a.attachment.state.SettledRuntimeTurns))
 	for turn := range a.attachment.state.SettledRuntimeTurns {
@@ -123,14 +141,14 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 		if ignored {
 			continue
 		}
-		id, resolution, ok := stableReadonlyResolution(provider, raw)
+		id, resolution, ok := automaticApproval(provider, mode, raw)
 		if !ok {
 			continue
 		}
 		if _, duplicate := candidates[id]; duplicate {
 			return nil, errors.New("duplicate automatic approval request")
 		}
-		candidates[id] = readonlyOpening{raw: raw, resolution: resolution}
+		candidates[id] = automaticOpening{raw: raw, resolution: resolution}
 		order = append(order, id)
 	}
 	if len(candidates) == 0 {
@@ -161,6 +179,18 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	if err = reconcileStableInventory(inventory, a.attachment.epoch, a.attachment.row, provider, nil, nil, true, &details, a.attachment.agentEvidence); err != nil {
 		return nil, err
 	}
+	if provider == "droid" {
+		// Recheck both authorities under the write gate before releasing a reply.
+		live.mu.Lock()
+		savedMode := jsonString(live.sessions[a.taskID]["runtime_mode"])
+		live.mu.Unlock()
+		if savedMode != mode {
+			return nil, errors.New("Droid access mode changed during approval")
+		}
+		if err := validateStableLaunch(inventory, a.attachment.row, provider, mode); err != nil {
+			return nil, err
+		}
+	}
 	pending, err := ReconcileStablePendingRequests(ctx, a.stream, a.attachment.epoch, a.attachment.row, details.HighWater, details.OpenTurns, details.RequestIDs)
 	if err != nil {
 		return nil, err
@@ -180,7 +210,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 			suppressed[id] = nil
 			continue
 		}
-		if !sameReadonlyOpening(candidate.raw, original) {
+		if !sameApprovalOpening(candidate.raw, original) {
 			return nil, errors.New("automatic approval opening changed")
 		}
 		commandID, err := newID()
@@ -205,7 +235,7 @@ func (a *ManagedStableAttachment) resolveReadonlyApprovals(ctx context.Context, 
 	}
 	return suppressed, nil
 }
-func sameReadonlyOpening(left, right json.RawMessage) bool {
+func sameApprovalOpening(left, right json.RawMessage) bool {
 	decode := func(raw json.RawMessage) (any, bool) {
 		var value any
 		decoder := json.NewDecoder(bytes.NewReader(raw))

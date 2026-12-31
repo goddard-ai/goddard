@@ -1,4 +1,4 @@
-//! Supervised ACP sessions for Devin and Goose, owned by the stable host.
+//! ACP sessions for Devin, Goose and Droid, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -10,7 +10,7 @@ use agent_client_protocol::schema::v1::{
     NewSessionRequest, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionNotification,
-    SetSessionConfigOptionRequest, StopReason, TextContent,
+    SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
 };
 use agent_client_protocol::{
     AcpAgent, AcpAgentConfig, Agent, Client, ConnectTo, ConnectionTo, Handled, Responder,
@@ -46,6 +46,12 @@ impl AcpFactory {
     pub fn new(binary: PathBuf) -> Self {
         Self {
             provider: "devin",
+            binary,
+        }
+    }
+    pub fn droid(binary: PathBuf) -> Self {
+        Self {
+            provider: "droid",
             binary,
         }
     }
@@ -105,6 +111,7 @@ struct State {
     configuring: bool,
 }
 struct Shared {
+    access_mode: Option<String>,
     provider: &'static str,
     state: Mutex<State>,
     sink: Mutex<Option<SyncSender<ProviderEvent>>>,
@@ -153,7 +160,7 @@ impl AdapterFactory for AcpFactory {
             return Err(SpawnError("ACP adapter does not match admission".into()));
         }
         let mut payload = ctx.launch;
-        if self.provider == "goose" {
+        if self.provider != "devin" {
             // The controller asserts its selection. It must never cause the
             // pinned host to run a different executable from its registry.
             let selected = payload.as_object_mut().and_then(|obj| obj.remove("binary"));
@@ -165,10 +172,23 @@ impl AdapterFactory for AcpFactory {
                 .and_then(|path| path.canonicalize().ok());
             if canonical.as_ref() != Some(&self.binary) {
                 return Err(SpawnError(
-                    "Goose binary does not match the runtime host".into(),
+                    "ACP binary does not match the runtime host".into(),
                 ));
             }
         }
+        let access_mode = if self.provider == "droid" {
+            let mode = payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("accessMode"));
+            match mode.as_ref().and_then(Value::as_str) {
+                Some(value @ ("normal" | "auto-low" | "auto-medium" | "auto-high")) => {
+                    Some(value.to_owned())
+                }
+                _ => return Err(SpawnError("Droid requires an explicit access mode".into())),
+            }
+        } else {
+            None
+        };
         let launch: Launch = serde_json::from_value(payload)
             .map_err(|_| SpawnError("invalid ACP launch; expected absolute cwd only".into()))?;
         if !self.binary.is_absolute()
@@ -197,6 +217,7 @@ impl AdapterFactory for AcpFactory {
         let (commands, rx) = smol::channel::bounded(8);
         let (stop, stop_rx) = smol::channel::bounded(1);
         let shared = Arc::new(Shared {
+            access_mode,
             provider: self.provider,
             state: Mutex::new(State {
                 turn: None,
@@ -575,7 +596,11 @@ async fn run_owned(
             ));
         }
     }
-    provider_args.extend([binary.to_string_lossy().into_owned(), "acp".into()]);
+    provider_args.push(binary.to_string_lossy().into_owned());
+    if shared.provider == "droid" {
+        provider_args.extend(["exec".into(), "--output-format".into()]);
+    }
+    provider_args.push("acp".into());
     #[cfg(unix)]
     let config = AcpAgentConfig::new("/bin/sh").args(
         [
@@ -709,11 +734,14 @@ fn config_error(detail: &str) -> agent_client_protocol::Error {
 // Map only exact advertised values. Never guess aliases or use a fallback
 // model endpoint, which could turn a rejected write into silent substitution.
 fn config_option<'a>(
+    provider: &str,
     options: &'a [SessionConfigOption],
     model: bool,
 ) -> Option<&'a SessionConfigOption> {
     let names: &[&str] = if model {
         &["model", "models"]
+    } else if provider == "droid" {
+        &["reasoning_effort"]
     } else {
         &["thought_level"]
     };
@@ -743,7 +771,8 @@ fn config_writes(
     let mut writes = Vec::new();
     for (model, value) in [(true, &target.model), (false, &target.effort)] {
         let Some(value) = value else { continue };
-        let option = config_option(options, model).ok_or("configuration option not advertised")?;
+        let option =
+            config_option(provider, options, model).ok_or("configuration option not advertised")?;
         let SessionConfigKind::Select(select) = &option.kind else {
             return Err("configuration is not a select");
         };
@@ -842,7 +871,11 @@ fn initial_config(
         model: current(SessionConfigOptionCategory::Model, &["model", "models"]),
         effort: current(
             SessionConfigOptionCategory::ThoughtLevel,
-            &["thought_level"],
+            if provider == "droid" {
+                &["reasoning_effort"]
+            } else {
+                &["thought_level"]
+            },
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
     }
@@ -863,6 +896,17 @@ async fn connection(
                 let mut state = shared.state.lock().unwrap();
                 if state.native_session.as_deref() != Some(update.session_id.to_string().as_str()) { return Ok(()); }
                 let delta = serde_json::to_value(&update.update)?;
+                if let Some(expected) = shared.access_mode.as_deref()
+                    && delta.get("sessionUpdate").and_then(Value::as_str) == Some("current_mode_update")
+                {
+                    if !delta.get("currentModeId").and_then(Value::as_str).is_some_and(|actual| actual.eq_ignore_ascii_case(expected)) {
+                        shared.live.store(false, Ordering::Release);
+                        shared.commands.close();
+                        shared.emit(ProviderEvent::ProviderFailed { detail: "ACP access mode changed outside the session".into() });
+                        let _ = shared.stop.try_send(());
+                    }
+                    return Ok(());
+                }
                 // Configuration/title updates are not proof that a prompt ran.
                 if matches!(delta.get("sessionUpdate").and_then(Value::as_str), Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")) {
                     shared.started(&mut state);
@@ -938,6 +982,15 @@ async fn connection(
         .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
             connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(ClientCapabilities::new().terminal(false)).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let session = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?;
+            if let Some(desired) = shared.access_mode.as_deref() {
+                let modes = session.modes.as_ref().ok_or_else(|| config_error("missing ACP access modes"))?;
+                let mode = modes.available_modes.iter()
+                    .find(|mode| mode.id.to_string().eq_ignore_ascii_case(desired))
+                    .ok_or_else(|| config_error("ACP access mode not offered"))?;
+                if modes.current_mode_id != mode.id {
+                    connection.send_request(SetSessionModeRequest::new(session.session_id.clone(), mode.id.clone())).block_task().await?;
+                }
+            }
             let config = configure(shared.provider, &connection, &session.session_id, session.config_options.unwrap_or_default(), &requested).await?;
             let effective = initial_config(shared.provider, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
             let session_id = session.session_id;

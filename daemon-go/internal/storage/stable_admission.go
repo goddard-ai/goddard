@@ -120,17 +120,22 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	}
 	var launch map[string]any
 	switch opts.Provider {
-	case "devin", "goose":
+	case "devin", "goose", "droid":
 		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
-		if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
+		launch = map[string]any{"cwd": opts.CWD}
+		if opts.Provider == "droid" {
+			launch["accessMode"], err = droidAccessMode(opts.Mode)
+			if err != nil {
+				return nil, err
+			}
+		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		launch = map[string]any{"cwd": opts.CWD}
-		if opts.Provider == "goose" {
+		if opts.Provider != "devin" {
 			if !filepath.IsAbs(opts.Binary) {
-				return nil, errors.New("stable Goose requires an absolute executable path")
+				return nil, errors.New("stable ACP requires an absolute executable path")
 			}
 			launch["binary"] = opts.Binary
 		}
@@ -177,7 +182,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	return json.Marshal(launch)
 }
 
-func stableACPProvider(provider string) bool { return provider == "devin" || provider == "goose" }
+func stableACPProvider(provider string) bool { return oneOf(provider, "devin", "goose", "droid") }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
 // creating its task or checkout. Admission still checks the saved selection.
@@ -185,6 +190,9 @@ func ValidateStableProviderMode(provider, mode string) error {
 	switch provider {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
+		return err
+	case "droid":
+		_, err := droidAccessMode(mode)
 		return err
 	case "devin", "goose":
 		if mode != "ask" {
@@ -196,6 +204,22 @@ func ValidateStableProviderMode(provider, mode string) error {
 		return nil
 	default:
 		return errors.New("stable provider is not supported")
+	}
+}
+
+// Droid maps Goddard permission choices to native autonomy levels.
+func droidAccessMode(mode string) (string, error) {
+	switch mode {
+	case "ask":
+		return "normal", nil
+	case "autoAcceptEdits":
+		return "auto-low", nil
+	case "auto":
+		return "auto-medium", nil
+	case "fullAccess":
+		return "auto-high", nil
+	default:
+		return "", errors.New("unsupported Droid access mode")
 	}
 }
 

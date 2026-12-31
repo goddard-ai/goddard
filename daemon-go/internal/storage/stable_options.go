@@ -165,7 +165,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if opts.ServiceTier != nil || opts.ContextWindow != nil {
 		return false, nil
 	}
-	if stableACPProvider(provider) && opts.Mode != "ask" {
+	if stableACPProvider(provider) && ValidateStableProviderMode(provider, opts.Mode) != nil {
 		return false, nil
 	}
 	inventory, err := a.stream.Reconcile(ctx, attachment.epoch)
