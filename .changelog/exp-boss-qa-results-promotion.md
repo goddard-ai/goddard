@@ -1,0 +1,1 @@
+- Guided QA Results shows the reviewed commit range, which build each pass came from, and the outcome for each promotion branch. A definitively rejected promotion can return to fresh review.

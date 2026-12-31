@@ -59,15 +59,16 @@ impl GuidedShell {
             }
         };
         let mut queue = Vec::new();
-        self.group_progress.clear();
+        let mut group_progress = Vec::with_capacity(groups.len());
         for (group, passed, total, rows) in groups {
             let label = format!("{group}  {passed}/{total}");
             if !rows.is_empty() {
                 queue.push(QueueRow::Group(label.clone()));
                 queue.extend(rows.into_iter().map(queue_row));
             }
-            self.group_progress.push(label);
+            group_progress.push(label);
         }
+        self.group_progress = group_progress.into();
         for (label, rows) in [
             ("Deferred", deferred),
             ("Blocked and needs repair", blocked),

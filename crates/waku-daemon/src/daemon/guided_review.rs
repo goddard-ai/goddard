@@ -426,7 +426,23 @@ impl WakuBackend {
                 }
                 ended = true;
             }
-            GuidedQaAction::Refresh => {
+            GuidedQaAction::Refresh | GuidedQaAction::ReviewPromotionAgain { .. } => {
+                if let GuidedQaAction::ReviewPromotionAgain { operation } = action {
+                    ensure!(
+                        review.promotion.as_ref().is_some_and(|claim| {
+                            claim.operation_id == operation && !claim.delivered
+                        }),
+                        "QA promotion claim changed"
+                    );
+                    delivery::supersede_rejected(&project, &journal, operation)?;
+                    review = self.guided_qa.settle_promotion(
+                        &identity,
+                        review.candidate.id,
+                        operation,
+                        PromotionSettlement::DefinitelyNotDelivered,
+                    )?;
+                    receipt = None;
+                }
                 ensure!(
                     review.promotion.is_none()
                         && review.report_delivery.is_none()
@@ -637,6 +653,9 @@ impl WakuBackend {
                     delivery::Cleanup::NeedsAttention(error) => Some(error),
                     _ => receipt.problem,
                 },
+                local_ready: receipt.local_ready,
+                origin_ready: receipt.origin_ready,
+                can_review_again: receipt.can_review_again,
             }),
             problem,
             newer_commits: newer_commit_count.is_some_and(|count| count > 0),
@@ -1102,13 +1121,16 @@ mod tests {
             };
             branches.configure(&project)?;
             git(&["switch", "pending"])?;
+            git(&["commit", "--allow-empty", "-m", "earlier"])?;
+            let earlier = git(&["rev-parse", "HEAD"])?;
             git(&["commit", "--allow-empty", "-m", "tested"])?;
             let tested = git(&["rev-parse", "HEAD"])?;
             assert!(
                 qa::start(&project, "pending").is_err(),
                 "missing notes are not an empty review"
             );
-            qa_checks::attach(&project, &branches, &base, &tested)?;
+            qa_checks::attach(&project, &branches, &base, &earlier)?;
+            qa_checks::attach(&project, &branches, &earlier, &tested)?;
             branches.publish(&project)?;
             let checkout = qa::start(&project, "pending")?;
             let session_id = checkout.session_id.context("Fixture session")?;
@@ -1166,6 +1188,87 @@ mod tests {
             assert_eq!(git(&["rev-parse", "ready"])?, base);
             std::fs::remove_file(attempted.join("dirty"))?;
             record.checkout = call(&record, GuidedQaAction::Open, None)?.checkout;
+            #[cfg(unix)]
+            if !sync {
+                use std::os::unix::fs::PermissionsExt as _;
+                let hook = project.join(".git/hooks/reference-transaction");
+                std::fs::write(&hook, "#!/bin/sh\ntest \"$1\" != prepared\n")?;
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700))?;
+                let original = call(&record, GuidedQaAction::Poll, None)?
+                    .promotion_proof
+                    .context("Original promotion proof")?;
+                let rejected_id = Uuid::new_v4();
+                let rejected = call(
+                    &record,
+                    GuidedQaAction::Promote {
+                        operation: rejected_id,
+                        proof: original.clone(),
+                    },
+                    None,
+                )?;
+                let rejected_receipt = rejected.delivery.context("Rejected delivery receipt")?;
+                assert!(rejected_receipt.can_review_again, "{rejected_receipt:?}");
+                assert_eq!(
+                    rejected_receipt.local_ready,
+                    RefObservation::At(base.clone())
+                );
+                assert_eq!(rejected_receipt.origin_ready, None);
+                std::fs::remove_file(hook)?;
+                git(&["update-ref", "refs/heads/ready", &earlier, &base])?;
+                let stale = call(
+                    &record,
+                    GuidedQaAction::RetryPromotion {
+                        operation: rejected_id,
+                    },
+                    None,
+                )?;
+                let stale_receipt = stale.delivery.context("Stale delivery receipt")?;
+                assert_eq!(
+                    stale_receipt.local_ready,
+                    RefObservation::At(earlier.clone())
+                );
+                assert!(stale_receipt.can_review_again);
+                let refreshed = call(
+                    &record,
+                    GuidedQaAction::ReviewPromotionAgain {
+                        operation: rejected_id,
+                    },
+                    None,
+                )?;
+                assert!(refreshed.delivery.is_none());
+                assert!(refreshed.snapshot.promotion.is_none());
+                assert_eq!(refreshed.snapshot.candidate.revision.ready_base, earlier);
+                assert_eq!(refreshed.snapshot.candidate.revision.candidate_sha, tested);
+                assert_ne!(
+                    refreshed.promotion_proof.as_deref(),
+                    Some(original.as_str())
+                );
+                assert!(refreshed.promotion_proof.is_some());
+                assert_eq!(git(&["rev-parse", "ready"])?, earlier);
+                assert!(!attempted.exists());
+                record.checkout = refreshed.checkout;
+                assert!(
+                    call(
+                        &record,
+                        GuidedQaAction::Promote {
+                            operation: Uuid::new_v4(),
+                            proof: original,
+                        },
+                        None,
+                    )
+                    .is_err()
+                );
+                assert!(
+                    call(
+                        &record,
+                        GuidedQaAction::RetryPromotion {
+                            operation: rejected_id
+                        },
+                        None,
+                    )
+                    .is_err()
+                );
+            }
             qa_checks::cli(
                 &project,
                 &[
@@ -1184,9 +1287,14 @@ mod tests {
             let delivered = call(&record, GuidedQaAction::Promote { operation, proof }, None)?;
             let receipt = delivered.delivery.context("Promotion receipt")?;
             assert!(receipt.verified, "{:?}", receipt.problem);
+            assert_eq!(receipt.local_ready, RefObservation::At(tested.clone()));
+            assert_eq!(
+                receipt.origin_ready,
+                sync.then(|| RefObservation::At(tested.clone()))
+            );
             assert!(!receipt.cleanup_pending);
             assert!(delivered.newer_commits);
-            assert!(!attempted.exists());
+            assert!(!record.checkout.worktree.path.exists());
             assert_eq!(git(&["rev-parse", "ready"])?, tested);
             assert_eq!(git(&["rev-parse", "pending"])?, queued);
             assert_eq!(git(&["rev-parse", "main"])?, base);

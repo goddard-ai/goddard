@@ -153,7 +153,10 @@ impl Waku {
             _ => None,
         };
         let reporting = report_attempt.is_some();
-        let opening = matches!(action, Rpc::Open | Rpc::Refresh);
+        let opening = matches!(
+            action,
+            Rpc::Open | Rpc::Refresh | Rpc::ReviewPromotionAgain { .. }
+        );
         if matches!(action, Rpc::Promote { .. } | Rpc::RetryPromotion { .. }) {
             let mut snapshot = qa
                 .controller
@@ -290,7 +293,7 @@ impl Waku {
         let (shell, visible, report) = {
             let qa = self.qa_window.as_mut().expect("QA window");
             let previous = qa.controller.view.as_ref();
-            for check in &mut snapshot.checks {
+            for check in std::rc::Rc::make_mut(&mut snapshot.checks) {
                 check.has_draft = qa.controller.drafts.contains_key(&check.key.id);
             }
             if let Some(key) = &qa.controller.preparing
@@ -312,6 +315,12 @@ impl Waku {
             if !qa.restored
                 && previous.is_none()
                 && view.snapshot.checks.is_empty()
+                && view.promotion_proof.is_some()
+            {
+                snapshot.phase = ui::Phase::Results;
+            }
+            if previous.is_some_and(|old| old.delivery.as_ref().is_some_and(|d| !d.verified))
+                && view.delivery.is_none()
                 && view.promotion_proof.is_some()
             {
                 snapshot.phase = ui::Phase::Results;
@@ -409,6 +418,9 @@ impl Waku {
             Action::RetryRecovery => Rpc::Open,
             Action::Refresh => Rpc::Refresh,
             Action::RetryPromotion(operation) => Rpc::RetryPromotion {
+                operation: *operation,
+            },
+            Action::ReviewPromotionAgain(operation) => Rpc::ReviewPromotionAgain {
                 operation: *operation,
             },
             Action::RetryCleanup => {
@@ -892,11 +904,13 @@ fn empty_snapshot(record: &QaSessionRecord, phase: ui::Phase) -> ui::Snapshot {
             revision: record.checkout.commit.sha.clone(),
             manifest: None,
         },
-        checks: Vec::new(),
+        checks: Default::default(),
         phase,
         notice: None,
         destination: record.config.ready_branch.clone(),
         promotion: None,
+        ready_base: None,
+        ref_outcomes: Vec::new(),
         can_refresh: true,
     }
 }
@@ -1030,7 +1044,7 @@ fn present(view: &GuidedQaView) -> ui::Snapshot {
                     .problem
                     .clone()
                     .unwrap_or_else(|| "Check the recorded delivery before retrying.".into()),
-                retryable: true,
+                can_review_again: delivery.can_review_again,
             }
         }
     } else if snapshot
@@ -1090,16 +1104,76 @@ fn present(view: &GuidedQaView) -> ui::Snapshot {
                 },
                 has_report: snapshot.reports.iter().any(|report| report.attempt.check.id == definition.key.id),
                 has_draft: false,
+                result_detail: check_result_detail(&check.status),
                 state,
             }
         }).collect(),
         phase,
         notice: view.problem.clone(),
         promotion: view.promotion_proof.as_ref().map(|proof| ui::Promotion {
-            destination: destination.clone(), expected_ready: revision.ready_base.clone(), proof: proof.clone(),
+            destination: destination.clone(), proof: proof.clone(),
+        }),
+        ready_base: Some(revision.ready_base.clone()),
+        ref_outcomes: view.delivery.as_ref().map_or_else(Vec::new, |delivery| {
+            let mut outcomes = vec![ref_outcome(
+                &format!("Local {}", revision.ready_branch),
+                &delivery.local_ready,
+                &revision.candidate_sha,
+            )];
+            outcomes.push(match revision.destination {
+                Destination::Local => "Origin ready · Outside this local-only promotion".into(),
+                Destination::Origin { .. } => ref_outcome(
+                    &format!("origin/{}", revision.ready_branch),
+                    delivery.origin_ready.as_ref().unwrap_or(&review::RefObservation::Unchecked),
+                    &revision.candidate_sha,
+                ),
+            });
+            outcomes
         }),
         destination,
         can_refresh: snapshot.report_delivery.is_none() && snapshot.promotion.is_none()
             && !snapshot.promotion_blockers.contains(&ReviewBlocker::UndoPending),
+    }
+}
+
+fn ref_outcome(label: &str, observed: &review::RefObservation, tested: &str) -> String {
+    match observed {
+        review::RefObservation::Unchecked => format!("{label} · Unverified"),
+        review::RefObservation::Missing => format!("{label} · Ref missing"),
+        review::RefObservation::At(sha) if sha == tested => {
+            format!("{label} · Observed at reviewed revision {sha}")
+        }
+        review::RefObservation::At(sha) => format!("{label} · Observed at {sha}"),
+    }
+}
+
+fn check_result_detail(status: &review::CheckStatus) -> Option<String> {
+    use review::{CheckStatus, RetestReason};
+    match status {
+        CheckStatus::Passed { pass } => {
+            let observed = format!(
+                "Pass observed on {}. Qualifies for {}.",
+                pass.observed_sha, pass.qualifying_sha,
+            );
+            Some(if let Some(from) = &pass.carried_from_sha {
+                format!(
+                    "Carried forward from {from}. The new commits did not touch the declared scope, and the setup and prerequisites still qualify. {observed}"
+                )
+            } else {
+                observed
+            })
+        }
+        CheckStatus::RetestRequired { reason } => Some(match reason {
+            RetestReason::ReviewerRequested => "Retest requested by the reviewer".into(),
+            RetestReason::PrerequisiteChanged { id } => {
+                format!("Retest required because {id} changed")
+            }
+            RetestReason::DefinitionChanged => "Retest required because the check changed".into(),
+            RetestReason::ImpactUnknownOrRelevant => {
+                "Retest required because the new commits may affect this check".into()
+            }
+            RetestReason::BatchChanged => "Retest required for the new batch".into(),
+        }),
+        _ => None,
     }
 }
