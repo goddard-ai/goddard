@@ -1,0 +1,1 @@
+- Automatic Git conflict prompts and commit reminders recheck the receiving task before sending or queueing a message.

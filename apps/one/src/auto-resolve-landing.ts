@@ -11,7 +11,8 @@ import {
 import type { SyncScope } from './palette-sync'
 import { remoteGitOwnerMatches } from './remote-git-owner'
 import type { RemoteQueue } from './remote-follow-ups'
-import { sendRemotePrompt } from './send-prompt'
+import { captureTaskCheckout } from './palette-git'
+import { loadComposerTarget, needsFollowUpQueue, sendRemotePrompt } from './send-prompt'
 
 export type LandingOwner = {
   scope: SyncScope
@@ -91,17 +92,48 @@ export async function sendToWorktreeOwner(
   }
   if (shouldSend && !shouldSend(task)) return false
   const owner = task
+  const busy = needsFollowUpQueue(owner)
+  const projectPath = owner.workspace?.kind === 'local' ? cwd : null
+  const checkout = captureTaskCheckout(owner, projectPath)
   const queue = delivery.queue(owner.id)
   if (!queue) throw new Error('The task queue is unavailable.')
   function check() {
     if (!current() || !queue?.allowsComposerSend(owner.id, client))
       throw new Error('The task is unavailable for conflict resolution.')
   }
-  check()
-  if (['connecting', 'working', 'waiting', 'background'].includes(task.status)) {
+  // The stopped HEAD can survive adoption, a rewind or a project move.
+  // Revalidate the recipient after attachment and the final Git read.
+  async function recheckOwner() {
     await recheck()
     check()
-    await queue.enqueue(owner, prompt, [])
+    if (projectPath) {
+      const catalog = await client.request({ type: 'loadTaskState' })
+      check()
+      if (
+        catalog.type !== 'taskState' ||
+        !catalog.projects.some(
+          (row) => row.id === owner.project_id && row.path === cwd && row.kind !== 'friends',
+        )
+      )
+        throw new Error('The worktree owner changed.')
+    }
+    const latest = await loadComposerTarget(client, owner)
+    check()
+    if (
+      !checkout.matches(latest, projectPath) ||
+      latest.quarantined ||
+      !hasTaskStarted(latest) ||
+      needsFollowUpQueue(latest) !== busy ||
+      (shouldSend && !shouldSend(latest))
+    )
+      throw new Error('The worktree owner changed.')
+    return latest
+  }
+  check()
+  if (busy) {
+    const latest = await recheckOwner()
+    check()
+    await queue.enqueue(latest, prompt, [])
   } else {
     await sendRemotePrompt(
       client,
@@ -110,8 +142,8 @@ export async function sendToWorktreeOwner(
       async () => {
         check()
         await delivery.observe(owner)
-        await recheck()
         check()
+        await recheckOwner()
       },
       [],
       undefined,

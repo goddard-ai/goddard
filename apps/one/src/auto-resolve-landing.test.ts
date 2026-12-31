@@ -35,6 +35,8 @@ function fixture() {
     reminder: false,
     dirty: true,
     head: 'stopped',
+    localPath: '/wt',
+    inspect: () => {},
     active: true,
     loseAck: false,
     disconnect: () => {},
@@ -59,7 +61,7 @@ function fixture() {
             type: 'taskState',
             projects: [
               { id: 'project', path: '/repo' },
-              { id: 'fresh', path: '/wt' },
+              { id: 'fresh', path: state.localPath },
             ],
             sessions,
           }
@@ -70,6 +72,7 @@ function fixture() {
           return { type: 'sessionRuntime', runtimeId: 'running' }
         case 'workspace':
           expect(command.operation.cwd).toBe('/wt')
+          if (command.operation.type === 'inspectBranchMetadata') state.inspect()
           if (command.operation.type === 'inspectCheckoutStatus') {
             expect(command.operation.base).toBeNull()
             expect(id).toBe(task.id)
@@ -175,6 +178,66 @@ test('a running owner gets one queued follow-up without a new task or direct pro
   expect(f.sent).toHaveLength(0)
   expect(f.calls).not.toContain('saveTaskState')
   expect(f.pending()).toBeFalse()
+})
+
+test('an ownership change during the final Git read blocks both delivery paths', async () => {
+  for (const busy of [true, false]) {
+    for (const change of ['adopted', 'borrowed', 'quarantined', 'status', 'history']) {
+      const f = fixture()
+      if (busy) f.task.status = 'working'
+      let reads = 0
+      f.state.inspect = () => {
+        if (++reads !== 2) return
+        const workspace = f.task.workspace
+        if (workspace?.kind !== 'worktree') throw new Error('Missing worktree')
+        f.sessions[0] = {
+          ...f.task,
+          workspace: {
+            ...workspace,
+            adoptedBy: change === 'adopted' ? 'successor' : null,
+            borrowed: change === 'borrowed',
+          },
+          quarantined: change === 'quarantined',
+          history_generation: change === 'history' ? 1 : 0,
+          status: change === 'status' ? (busy ? 'idle' : 'working') : f.task.status,
+        }
+      }
+      await expect(f.run()).rejects.toThrow()
+      expect(reads).toBe(2)
+      expect(f.sent).toEqual([])
+      expect(f.queued).toEqual([])
+      expect(f.pending()).toBeTrue()
+      expect(pendingGitOperation(f.checkout)).toBeUndefined()
+    }
+  }
+})
+
+test('a local fallback must still point at the conflicted directory after attachment', async () => {
+  const f = fixture()
+  f.task.quarantined = true
+  f.sessions.push({
+    ...f.task,
+    id: 'other',
+    project_id: 'fresh',
+    quarantined: false,
+    workspace: { kind: 'local' },
+  })
+  f.delivery.observe = async () => {
+    f.state.localPath = '/elsewhere'
+  }
+  await expect(f.run()).rejects.toThrow('owner changed')
+  expect(f.sent).toEqual([])
+  expect(f.pending()).toBeTrue()
+})
+
+test('skip a commit reminder if the owner reports the commit during attachment', async () => {
+  const f = fixture()
+  f.task.messages[0]!.content = 'Finished.'
+  f.delivery.observe = async () => {
+    f.task.messages[0]!.content = 'Committed as abcdef1'
+  }
+  await expect(f.remind()).rejects.toThrow('owner changed')
+  expect(f.sent).toEqual([])
 })
 
 test('a quarantined owner falls back to another started task on the same worktree', async () => {
