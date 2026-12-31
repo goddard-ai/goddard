@@ -1,0 +1,1 @@
+- Generating a commit message with unstaged changes now leaves out unrelated edits and untracked filenames outside the project folder.

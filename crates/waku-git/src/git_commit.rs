@@ -562,9 +562,30 @@ fn commit_prompt(cwd: &Path, include_unstaged: bool) -> anyhow::Result<String> {
         ],
     )?;
     let (status, unstaged) = if include_unstaged {
+        // Match commit's `git add -A -- .`. Only the existing index spans
+        // the whole checkout when the project is a subdirectory.
         (
-            git_stdout(cwd, &["status", "--short", "--untracked-files=all"])?,
-            git_stdout(cwd, &["diff", "--no-ext-diff", "--no-color", "--"])?,
+            git_stdout(
+                cwd,
+                &[
+                    "status",
+                    "--porcelain=v1",
+                    "--untracked-files=all",
+                    "--",
+                    ".",
+                ],
+            )?,
+            git_stdout(
+                cwd,
+                &[
+                    "diff",
+                    "--no-relative",
+                    "--no-ext-diff",
+                    "--no-color",
+                    "--",
+                    ".",
+                ],
+            )?,
         )
     } else {
         (staged_status, String::new())
@@ -1470,6 +1491,44 @@ mod host_tests {
         let snapshot = inspect(&root).unwrap();
         assert!(!snapshot.has_staged);
         assert!(snapshot.has_unstaged);
+    }
+
+    #[test]
+    fn nested_prompt_only_describes_edits_that_commit_will_include() {
+        let root = repository();
+        let nested = root.join("src");
+        fs::create_dir(&nested).unwrap();
+        fs::write(nested.join("lib.rs"), "initial\n").unwrap();
+        run_git(&root, &["add", "src"]);
+        run_git(&root, &["commit", "-m", "Add project"]);
+        fs::write(root.join("README.md"), "outside staged\n").unwrap();
+        run_git(&root, &["add", "README.md"]);
+        fs::write(root.join("README.md"), "outside unstaged\n").unwrap();
+        fs::write(root.join("outside.txt"), "untracked\n").unwrap();
+        fs::write(nested.join("lib.rs"), "inside edit\n").unwrap();
+        fs::write(nested.join("inside.txt"), "untracked\n").unwrap();
+
+        for relative in ["false", "true"] {
+            run_git(&root, &["config", "diff.relative", relative]);
+            let prompt = commit_prompt(&nested, true).unwrap();
+            assert!(prompt.contains("+outside staged"));
+            assert!(prompt.contains("+inside edit"));
+            assert!(prompt.contains("inside.txt"));
+            assert!(!prompt.contains("outside unstaged"));
+            assert!(!prompt.contains("outside.txt"));
+        }
+        commit(&nested, "Include project edits", true).unwrap();
+        assert_eq!(
+            git_stdout(&root, &["show", "HEAD:README.md"]).unwrap(),
+            "outside staged"
+        );
+        assert_eq!(
+            git_stdout(&root, &["status", "--porcelain"])
+                .unwrap()
+                .trim(),
+            "M README.md\n?? outside.txt"
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
