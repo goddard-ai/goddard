@@ -469,7 +469,7 @@ impl Waku {
                             ui::StartKind::Resume | ui::StartKind::Restart => {
                                 let Some(attempt) = snapshot.attempt.as_ref().filter(|attempt| {
                                     attempt.key.check == key
-                                        && attempt.phase == AttemptPhase::Paused
+                                        && attempt.phase == review::AttemptPhase::Paused
                                 }) else {
                                     return;
                                 };
