@@ -3,10 +3,40 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
+
+// RuntimeHost::attribute_turn_end only advances an accepted Steer command
+// to completed or cancelled. The terminal event of the turn alone says
+// nothing about delivery. Check the original command's own receipt.
+func steerDeliveryState(raw json.RawMessage) string {
+	fields, err := strictFields(raw, "state", "outcome", "eventSequence", "code", "detail", "stage")
+	if err != nil {
+		return ""
+	}
+	switch jsonString(fields["state"]) {
+	case "providerAccepted":
+		if len(fields) == 1 {
+			return "providerAccepted"
+		}
+	case "rejected":
+		// Expired host history returns a stale rejection even for a
+		// command that ran. It cannot establish non-delivery.
+		if jsonString(fields["code"]) != "stale" && validRuntimeWarning(fields) {
+			return "rejected"
+		}
+	case "terminal":
+		outcome, err := strictFields(fields["outcome"], "kind")
+		var sequence uint64
+		if err == nil && len(fields) == 3 && oneOf(jsonString(outcome["kind"]), "completed", "cancelled") && json.Unmarshal(fields["eventSequence"], &sequence) == nil && sequence > 0 {
+			return "providerAccepted"
+		}
+	}
+	return ""
+}
 
 // recordManagedAgentSteerReceipt records host evidence after a committed
 // attempt. The caller obtained the receipt from this controller's host; this
@@ -61,6 +91,15 @@ func (m *StableRuntimeManager) recordManagedAgentSteerReceiptUnderControl(ctx co
 	epoch := controller.Grant().Epoch
 	if namespace != intent.Namespace || instance != intent.Instance || epoch != intent.Epoch || receipt.CommandID != intent.Command {
 		return errors.New("agent steer receipt host changed")
+	}
+	// The durable delivery ledger and rollback readers track acceptance,
+	// independently of how the enclosing turn later finished.
+	state := steerDeliveryState(receipt.Disposition)
+	if state == "" {
+		return &runtimeipc.CommandOutcomeUnknown{CommandID: intent.Command, Cause: errors.New("steer delivery not confirmed")}
+	}
+	if state == "providerAccepted" {
+		receipt.Disposition = json.RawMessage(`{"state":"providerAccepted"}`)
 	}
 	var sourceRuntime, targetRuntime string
 	if err := m.live.db.QueryRowContext(ctx, `SELECT daemon_runtime_id FROM go_stable_daemon_routes WHERE task_id=?`, intent.Source).Scan(&sourceRuntime); err != nil {

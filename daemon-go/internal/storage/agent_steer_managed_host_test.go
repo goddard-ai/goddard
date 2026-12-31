@@ -86,6 +86,9 @@ func TestManagedAgentSteerPreparationAgainstRustHost(t *testing.T) {
 	t.Run("takeover_uncertain_accepted", func(t *testing.T) {
 		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "takeover_uncertain_accepted")
 	})
+	t.Run("takeover_uncertain_terminal", func(t *testing.T) {
+		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "takeover_uncertain_terminal")
+	})
 	t.Run("takeover_uncertain_rejected", func(t *testing.T) {
 		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "takeover_uncertain_rejected")
 	})
@@ -1024,7 +1027,7 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 			}); e != nil {
 				t.Fatalf("begin original attempt: %v", e)
 			}
-			if worker == "takeover_accepted" || worker == "takeover_uncertain_accepted" || worker == "takeover_uncertain_rejected" || worker == "takeover_uncertain_same" {
+			if worker == "takeover_accepted" || worker == "takeover_uncertain_accepted" || worker == "takeover_uncertain_terminal" || worker == "takeover_uncertain_rejected" || worker == "takeover_uncertain_same" {
 				if worker == "takeover_uncertain_rejected" {
 					event, _ := json.Marshal(map[string]any{"sessionId": targetHost, "event": map[string]any{"kind": "turnCancelled", "turnId": turn}})
 					if _, e := fmt.Fprintln(stdin, string(event)); e != nil {
@@ -1045,6 +1048,25 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 				}
 				if e != nil || !strings.Contains(string(receipt.Disposition), wantState) {
 					t.Fatalf("original host attempt: %+v %v", receipt, e)
+				}
+			}
+			if worker == "takeover_uncertain_terminal" {
+				event, _ := json.Marshal(map[string]any{"sessionId": targetHost, "event": map[string]any{"kind": "turnCancelled", "turnId": turn}})
+				if _, e := fmt.Fprintln(stdin, string(event)); e != nil {
+					t.Fatal(e)
+				}
+				if line, e := bufio.NewReader(stdout).ReadString('\n'); e != nil || strings.TrimSpace(line) != `{"accepted":true}` {
+					t.Fatalf("close after acceptance: %s %v", line, e)
+				}
+				for {
+					receipt, e := stream.Command(ctx, attempted.Command)
+					if e != nil || receipt == nil {
+						t.Fatalf("missing steer receipt: %v", e)
+					}
+					if strings.Contains(string(receipt.Disposition), `"state":"terminal"`) {
+						break
+					}
+					time.Sleep(time.Millisecond)
 				}
 			}
 			if strings.HasPrefix(worker, "takeover_uncertain_") {
@@ -1162,6 +1184,17 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 					}
 				} else if phase != "recorded" || publications != 1 || !strings.Contains(string(observed.Disposition), `"state":"completed"`) || ensureSwitchCanRetireIntents(ctx, conn, target, nil) != nil {
 					t.Fatalf("accepted receipt not reconciled: %s %s publications=%d", phase, observed.Disposition, publications)
+				}
+				if worker == "takeover_uncertain_terminal" {
+					cursor = ""
+					if e = m.recoverSettledAgentSteerReports(ctx, next, nextService, publish, nil, &cursor); e != nil || publications != 1 || eventKind != "steerAccepted" {
+						t.Fatalf("terminal receipt replay: %s %d %v", eventKind, publications, e)
+					}
+					saved, e := live.Get(target)
+					var messages []map[string]json.RawMessage
+					if e != nil || json.Unmarshal(saved["messages"], &messages) != nil || len(messages) != 1 || jsonString(messages[0]["id"]) != prepared.Delivery || jsonString(messages[0]["turn_id"]) != productTurn || jsonString(messages[0]["sent_by_task"]) != source {
+						t.Fatalf("terminal receipt transcript mismatch: %v", e)
+					}
 				}
 				if worker == "takeover_uncertain_rejected" {
 					if eventKind != "steerRejected" {

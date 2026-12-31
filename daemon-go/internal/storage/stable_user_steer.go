@@ -102,14 +102,11 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 	ref := &runtimeipc.SessionRef{SessionID: stored.RuntimeSessionID, Generation: stored.Generation}
 	receipt, err := owner.ExecuteOnce(ctx, id, ref, action)
 	if err == nil && receipt.CommandID == id {
-		fields, e := strictFields(receipt.Disposition, "state", "outcome")
-		if e == nil {
-			switch jsonString(fields["state"]) {
-			case "rejected":
-				return false, nil
-			case "providerAccepted", "terminal":
-				return true, nil
-			}
+		switch steerDeliveryState(receipt.Disposition) {
+		case "rejected":
+			return false, nil
+		case "providerAccepted":
+			return true, nil
 		}
 	}
 	return false, errors.New("steer acceptance is uncertain; awaiting provider confirmation")

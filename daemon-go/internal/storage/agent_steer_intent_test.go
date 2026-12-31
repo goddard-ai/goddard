@@ -193,3 +193,21 @@ func TestAgentSteerSchemaKeepsLegacyAttemptUnresolved(t *testing.T) {
 		t.Fatalf("legacy attempt changed: %s %s %v", phase, action, err)
 	}
 }
+
+func TestSteerDeliveryState(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":42}`, "providerAccepted"},
+		{`{"state":"terminal","outcome":{"kind":"cancelled"},"eventSequence":11}`, "providerAccepted"},
+		{`{"state":"terminal","outcome":{"kind":"cancelled"},"eventSequence":null}`, ""},
+		{`{"state":"terminal","outcome":{"kind":"completed"},"eventSequence":0}`, ""},
+		{`{"state":"terminal","outcome":{"kind":"interrupted"},"eventSequence":5}`, ""},
+		{`{"state":"terminal","outcome":{"kind":"refused"},"eventSequence":4}`, ""},
+		{`{"state":"rejected","code":"stale","detail":"retry window expired"}`, ""},
+		{`{"state":"rejected","code":"invalidAction","detail":"turn closed"}`, "rejected"},
+		{`{"state":"uncertain","stage":"acceptanceUnknown","detail":"lost reply"}`, ""},
+	} {
+		if got := steerDeliveryState(json.RawMessage(tc.raw)); got != tc.want {
+			t.Errorf("%s: got %q want %q", tc.raw, got, tc.want)
+		}
+	}
+}
