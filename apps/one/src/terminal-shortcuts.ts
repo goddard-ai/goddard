@@ -67,6 +67,7 @@ export type WorkspaceShortcut =
   | 'fps'
   | 'settings'
   | 'save'
+  | 'inbox'
   | 'sync-branch'
   | 'run-script'
   | 'sidebar'
@@ -88,6 +89,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'fps' ||
     action === 'settings' ||
     action === 'save' ||
+    action === 'inbox' ||
     action === 'sync-branch' ||
     action === 'run-script' ||
     action === 'sidebar' ||
@@ -133,6 +135,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   }
   // These commands must also work while a WebKit PTY owns keyboard focus.
   add('close', 'app.close_window', ['secondary', 'w'])
+  add('inbox', 'app.inbox_page', ['secondary', 'shift', 'i'])
   add('sync-branch', 'app.sync_branch', [])
   add('save', 'app.save_file', ['secondary', 's'])
   add('run-script', 'app.run_script', ['secondary', 'r'])
@@ -156,6 +159,10 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
   return bindings
+}
+
+export function inboxBindings<T extends { action: string }>(bindings: T[], enabled: boolean) {
+  return enabled ? bindings : bindings.filter(({ action }) => action !== 'inbox')
 }
 
 export function workspaceShortcutHint(

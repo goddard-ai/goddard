@@ -1,6 +1,7 @@
 import { fontStack, defaultFamilies } from '../src/font-stack'
 import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
+import { inboxBindings } from '../src/terminal-shortcuts'
 import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { isFontAction } from '../src/desktop-font'
@@ -44,6 +45,7 @@ declare global {
     terminalWasm: string
     terminalSetFont?: (size: number, family: string) => void
     terminalFont?: { family: string | null; size: number }
+    terminalEnableInbox?: (enabled: boolean) => void
     terminalShortcuts?: ReturnType<typeof terminalGridBindings> | null
     terminalTheme?: TerminalTheme | null
     terminalSetTheme?: (next: TerminalTheme) => void
@@ -90,7 +92,11 @@ window.addEventListener('mousedown', (event) => {
     event.target instanceof Element &&
     !!event.target.closest('.term-grid')
 })
-const shortcuts = terminalGridMatcher(window.terminalShortcuts ?? terminalGridBindings())
+const gridBindings = window.terminalShortcuts ?? terminalGridBindings()
+let shortcuts = terminalGridMatcher(inboxBindings(gridBindings, false))
+window.terminalEnableInbox = (enabled) => {
+  shortcuts = terminalGridMatcher(inboxBindings(gridBindings, enabled))
+}
 let findQuery = ''
 window.addEventListener('blur', () => {
   shortcuts.reset()

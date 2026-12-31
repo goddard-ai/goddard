@@ -1,7 +1,7 @@
 import type { ConnectionStateListener } from '@waku/client'
 import { beginGitOperation } from './git-operation'
 import { expect, test } from 'bun:test'
-import { gitSettingsKey, gitControlKey, gitShortcutProfile, gitShortcuts, watchGitShortcutScope } from './git-shortcuts'
+import { gitFilterKey, gitSettingsKey, gitControlKey, gitShortcutProfile, gitShortcuts, watchGitShortcutScope } from './git-shortcuts'
 
 function profile(...overrides: unknown[]) {
   return new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides })).buffer as ArrayBuffer
@@ -285,4 +285,23 @@ test('panel and commit shortcuts preserve focused buttons and match physical Opt
     expect(gitControlKey(keys, option, false, false, true)).toBe(action)
     expect(gitControlKey(keys, option, true, false, true)).toBeNull()
   }
+})
+
+test('Inbox clears a focused filter before dismissal and honors remapped dismissal', () => {
+  const escape = { ...cmd('Escape'), metaKey: false }
+  const keys = gitShortcuts(gitShortcutProfile('InboxPage'))
+  expect(gitFilterKey(keys, escape, true, true, true)).toBeNull()
+  expect(gitFilterKey(keys, escape, false, true, true)).toBe('clearFilter')
+  expect(gitFilterKey(keys, escape, false, true, false)).toBe('dismissInbox')
+  expect(gitFilterKey(keys, escape, false, false, true)).toBe('dismissInbox')
+  const custom = gitShortcuts(gitShortcutProfile('InboxPage', profile({
+    command_id: 'inbox.dismiss', operation: 'replace', sequence: [['cmd', 'q'], ['cmd', 'd']],
+  })))
+  expect(gitFilterKey(custom, escape, false, true, true)).toBe('clearFilter')
+  expect(gitFilterKey(custom, escape, false, true, false)).toBeNull()
+  expect(gitFilterKey(custom, cmd('q'), false, true, false)).toBe('prefix')
+  custom.reset()
+  expect(gitFilterKey(custom, cmd('d'), false, true, false)).toBeNull()
+  expect(gitFilterKey(custom, cmd('q'), false, false, false)).toBe('prefix')
+  expect(gitFilterKey(custom, cmd('d'), false, false, false)).toBe('dismissInbox')
 })

@@ -403,3 +403,13 @@ test('conflicting Land Changes and Push Base shortcuts cannot choose a mutation'
   const keys = terminalShortcutMatcher(terminalShortcuts(saved), workspaceGitBindings(saved))
   expect(keys.match({ ...cmd('Enter'), shiftKey: true }, false)).toBe('prefix')
 })
+
+test('Inbox hint and workspace dispatch honor the same binding and unbind', () => {
+  const toggle = { ...cmd('i'), shiftKey: true }
+  const defaults = terminalShortcuts()
+  expect(terminalShortcutMatcher(defaults).match(toggle, false)).toBe('inbox')
+  expect(workspaceShortcutHint(defaults, 'inbox')).toContain('I')
+  const disabled = profile({ command_id: 'app.inbox_page', operation: 'unbind' })
+  expect(terminalShortcutMatcher(disabled).match(toggle, false)).toBeNull()
+  expect(workspaceShortcutHint(disabled, 'inbox')).toBeUndefined()
+})

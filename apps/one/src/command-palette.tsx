@@ -845,7 +845,7 @@ export function CommandPalette({
         add(
           'go-to-inbox',
           'Go to Inbox',
-          undefined,
+          workspaceShortcutHint(terminalBindings, 'inbox'),
           0,
           () => {
             onClose()

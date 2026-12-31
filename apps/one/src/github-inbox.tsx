@@ -29,6 +29,7 @@ export const InboxActions = createContext<{
   client: WakuClient
   actions: ReturnType<typeof inboxActions>
 } | null>(null)
+export const InboxEnabled = createContext(false)
 const InboxStore = createContext<ReturnType<typeof createGithubInboxStore> | null>(null)
 
 export function useGithubInbox() {
@@ -115,7 +116,7 @@ export function GithubInboxProvider({
   return (
     <InboxStore.Provider value={enabled ? (service?.store ?? null) : null}>
       <InboxActions.Provider value={enabled ? (service?.inbox ?? null) : null}>
-        {children}
+        <InboxEnabled.Provider value={enabled}>{children}</InboxEnabled.Provider>
       </InboxActions.Provider>
     </InboxStore.Provider>
   )

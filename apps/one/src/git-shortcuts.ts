@@ -16,6 +16,7 @@ const catalog = {
   dismissPanel: ['dialog.git.dismiss', 'GitPanel', ['escape']],
   dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
   viewIssue: ['app.open_created_issue', '', ['secondary', 'alt', 'i']],
+  dismissInbox: ['inbox.dismiss', 'InboxPage', ['escape']],
   toggleProjects: ['app.projects_page', '', ['secondary', 'shift', 'p']],
   issues: ['projects.tab.1', 'ProjectsPage', ['secondary', 'alt', '1']],
   pulls: ['projects.tab.2', 'ProjectsPage', ['secondary', 'alt', '2']],
@@ -101,13 +102,12 @@ export function gitControlKey(
   return shortcuts.match(event, composing, input)
 }
 
-export function gitSettingsKey(
+export function gitFilterKey(
   shortcuts: ReturnType<typeof gitShortcuts>,
   event: ShortcutKey & { code?: string; repeat?: boolean; defaultPrevented?: boolean },
   composing: boolean,
   input: boolean,
   filtered: boolean,
-  selected: boolean,
 ) {
   const key = event.key.toLowerCase()
   const plain = !event.altKey && !event.shiftKey && !event.ctrlKey
@@ -120,7 +120,22 @@ export function gitSettingsKey(
     shortcuts.reset()
     return event.repeat ? 'prefix' : 'clearFilter'
   }
-  const action = shortcuts.match(event, false, input)
+  return shortcuts.match(event, false, input)
+}
+
+export function gitSettingsKey(
+  shortcuts: ReturnType<typeof gitShortcuts>,
+  event: ShortcutKey & { code?: string; repeat?: boolean; defaultPrevented?: boolean },
+  composing: boolean,
+  input: boolean,
+  filtered: boolean,
+  selected: boolean,
+) {
+  const key = event.key.toLowerCase()
+  const plain = !event.altKey && !event.shiftKey && !event.ctrlKey
+  const command = plain && event.metaKey
+  const action = gitFilterKey(shortcuts, event, composing, input, filtered)
+  if (composing || event.defaultPrevented) return null
   if (action === 'dismissSelection' && !selected) return null
   if (action) return action
   if (!input && selected && command && key === 'c') return event.repeat ? 'prefix' : 'copy'

@@ -1,3 +1,4 @@
+import { inboxBindings } from './terminal-shortcuts'
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { expect, test } from 'bun:test'
 import {
@@ -420,4 +421,27 @@ test('global Close targets one floating pane even when dock Close is unbound', (
       floating ? 'close-docked' : 'close',
     )
   }
+})
+
+test('Inbox toggle follows the saved global shortcut in docked and standalone WebKit grids', () => {
+  const toggle = { ...find, key: 'I', shiftKey: true }
+  for (const docked of [true, false]) {
+    const grid = terminalGridMatcher(JSON.parse(JSON.stringify(terminalGridBindings())))
+    expect(grid.match(toggle, false, docked)).toBe('inbox')
+    expect(grid.match({ ...toggle, isComposing: true }, false, docked)).toBeNull()
+    const custom = terminalGridMatcher(terminalGridBindings(profile({
+      command_id: 'app.inbox_page', operation: 'replace', sequence: [['ctrl', 'i']],
+    })))
+    expect(custom.match(toggle, false, docked)).toBeNull()
+    expect(custom.match({ ...plain, key: 'i', ctrlKey: true }, false, docked)).toBe('inbox')
+  }
+})
+
+test('disabled Inbox leaves a remapped Control-I available to the PTY', () => {
+  const bindings = terminalGridBindings(profile({
+    command_id: 'app.inbox_page', operation: 'replace', sequence: [['ctrl', 'i']],
+  }))
+  const tab = { ...plain, key: 'i', ctrlKey: true }
+  expect(terminalGridMatcher(inboxBindings(bindings, false)).match(tab, false)).toBeNull()
+  expect(terminalGridMatcher(inboxBindings(bindings, true)).match(tab, false)).toBe('inbox')
 })

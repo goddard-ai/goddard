@@ -2,6 +2,8 @@ import type { AgentSession, NotificationThread, Project, PullRequestSummary, Wak
 import { NSWorkspace } from 'one/macos/AppKit'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { gitFilterKey } from './git-shortcuts'
+import { useGitShortcuts } from './use-git-shortcuts'
 import { useGithubInbox } from './github-inbox'
 import styles from './github-inbox-page.style'
 import dialog from './archive-dialog.style'
@@ -95,6 +97,10 @@ export function GithubInboxPage({ openRun, close, client, projects, tasks, owner
   fixOwnedTask(task: AgentSession, summary: PullRequestSummary, projectPath: string): void
 }) {
   const { store, snapshot } = useGithubInbox()
+  const keys = useGitShortcuts('InboxPage', store)
+  useEffect(() => {
+    store?.refresh()
+  }, [store])
   const [query, setQuery] = useState('')
   const [confirmDone, setConfirmDone] = useState<NotificationThread | null>(null)
   const rows = useRef(new Map<string, HTMLButtonElement>())
@@ -273,11 +279,17 @@ export function GithubInboxPage({ openRun, close, client, projects, tasks, owner
     <section
       className={styles.page}
       aria-label="GitHub inbox"
+      onBlur={keys.reset}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !confirmDone) {
-          event.stopPropagation()
-          close()
-        }
+        if (confirmDone) return
+        const action = gitFilterKey(
+          keys, event, event.nativeEvent.isComposing, event.target === filter.current, !!query,
+        )
+        if (!action) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (action === 'clearFilter') setQuery('')
+        if (action === 'dismissInbox') close()
       }}
     >
       <header className={styles.header}>

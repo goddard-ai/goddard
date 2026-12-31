@@ -1,0 +1,1 @@
+- GitHub Inbox now honors custom shortcuts from the workspace and terminal, refreshes on opening, and clears a focused filter before Escape closes the page.

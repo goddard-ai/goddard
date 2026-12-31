@@ -9,6 +9,7 @@ import { TerminalMenuPopup } from './terminal-menu-popup'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from './terminal-command'
 import { TerminalCommandBar } from './terminal-command-bar'
 import commandStyles from './terminal-command-bar.style'
+import { InboxEnabled } from './github-inbox'
 import { terminalGridBindings } from './terminal-find-shortcuts'
 import { desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
@@ -150,6 +151,7 @@ export function TerminalView({
   const [find, setFind] = useState<{ query: string; result?: FindResult } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
   const locale = useContext(DesktopLanguage)
+  const inboxEnabled = useContext(InboxEnabled)
   const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
   useLayoutEffect(() => {
     if (view && active && focusPane && !find && commandReviews?.has(id)) {
@@ -263,6 +265,11 @@ export function TerminalView({
       terminalActions.delete(id)
     }
   }, [view, rendererReady, active, id, terminalActions])
+
+  useEffect(() => {
+    if (!view || !rendererReady) return
+    void view.evaluateJavaScript(`window.terminalEnableInbox?.(${inboxEnabled})`).catch(() => {})
+  }, [view, rendererReady, inboxEnabled])
 
   useEffect(() => {
     if (!view || !rendererReady) return

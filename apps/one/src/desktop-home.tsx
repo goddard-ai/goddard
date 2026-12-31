@@ -387,7 +387,7 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { inboxBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
@@ -7016,6 +7016,7 @@ function DesktopWorkspace() {
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+    if (action === 'inbox') return toggleInbox(terminalId)
     if (action === 'fps') return setFpsVisible(visible => !visible)
     if (action === 'sidebar') return toggleSidebar()
     if (fileFinderOpen || remoteFinderOpen) return
@@ -7394,7 +7395,7 @@ function DesktopWorkspace() {
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   // Never finish a Close chord on a different surface.
   useLayoutEffect(() => terminalKeys.current?.reset(), [
-    pageScope, selectedTab?.id, taskPanel, surfaceId, focusedTerminalId, projectFile, commandPaletteOpen,
+    pageScope, selectedTab?.id, taskPanel, surfaceId, focusedTerminalId, projectFile, commandPaletteOpen, githubPage,
   ])
   const shortcutWorktree = findTask?.workspace?.kind === 'worktree' ? findTask.workspace : null
   const shortcutDaemon = remoteSelected && remoteRow
@@ -7405,7 +7406,7 @@ function DesktopWorkspace() {
     const git = desktopGitBindings()
     const canBindLand = shortcutCheckout && findClient && git.some(({ action }) => action === 'land-changes')
     const keys = terminalShortcutMatcher(
-      desktopTerminalShortcuts(),
+      inboxBindings(desktopTerminalShortcuts(), desktopPreferences.githubInbox),
       canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'),
     )
     terminalKeys.current = keys
@@ -7418,7 +7419,7 @@ function DesktopWorkspace() {
       stop?.()
       terminalKeys.current = null
     }
-  }, [pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
+  }, [desktopPreferences.githubInbox, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -7595,32 +7596,25 @@ function DesktopWorkspace() {
     return true
   }
 
-  const githubReturnFocus = useRef<HTMLElement | null>(null)
+  const githubReturnFocus = useRef<(() => void) | null>(null)
   function closeGithubPage() {
     setGithubPage(null)
     const previous = githubReturnFocus.current
     githubReturnFocus.current = null
-    if (previous) queueMicrotask(() => previous.focus())
+    if (previous) queueMicrotask(previous)
   }
-  function toggleInbox() {
+  function openInbox(terminalId?: string) {
+    if (!desktopPreferences.githubInbox || githubPage === 'inbox') return
+    navigationVersion.current++
+    if (!githubPage) githubReturnFocus.current = captureShortcutFocus(terminalId)
+    setDaemonSettings(null)
+    setSelectedTerminalId(null)
+    setGithubPage('inbox')
+  }
+  function toggleInbox(terminalId?: string) {
     if (githubPage === 'inbox') closeGithubPage()
-    else {
-      githubReturnFocus.current = document.activeElement as HTMLElement | null
-      setGithubPage('inbox')
-    }
+    else openInbox(terminalId)
   }
-  useEffect(() => {
-    if (!desktopPreferences.githubInbox) return
-    const onKeyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (!event.metaKey || !event.shiftKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'i' || event.isComposing || event.repeat) return
-      event.preventDefault()
-      event.stopPropagation()
-      toggleInbox()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [desktopPreferences.githubInbox, githubPage])
 
   const projectsViews = useMemo(createProjectsViews, [selectionScope])
   const browserProjects = useMemo(() => githubProjects(
@@ -7665,7 +7659,7 @@ function DesktopWorkspace() {
         return
       }
       navigationVersion.current++
-      if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+      if (!githubPage) githubReturnFocus.current = captureShortcutFocus()
       setSelectedTerminalId(null)
       setBrowserProjectId(project.key)
       setRequestedRun({ run, client: destination.client })
@@ -7723,7 +7717,7 @@ function DesktopWorkspace() {
       NSWorkspace.shared.open(issue.url)
       return
     }
-    if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+    if (!githubPage) githubReturnFocus.current = captureShortcutFocus()
     setSelectedTerminalId(null)
     setRequestedRun(undefined)
     setRequestedIssue(issue)
@@ -7753,7 +7747,7 @@ function DesktopWorkspace() {
       ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
       : focusedProjectId ?? viewedTask?.project_id
     setBrowserProjectId(projectsTarget(browserProjects, browserProjectId, recent.keys(), selected))
-    githubReturnFocus.current = document.activeElement as HTMLElement | null
+    githubReturnFocus.current = captureShortcutFocus()
     setSelectedTerminalId(null)
     setGithubPage('projects')
   }
@@ -7869,7 +7863,7 @@ function DesktopWorkspace() {
     if (!entry) return
     if (entry.kind === 'projects') {
       navigationVersion.current++
-      if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+      if (!githubPage) githubReturnFocus.current = captureShortcutFocus()
       setSelectedTerminalId(null)
       setRequestedRun(undefined)
       setBrowserProjectId(entry.id)
@@ -8189,7 +8183,7 @@ function DesktopWorkspace() {
             Search
           </button>
           {desktopPreferences.projectsPage && browserProjects.length > 0 && <ProjectsSidebar open={githubPage === 'projects'} toggle={toggleProjects} />}
-          {desktopPreferences.githubInbox && <GithubInboxSidebar open={githubPage === 'inbox'} toggle={toggleInbox} />}
+          {desktopPreferences.githubInbox && <GithubInboxSidebar open={githubPage === 'inbox'} toggle={() => toggleInbox()} />}
           {phase === 'connected' && (
             <section className="project-group">
               <div className={styles.terminalGroupHeader}>
@@ -10729,7 +10723,7 @@ function DesktopWorkspace() {
             notify: pushNotice,
           }}
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? openProjects : undefined}
-          onGoToInbox={desktopPreferences.githubInbox ? () => setGithubPage('inbox') : undefined}
+          onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
           onUndoArchive={archive.undo}
           terminalBindings={terminalKeys.current?.bindings}
           onSplitTerminal={(down) => {
