@@ -50,6 +50,10 @@ func TestCandidateGrokACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "grok", "ask", true) })
 }
 
+func TestCandidateCursorBranch(t *testing.T) {
+	testACPWithCursor(t, "cursor", "ask", false, map[string]string{"provider": "cursor", "sessionId": "", "forkContext": `[{"role":"user","content":"héllo"}]`})
+}
+
 func TestCandidateCursorACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "cursor", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "cursor", "ask", true) })
@@ -224,6 +228,16 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 	}
 	if provider == "cursor" {
 		effortID = "effort"
+		if savedCursor["forkContext"] != "" {
+			raw = bytes.Replace(raw, []byte("prompt_count += 1"), []byte(`text = request["params"]["prompt"][0]["text"]
+        if prompt_count == 0 and "Delayed review" not in text:
+            history = '[{"role":"user","content":"héllo"}]'
+            assert text.startswith(f"GODDARD_CURSOR_BRANCH_CONTEXT_V1 {len(history.encode())}\n{history}\nGODDARD_CURSOR_BRANCH_INSTRUCTIONS_V1\n")
+            assert text.endswith("GODDARD_CURSOR_CURRENT_PROMPT_V1 8\napproval")
+        else:
+            assert "GODDARD_CURSOR_BRANCH_CONTEXT_V1" not in text
+        prompt_count += 1`), 1)
+		}
 	}
 	nextModel := "model-b"
 	if provider == "fx" {

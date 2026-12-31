@@ -200,6 +200,13 @@ func activateNativeCursor(provider string, session map[string]json.RawMessage, e
 			return errors.New("invalid saved provider cursor")
 		}
 		if cursor["provider"] == provider {
+			// A new Cursor branch has no native identity until session/new.
+			// Keep its seed history until the first turn actually starts.
+			if provider == "cursor" && cursor[field] == "" {
+				cursor[field] = id
+				session["provider_cursor"], _ = json.Marshal(cursor)
+				return nil
+			}
 			if cursor[field] != id {
 				return errors.New("native session identity changed")
 			}
@@ -246,7 +253,7 @@ func recordAmpThread(session map[string]json.RawMessage, raw json.RawMessage) er
 	return nil
 }
 
-func ampForkContext(raw json.RawMessage) (map[string]any, string, error) {
+func providerForkContext(provider string, raw json.RawMessage) (map[string]any, string, error) {
 	if !saveNonNull(raw) {
 		return nil, "", nil
 	}
@@ -254,13 +261,13 @@ func ampForkContext(raw json.RawMessage) (map[string]any, string, error) {
 	if !ok {
 		return nil, "", errors.New("invalid provider cursor")
 	}
-	if cursor["provider"] != "amp" || cursor["forkContext"] == nil {
+	if cursor["provider"] != provider || cursor["forkContext"] == nil {
 		return cursor, "", nil
 	}
 	context, _ := cursor["forkContext"].(string)
 	var messages []json.RawMessage
 	if json.Unmarshal([]byte(context), &messages) != nil || messages == nil {
-		return nil, "", errors.New("invalid Amp fork history")
+		return nil, "", errors.New("invalid provider fork history")
 	}
 	return cursor, context, nil
 }

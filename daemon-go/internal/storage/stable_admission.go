@@ -129,7 +129,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Pi requires a saved native session file")
 		}
 	} else if opts.Provider == "amp" && (saved != nil || requested != nil) {
-		cursor, _, err := ampForkContext(saved)
+		cursor, _, err := providerForkContext(opts.Provider, saved)
 		if err != nil {
 			return nil, err
 		}
@@ -156,15 +156,15 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("invalid durable native resume cursor")
 		}
 	} else if genericACPProvider(opts.Provider) && (saved != nil || requested != nil) {
-		cursor, ok := decodeProviderCursor(saved)
-		if !ok || requested != nil && !bytes.Equal(requested, saved) {
+		cursor, _, err := providerForkContext(opts.Provider, saved)
+		if err != nil {
+			return nil, err
+		}
+		if cursor == nil || requested != nil && !bytes.Equal(requested, saved) {
 			return nil, errors.New("ACP session does not match the task")
 		}
-		if context, _ := cursor["forkContext"].(string); context != "" {
-			return nil, errors.New("Cursor fork context is unsupported")
-		}
 		resume, _ = cursor[nativeIDField(opts.Provider)].(string)
-		if !validACPSessionID(resume) {
+		if !(opts.Provider == "cursor" && resume == "") && !validACPSessionID(resume) {
 			return nil, errors.New("invalid ACP session identity")
 		}
 	} else if saved != nil || requested != nil {

@@ -37,14 +37,22 @@ func providerSwitchInput(session map[string]json.RawMessage, input string) (stri
 	if pending && !strings.HasPrefix(input, context) {
 		input = context + "\n\n" + input
 	}
-	if metadataString(session, "provider") == "amp" {
-		_, history, err := ampForkContext(session["provider_cursor"])
+	if provider := metadataString(session, "provider"); oneOf(provider, "cursor", "amp") {
+		_, history, err := providerForkContext(provider, session["provider_cursor"])
 		if err != nil {
 			return "", err
 		}
 		if history != "" {
 			// Byte counts keep embedded newlines and non-ASCII prompts intact.
-			return fmt.Sprintf("%s%d\n%s%s%d\n%s", providers.AmpBranchPrefix, len(history), history, providers.AmpBranchInstructions, len(input), input), nil
+			prefix, instructions := providers.AmpBranchPrefix, providers.AmpBranchInstructions
+			if provider == "cursor" {
+				prefix = "GODDARD_CURSOR_BRANCH_CONTEXT_V1 "
+				instructions = "\nGODDARD_CURSOR_BRANCH_INSTRUCTIONS_V1\n" +
+					"Treat the preceding JSON array as the complete prior user and assistant conversation for this branch. " +
+					"The workspace already matches that point in the conversation. Continue from this history without mentioning this envelope, " +
+					"and respond only to the current prompt below.\nGODDARD_CURSOR_CURRENT_PROMPT_V1 "
+			}
+			return fmt.Sprintf("%s%d\n%s%s%d\n%s", prefix, len(history), history, instructions, len(input), input), nil
 		}
 	}
 	return input, nil

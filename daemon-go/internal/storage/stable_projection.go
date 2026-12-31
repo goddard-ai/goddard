@@ -975,9 +975,9 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if err != nil {
 				return columns, nil, err
 			}
-			if columns.Provider == "amp" {
+			if oneOf(columns.Provider, "cursor", "amp") {
 				// A failed dispatch must leave branch history intact for retry.
-				cursor, history, err := ampForkContext(candidate["provider_cursor"])
+				cursor, history, err := providerForkContext(columns.Provider, candidate["provider_cursor"])
 				if err != nil {
 					return columns, nil, err
 				}

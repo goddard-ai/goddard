@@ -310,3 +310,31 @@ func TestStableLaunchACPIdentity(t *testing.T) {
 		})
 	}
 }
+
+func TestStableCursorBranchBeforeFirstTurn(t *testing.T) {
+	opts := StableAdmissionOptions{Provider: "cursor", Mode: "ask", CWD: "/tmp/project", Binary: "/tmp/cursor-agent"}
+	columns := SessionColumns{Provider: "cursor"}
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`), "provider": json.RawMessage(`"cursor"`)}
+	for _, branch := range []string{`{"provider":"cursor","sessionId":""}`, `{"provider":"cursor","sessionId":"","forkContext":"[]"}`} {
+		session["provider_cursor"] = json.RawMessage(branch)
+		launch, err := stableLaunchPayload(opts, session, columns)
+		if err != nil || strings.Contains(string(launch), "resumeSessionId") {
+			t.Fatalf("new branch %s: %v", launch, err)
+		}
+		if err := activateNativeCursor("cursor", session, json.RawMessage(`{"options":{"nativeSessionId":"native"}}`)); err != nil {
+			t.Fatal(err)
+		}
+		launch, err = stableLaunchPayload(opts, session, columns)
+		if err != nil || !strings.Contains(string(launch), `"resumeSessionId":"native"`) {
+			t.Fatalf("retry %s: %v", launch, err)
+		}
+		input, err := providerSwitchInput(session, "go")
+		if err != nil || strings.Contains(input, "GODDARD_CURSOR_BRANCH_CONTEXT_V1") != strings.Contains(branch, "forkContext") {
+			t.Fatalf("lost branch history: %q %v", input, err)
+		}
+	}
+	session["provider_cursor"] = json.RawMessage(`{"provider":"cursor","sessionId":"","forkContext":"bad"}`)
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("malformed history accepted")
+	}
+}
