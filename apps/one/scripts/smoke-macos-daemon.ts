@@ -2795,10 +2795,17 @@ async function checkProjectScriptTerminal(client: WakuClient, repository: string
     try {
       await terminal.open(80, 24)
       const deadline = Date.now() + 5000
-      while (!failure && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
-      if (failure || !existsSync(proof) || (await readFile(proof, 'utf8')).trim() !== await realpath(cwd) ||
-          existsSync(join(other, 'script-cwd')))
-        throw new Error(failure ?? 'The project script did not run in the expected checkout.')
+      // Redirection creates the file before pwd writes its result.
+      let result = ''
+      while (!failure && Date.now() < deadline) {
+        if (existsSync(proof)) result = await readFile(proof, 'utf8')
+        if (result.endsWith('\n')) break
+        await Bun.sleep(25)
+      }
+      if (failure) throw new Error(failure)
+      if (!result) throw new Error('The project script did not report its checkout.')
+      if (result.trimEnd() !== await realpath(cwd) || existsSync(join(other, 'script-cwd')))
+        throw new Error('The project script did not run in the expected checkout.')
     } finally {
       await terminal.close()
     }
