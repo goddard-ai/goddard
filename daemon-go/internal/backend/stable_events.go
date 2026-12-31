@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -68,11 +69,16 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 		seconds = b.Now()
 		millis = seconds * 1000
 	}
+	interrupt := false
 	result, err := poller.PollAndNotify(ctx, 0, seconds, millis, newID, func(events []storage.StableDriverEvent) {
 		for _, event := range events {
 			if route.observePlan != nil && route.observePlan(event.Kind, event.Payload) {
 				route.planBlocked = true
 				route.observePlan = nil
+				interrupt = true
+			}
+			if event.Kind == "turnFinished" || event.Kind == "turnCancelled" || event.Kind == "processExited" {
+				interrupt = false
 			}
 			if event.Kind == "turnFinished" && route.index != nil {
 				route.index.refresh(b.Start.Context, false)
@@ -80,6 +86,23 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
 		}
 	}, func() bool { return b.Hub.NeedsSettlementSnapshot(task) })
+	// PollAndNotify publishes under the attachment lock. Cancel only once
+	// it returns, while the route lock still pins the reporting runtime.
+	if interrupt && !result.Terminated {
+		id, idErr := newID()
+		if idErr != nil {
+			return result, errors.Join(err, result.AckErr, idErr)
+		}
+		labels := storage.StopLabels{Stopped: "Required plan blocked", BeforeStart: "Required plan blocked"}
+		var persistErr error
+		_, stopErr := route.owner.StopCurrentAndNotify(ctx, id, seconds, labels, newID, func(e error) {
+			persistErr = e
+			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "turnCancelled", Payload: json.RawMessage("null")}, true)
+		})
+		if stopErr != nil || persistErr != nil {
+			return result, errors.Join(err, result.AckErr, stopErr, persistErr)
+		}
+	}
 	if err != nil {
 		return result, err
 	}

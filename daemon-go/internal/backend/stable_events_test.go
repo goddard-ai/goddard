@@ -74,3 +74,44 @@ func TestPollRuntimePublishesCommittedEventsOnLostAckAndFencesOldOwner(t *testin
 		t.Fatal("old runtime was not fenced")
 	}
 }
+
+func TestPollRuntimeInterruptsOnlyActivePlanBlocker(t *testing.T) {
+	const task = "00000000-0000-4000-8000-000000000001"
+	const runtime = "00000000-0000-4000-8000-000000000002"
+	for _, tc := range []struct {
+		name      string
+		committed bool
+		terminal  string
+		calls     int
+	}{
+		{"pending", false, "", 0}, {"active", true, "", 1}, {"settled", true, "turnFinished", 0}, {"exited", true, "processExited", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hub, err := transport.NewHub()
+			if err != nil {
+				t.Fatal(err)
+			}
+			page := storage.StablePageResult{Committed: tc.committed, Events: []storage.StableDriverEvent{{Kind: "textDelta", Payload: json.RawMessage(`"block"`)}}}
+			if tc.terminal != "" {
+				page.Events = append(page.Events, storage.StableDriverEvent{Kind: tc.terminal})
+			}
+			fixture := &pollingFixture{stopFixture: stopFixture{task: task}, result: page}
+			b := &StableRuntimeBackend{Hub: hub}
+			if err = b.Bind(task, runtime, fixture); err != nil {
+				t.Fatal(err)
+			}
+			route := b.routes[task]
+			route.observePlan = func(kind string, payload json.RawMessage) bool {
+				return kind == "textDelta" && string(payload) == `"block"`
+			}
+			for range 2 {
+				if _, err = b.PollRuntime(t.Context(), task, runtime); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if route.planBlocked != tc.committed || int(fixture.calls.Load()) != tc.calls {
+				t.Fatalf("blocked %t, interrupts %d", route.planBlocked, fixture.calls.Load())
+			}
+		})
+	}
+}
