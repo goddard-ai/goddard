@@ -18,6 +18,7 @@ pub(super) struct TargetState {
 struct LiveTarget {
     execution: prepared::Execution,
     receipt: Option<prepared::ReadyReceipt>,
+    report_capture: bool,
     url: Option<String>,
     deadline: Instant,
     last_contact: Instant,
@@ -285,6 +286,7 @@ impl WakuBackend {
                                 target.live = Some(LiveTarget {
                                     execution,
                                     receipt: None,
+                                    report_capture: false,
                                     url: None,
                                     deadline: Instant::now() + prepared::Execution::ready_timeout(),
                                     last_contact: Instant::now(),
@@ -369,7 +371,9 @@ impl WakuBackend {
                                 candidate_id: review.candidate.id,
                                 generation: review.generation,
                                 operation_id: Uuid::new_v4(),
-                                action: ReviewAction::Decide { attempt },
+                                action: ReviewAction::Decide {
+                                    attempt: attempt.clone(),
+                                },
                             },
                         )?;
                     }
@@ -387,10 +391,26 @@ impl WakuBackend {
                         "The failed setup changed"
                     );
                 }
-                // Keep the attempt bound to the report journal even after its
-                // process is gone. Done still requires a live target.
-                if let Err(error) = target.retire() {
+                // Guidance ends at report handoff. The verified target stays
+                // open while the report pane keeps contact with this attempt.
+                if let Ok(live) = verify_live(&mut target, &attempt) {
+                    live.execution.hide_guidance();
+                    live.report_capture = true;
+                } else if let Err(error) = target.retire() {
                     problem = Some(format!("QA target cleanup needs attention. {error:#}"));
+                }
+                if let Some(lease) = review
+                    .attempt
+                    .as_ref()
+                    .and_then(|active| active.guidance.as_ref())
+                {
+                    review = self.observe(
+                        &review,
+                        ReviewObservation::RevokeGuidance {
+                            attempt,
+                            lease_id: lease.id,
+                        },
+                    )?;
                 }
             }
             GuidedQaAction::Close => {
@@ -680,6 +700,53 @@ impl WakuBackend {
             newer_commit_count,
             ended,
         })
+    }
+
+    pub(super) fn qa_report_process_groups(
+        &self,
+        project_id: Uuid,
+        reviewer_id: Uuid,
+        observation: &waku_protocol::qa_reports::QaReportObservation,
+    ) -> anyhow::Result<Vec<i32>> {
+        ensure!(
+            cfg!(target_os = "macos"),
+            "Tested-window capture requires macOS"
+        );
+        let slot = self
+            .guided_qa_targets
+            .lock()
+            .get(&project_id)
+            .cloned()
+            .context("This report has no live tested window")?;
+        let mut target = slot.lock();
+        let review = self
+            .guided_qa
+            .snapshot(project_id, reviewer_id)?
+            .context("The Guided QA review is unavailable")?;
+        let active = review
+            .attempt
+            .as_ref()
+            .filter(|active| {
+                active.phase == AttemptPhase::Decide
+                    && active.guidance.is_none()
+                    && review.report_delivery.is_none()
+                    && active.key.check.id == observation.check_id
+                    && active.key.check.version == observation.check_version
+                    && active.key.attempt_id == observation.attempt_id
+                    && active.key.session_id == observation.session_id
+                    && active.key.candidate_id == observation.candidate_id
+                    && review.candidate.revision.candidate_sha == observation.observed_sha
+            })
+            .context("The original tested window is no longer active")?;
+        let live = target
+            .live
+            .as_mut()
+            .filter(|live| live.report_capture && live.execution.binding.target == active.target_id)
+            .context("This report has no live tested window")?;
+        let groups = live.execution.capture_groups()?;
+        ensure!(!groups.is_empty(), "The tested target has closed");
+        live.last_contact = Instant::now();
+        Ok(groups)
     }
 
     fn sync_guided_repairs(

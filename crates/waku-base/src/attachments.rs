@@ -16,12 +16,25 @@ pub use waku_protocol::attachments::{
 
 // Versioned references distinguish the snapshot layout from legacy trees,
 // whose single attachment could itself be named "archive" or "working".
+const QA_REFERENCE_PREFIX: &str = "waku-attachment:qa:";
+
+fn qa_reference(reference: &str) -> Option<(Uuid, Uuid)> {
+    let (project, id) = reference
+        .strip_prefix(QA_REFERENCE_PREFIX)?
+        .split_once(':')?;
+    Some((Uuid::parse_str(project).ok()?, Uuid::parse_str(id).ok()?))
+}
+
 const SNAPSHOT_REFERENCE_PREFIX: &str = "waku-attachment:v2:";
 
 /// Resolve a provider path to its archived original without filesystem I/O.
 /// Desktop open/reveal actions use this; remote clients read via `read_file`.
 pub fn archived_path(reference: &str, provider_path: &Path) -> Option<PathBuf> {
-    let id = Uuid::parse_str(reference.strip_prefix(SNAPSHOT_REFERENCE_PREFIX)?).ok()?;
+    let id = if let Some((_, id)) = qa_reference(reference) {
+        id
+    } else {
+        Uuid::parse_str(reference.strip_prefix(SNAPSHOT_REFERENCE_PREFIX)?).ok()?
+    };
     let id = id.to_string();
     provider_path.ancestors().find_map(|root| {
         if root.file_name()? != id.as_str() {
@@ -146,7 +159,63 @@ impl AttachmentStore {
         })
     }
 
+    fn qa_root(&self, project: Uuid) -> PathBuf {
+        self.root.join(".qa-reports").join(project.to_string())
+    }
+
+    pub fn import_qa_media(
+        &self,
+        project: Uuid,
+        name: &str,
+        data_base64: String,
+    ) -> io::Result<StoredAttachment> {
+        let root = self.qa_root(project);
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&root)?;
+        let mut stored = Self::new(root).import(name, AttachmentUpload::File { data_base64 })?;
+        let id = stored
+            .reference
+            .strip_prefix(SNAPSHOT_REFERENCE_PREFIX)
+            .expect("store imports use snapshot references");
+        stored.reference = format!("{QA_REFERENCE_PREFIX}{project}:{id}");
+        Ok(stored)
+    }
+
+    /// The report journal lock protects the complete live set for this scope.
+    pub fn retain_qa_media(&self, project: Uuid, live: &HashSet<String>) -> io::Result<()> {
+        let root = self.qa_root(project);
+        if !root.try_exists()? {
+            return Ok(());
+        }
+        for entry in fs::read_dir(root)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let id = name
+                .strip_prefix('.')
+                .and_then(|name| name.strip_suffix(".tmp"))
+                .unwrap_or(name);
+            if Uuid::parse_str(id).is_ok()
+                && !live.contains(&format!("{QA_REFERENCE_PREFIX}{project}:{name}"))
+            {
+                remove_materialization(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn path_for(&self, reference: &str) -> Option<PathBuf> {
+        if let Some((project, id)) = qa_reference(reference) {
+            return Some(self.qa_root(project).join(id.to_string()));
+        }
         let id = reference.strip_prefix(ATTACHMENT_SCHEME)?;
         let id = id.strip_prefix("v2:").unwrap_or(id);
         let id = Uuid::parse_str(id).ok()?;
@@ -157,7 +226,8 @@ impl AttachmentStore {
         let root = self.path_for(reference).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "invalid attachment reference")
         })?;
-        let snapshot = reference.starts_with(SNAPSHOT_REFERENCE_PREFIX);
+        let snapshot =
+            reference.starts_with(SNAPSHOT_REFERENCE_PREFIX) || qa_reference(reference).is_some();
         let provider_root = if snapshot {
             root.join("working")
         } else {

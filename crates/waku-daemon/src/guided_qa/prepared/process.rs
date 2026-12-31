@@ -175,6 +175,21 @@ impl TargetProcess {
         anyhow::bail!("Managed Guided QA targets are unavailable on this platform")
     }
 
+    pub(super) fn capture_groups(&mut self) -> Result<Vec<i32>> {
+        self.check_running()?;
+        #[cfg(unix)]
+        {
+            Ok([self.opener.as_ref(), self.server.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|group| !group.exited)
+                .map(|group| group.id)
+                .collect())
+        }
+        #[cfg(not(unix))]
+        Ok(Vec::new())
+    }
+
     /// Drop is also safe from the window thread. Explicit retirement waits
     /// for the guardians on a worker before touching owned artifacts.
     pub(super) fn stop(&mut self) -> Result<()> {
@@ -209,6 +224,7 @@ wait "$guardian"
 
 #[cfg(unix)]
 struct OwnedGroup {
+    id: i32,
     control: Option<std::process::ChildStdin>,
     exited: bool,
     exit: std::sync::mpsc::Receiver<std::io::Result<()>>,
@@ -233,11 +249,12 @@ impl OwnedGroup {
                     }
                 };
                 let control = child.stdin.take().expect("QA guardian has piped stdin");
-                let _ = notify.send(Ok(control));
+                let _ = notify.send(Ok((child.id() as i32, control)));
                 let _ = send.send(child.wait().map(|_| ()));
             })?;
-        let control = started.recv()??;
+        let (id, control) = started.recv()??;
         Ok(Self {
+            id,
             control: Some(control),
             exited: false,
             exit,

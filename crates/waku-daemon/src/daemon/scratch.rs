@@ -221,11 +221,16 @@ impl WakuBackend {
         let running = ScratchSweep(Arc::clone(&self.scratch_sweep_running));
         let root = self.scratch_root();
         let state = Arc::clone(&self.task_state);
+        let boss = Arc::clone(&self.boss);
+        let attachments = crate::attachments::AttachmentStore::new(self.data_dir.join("attachments"));
         if let Err(error) = std::thread::Builder::new()
             .name("waku-scratch-sweep".into())
             .spawn(move || {
                 let _running = running;
                 sweep_scratch(&root, &state);
+                if let Err(error) = boss.sweep_qa_report_media(&attachments) {
+                    eprintln!("could not sweep expired Guided QA draft media: {error}");
+                }
             })
         {
             eprintln!("could not start task scratch sweep: {error:#}");

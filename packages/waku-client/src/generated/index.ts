@@ -334,6 +334,8 @@ export type { QaConfig } from "./QaConfig";
 export type { QaReport } from "./QaReport";
 export type { QaReportAction } from "./QaReportAction";
 export type { QaReportDelivery } from "./QaReportDelivery";
+export type { QaReportMedia } from "./QaReportMedia";
+export type { QaReportMediaKind } from "./QaReportMediaKind";
 export type { QaReportObservation } from "./QaReportObservation";
 export type { QaReportRepair } from "./QaReportRepair";
 export type { QueuedMessage } from "./QueuedMessage";

@@ -256,6 +256,14 @@ impl Execution {
         Ok(receipt.clone())
     }
 
+    pub fn capture_groups(&mut self) -> Result<Vec<i32>> {
+        ensure!(!self.retired, "The tested target has closed");
+        self.process
+            .as_mut()
+            .context("The tested target has closed")?
+            .capture_groups()
+    }
+
     pub fn hide_guidance(&self) {
         if let Some(target) = &self.target {
             target.show_guidance(false);

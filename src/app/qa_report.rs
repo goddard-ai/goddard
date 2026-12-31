@@ -2,17 +2,25 @@
 //! The parent owns attempt lifetimes and applies recorded receipts to review state.
 #![allow(dead_code)] // Wired by the Guided QA window integration.
 
+mod capture;
+mod media;
+
 use super::{Theme, hairline, settings};
 use crate::{
     input::{InputEvent, TextInput},
     ui::style::{DesktopStyle, TextRole},
 };
+use anyhow::Context as _;
+use base64::Engine as _;
 use gpui::{prelude::*, *};
 use uuid::Uuid;
 use waku_client::{Command, DaemonClient, DaemonSupervisor, ResponsePayload};
 use waku_protocol::{
     boss::{BossOperation, BossResult},
-    qa_reports::{QA_REPORT_MAX_DESCRIPTION_BYTES, QaReport, QaReportAction, QaReportDelivery},
+    qa_reports::{
+        QA_REPORT_MAX_DESCRIPTION_BYTES, QaReport, QaReportAction, QaReportDelivery,
+        QaReportMediaKind,
+    },
 };
 
 /// Call off the UI thread. List also reconciles any outstanding sends whose
@@ -60,6 +68,7 @@ pub(super) struct ReportPane {
     pending_save: Option<QaReportAction>,
     uncertain: bool,
     error: Option<String>,
+    media: media::State,
     _edits: Subscription,
 }
 
@@ -71,6 +80,8 @@ enum Request {
     Send,
     Reconcile,
     Discard,
+    PutMedia(QaReportMediaKind),
+    DropMedia(QaReportMediaKind),
 }
 
 impl ReportPane {
@@ -95,6 +106,13 @@ impl ReportPane {
             editor
         });
         window.focus(&editor.read(cx).focus_handle(cx), cx);
+        if allow_dispatch
+            && saved.delivery == QaReportDelivery::Draft
+            && !daemon.is_remote()
+            && cfg!(target_os = "macos")
+        {
+            media::keep_tested_target(&daemon, reviewer_id, &saved, cx);
+        }
         let edits = cx.subscribe(&editor, |this: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Edited) {
                 this.save(cx);
@@ -112,6 +130,7 @@ impl ReportPane {
             pending_save: None,
             uncertain: false,
             error: None,
+            media: media::State::default(),
             _edits: edits,
         }
     }
@@ -120,7 +139,7 @@ impl ReportPane {
     /// refresh, or navigation. A persisted pending delivery can be recovered
     /// by listing reports when the session is opened again.
     pub(super) fn can_leave(&self, cx: &App) -> bool {
-        !self.busy && self.pending_save.is_none() && !self.dirty(cx)
+        !self.busy && self.media.job.is_none() && self.pending_save.is_none() && !self.dirty(cx)
     }
 
     /// The review holds verdict changes while this report is dispatching or
@@ -153,6 +172,7 @@ impl ReportPane {
     fn ready_to_send(&self, cx: &App) -> bool {
         self.allow_dispatch
             && self.can_leave(cx)
+            && !self.media.has_unreviewed_media()
             && self.saved.revision != 0
             && self.saved.description.chars().any(char::is_alphanumeric)
     }
@@ -166,7 +186,7 @@ impl ReportPane {
         }
         let id = self.saved.id;
         let revision = self.saved.revision;
-        let action = match request {
+        let mut action = match request {
             Request::Save => self
                 .pending_save
                 .get_or_insert_with(|| QaReportAction::SaveDraft {
@@ -178,8 +198,26 @@ impl ReportPane {
                 })
                 .clone(),
             Request::Send => QaReportAction::Send { id, revision },
-            Request::Reconcile => QaReportAction::Reconcile { id },
+            Request::Reconcile => QaReportAction::Reconcile {
+                id,
+                abandon_unsent_revision: self.uncertain.then_some(revision),
+            },
             Request::Discard => QaReportAction::DiscardDraft { id, revision },
+            Request::PutMedia(kind) => QaReportAction::PutMedia {
+                id,
+                revision,
+                kind,
+                data_base64: String::new(),
+            },
+            Request::DropMedia(kind) => QaReportAction::DropMedia { id, revision, kind },
+        };
+        let approved_preview = if matches!(request, Request::PutMedia(_)) {
+            self.media
+                .preview
+                .as_ref()
+                .map(|preview| preview.image.clone())
+        } else {
+            None
         };
         self.busy = true;
         if request != Request::Reconcile {
@@ -196,6 +234,10 @@ impl ReportPane {
             let result = cx
                 .background_executor()
                 .spawn(async move {
+                    if let QaReportAction::PutMedia { data_base64, .. } = &mut action {
+                        let image = approved_preview.context("Review the attachment before adding it")?;
+                        *data_base64 = base64::engine::general_purpose::STANDARD.encode(image.bytes());
+                    }
                     request_reports(&daemon.client(), project_id, reviewer_id, action).and_then(
                         |mut reports| {
                             if request == Request::Discard {
@@ -217,6 +259,10 @@ impl ReportPane {
                         this.uncertain = false;
                         if matches!(report.delivery, QaReportDelivery::Recorded { .. }) {
                             this.error = None;
+                        } else if report.delivery == QaReportDelivery::Draft
+                            && report.dispatch_id() != this.saved.dispatch_id()
+                        {
+                            this.error = Some("The send ended before Boss Chat recorded it. Edit the draft or try sending again.".into());
                         }
                         this.set_read_only(report.delivery != QaReportDelivery::Draft, cx);
                         this.saved = report;
@@ -225,8 +271,11 @@ impl ReportPane {
                         // together using the acknowledged draft revision.
                         if request == Request::Save {
                             this.pending_save = None;
-                            this.save(cx);
                         }
+                        if matches!(request, Request::PutMedia(_) | Request::DropMedia(_)) {
+                            this.media.preview = None;
+                        }
+                        this.save(cx);
                     }
                     Ok(None) => cx.emit(ReportPaneEvent::Discarded(id)),
                     Err(error) => {
@@ -363,14 +412,7 @@ impl Render for ReportPane {
                     }),
             );
         }
-        if !recorded {
-            body = body.child(div().flex().flex_col().gap(px(6.))
-                .child("Screenshot unavailable")
-                .child("Record app unavailable")
-                .child(div().text_color(theme.text_secondary).child(
-                    "Text reporting is available. Tested-window capture and attachment review require a supported capture capability."
-                )));
-        }
+        body = body.child(self.render_media(!recorded && !checking, cx));
         if let QaReportDelivery::Recorded { message_id } = self.saved.delivery {
             body = body.child(
                 div()
@@ -446,7 +488,7 @@ impl Render for ReportPane {
             actions = actions.child(button(
                 "qa-report-discard",
                 "Discard draft",
-                !self.busy && self.pending_save.is_none(),
+                !self.busy && self.media.job.is_none() && self.pending_save.is_none(),
                 cx,
                 |pane, cx| {
                     pane.run(Request::Discard, cx);
@@ -456,10 +498,10 @@ impl Render for ReportPane {
         actions = actions.child(button(
             "qa-report-back",
             "Back",
-            self.can_leave(cx),
+            self.can_leave(cx) && !checking,
             cx,
             |pane, cx| {
-                if pane.can_leave(cx) {
+                if pane.can_leave(cx) && !pane.delivery_pending() {
                     cx.emit(ReportPaneEvent::Back);
                 }
             },

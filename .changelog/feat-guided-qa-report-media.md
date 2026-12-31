@@ -1,0 +1,1 @@
+- Guided QA reports can include a reviewed screenshot or silent recording of a managed macOS test window. Cover sensitive areas before you send, and edit the draft if Boss Chat rejects delivery.
