@@ -208,6 +208,11 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		if err != nil {
 			return out, errors.New("invalid Codex item")
 		}
+		if jsonString(item["type"]) == "imageGeneration" {
+			out.kind = "activity"
+			out.activity, err = codexGenerationActivity(params["item"], method == "item/completed")
+			return out, err
+		}
 		if jsonString(item["type"]) == "contextCompaction" {
 			out.kind = "activity"
 			out.activity = codexCompactionActivity(item["id"], method == "item/completed")

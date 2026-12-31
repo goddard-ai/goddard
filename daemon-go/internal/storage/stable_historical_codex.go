@@ -35,7 +35,7 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	item, err := strictFields(params["item"], "id", "type")
 	source := jsonString(item["id"])
 	itemType := jsonString(item["type"])
-	if err != nil || !oneOf(itemType, "contextCompaction", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "plan", "fileChange", "commandExecution", "webSearch") || source == "" {
+	if err != nil || !oneOf(itemType, "imageGeneration", "contextCompaction", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "plan", "fileChange", "commandExecution", "webSearch") || source == "" {
 		return nil, nil, errors.New("late structured output requires reconciliation")
 	}
 	matches := 0
@@ -57,6 +57,8 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	var activity map[string]any
 	var background []map[string]any
 	switch itemType {
+	case "imageGeneration":
+		activity, err = codexGenerationActivity(params["item"], true)
 	case "contextCompaction":
 		activity = codexCompactionActivity(item["id"], true)
 	case "webSearch":
@@ -117,7 +119,7 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 			if jsonString(existing["source_id"]) != source {
 				continue
 			}
-			if itemType == "contextCompaction" && jsonString(existing["kind"]) != "tool" {
+			if oneOf(itemType, "imageGeneration", "contextCompaction") && jsonString(existing["kind"]) != "tool" {
 				return nil, nil, errors.New("historical activity kind changed")
 			}
 			if itemType == "webSearch" && jsonString(existing["kind"]) != "search" {

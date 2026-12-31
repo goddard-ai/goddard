@@ -16,6 +16,8 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 	}
 	const native = `{"type":"mcpToolCall","id":"cua-call","server":"goddard_js_repl","tool":"js","arguments":{"title":"List running apps via CUA","code":"cua.list_apps()"}}`
 	for _, tc := range []struct{ name, method, item string }{
+		{"generation start", "started", `{"type":"imageGeneration","id":"gen","status":"inProgress"}`},
+		{"generation inline", "completed", `{"type":"imageGeneration","id":"gen","status":"completed","result":"aGVsbG8="}`},
 		{"compaction start", "started", `{"type":"contextCompaction","id":"compact-1"}`},
 		{"compaction end", "completed", `{"type":"contextCompaction","id":"compact-1"}`},
 		{"batch browse", "completed", `{"type":"webSearch","query":"","action":{"type":"other"},"results":[{"url":"https://openai.com"},{"url":"https://deepseek.com"}]}`},
