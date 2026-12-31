@@ -9,6 +9,7 @@ import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
 import { gitPanelPrimary } from './git-panel-primary'
+import { reviewTotals } from './workspace-review-summary'
 import { createButton } from 'onyxia/pandacss'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import { pickerConflict, preparePickerResolution, syncCheckout } from './palette-sync'
@@ -320,6 +321,7 @@ function ReadyGitPanel({
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState<CommitBaseline & {
     workingPatch: ReviewedPatch
+    fileCount: number
   } | null>(null)
   const primary = gitPanelPrimary(snapshot)
   const blocked = pending || landingBusy || loading || uncertain || !!syncState
@@ -753,7 +755,11 @@ function ReadyGitPanel({
         const data = await readWorkspaceReview(client, cwd, 'unstaged')
         if (!visit.current()) return
         if (!data.patch && !data.numstat) throw new Error(desktopText(locale, 'commit.no_changes'))
-        if (baseline) setConfirmAll({ ...baseline, workingPatch: { data } })
+        if (baseline) setConfirmAll({
+          ...baseline,
+          workingPatch: { data },
+          fileCount: reviewTotals(data.numstat).files || baseline.reviewed.unstaged.length,
+        })
       } catch (cause) {
         if (activeCheckout())
           setActionError(cause instanceof Error ? cause.message : 'Could not review working changes.')
@@ -1352,9 +1358,9 @@ function ReadyGitPanel({
                       disabled={blocked}
                       onClick={() => void commit(true)}
                     >
-                      {confirmAll.reviewed.unstaged.length === 1
+                      {confirmAll.fileCount === 1
                         ? desktopText(locale, 'git_panel.commit_all_one')
-                        : desktopText(locale, 'git_panel.commit_all', { count: confirmAll.reviewed.unstaged.length })}
+                        : desktopText(locale, 'git_panel.commit_all', { count: confirmAll.fileCount })}
                     </button>
                   )}
                 </div>

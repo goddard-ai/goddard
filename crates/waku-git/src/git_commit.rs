@@ -88,14 +88,17 @@ pub fn inspect(cwd: &Path) -> anyhow::Result<Snapshot> {
         .unwrap_or_else(|| "HEAD".to_owned());
     let status = git_stdout(cwd, &["status", "--porcelain=v1", "--untracked-files=all"])?;
     let (has_staged, has_unstaged) = status_flags(&status);
-    let (additions, deletions) =
-        numstat(cwd, &["diff", "--no-relative", "--numstat", "HEAD", "--"])
-            .unwrap_or_else(|_| combined_numstat(cwd));
     let (staged_additions, staged_deletions) = numstat(
         cwd,
         &["diff", "--no-relative", "--cached", "--numstat", "--"],
     )
     .unwrap_or_default();
+    let staged = (staged_additions, staged_deletions);
+    let (additions, deletions) = if has_unstaged {
+        combined_numstat(cwd, has_staged).unwrap_or(staged)
+    } else {
+        staged
+    };
     let can_push = push_target(cwd, &branch)?
         .and_then(|target| {
             git_optional_stdout(cwd, &["rev-list", "--count", &format!("{target}..HEAD")])
@@ -989,14 +992,36 @@ fn status_flags(status: &str) -> (bool, bool) {
         })
 }
 
-fn combined_numstat(cwd: &Path) -> (u64, u64) {
-    let staged = numstat(
+fn combined_numstat(cwd: &Path, has_staged: bool) -> anyhow::Result<(u64, u64)> {
+    // git add -A -- . replaces only the project's part of the index. Compare
+    // that part directly to HEAD so edits that undo a staged change cancel out.
+    let project_diff = |base: &str| {
+        numstat(
+            cwd,
+            &["diff", "--no-relative", "--numstat", base, "--", "."],
+        )
+    };
+    let project = project_diff("HEAD").or_else(|error| {
+        if git_optional_stdout(cwd, &["rev-parse", "--verify", "--quiet", "HEAD"])?.is_some() {
+            return Err(error);
+        }
+        project_diff(crate::checkpoint::EMPTY_TREE)
+    })?;
+    if !has_staged {
+        return Ok(project);
+    }
+    let outside = numstat(
         cwd,
-        &["diff", "--no-relative", "--cached", "--numstat", "--"],
-    )
-    .unwrap_or_default();
-    let unstaged = numstat(cwd, &["diff", "--no-relative", "--numstat", "--"]).unwrap_or_default();
-    (staged.0 + unstaged.0, staged.1 + unstaged.1)
+        &[
+            "diff",
+            "--no-relative",
+            "--cached",
+            "--numstat",
+            "--",
+            ":(exclude).",
+        ],
+    )?;
+    Ok((project.0 + outside.0, project.1 + outside.1))
 }
 
 fn numstat(cwd: &Path, args: &[&str]) -> anyhow::Result<(u64, u64)> {
@@ -1453,6 +1478,43 @@ mod host_tests {
             git_stdout(&root, &["log", "-1", "--pretty=%s"]).unwrap(),
             "Update readme"
         );
+    }
+
+    #[test]
+    fn first_commit_counts_the_latest_contents_of_a_staged_file() {
+        let root = repository();
+        run_git(&root, &["switch", "--orphan", "first"]);
+        fs::write(root.join("file"), "first\nsecond\n").unwrap();
+        run_git(&root, &["add", "file"]);
+        fs::write(root.join("file"), "replacement\n").unwrap();
+        let snapshot = inspect(&root).unwrap();
+        assert_eq!(snapshot.staged_additions, 2);
+        assert_eq!((snapshot.additions, snapshot.deletions), (1, 0));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_commit_counts_only_project_edits_and_the_outside_index() {
+        let root = repository();
+        let nested = root.join("src");
+        fs::create_dir(&nested).unwrap();
+        fs::write(root.join("README.md"), "one\nstaged\n").unwrap();
+        fs::write(nested.join("file"), "first\nsecond\n").unwrap();
+        run_git(&root, &["add", "."]);
+        fs::write(root.join("README.md"), "unrelated\n").unwrap();
+        fs::write(nested.join("file"), "replacement\n").unwrap();
+        for relative in ["true", "false"] {
+            run_git(&root, &["config", "diff.relative", relative]);
+            let snapshot = inspect(&nested).unwrap();
+            assert_eq!(
+                (snapshot.staged_additions, snapshot.staged_deletions),
+                (3, 0)
+            );
+            assert_eq!((snapshot.additions, snapshot.deletions), (2, 0));
+            let whole = inspect(&root).unwrap();
+            assert_eq!((whole.additions, whole.deletions), (2, 1));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

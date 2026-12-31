@@ -1276,7 +1276,10 @@ pub fn search_commits(
 /// One commit's `+/-` totals. `--numstat` reports `-\t-` for binary files,
 /// which simply contribute no line counts here, matching the commit list.
 fn commit_numstat(cwd: &Path, sha: &str) -> anyhow::Result<(u64, u64)> {
-    let output = git_stdout(cwd, &["show", "--numstat", "--format=", sha])?;
+    let output = git_stdout(
+        cwd,
+        &["show", "--no-relative", "--numstat", "--format=", sha],
+    )?;
     Ok(output.lines().fold((0, 0), |(additions, deletions), line| {
         let mut fields = line.split('\t');
         (
@@ -1309,6 +1312,7 @@ fn commit_numstats(
         format!("--skip={skip}"),
         format!("-n{limit}"),
         "--format=%x1e%H".to_owned(),
+        "--no-relative".to_owned(),
         "--numstat".to_owned(),
     ];
     args.extend(revs.iter().cloned());
@@ -1750,6 +1754,14 @@ mod host_tests {
         assert_eq!(page[0].subject, "drop a line");
         assert_eq!((page[0].additions, page[0].deletions), (0, 1));
         assert_eq!((page[1].additions, page[1].deletions), (2, 0));
+        let nested = cwd.join("src");
+        std::fs::create_dir(&nested).unwrap();
+        run_git(&cwd, &["config", "diff.relative", "true"]);
+        let history = commits(&nested, 0, 10).unwrap();
+        assert_eq!(history[0].deletions, 1);
+        assert_eq!(history[1].additions, 2);
+        assert_eq!(commit(&nested, &page[0].sha).unwrap().deletions, 1);
+        std::fs::remove_dir_all(cwd).unwrap();
     }
 
     #[test]

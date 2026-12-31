@@ -7,8 +7,12 @@ test('review totals count Git numstat columns, ignoring binary markers and malfo
   expect(reviewTotals('2\t4\tfile name.ts\n-\t-\timage.png\n3\t0\ta\tb\n1\t2\ninvalid')).toEqual({
     additions: 5,
     deletions: 4,
+    files: 3,
   })
-  expect(reviewTotals('')).toEqual({ additions: 0, deletions: 0 })
+  expect(reviewTotals('')).toEqual({ files: 0, additions: 0, deletions: 0 })
+  expect(reviewTotals('2\t0\t"new\\tfile"\n1\t1\ttracked', new Set(['new\tfile']))).toEqual({
+    files: 1, additions: 2, deletions: 0,
+  })
 })
 test('Last Turn means the exact checkpoint, not the same numbered turn in another task', () => {
   const source = { lastTurn: { session_id: 'task', turn_id: 'a', turn_count: 4 } }

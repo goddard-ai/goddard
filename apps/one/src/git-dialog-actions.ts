@@ -4,7 +4,7 @@ import { invalidateCheckout } from './workspace-invalidation'
 import { desktopText, requestText, type DesktopLocale } from './desktop-language'
 import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
 import { sidebarCatalogModel } from './sidebar-model-detail'
-import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
+import type { AgentSession, CommitSnapshot, ProviderModel, WakuClient } from '@waku/client'
 import {
   acknowledgeCommit,
   clearCommitIntent,
@@ -22,6 +22,7 @@ import {
   type ReviewedPatch,
 } from './git-reviewed-patch'
 import { readWorkspaceReview } from './workspace-review-data'
+import { reviewTotals } from './workspace-review-summary'
 import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { gitPanelPrimary } from './git-panel-primary'
 import { matchesCommitScope } from './git-commit-scope'
@@ -110,7 +111,34 @@ export async function loadCommitReview(context: CommitContext, requireHistory = 
         () => null,
       )
     : null
-  return { ...baseline, workingPatch, counts: result.result.snapshot }
+  const counts = commitCounts(result.result.snapshot, reviewed, workingPatch)
+  return { ...baseline, workingPatch, counts }
+}
+
+function commitCounts(
+  snapshot: CommitSnapshot,
+  reviewed: CommitBaseline['reviewed'],
+  working: ReviewedPatch | null,
+) {
+  if (!working) return snapshot
+  const { patch, numstat } = working.data
+  if (!patch && !numstat) return {
+    ...snapshot,
+    has_unstaged: false,
+    additions: snapshot.staged_additions,
+    deletions: snapshot.staged_deletions,
+  }
+  if (!numstat) return snapshot
+  // With an index, use Git's net tracked totals so a later edit can undo
+  // a staged change. Only the project review includes new untracked files.
+  if (!snapshot.has_staged) {
+    const { additions, deletions } = reviewTotals(numstat)
+    return { ...snapshot, additions, deletions }
+  }
+  const untracked = new Set(reviewed.unstaged.filter(file => file.untracked).map(file => file.path))
+  if (!untracked.size) return snapshot
+  const { additions } = reviewTotals(numstat, untracked)
+  return { ...snapshot, additions: snapshot.additions + additions }
 }
 
 type Recovery = Awaited<ReturnType<typeof loadCommitRecovery>>

@@ -117,7 +117,7 @@ export function sameReviewSource(a: ReviewDiffSource, b: ReviewDiffSource): bool
   )
 }
 
-function decodeGitPath(value: string): string | null {
+export function decodeGitPath(value: string): string | null {
   if (!value.startsWith('"')) return value.endsWith('\t') ? value.slice(0, -1) : value
   if (!value.endsWith('"') || value.length < 2) return null
   const raw = value.slice(1, -1)

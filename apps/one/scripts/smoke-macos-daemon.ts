@@ -94,6 +94,7 @@ import { findRetainedTranscript } from '../src/transcript-find-pages'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readTaskChangeCounts, watchTaskChangeCounts } from '../src/task-change-counts'
 import { commitEditorPath } from '../src/git-editor'
+import { readCommitTip } from '../src/git-commit-journal'
 import { reviewPath, readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
@@ -775,6 +776,8 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   const current = () => client.connected
   const context = { client, cwd, base: null, task: null, checkout: root, current }
   const outside = await loadCommitReview(context)
+  if (outside.counts.has_unstaged || outside.counts.additions || outside.counts.deletions)
+    throw new Error('The dialog counted unrelated edits outside the project.')
   const storage = fixtureStorage()
   await rejects(
     runCommitAction(context, outside, 'commit', 'Outside only', true, storage),
@@ -794,6 +797,9 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
     throw new Error('The nested project preview did not isolate the selected file.')
   await mutate('stageFile')
   const staged = await loadCommitReview(context)
+  if (staged.counts.staged_additions !== 1 || staged.counts.staged_deletions !== 1 ||
+      staged.counts.additions !== 2 || staged.counts.deletions !== 2)
+    throw new Error('The dialog totals do not match the staged and combined commit scopes.')
   if (staged.reviewed.staged.length !== 1 || staged.reviewed.staged[0]?.path !== path)
     throw new Error('The nested project staged a different file.')
   await mutate('unstageFile')
@@ -812,6 +818,9 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   await runCommitAction(context, review, 'commit', 'Nested review', false, fixtureStorage())
   const sha = git(root, 'rev-parse', 'HEAD').trim()
   const history = await readCommitReview(client, cwd, sha)
+  const tip = await readCommitTip(client, cwd)
+  if (tip?.sha !== sha || tip.additions !== 1 || tip.deletions !== 1)
+    throw new Error('The history totals omitted the committed root file.')
   const file = reviewPath(history.patch)
   if (file !== path || !history.patch.includes('+reviewed edit') ||
       git(root, 'diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim() !== path ||

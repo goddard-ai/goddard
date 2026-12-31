@@ -36,6 +36,7 @@ function fixture() {
     staged: true,
     unstaged: false,
     patch: '-old\n+one\n' as string | null,
+    numstat: '1\t1\tworking',
     afterPatch: () => {},
     active: true,
     lost: false,
@@ -92,7 +93,7 @@ function fixture() {
           state.afterPatch()
           if (state.patch === null) throw new Error('Patch unavailable')
           return reply({ type: 'reviewDiff', data: {
-            source: operation.source, patch: state.patch, numstat: '1\t1\tworking', completeContext: true,
+            source: operation.source, patch: state.patch, numstat: state.numstat, completeContext: true,
           } })
         case 'inspectGitPanel':
           state.afterInspect()
@@ -494,15 +495,34 @@ function mixedChanges() {
   return f
 }
 
+test('commit totals count untracked project files once and keep net tracked edits', async () => {
+  const f = mixedChanges()
+  f.state.next = { ...f.state.next, unstaged: [
+    ...f.state.next.unstaged,
+    { path: 'new', status: '?', untracked: true, additions: 0, deletions: 0 },
+    { path: 'outside', status: '?', untracked: true, additions: 0, deletions: 0 },
+  ] }
+  f.state.numstat = '2\t1\tworking\n4\t0\tnew'
+  expect((await loadCommitReview(f.context)).counts.additions).toBe(7)
+  f.state.staged = false
+  f.state.next = { ...f.state.next, staged: [] }
+  expect((await loadCommitReview(f.context)).counts).toMatchObject({ additions: 6, deletions: 1 })
+})
+
 test('an empty project patch blocks Commit All before generation or journal writes', async () => {
   const f = mixedChanges()
+  f.state.patch = ''
+  f.state.numstat = ''
+  expect((await loadCommitReview(f.context)).counts).toMatchObject({
+    has_staged: true, has_unstaged: false, additions: 1,
+  })
   f.state.staged = false
   f.state.next = { ...f.state.next, staged: [] }
   const review = await loadCommitReview(f.context)
-  const data = { ...review.workingPatch!.data, patch: '', numstat: '' }
+  expect(review.counts.has_unstaged).toBe(false)
   for (const message of ['', 'Commit project']) {
     await expect(runCommitAction(
-      f.context, { ...review, workingPatch: { data } }, 'commit', message, true, f.storage,
+      f.context, review, 'commit', message, true, f.storage,
     )).rejects.toThrow('There are no changes to commit')
   }
   expect(f.calls.some(op => ['generateCommitMessage', 'commit'].includes(op.type))).toBe(false)

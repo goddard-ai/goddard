@@ -19,7 +19,7 @@ use uuid::Uuid;
 use waku_protocol::model::{Checkpoint, CheckpointFile, CheckpointStatus, unix_time};
 
 const TURN_START_METADATA_PREFIX: &str = "Waku-Turn-Start: ";
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+pub(crate) const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The side index every snapshot on a worktree shares, kept in the worktree's
 /// own git dir so its stat cache stays valid for that checkout. Reuse is what
 /// makes `git add` incremental: entries whose stat is unchanged skip hashing,

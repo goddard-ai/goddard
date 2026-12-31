@@ -1,0 +1,1 @@
+- When you open a project in a subfolder, Commit All now counts files inside that project. The commit dialog includes staged changes elsewhere in the repository, and history shows totals for the complete commit.
