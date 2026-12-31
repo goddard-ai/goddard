@@ -5,8 +5,10 @@ package startup
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
@@ -311,5 +313,54 @@ func TestBossPlanApprovalIsAtomic(t *testing.T) {
 	var saved uint64
 	if err = state.DB.QueryRow("SELECT archived_at FROM sessions WHERE id=?", task).Scan(&saved); err != nil || saved != at+3600 {
 		t.Fatalf("saved grace archive %d: %v", saved, err)
+	}
+}
+
+func TestEmployeeInputWaitsForAuthorityWithoutHoldingLifecycle(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	state, err := OpenState(ctx, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	gate, err := boss.NewPromptAuthorityGate(state.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseGate, err := gate.TryMutation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseGate()
+	runtime := new(backend.StableRuntimeBackend)
+	const id = "21000000-0000-4000-8000-000000000091"
+	short, stop := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer stop()
+	if _, _, err := acquireEmployeeInput(short, runtime, gate, id); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		lease, release, err := acquireEmployeeInput(ctx, runtime, gate, id)
+		if err == nil {
+			lease.Close()
+			release()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatal("early return", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+	release, err := runtime.LockBossTaskLifecycles(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	releaseGate()
+	release()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

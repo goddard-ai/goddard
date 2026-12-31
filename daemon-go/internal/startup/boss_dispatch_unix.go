@@ -492,15 +492,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return gate.FinishPermissionChange(ctx, db, task, func() error { return runtime.StopBossProviderRuntime(ctx, task) }, func(id string) error { return broker.CancelPrepared(task, id) })
 	}
 	deliverEmployeeInput := func(ctx context.Context, task string, input boss.ControlPrompt, composer bool) error {
-		release, err := runtime.LockBossTaskLifecycles(ctx, task)
+		lease, release, err := acquireEmployeeInput(ctx, runtime, gate, task)
 		if err != nil {
 			return err
 		}
 		defer release()
-		lease, err := gate.TryObserve()
-		if err != nil {
-			return err
-		}
 		defer lease.Close()
 		conn, err := db.Conn(ctx)
 		if err != nil {
@@ -1174,6 +1170,31 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		captures.Wait()
 		<-worker.Done()
 	}, nil
+}
+
+// Queue drains briefly hold authority while checking reports. Never wait
+// for that authority with a task lifecycle held. Retry only acquisition,
+// before evaluating the input or writing a delivery receipt.
+func acquireEmployeeInput(ctx context.Context, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task string) (*boss.PromptAuthorityLease, func(), error) {
+	for {
+		release, err := runtime.LockBossTaskLifecycles(ctx, task)
+		if err != nil {
+			return nil, nil, err
+		}
+		lease, err := gate.TryObserve()
+		if err == nil {
+			return lease, release, nil
+		}
+		release()
+		if !errors.Is(err, boss.ErrPromptAuthorityBusy) {
+			return nil, nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(15 * time.Millisecond):
+		}
+	}
 }
 
 func BossStartNow(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func(), caller, task string) (backend.BossSummonResult, error) {
