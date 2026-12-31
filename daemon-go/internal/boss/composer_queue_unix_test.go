@@ -119,6 +119,12 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	working["state"] = json.RawMessage(`"working"`)
+	ticket, err := continuityObject(working["ticket"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket["reservation"] = json.RawMessage(`"20000000-0000-4000-8000-000000000014"`)
+	working["ticket"], _ = json.Marshal(ticket)
 	updated, err := json.Marshal(map[string]any{"revision": 3, "employees": []composerFields{working}, "identity": map[string]string{"id": cases[0].Identity}})
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +145,27 @@ func TestQueuedComposerCommitAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
+	const steer = "20000000-0000-4000-8000-000000000015"
+	input := ControlPrompt{ID: steer, Prompt: "redirect", Delivery: "steer"}
+	if err := lease.RecordComposerSteer(ctx, conn, id, input, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := lease.QueueComposerPrompt(ctx, conn, id, steer, input.Prompt, input.Delivery); err == nil || !strings.Contains(err.Error(), "uncertain") {
+		t.Fatal("lost steer intent", err)
+	}
+	changed := input
+	changed.Prompt = "replacement"
+	if err := lease.RecordComposerSteer(ctx, conn, id, changed, true); err == nil {
+		t.Fatal("accepted changed steer")
+	}
+	if err := lease.RecordComposerSteer(ctx, conn, id, input, true); err != nil {
+		t.Fatal(err)
+	}
+	if added, _, err := lease.QueueComposerPrompt(ctx, conn, id, steer, input.Prompt, input.Delivery); added || err != nil {
+		t.Fatal("replayed accepted steer", err)
+	}
 	const next = "20000000-0000-4000-8000-000000000010"
-	if _, _, err = lease.QueueComposerPrompt(ctx, conn, id, next, "live", "steer"); err == nil || !strings.Contains(err.Error(), "no steerable") {
+	if _, _, err = lease.QueueComposerPrompt(ctx, conn, id, next, "live", "steer"); !errors.Is(err, ErrComposerLive) {
 		t.Fatal("steer", err)
 	}
 	if _, _, err = lease.QueueComposerPrompt(ctx, conn, id, next, "live", "interrupt"); !errors.Is(err, ErrComposerLive) {

@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 
@@ -24,6 +25,19 @@ func (a *ManagedStableAttachment) SupportsUserSteer(provider string) bool {
 // An ambiguous response is never reported as a rejection: the host may
 // still publish the original acceptance on its ordered event stream.
 func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery, prompt string, hidden bool) (bool, error) {
+	return a.submitUserSteer(ctx, delivery, prompt, hidden, nil)
+}
+
+type ComposerSteerReceipt func(context.Context, *sql.Conn, bool) error
+
+func (a *ManagedStableAttachment) SubmitComposerSteer(ctx context.Context, delivery, prompt string, receipt ComposerSteerReceipt) (bool, error) {
+	if receipt == nil {
+		return false, errors.New("employee steer authority is missing")
+	}
+	return a.submitUserSteer(ctx, delivery, prompt, false, receipt)
+}
+
+func (a *ManagedStableAttachment) submitUserSteer(ctx context.Context, delivery, prompt string, hidden bool, composer ComposerSteerReceipt) (bool, error) {
 	id, err := wireuuid.Normalize(delivery)
 	if err != nil || id != delivery || id == "00000000-0000-0000-0000-000000000000" {
 		return false, errors.New("invalid steer identity")
@@ -54,16 +68,35 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 	live.mu.Lock()
 	track := live.updates[a.taskID]
 	snapshot := live.sessions[a.taskID]
-	eligible := track != nil && userSteerProvider(track.columns.Provider) && a.stream.SupportsCapability(track.columns.Provider+"-user-steer-v1") && track.columns.ArchivedAt == nil && !track.columns.BossManaged && !track.reserved && !track.dirty && !track.cold && !track.ephemeral && !metadataBool(snapshot, "boss_managed")
+	employee := composer != nil
+	eligible := track != nil && track.columns.ArchivedAt == nil && track.columns.BossManaged == employee &&
+		!track.reserved && !track.dirty && !track.cold && !track.ephemeral && metadataBool(snapshot, "boss_managed") == employee
+	supported := eligible && userSteerProvider(track.columns.Provider) && a.stream.SupportsCapability(track.columns.Provider+"-user-steer-v1")
 	live.mu.Unlock()
-	if !eligible {
+	if employee && eligible && !supported {
+		return false, nil
+	}
+	if composer != nil && (!sessionDetailLoaded(snapshot) || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined")) {
+		return false, ErrSessionWriteConflict
+	}
+	if !supported {
 		return false, ErrSessionWriteConflict
 	}
 	var turns []sessionFields
 	if json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) == 0 || jsonString(turns[len(turns)-1]["status"]) != "running" || jsonString(turns[len(turns)-1]["id"]) != product {
 		return false, nil
 	}
-	if !hidden {
+	if composer != nil {
+		queue, err := savedQueue(snapshot)
+		if err != nil {
+			return false, err
+		}
+		for _, item := range queue {
+			if item.id == id {
+				return false, errors.New("employee steer conflicts with a queued message")
+			}
+		}
+	} else if !hidden {
 		queue, err := savedQueue(snapshot)
 		if err != nil {
 			return false, err
@@ -88,7 +121,11 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 		return false, err
 	}
 	stored, err := LoadStableLink(ctx, conn, a.taskID)
-	_ = conn.Close()
+	if composer != nil {
+		defer conn.Close()
+	} else {
+		_ = conn.Close()
+	}
 	if err != nil {
 		return false, err
 	}
@@ -100,12 +137,31 @@ func (a *ManagedStableAttachment) SubmitUserSteer(ctx context.Context, delivery,
 		return false, err
 	}
 	ref := &runtimeipc.SessionRef{SessionID: stored.RuntimeSessionID, Generation: stored.Generation}
+	if composer != nil {
+		var exists bool
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM messages WHERE id=?)", id).Scan(&exists); err != nil {
+			return false, err
+		}
+		if exists {
+			return false, errors.New("employee steer conflicts with an existing message")
+		}
+		if err := composer(ctx, conn, false); err != nil {
+			return false, err
+		}
+	}
 	receipt, err := owner.ExecuteOnce(ctx, id, ref, action)
 	if err == nil && receipt.CommandID == id {
 		switch steerDeliveryState(receipt.Disposition) {
 		case "rejected":
+			if composer != nil {
+				// Intent is durable. Never enqueue the same interrupt again.
+				return false, errors.New("the provider rejected the employee steer")
+			}
 			return false, nil
 		case "providerAccepted":
+			if composer != nil {
+				return true, composer(context.WithoutCancel(ctx), conn, true)
+			}
 			return true, nil
 		}
 	}

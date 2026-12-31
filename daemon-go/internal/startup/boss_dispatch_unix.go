@@ -515,11 +515,26 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			queued = err == nil
 		}
 		if errors.Is(err, boss.ErrComposerLive) && !runtime.HasEmployeeRoute(task) {
+			if composer && input.Delivery == "steer" {
+				return errors.Join(backend.ErrNoEmployeeTurn, conn.Close())
+			}
 			stale, err = lease.QueueDetachedEmployee(ctx, conn, task, input, composer)
 			queued = err == nil
 		}
 		closeErr := conn.Close()
 		if errors.Is(err, boss.ErrComposerLive) && closeErr == nil {
+			if composer && (input.Delivery == "steer" || input.Delivery == "interrupt") {
+				id, err := wireuuid.Normalize(input.ID)
+				if err != nil {
+					return err
+				}
+				err = runtime.SteerEmployeeComposer(ctx, task, id, input.Prompt, func(ctx context.Context, conn *sql.Conn, accepted bool) error {
+					return lease.RecordComposerSteer(ctx, conn, task, input, accepted)
+				})
+				if input.Delivery == "steer" || !errors.Is(err, backend.ErrNoEmployeeTurn) {
+					return err
+				}
+			}
 			var live storage.EmployeeInput
 			if input.Sender != "" {
 				live.Sender = &input.Sender

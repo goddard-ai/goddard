@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, you can redirect a running Boss employee from the composer when its provider supports steering.

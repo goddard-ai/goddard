@@ -385,3 +385,39 @@ func (b *StableRuntimeBackend) HasEmployeeRoute(task string) bool {
 	defer b.mu.Unlock()
 	return b.routes[task] != nil
 }
+
+// ErrNoEmployeeTurn allows interrupt to fall back to the queue only
+// before a steer intent is recorded.
+var ErrNoEmployeeTurn = errors.New("employee has no steerable running turn")
+
+// SteerEmployeeComposer requires the dedicated employee route. Ordinary
+// task steering cannot write or consume employee admission receipts.
+func (b *StableRuntimeBackend) SteerEmployeeComposer(ctx context.Context, task, id, prompt string, receipt storage.ComposerSteerReceipt) error {
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return ErrNoEmployeeTurn
+	}
+	if !route.mu.TryLock() {
+		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	current := b.routes[task] == route
+	b.mu.Unlock()
+	owner, ok := route.owner.(interface {
+		SubmitComposerSteer(context.Context, string, string, storage.ComposerSteerReceipt) (bool, error)
+	})
+	if !current || !ok || !route.queueReady || route.composer == nil {
+		return ErrNoEmployeeTurn
+	}
+	accepted, err := owner.SubmitComposerSteer(ctx, id, prompt, receipt)
+	if err != nil {
+		return err
+	}
+	if !accepted {
+		return ErrNoEmployeeTurn
+	}
+	return nil
+}

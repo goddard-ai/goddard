@@ -829,6 +829,30 @@ func testCandidate(t *testing.T, host string) {
 		if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, bossReply.Result.SessionID).Scan(&employeePrompt); err != nil || employeePrompt != "cancel" {
 			t.Fatal("employee transcript changed", err)
 		}
+		for index, delivery := range []string{"steer", "interrupt"} {
+			submission := fmt.Sprintf("20000000-0000-4000-8000-%012d", 911+index)
+			prompt := "redirect running employee via " + delivery
+			for attempt := 0; attempt < 2; attempt++ {
+				request := fmt.Sprintf("20000000-0000-4000-8000-%012d", 913+index*2+attempt)
+				send(request, map[string]any{"type": "employeeComposerPrompt", "viewedEmployeeId": bossReply.Result.SessionID, "submissionId": submission, "prompt": prompt, "delivery": delivery}, bossReply.Result.SessionID)
+			}
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+				var count int
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=? AND role='user' AND content=? AND turn_id IS NOT NULL`, bossReply.Result.SessionID, submission, prompt).Scan(&count); err != nil {
+					t.Fatal(err)
+				}
+				if count == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("employee composer steer missing", delivery)
+				}
+			}
+			log, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
+			if err != nil || strings.Count(string(log), prompt) != 1 {
+				t.Fatal("employee steer delivery count", delivery, err)
+			}
+		}
 		helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER")
 		employeeCommand := func(args ...string) ([]byte, error) {
 			employee := bossReply.Result.SessionID

@@ -52,7 +52,7 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 		if err != nil {
 			return false, err
 		}
-		prior, err := findComposerReceipt(receipts, submission)
+		prior, _, err := findComposerReceipt(receipts, submission)
 		if err != nil {
 			return false, err
 		}
@@ -87,9 +87,6 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 			}
 		} else {
 			if string(employee["state"]) != `"queued"` {
-				if delivery == "steer" {
-					return false, errors.New("employee has no steerable running turn")
-				}
 				return false, ErrComposerLive
 			}
 			if err = appendEmployeePrompt(employee, ticket, prompt); err != nil {

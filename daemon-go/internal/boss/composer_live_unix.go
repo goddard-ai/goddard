@@ -79,21 +79,21 @@ func readLiveComposer(ctx context.Context, conn *sql.Conn, task string) (*liveCo
 	return nil, nil
 }
 
-func findComposerReceipt(receipts []json.RawMessage, id string) (*composerReceipt, error) {
-	for _, raw := range receipts {
+func findComposerReceipt(receipts []json.RawMessage, id string) (*composerReceipt, int, error) {
+	for i, raw := range receipts {
 		var prior composerReceipt
 		if err := json.Unmarshal(raw, &prior); err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 		key, err := wireuuid.Normalize(prior.SubmissionID)
 		if err != nil {
-			return nil, err
+			return nil, -1, err
 		}
 		if key == id {
-			return &prior, nil
+			return &prior, i, nil
 		}
 	}
-	return nil, nil
+	return nil, -1, nil
 }
 
 // AcceptLiveComposer runs inside the live session queue write. Neither the
@@ -124,7 +124,7 @@ func (l *PromptAuthorityLease) AcceptEmployeePrompt(ctx context.Context, conn *s
 
 func (l *PromptAuthorityLease) saveEmployeeReceipt(ctx context.Context, conn *sql.Conn, row *liveComposerTicket, input ControlPrompt) error {
 	id, prompt, delivery := input.ID, input.Prompt, input.Delivery
-	prior, err := findComposerReceipt(row.receipts, id)
+	prior, _, err := findComposerReceipt(row.receipts, id)
 	if err != nil {
 		return err
 	}
@@ -132,11 +132,16 @@ func (l *PromptAuthorityLease) saveEmployeeReceipt(ctx context.Context, conn *sq
 		return errors.New("employee submission already recorded")
 	}
 	receipt, _ := json.Marshal(composerReceipt{SubmissionID: id, Prompt: prompt, Delivery: delivery, Accepted: true, Sender: input.Sender})
-	row.ticket["composerReceipts"], _ = json.Marshal(append(row.receipts, receipt))
+	row.receipts = append(row.receipts, receipt)
+	return l.writeComposerReceipts(ctx, conn, row)
+}
+
+func (l *PromptAuthorityLease) writeComposerReceipts(ctx context.Context, conn *sql.Conn, row *liveComposerTicket) error {
+	row.ticket["composerReceipts"], _ = json.Marshal(row.receipts)
 	row.employee["ticket"], _ = json.Marshal(row.ticket)
 	row.employees[row.index], _ = json.Marshal(row.employee)
 	row.state["employees"], _ = json.Marshal(row.employees)
-	if _, err = incrementEnqueueCounter(row.state, "revision"); err != nil {
+	if _, err := incrementEnqueueCounter(row.state, "revision"); err != nil {
 		return err
 	}
 	updated, err := json.Marshal(row.state)
@@ -154,7 +159,7 @@ func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt
 	if err != nil || row == nil {
 		return false, err
 	}
-	receipt, err := findComposerReceipt(row.receipts, id)
+	receipt, _, err := findComposerReceipt(row.receipts, id)
 	if err != nil || receipt == nil {
 		return false, err
 	}
@@ -162,4 +167,45 @@ func AuthorizeLiveComposer(ctx context.Context, conn *sql.Conn, task, id, prompt
 		return false, nil
 	}
 	return receipt.Accepted && receipt.Prompt == prompt && (receipt.Delivery == "queue" || receipt.Delivery == "interrupt"), nil
+}
+
+// RecordComposerSteer commits intent before the provider call. Only an
+// acceptance for the same submission may complete it. A crash between
+// writes leaves the intent uncertain and prevents automatic redelivery.
+func (l *PromptAuthorityLease) RecordComposerSteer(ctx context.Context, conn *sql.Conn, task string, input ControlPrompt, accepted bool) error {
+	id, err := wireuuid.Normalize(input.ID)
+	if err != nil || input.Sender != "" || (input.Delivery != "steer" && input.Delivery != "interrupt") {
+		return errors.New("invalid employee composer steer")
+	}
+	return queueAttemptTransaction(ctx, conn, func() error {
+		row, err := readLiveComposer(ctx, conn, task)
+		if err != nil {
+			return err
+		}
+		if row == nil {
+			return errors.New("employee is no longer working")
+		}
+		grant, err := activeEmployeeAssignment(row.employee)
+		if err != nil || grant == nil || continuityPresent(row.employee["resourceRelease"]) {
+			return errors.New("employee assignment is unavailable")
+		}
+		prior, index, err := findComposerReceipt(row.receipts, id)
+		if err != nil {
+			return err
+		}
+		if !accepted {
+			if prior != nil {
+				return errors.New("employee submission already recorded")
+			}
+			intent, _ := json.Marshal(composerReceipt{SubmissionID: id, Prompt: input.Prompt, Delivery: input.Delivery})
+			row.receipts = append(row.receipts, intent)
+		} else {
+			if prior == nil || prior.Accepted || prior.Sender != "" || prior.Prompt != input.Prompt || prior.Delivery != input.Delivery {
+				return errors.New("employee steer intent changed")
+			}
+			prior.Accepted = true
+			row.receipts[index], _ = json.Marshal(prior)
+		}
+		return l.writeComposerReceipts(ctx, conn, row)
+	})
 }
