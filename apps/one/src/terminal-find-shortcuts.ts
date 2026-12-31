@@ -1,3 +1,4 @@
+import { fileShortcuts } from './file-shortcuts'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 import { terminalShortcuts, type TerminalShortcut } from './terminal-shortcuts'
@@ -10,6 +11,7 @@ type FindKey = ShortcutKey & {
   defaultPrevented?: boolean
 }
 type GridAction = TerminalShortcut | FindAction
+type GridBinding = Binding<GridAction> & { dockedOnly?: boolean }
 type BarAction = FindAction | 'close'
 
 function findBindings(bytes: ArrayBuffer | undefined, context: string) {
@@ -25,17 +27,40 @@ function findBindings(bytes: ArrayBuffer | undefined, context: string) {
 export function terminalGridBindings(
   bytes?: ArrayBuffer,
   commands = terminalShortcuts(bytes),
-): Binding<GridAction>[] {
-  return [...commands, ...findBindings(bytes, 'Terminal')]
+): GridBinding[] {
+  // GPUI also binds New Task in DockedTerminal. A context-specific
+  // replacement must never claim a standalone shell's key.
+  const docked = shortcutResolver(bytes)('app.new_task', 'DockedTerminal', 'DockedTerminal', [
+    'secondary',
+    'n',
+  ])
+  return [
+    ...commands,
+    ...fileShortcuts(bytes).bindings,
+    ...docked.map((keys) => ({ action: 'newTask' as const, keys, dockedOnly: true })),
+    ...findBindings(bytes, 'Terminal'),
+  ]
 }
 
-export function terminalGridMatcher(bindings: Binding<GridAction>[]) {
-  const idle = bindings.filter(({ action }) => action !== 'find-next' && action !== 'find-previous')
+export function terminalGridMatcher(bindings: GridBinding[]) {
+  function scope(rows: GridBinding[]) {
+    return {
+      searching: rows,
+      idle: rows.filter(({ action }) => action !== 'find-next' && action !== 'find-previous'),
+    }
+  }
+  const standalone = scope(bindings.filter((row) => !row.dockedOnly))
+  const dock = scope(bindings)
   const sequence = shortcutSequence<GridAction>(new Set(['find-next', 'find-previous']))
   return {
     reset: sequence.reset,
-    match(event: FindKey, searching: boolean) {
-      return sequence.match(optionLetter(event), !!event.isComposing, searching ? bindings : idle)
+    match(event: FindKey, searching: boolean, docked = false) {
+      const active = docked ? dock : standalone
+      return sequence.match(
+        optionLetter(event),
+        !!event.isComposing,
+        searching ? active.searching : active.idle,
+      )
     },
   }
 }

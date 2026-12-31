@@ -55,6 +55,7 @@ const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMess
 const escape = createTerminalEscape()
 let localTerminal = false
 let taskOwned = false
+let dockedTerminal = false
 let escapeTimer: ReturnType<typeof setTimeout> | undefined
 function scheduleEscapeExpiry(deadline: number) {
   if (escapeTimer !== undefined) clearTimeout(escapeTimer)
@@ -69,6 +70,8 @@ function scheduleEscapeExpiry(deadline: number) {
   )
 }
 window.terminalConfigureEscape = (docked, running, deadline, owned) => {
+  if (dockedTerminal !== docked) shortcuts.reset()
+  dockedTerminal = docked
   taskOwned = owned
   escape.configure(docked, running, deadline)
   scheduleEscapeExpiry(escape.deadline())
@@ -195,7 +198,7 @@ document.addEventListener(
       send({ type: 'fontSize', action: font })
       return
     }
-    const action = shortcuts.match(event, !!findQuery)
+    const action = shortcuts.match(event, !!findQuery, dockedTerminal)
     if (action) {
       event.preventDefault()
       event.stopImmediatePropagation()

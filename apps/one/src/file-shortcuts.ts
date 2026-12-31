@@ -16,6 +16,7 @@ export function fileShortcuts(bytes?: ArrayBuffer) {
   const sequence = shortcutSequence<Action>()
   return {
     profile,
+    bindings,
     reset: sequence.reset,
     match(event: KeyboardEvent) {
       return sequence.match(optionLetter(event), event.isComposing, bindings)

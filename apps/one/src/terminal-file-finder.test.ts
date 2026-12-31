@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { terminalFileRoot } from './terminal-file-finder'
+import { terminalFileRoot, terminalTaskProject } from './terminal-file-finder'
 
 const groups = [{ first: 'one', second: 'two', down: false }]
 const terminals: Parameters<typeof terminalFileRoot>[2] = [
@@ -71,4 +71,20 @@ test('terminal command-P reaches the finder without claiming shell control keys 
     expect(matcher.match({ ...key, ...change }, true)).toBeNull()
   expect(matcher.match({ ...key, key: 'k' }, true)).toBe('palette')
   expect(terminalWindowShortcut({ ...key, key: 'w' })).toBe('close')
+})
+
+test('New Task from a terminal stays with the pane host and most specific project', () => {
+  const local = { path: '/code' }
+  const root = { path: '/code', remote: { hostId: 'east' } }
+  const nested = { path: '/code/api', remote: { hostId: 'east' } }
+  const projects = [local, nested, root]
+  expect(terminalTaskProject(projects, '/code/api/test', 'east')).toBe(nested)
+  expect(terminalTaskProject(projects, '/code/api2', 'east')).toBe(root)
+  expect(terminalTaskProject(projects, '/code/api/test', undefined)).toBe(local)
+  expect(terminalTaskProject(projects, '/code/api\\test', 'east')).toBe(root)
+  expect(terminalTaskProject(projects, '/code/api/test', 'west')).toBeUndefined()
+  expect(terminalTaskProject(projects, '/code/../other', 'east')).toBeUndefined()
+  expect(terminalTaskProject([...projects, { ...nested }], '/code/api', 'east')).toBeUndefined()
+  const win = { path: 'C:\\work\\repo', remote: { hostId: 'west' } }
+  expect(terminalTaskProject([win], 'C:\\work\\repo\\src', 'west')).toBe(win)
 })

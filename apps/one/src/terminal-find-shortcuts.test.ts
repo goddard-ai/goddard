@@ -90,7 +90,7 @@ test('WebKit receives only applicable shortcuts, escaping overrides and cancelli
   expect(grid.match(find, false)).toBeNull()
   expect(grid.match(start, false)).toBe('prefix')
   grid.reset()
-  expect(grid.match(end, false)).toBeNull()
+  expect(grid.match(end, false)).toBe('newProject')
   expect(grid.match(start, false)).toBe('prefix')
   expect(grid.match(end, false)).toBe('find')
   const close = { ...plain, key: 'x', ctrlKey: true }
@@ -100,4 +100,32 @@ test('WebKit receives only applicable shortcuts, escaping overrides and cancelli
   expect(bar.match(escape, true)).toBeNull()
   expect(bar.match(escape, false)).toBe('close')
   expect(bar.match(start, true)).toBeNull()
+})
+
+test('File commands respect docked overrides, global chords and PTY focus changes', () => {
+  const bytes = profile(
+    {
+      command_id: 'app.new_task',
+      context: 'DockedTerminal',
+      operation: 'replace',
+      sequence: [['cmd', 'y']],
+    },
+    { command_id: 'app.new_task', context: '', operation: 'unbind' },
+    { command_id: 'app.new_task_in', operation: 'unbind' },
+    { command_id: 'app.new_project', operation: 'replace', sequence: [['cmd', 'o'], ['p']] },
+  )
+  const grid = terminalGridMatcher(terminalGridBindings(bytes))
+  const dockKey = { ...find, key: 'y' }
+  expect(grid.match(dockKey, false, false)).toBeNull()
+  expect(grid.match(dockKey, false, true)).toBe('newTask')
+  expect(grid.match({ ...dockKey, repeat: true }, false, true)).toBe('prefix')
+  expect(grid.match({ ...dockKey, isComposing: true }, false, true)).toBeNull()
+  for (const dock of [false, true]) {
+    expect(grid.match({ ...find, key: 'n' }, false, dock)).toBeNull()
+    expect(grid.match({ ...find, key: 'n', shiftKey: true }, false, dock)).toBeNull()
+    expect(grid.match({ ...find, key: 'o' }, false, dock)).toBe('prefix')
+    expect(grid.match({ ...plain, key: 'p' }, false, !dock)).toBeNull()
+    expect(grid.match({ ...find, key: 'o' }, false, dock)).toBe('prefix')
+    expect(grid.match({ ...plain, key: 'p' }, false, dock)).toBe('newProject')
+  }
 })

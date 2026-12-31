@@ -31,7 +31,7 @@ import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
 import { trackStandaloneTerminals } from './remote-terminals'
-import { terminalFileRoot } from './terminal-file-finder'
+import { terminalFileRoot, terminalTaskProject } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useRemoteTaskSwitch } from './use-remote-task-switch'
 import { currentSwitchTarget } from './remote-task-switch'
@@ -4347,6 +4347,33 @@ function DesktopWorkspace() {
     else return startProjectless(true, linkedPrompt, incognito)
   }
 
+  function newTaskCommand(terminalId?: string) {
+    setDaemonSettings(null)
+    const standalone = selectedTerminalId || (terminalId && !remoteSelected && standaloneDock)
+    if (!standalone && githubPage !== 'projects') {
+      if (remoteSelected && !remoteDestination) return openTaskProjectPicker()
+      return newTaskFromSelection()
+    }
+    let project = browserProject
+    if (standalone) {
+      const pane = terminalFileRoot(standalone, paneGroups, terminals, paneZoom, terminalId ?? paneFocus)
+      const item = pane && terminals.find(row => row.id === pane.pane)
+      if (!pane || !item || (terminalId && pane.pane !== terminalId) || !paneClient(item)?.connected)
+        return pushNotice('The terminal or daemon connection changed.')
+      project = terminalTaskProject(browserProjects, pane.path, item.remote?.hostId)
+    }
+    if (!project) return openTaskProjectPicker()
+    const destination = project.remote ? remoteGithubDestination(project, remoteWorkspace?.catalogs) : localGithub
+    try {
+      openProjectDraft({ projectId: project.id, cwd: project.path }, destination)
+      if (project.remote || focusedProjectId !== project.id) setFocusedProjectId(null)
+      if (standaloneDock) setStandaloneDock(null)
+      if (project.remote) remoteFocus.current?.()
+    } catch (cause) {
+      pushNotice(cause instanceof Error ? cause.message : 'Could not start a task.')
+    }
+  }
+
   function newIncognitoTaskFromSelection(confirmed = false) {
     if (!connectedClient?.connected) return
     if (!confirmed && !incognitoDisclosureAcknowledged()) {
@@ -4850,8 +4877,8 @@ function DesktopWorkspace() {
       if (action === 'prefix') return
       if (action === 'newProject') return openProjectPicker()
       if (action === 'newTaskIn') return openTaskProjectPicker()
-      if (!selectedTerminalId && draftSwitcher.open(projectSources(), event)) return
-      newTaskFromSelection()
+      if (!selectedTerminalId && !githubPageOpen && !daemonSettings && draftSwitcher.open(projectSources(), event)) return
+      newTaskCommand()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
@@ -6613,10 +6640,10 @@ function DesktopWorkspace() {
         project => project.id === item.projectId && project.path === item.cwd,
       ),
   } : localGithub
-  function openGithubDraft(
+  function openProjectDraft(
     item: Pick<InboxDetail, 'projectId' | 'cwd'>,
     destination: GithubDestination,
-    github: { prompt: string; fixBranch?: string | null },
+    github?: { prompt: string; fixBranch?: string | null },
   ) {
     if (!destination.current(item)) throw new Error('The project or daemon connection changed.')
     const target = destination.remote
@@ -6626,7 +6653,7 @@ function DesktopWorkspace() {
     setGithubPage(null)
   }
   function startGithubTask(item: InboxDetail, fixChecks: boolean, destination: GithubDestination) {
-    openGithubDraft(item, destination, { prompt: githubTaskPrompt(item, fixChecks) })
+    openProjectDraft(item, destination, { prompt: githubTaskPrompt(item, fixChecks) })
   }
   async function fixGithubTask(item: InboxDetail, repo: string, current: () => boolean, destination: GithubDestination) {
     const { client, remote } = destination
@@ -6641,7 +6668,7 @@ function DesktopWorkspace() {
     const note = fetched.error
       ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
       : ''
-    openGithubDraft(item, destination, { prompt: prompt + note, fixBranch: fetched.branch })
+    openProjectDraft(item, destination, { prompt: prompt + note, fixBranch: fetched.branch })
   }
   const wireframeCwd = remoteSelected ? remoteTaskFileScope?.cwd : gitCwd
   const experiments = useDesktopExperiments(connectedClient)
@@ -6894,6 +6921,12 @@ function DesktopWorkspace() {
     if (action === 'fps') return setFpsVisible(visible => !visible)
     if (action === 'sidebar') return toggleSidebar()
     if (fileFinderOpen || remoteFinderOpen) return
+    if (action === 'newTask' || action === 'newTaskIn' || action === 'newProject') {
+      if (phase !== 'connected' || !connectedClient?.connected) return
+      if (action === 'newTaskIn') return openTaskProjectPicker()
+      if (action === 'newProject') return openProjectPicker()
+      return newTaskCommand(terminalId)
+    }
     if (action === 'run-script') return openProjectScripts(terminalId)
     if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
     if (action === 'settings') {
@@ -7175,7 +7208,7 @@ function DesktopWorkspace() {
     !!(remoteSelected || selectedTask)
   useDesktopMenuCommand('fpsCounter', menuAvailable && !commandPaletteOpen, () => workspaceShortcut('fps'))
   useDesktopMenuCommand('openSettings', viewAvailable && !!remoteWorkspace, () => workspaceShortcut('settings'))
-  useDesktopMenuCommand('newTask', fileAvailable, () => newTaskFromSelection())
+  useDesktopMenuCommand('newTask', fileAvailable, () => newTaskCommand())
   useDesktopMenuCommand('newTaskIn', fileAvailable, () => openTaskProjectPicker())
   useDesktopMenuCommand('newProject', fileAvailable, () => openProjectPicker())
   useDesktopMenuCommand('runProjectScript', fileAvailable, () =>
@@ -8412,7 +8445,7 @@ function DesktopWorkspace() {
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={chooseBrowserProject}
           close={closeGithubPage}
-          startFromRow={prompt => openGithubDraft(
+          startFromRow={prompt => openProjectDraft(
             { projectId: browserProject.id, cwd: browserProject.path }, browserDestination, { prompt },
           )}
           notify={pushNotice}
@@ -10600,7 +10633,7 @@ function DesktopWorkspace() {
                 }
               : undefined
           }
-          onNewTask={newTaskFromSelection}
+          onNewTask={() => newTaskCommand(paletteTerminalId ?? undefined)}
           onNewIncognitoTask={connectedClient?.connected ? () => newIncognitoTaskFromSelection() : undefined}
           onToggleSidebar={toggleSidebar}
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}

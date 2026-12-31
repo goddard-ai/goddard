@@ -1,10 +1,13 @@
 import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-export type WorkspaceShortcut = 'fps' | 'settings' | 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
+export type WorkspaceShortcut = 'newTask' | 'newTaskIn' | 'newProject' | 'fps' | 'settings' | 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
+    action === 'newTask' ||
+    action === 'newTaskIn' ||
+    action === 'newProject' ||
     action === 'fps' ||
     action === 'settings' ||
     action === 'save' ||

@@ -32,3 +32,27 @@ export function terminalFileRoot(
     scope: JSON.stringify(['terminal', selected, id, path, terminal.owner ?? null]),
   }
 }
+
+// A standalone PTY can cover a task on a different machine. Only use
+// projects from the pane's original host, preferring the closest ancestor.
+export function terminalTaskProject<T extends { path: string; remote?: { hostId: string } }>(
+  projects: readonly T[],
+  cwd: string,
+  hostId: string | undefined,
+) {
+  const normalize = (value: string) =>
+    isWindowsWorkspacePath(value) ? value.replaceAll('\\', '/') : value
+  const path = normalize(cwd)
+  if (path.split('/').some((part) => part === '..' || part === '.')) return
+  let selected: T | undefined
+  let depth = -1
+  for (const project of projects) {
+    if (!project.path || project.remote?.hostId !== hostId) continue
+    const root = normalize(project.path).replace(/\/+$/, '')
+    if (path !== root && !path.startsWith(root + '/')) continue
+    if (root.length < depth) continue
+    selected = root.length === depth ? undefined : project
+    depth = root.length
+  }
+  return selected
+}

@@ -1,0 +1,1 @@
+- Use New Task, New Task In, and New Project from a focused One terminal. New Task follows the active terminal project or the project open on the Projects page.
