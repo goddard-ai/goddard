@@ -3,7 +3,7 @@ import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
 import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
-import { fontAction } from '../src/desktop-font'
+import { isFontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
@@ -187,13 +187,6 @@ document.addEventListener(
       if (!event.repeat) send({ type: 'shortcut', shortcut: 'stop-task' })
       return
     }
-    const font = fontAction(event)
-    if (font) {
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      send({ type: 'fontSize', action: font })
-      return
-    }
     const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
     const bareEscape = event.key === 'Escape' && !event.metaKey && !event.ctrlKey &&
       !event.altKey && !event.shiftKey && !event.repeat && !event.isComposing
@@ -217,7 +210,8 @@ document.addEventListener(
     if (action) {
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (action === 'find') send({ type: 'findOpen' })
+      if (isFontAction(action)) send({ type: 'fontSize', action })
+      else if (action === 'find') send({ type: 'findOpen' })
       else if (action === 'find-next' || action === 'find-previous')
         window.terminalFind?.(findQuery, action === 'find-next' ? 1 : -1)
       else if (action !== 'prefix') send({ type: 'shortcut', shortcut: action })

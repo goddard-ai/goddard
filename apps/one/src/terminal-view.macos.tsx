@@ -1,3 +1,4 @@
+import { isFontAction } from './desktop-font'
 import type { DesktopTerminal } from './terminal-layout'
 import { recordOperation } from './action-journal'
 import { terminalLinkTarget } from '../terminal/links'
@@ -482,8 +483,7 @@ export function TerminalView({
                   }
                   if (body.type === 'fontSize' && 'action' in body) {
                     const action = body.action
-                    if (action === 'increase' || action === 'decrease' || action === 'reset')
-                      applyFontAction(action)
+                    if (isFontAction(action)) applyFontAction(action)
                     return
                   }
                   if (body.type === 'commandMode') {

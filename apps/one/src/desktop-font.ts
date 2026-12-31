@@ -1,27 +1,23 @@
-export type FontAction = 'increase' | 'decrease' | 'reset'
+export const fontCommands = {
+  increase: 'font.all_increase',
+  decrease: 'font.all_decrease',
+  reset: 'font.reset',
+  uiIncrease: 'font.ui_increase',
+  uiDecrease: 'font.ui_decrease',
+  codeIncrease: 'font.code_increase',
+  codeDecrease: 'font.code_decrease',
+  terminalIncrease: 'font.terminal_increase',
+  terminalDecrease: 'font.terminal_decrease',
+} as const
+export type FontAction = keyof typeof fontCommands
+export const fontActions = Object.keys(fontCommands) as FontAction[]
+export function isFontAction(value: unknown): value is FontAction {
+  return typeof value === 'string' && Object.hasOwn(fontCommands, value)
+}
+
 export type FontSizes = { uiFontSize: number; codeFontSize: number; terminalFontSize: number }
 export const defaultFonts: FontSizes = { uiFontSize: 14, codeFontSize: 13, terminalFontSize: 13 }
 export const fontPresets = [11, 12, 13, 14, 15, 16, 18, 20]
-export function fontAction(
-  event: Pick<
-    KeyboardEvent,
-    'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'isComposing' | 'defaultPrevented'
-  >,
-): FontAction | null {
-  if (
-    !event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.isComposing ||
-    event.defaultPrevented
-  )
-    return null
-  if (event.key === '=' || event.key === '+') return 'increase'
-  if (event.shiftKey) return null
-  if (event.key === '-') return 'decrease'
-  if (event.key === '0') return 'reset'
-  return null
-}
 // GPUI stores a matching terminal size as None. One stores resolved sizes,
 // so equality restores the link without changing the preferences format.
 export function editFontSize(fonts: FontSizes, field: keyof FontSizes, size: number): FontSizes {
@@ -33,9 +29,15 @@ export function editFontSize(fonts: FontSizes, field: keyof FontSizes, size: num
 export function adjustFonts(fonts: FontSizes, action: FontAction): FontSizes {
   if (action === 'reset') return { ...defaultFonts }
   const step = (size: number) =>
-    (action === 'increase'
+    (action === 'increase' || action.endsWith('Increase')
       ? fontPresets.find((value) => value > size)
       : fontPresets.findLast((value) => value < size)) ?? size
+  if (action === 'uiIncrease' || action === 'uiDecrease')
+    return editFontSize(fonts, 'uiFontSize', step(fonts.uiFontSize))
+  if (action === 'codeIncrease' || action === 'codeDecrease')
+    return editFontSize(fonts, 'codeFontSize', step(fonts.codeFontSize))
+  if (action === 'terminalIncrease' || action === 'terminalDecrease')
+    return editFontSize(fonts, 'terminalFontSize', step(fonts.terminalFontSize))
   return {
     uiFontSize: step(fonts.uiFontSize),
     codeFontSize: step(fonts.codeFontSize),

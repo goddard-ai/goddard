@@ -3,7 +3,6 @@ import {
   adjustFonts,
   defaultFonts,
   editFontSize,
-  fontAction,
   storedFonts,
   type FontAction,
   type FontSizes,
@@ -32,20 +31,10 @@ export function applyFontAction(action: FontAction) {
   }
 }
 
-export function installFontShortcuts(base: FontSizes) {
+export function restoreDesktopFonts(base: FontSizes) {
   let raw = null
   try {
     raw = localStorage.getItem(storageKey)
   } catch {}
   Object.assign(desktopFonts, storedFonts(raw, base))
-  function handle(raw: Event) {
-    const event = raw as unknown as KeyboardEvent
-    const action = fontAction(event)
-    if (!action) return
-    event.preventDefault()
-    event.stopPropagation()
-    applyFontAction(action)
-  }
-  document.addEventListener('keydown', handle)
-  return () => document.removeEventListener('keydown', handle)
 }

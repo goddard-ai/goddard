@@ -134,7 +134,8 @@ import { restoreTheme, useDesktopTheme } from './appearance-settings'
 import { fontStack } from './font-stack'
 import { guidedReading, restoreGuidedReading } from './guided-reading'
 import { fontFamilies, restoreFamilies } from './font-families'
-import { desktopFonts, installFontShortcuts } from './desktop-font-store'
+import { isFontAction } from './desktop-font'
+import { applyFontAction, desktopFonts, restoreDesktopFonts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
 import { startFriendResolution, type ResolveSyncAlert } from './friend-sync-alerts'
@@ -1357,12 +1358,11 @@ function DesktopWorkspace() {
     }
     setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
-    const disposeFonts = installFontShortcuts(preferences)
+    restoreDesktopFonts(preferences)
     const { collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
     restoreMarkdownPreview(desktopPreferencesOwner, directory, markdown, localStorage)
     setSidebarHistory(readSidebarHistory(desktopPreferencesOwner, history))
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
-    return disposeFonts
   }, [])
 
   const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
@@ -7423,19 +7423,13 @@ function DesktopWorkspace() {
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        scriptPicker ||
-        projectPickerOpen ||
-        promptTemplateBody !== null ||
-        imageViewerOpen ||
-        terminalToClose
-      ) {
+      if (event.defaultPrevented || event.isComposing) {
         terminalKeys.current?.reset()
         return
       }
-      if (!commandPaletteOpen && !finderProjectPickerOpen && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+      const fontsOnly = scriptPicker || projectPickerOpen || promptTemplateBody !== null ||
+        imageViewerOpen || terminalToClose
+      if (!fontsOnly && !commandPaletteOpen && !finderProjectPickerOpen && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
           event.key.toLowerCase() === 'g') {
         if (focusedTerminalId || selectedTerminalId || remoteTerminalFocused.current ||
             daemonSettings || fileFinderOpen || remoteFinderOpen ||
@@ -7449,9 +7443,15 @@ function DesktopWorkspace() {
       }
       const terminalScope = selectedTerminalId ||
         (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId)
-      const overlay = fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
+      const overlay = fontsOnly ? 'fonts' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
         ? 'finder' : commandPaletteOpen ? 'palette' : undefined
       const action = terminalKeys.current?.match(event, !!terminalScope, overlay)
+      if (isFontAction(action)) {
+        event.preventDefault()
+        event.stopPropagation()
+        applyFontAction(action)
+        return
+      }
       if (action && document.querySelector('[role="alertdialog"]')) {
         terminalKeys.current?.reset()
         return

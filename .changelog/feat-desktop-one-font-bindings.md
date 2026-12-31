@@ -1,0 +1,1 @@
+- Saved shortcuts now resize interface, code and terminal text independently or together in the workspace and terminal.

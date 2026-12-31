@@ -15,6 +15,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     var pastes: [String] = []
     var checkingInput = false
     var shortcuts: [String] = []
+    var fontActions: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
     var expectedFind = [("Recovered", 0), ("covered", 1), ("covered", 0), ("covered", 1)]
     var stage = "startup"
@@ -46,6 +47,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 return
             }
             commandModes.append(bracketed)
+        }
+        if body["type"] as? String == "fontSize", let action = body["action"] as? String {
+            fontActions.append(action)
         }
         if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
@@ -327,6 +331,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     const press = (key, code, modifiers) => document.dispatchEvent(
                         new KeyboardEvent('keydown', { key, code, metaKey: true, cancelable: true, ...modifiers })
                     );
+                    if (press('=', 'Equal', {}) || press('+', 'Equal', {shiftKey: true}) ||
+                        press('-', 'Minus', {}) || press('0', 'Digit0', {}))
+                        return 'Font shortcuts reached the shell.';
                     if (press('i', 'KeyI', {}) || press('i', 'KeyI', {repeat: true}))
                         return 'The command shortcut reached the shell.';
                     if (press('n', 'KeyN', {}) || press('n', 'KeyN', {repeat: true}) ||
@@ -476,6 +483,10 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     guard smoke.input == expectedInput, smoke.findRequests == 1 else {
         let mismatch = Array(zip(smoke.input, expectedInput)).firstIndex { $0.0 != $0.1 }
         FileHandle.standardError.write(Data("Terminal input mismatch at \(mismatch ?? smoke.input.count) of \(expectedInput.count) events. Find requests \(smoke.findRequests).\n".utf8))
+        exit(1)
+    }
+    guard smoke.fontActions == ["increase", "increase", "decrease", "reset"] else {
+        FileHandle.standardError.write(Data("Unexpected terminal font actions.\n".utf8))
         exit(1)
     }
     guard smoke.commandModes == [false, true, false] else {

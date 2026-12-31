@@ -1,3 +1,4 @@
+import { fontActions, fontCommands, isFontAction, type FontAction } from './desktop-font'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 import type { TaskMovement } from './task-navigation-shortcuts'
@@ -98,6 +99,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
 
 export type TerminalShortcut =
   | WorkspaceShortcut
+  | FontAction
   | 'close'
   | 'finder'
   | 'palette'
@@ -114,6 +116,20 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   function add(action: TerminalShortcut, command: string, keys: string[], context?: string) {
     for (const sequence of resolve(command, context, context ?? '', keys))
       bindings.push({ action, keys: sequence })
+  }
+  const fontDefaults: Partial<Record<FontAction, string[][]>> = {
+    increase: [
+      ['secondary', '='],
+      ['secondary', 'shift', '='],
+    ],
+    decrease: [['secondary', '-']],
+    reset: [['secondary', '0']],
+  }
+  for (const action of fontActions) {
+    const defaults = fontDefaults[action] ?? []
+    const context = defaults.length ? '!Browser' : ''
+    for (const keys of resolve(fontCommands[action], context, context, defaults))
+      bindings.push({ action, keys })
   }
   // These commands must also work while a WebKit PTY owns keyboard focus.
   add('close', 'app.close_window', ['secondary', 'w'])
@@ -171,9 +187,12 @@ export function terminalShortcutMatcher(
 ) {
   // The same chord belongs to Push Base outside the terminal.
   const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...git]
-  const palette = bindings.filter(({ action }) => action === 'palette' || action === 'finder')
-  const finder = palette.filter(({ action }) => action === 'finder')
-  const sequence = shortcutSequence<TerminalShortcut | WorkspaceGitAction>()
+  const fonts = bindings.filter(({ action }) => isFontAction(action))
+  const palette = bindings.filter(
+    ({ action }) => action === 'palette' || action === 'finder' || isFontAction(action),
+  )
+  const finder = palette.filter(({ action }) => action !== 'palette')
+  const sequence = shortcutSequence<TerminalShortcut | WorkspaceGitAction>(new Set(fontActions))
   return {
     bindings,
     reset: sequence.reset,
@@ -185,16 +204,18 @@ export function terminalShortcutMatcher(
         isComposing: boolean
       },
       inTerminal: boolean,
-      overlay?: 'palette' | 'finder',
+      overlay?: 'palette' | 'finder' | 'fonts',
     ) {
       const active =
-        overlay === 'finder'
-          ? finder
-          : overlay === 'palette'
-            ? palette
-            : inTerminal
-              ? bindings
-              : workspace
+        overlay === 'fonts'
+          ? fonts
+          : overlay === 'finder'
+            ? finder
+            : overlay === 'palette'
+              ? palette
+              : inTerminal
+                ? bindings
+                : workspace
       return sequence.match(optionLetter(event), event.isComposing, active)
     },
   }

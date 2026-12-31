@@ -168,7 +168,8 @@ export function optionLetter(
 export function matchesStroke(part: Stroke, event: ShortcutKey) {
   const key = event.key.toLowerCase()
   return (
-    part.key === (namedKeys.get(key) ?? key) &&
+    (part.key === (namedKeys.get(key) ?? key) ||
+      (key === '+' && event.shiftKey && part.key === '=')) &&
     part.platform === event.metaKey &&
     part.control === event.ctrlKey &&
     part.alt === event.altKey &&

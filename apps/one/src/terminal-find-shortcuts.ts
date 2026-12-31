@@ -1,3 +1,4 @@
+import { fontActions } from './desktop-font'
 import { terminalDockBindings, type DockAction } from './terminal-dock-shortcuts'
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import {
@@ -108,7 +109,13 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   const side = scope(grid.filter((row) => !row.floatingOnly))
   const modal = bindings.filter((row) => isTerminalSwitch(row.action))
   const sequence = shortcutSequence<GridAction>(
-    new Set(['find-next', 'find-previous', 'switch-forward', 'switch-backward']),
+    new Set<GridAction>([
+      ...fontActions,
+      'find-next',
+      'find-previous',
+      'switch-forward',
+      'switch-backward',
+    ]),
   )
   // A fast Control release or another Tab can precede native overlay focus.
   // Once WebKit loses focus the desktop switcher owns subsequent input.
