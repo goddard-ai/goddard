@@ -68,6 +68,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if err == nil {
 			err = boss.EnsurePersonaFiles(owner.Root(), raw)
 		}
+		if err == nil {
+			err = boss.RecoverDeliverables(owner.Root(), raw)
+		}
 	}
 	lease.Close()
 	if err != nil {
@@ -778,6 +781,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				}
 			}
 			return state, err
+		},
+		Deliverable: func(ctx context.Context, caller string, op boss.DeliverableOperation) (any, error) {
+			workspace := func() (string, error) {
+				_, dir, err := runtime.EmployeeCheckout(ctx, caller)
+				return dir, err
+			}
+			return gate.Deliverable(ctx, db, caller, op, workspace, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 		},
 		FileOperation: func(ctx context.Context, caller, kind, name, content string) (any, error) {
 			return gate.FileOperation(ctx, db, caller, kind, name, content, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })

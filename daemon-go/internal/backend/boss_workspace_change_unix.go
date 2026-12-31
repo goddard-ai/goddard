@@ -19,7 +19,7 @@ func (b *StableRuntimeBackend) SetBossWorkspace(ctx context.Context, db *sql.DB,
 	if err := gate.SetQueuedWorkspace(ctx, db, caller, task, workspace, base); !errors.Is(err, boss.ErrLiveWorkspace) {
 		return err
 	}
-	project, from, err := b.employeeCheckout(ctx, task)
+	project, from, err := b.EmployeeCheckout(ctx, task)
 	if err != nil {
 		return err
 	}
@@ -43,7 +43,7 @@ func (b *StableRuntimeBackend) SetBossWorkspace(ctx context.Context, db *sql.DB,
 	return b.FinishBossWorkspaceChange(ctx, db, gate, broker, task)
 }
 
-func (b *StableRuntimeBackend) employeeCheckout(ctx context.Context, task string) (string, string, error) {
+func (b *StableRuntimeBackend) EmployeeCheckout(ctx context.Context, task string) (string, string, error) {
 	row, err := b.Sessions.Get(task)
 	if err != nil {
 		return "", "", err
@@ -73,7 +73,7 @@ func (b *StableRuntimeBackend) FinishBossWorkspaceChange(ctx context.Context, db
 	if err != nil || move == nil {
 		return err
 	}
-	project, from, err := b.employeeCheckout(ctx, task)
+	project, from, err := b.EmployeeCheckout(ctx, task)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, Boss can publish files and folders as durable copies or live references. Republishing the same source updates its existing sidebar entry.

@@ -900,6 +900,31 @@ func testCandidate(t *testing.T, host string) {
 		}
 
 		if helper != "" {
+			path := filepath.Join(projectDir, "fixture-report.md")
+			if err := os.WriteFile(path, []byte("fixture report"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := employeeCommand("boss", "deliverable", "publish", path, "--name", "Report", "--output", "json")
+			if err != nil {
+				t.Fatalf("deliverable publish %v %s", err, out)
+			}
+			var published struct {
+				Type, Reference string
+				Deliverable     struct{ ID, Name, Path, SourcePath string }
+			}
+			if json.Unmarshal(out, &published) != nil || published.Type != "deliverablePublished" || published.Deliverable.Name != "Report" || published.Deliverable.SourcePath != path || published.Reference != "deliverable:"+published.Deliverable.ID {
+				t.Fatal("Rust CLI could not decode deliverable", string(out))
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(published.Deliverable.Path); err != nil || string(data) != "fixture report" {
+				t.Fatal("missing deliverable copy", err)
+			}
+			send("20000000-0000-4000-8000-000000000945", map[string]any{"type": "boss", "operation": map[string]any{"type": "dismissDeliverable", "id": published.Deliverable.ID}})
+			if _, err := os.Stat(published.Deliverable.Path); !os.IsNotExist(err) {
+				t.Fatal("dismissed copy retained", err)
+			}
 			const plan = "plans/candidate.md"
 			send("20000000-0000-4000-8000-000000000835", map[string]any{"type": "boss", "operation": map[string]any{"type": "writeFile", "path": plan, "content": "candidate plan body"}})
 			if out, err := employeeCommand("boss", "file", "list", "plans"); err != nil || !strings.Contains(string(out), "candidate.md") {

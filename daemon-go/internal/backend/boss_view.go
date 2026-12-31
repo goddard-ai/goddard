@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	Deliverable       func(context.Context, string, boss.DeliverableOperation) (any, error)
 	FinalizePlan      func(context.Context, map[string]json.RawMessage) (any, error)
 	CreatePlan        func(context.Context, string, boss.PlanRequest) (any, any, error)
 	InstructionPins   func(context.Context, string, json.RawMessage) (any, error)
@@ -74,6 +75,18 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "publishDeliverable", "dismissDeliverable", "pinDeliverable", "sweepDeliverable", "archiveDeliverable", "markDeliverableViewed":
+		if b.Deliverable == nil {
+			return nil, errors.New("Boss deliverables are unavailable")
+		}
+		op, err := parseDeliverable(kind, fields["operation"])
+		if err != nil {
+			return nil, err
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		return bossOperationResult(b.Deliverable(ctx, agent, op))
 	case "finalizePlan":
 		if agent != "" {
 			return nil, errors.New("plan finalization is user-only — use the approve control in the app")
