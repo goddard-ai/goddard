@@ -108,8 +108,11 @@ func testReviveEmployee(t *testing.T, control bool) {
 		if stale, err := lease.QueueControlPrompt(ctx, conn, id, input); err != nil || len(stale) != 1 || stale[0] != prior {
 			t.Fatal("control revival", err)
 		}
-		if _, err := lease.QueueControlPrompt(ctx, conn, id, input); err == nil {
-			t.Fatal("queued steer succeeded")
+		for _, title := range []*string{&title, nil} {
+			input.JobTitle = title
+			if _, err := lease.QueueControlPrompt(ctx, conn, id, input); err == nil || err.Error() != "employee is queued, not running — steer needs a live turn" {
+				t.Fatal("queued steer", err)
+			}
 		}
 	} else {
 		send(true)

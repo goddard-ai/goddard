@@ -73,6 +73,9 @@ func (l *PromptAuthorityLease) QueueControlPrompt(ctx context.Context, conn *sql
 				return false, err
 			}
 		} else {
+			if string(employee["state"]) == `"queued"` && input.Delivery == "steer" {
+				return false, errors.New("employee is queued, not running — steer needs a live turn")
+			}
 			if input.Delivery == "steer" {
 				return false, errors.New("employee has no steerable running turn")
 			}
