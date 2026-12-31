@@ -699,6 +699,7 @@ const keys = [
   'boss.employee_chats_in_panel_description',
   'right_panel.side_chat',
   'side_chat.command_unavailable',
+  'shortcuts.double_check',
   'side_chat.no_task',
   'side_chat.no_nesting',
   'side_chat.placeholder',

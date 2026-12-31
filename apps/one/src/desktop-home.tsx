@@ -1,3 +1,4 @@
+import { canDoubleCheck, doubleCheckKeys, doubleCheckPrompt } from './double-check'
 import { closeSideChat, createSideChat, editSideDraft, ownsSideChat, sideChatTab, syncSideChats, type SideChatTab } from './side-chat'
 import { employeeDocument, employeeFileLink, employeeFileOwner, openEmployeeDocument, retainEmployeeDocuments } from './employee-files'
 import { PanelChat } from './panel-chat'
@@ -5227,6 +5228,7 @@ function DesktopWorkspace() {
   }
 
   const fileKeys = useRef<ReturnType<typeof fileShortcuts> | null>(null)
+  const checkKeys = useRef<ReturnType<typeof doubleCheckKeys> | null>(null)
   const matchComposer = useRef<ReturnType<typeof composerMatcher> | null>(null)
   useEffect(() => {
     const keys = fileShortcuts(desktopShortcutProfile())
@@ -5234,6 +5236,7 @@ function DesktopWorkspace() {
     const bindings = desktopComposerShortcuts()
     const reset = () => {
       keys.reset()
+      checkKeys.current = doubleCheckKeys(desktopShortcutProfile())
       matchComposer.current = composerMatcher(bindings, () =>
         !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
       )
@@ -5266,9 +5269,20 @@ function DesktopWorkspace() {
           return
         }
       }
-      if (document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) {
+      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
         fileKeys.current?.reset()
         return
+      }
+      if (panelTask && !selectedTerminalId && !focusedTerminalId && !remoteTerminalFocused.current &&
+          !daemonSettings && !githubPageOpen && !projectFile && !fileFinderOpen && !remoteFinderOpen &&
+          !finderProjectPickerOpen) {
+        const match = checkKeys.current?.match(event, pageScope)
+        if (match) {
+          event.preventDefault()
+          if (match !== 'prefix' && !event.repeat)
+            runDoubleCheck(!!(event.target as HTMLElement | null)?.closest?.('[data-chat-panel]'))
+          return
+        }
       }
       const action = fileKeys.current?.match(event)
       if (!action) return
@@ -8515,12 +8529,24 @@ function DesktopWorkspace() {
     if (chatTarget) void remoteWorkspace?.remotes.connect(chatTarget.hostId).catch(() => {})
     else refreshWorkspace.current?.()
   }
-  async function openSideChat(parent: AgentSession, prompt: string | null, current: () => boolean) {
+  const doubleCheckParent = panelTask as AgentSession | undefined
+  function runDoubleCheck(inPanel = false) {
+    const locale = desktopPreferences.locale
+    if (inPanel) return pushNotice(desktopText(locale, 'side_chat.no_nesting'))
+    if (!doubleCheckParent || !canDoubleCheck(doubleCheckParent))
+      return pushNotice(desktopText(locale, 'side_chat.no_task'))
+    void openSideChat(doubleCheckParent, doubleCheckPrompt, chatParentCurrent, desktopText(locale, 'shortcuts.double_check'))
+      .catch(cause => {
+        if (chatParentCurrent()) pushNotice(cause instanceof Error ? cause.message : String(cause))
+      })
+  }
+  async function openSideChat(parent: AgentSession, prompt: string | null, current: () => boolean, title?: string) {
     const valid = () => current() && chatParentCurrent() && parent.id === panelTask?.id
     if (!panelClient?.connected || !valid()) throw new Error('The parent task changed.')
     const child = await createSideChat(panelClient, parent, valid)
     if (!valid()) throw new Error('The parent task changed.')
-    const tab = sideChatTab(panelScope, chatDaemon, parent, child, sideLabel, !prompt)
+    if (title) child.title = title
+    const tab = sideChatTab(panelScope, chatDaemon, parent, child, title ?? sideLabel, !prompt)
     tab.initial = child
     if (prompt) {
       const drafts = sideDrafts()
@@ -11605,6 +11631,9 @@ function DesktopWorkspace() {
             return source.tasks.some((task) => reclaimCandidate(task, selected, Math.floor(sidebarNow / 1000)))
           }) ? openReclaimSpace : undefined}
           onInsertPrompt={insertPalettePrompt}
+          doubleCheck={panelClient?.connected && !selectedTerminalId && !githubPageOpen &&
+            !projectFile && canDoubleCheck(doubleCheckParent)
+            ? { hint: checkKeys.current?.hint, run: runDoubleCheck } : undefined}
           recentPrompts={remoteSelected
             ? (remoteHistoryPrivate ? undefined : currentRemoteHistory?.rows)
             : (!selectedTask?.incognito ? recentPrompts : undefined)}

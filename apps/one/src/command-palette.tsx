@@ -128,6 +128,7 @@ export function CommandPalette({
   onNewCustomCommand,
   onInsertPrompt,
   onSavePrompt,
+  doubleCheck,
   onRevealPrompts,
   recentPrompts,
   onRestoreRecentPrompt,
@@ -194,6 +195,7 @@ export function CommandPalette({
   onRunCustomCommand?: (command: CustomCommand) => void
   onNewCustomCommand?: () => void
   onInsertPrompt?: (target: CompactTarget, text: string) => void
+  doubleCheck?: { hint?: string; run: () => void }
   onSavePrompt?: () => void
   onRevealPrompts?: () => void
   recentPrompts?: readonly ComposerDraft[]
@@ -826,6 +828,11 @@ export function CommandPalette({
           setSelected(0)
           setSelectedId(null)
         }, 'restore recently sent prompt history composer', 'prompts')
+      if (doubleCheck)
+        add('double-check', desktopText(locale, 'shortcuts.double_check'), doubleCheck.hint, 0, () => {
+          onClose()
+          doubleCheck.run()
+        }, 'challenge critique debate second opinion double check agent', 'prompts')
       if (onRevealPrompts)
         add('open-prompts-folder', 'Open prompts folder', undefined, 0, () => {
           onClose()
@@ -1153,6 +1160,7 @@ export function CommandPalette({
     onNewCustomCommand,
     onInsertPrompt,
     onSavePrompt,
+    doubleCheck,
     onRevealPrompts,
     recentPrompts,
     onRestoreRecentPrompt,
@@ -1326,6 +1334,8 @@ export function CommandPalette({
                     </span>
                   )}
                 </span>
+              ) : entry.id === 'double-check' ? (
+                <span className={styles.removal}>{appearanceIcons.employeeChat(14)}{entry.label}</span>
               ) : entry.id === 'go-to-automations' ? (
                 <span className={styles.removal}>{appearanceIcons.automations(14)}{entry.label}</span>
               ) : entry.commandIcon && commandIcons[entry.commandIcon] ? (

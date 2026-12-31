@@ -7199,6 +7199,11 @@
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
   },
+  "shortcuts.double_check": {
+    "en": "Double check...",
+    "ja": "ダブルチェック…",
+    "zh-CN": "再核查…"
+  },
   "settings.friends": {
     "en": "Friends",
     "ja": "フレンド",

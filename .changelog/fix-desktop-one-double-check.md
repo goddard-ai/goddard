@@ -1,0 +1,1 @@
+- Use Double check from the One command palette or press Command-Option-C to challenge the current task in a side chat.
