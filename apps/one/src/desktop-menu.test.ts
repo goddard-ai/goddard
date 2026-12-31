@@ -42,7 +42,8 @@ test('Window keeps native full screen and routes Command-W through the workspace
   const menu = desktop.menu.find((menu) => menu.label === 'Window')!
   expect(menu.items).toContain('fullScreen')
   expect(desktop.commands.fullScreen.role).toBe('toggleFullScreen')
-  expect(menu.items).toContain('closeSurface')
+  expect(menu.items.slice(-2)).toEqual(['fpsCounter', 'closeSurface'])
+  expect(desktop.commands.fpsCounter).not.toHaveProperty('shortcut')
   expect(desktop.commands.closeSurface.shortcut).toBe('Mod+W')
   expect(desktop.commands.closeSurface).not.toHaveProperty('role')
 })

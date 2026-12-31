@@ -1,0 +1,1 @@
+- Show the live frame rate in the One desktop header from the Window menu or with Command-Option-Shift-F.

@@ -32,6 +32,7 @@ import {
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
 import { remoteDock } from './remote-terminals'
+import { FpsCounter } from './fps-counter'
 import { TaskPanelToggles } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
 import type {
@@ -455,6 +456,7 @@ export function RemoteTranscript({
           } : undefined}
           onReview={onReview} onCommit={onEnvironmentCommit} />
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
+        <FpsCounter />
         {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (
           <button

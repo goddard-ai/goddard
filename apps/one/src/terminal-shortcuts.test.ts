@@ -348,3 +348,16 @@ test('Open Settings uses the same configured binding in the workspace and termin
     expect(disabled.match(cmd(','), terminal)).toBeNull()
   }
 })
+
+test('FPS counter honors the workspace binding with task or terminal focus', () => {
+  const defaults = terminalShortcutMatcher(profile())
+  const custom = terminalShortcutMatcher(profile({
+    command_id: 'app.fps_counter', operation: 'replace', sequence: [['cmd', 'y']],
+  }))
+  const chord = { ...cmd('f'), altKey: true, shiftKey: true }
+  for (const terminal of [false, true]) {
+    expect(defaults.match(chord, terminal)).toBe('fps')
+    expect(custom.match(chord, terminal)).not.toBe('fps')
+    expect(custom.match(cmd('y'), terminal)).toBe('fps')
+  }
+})

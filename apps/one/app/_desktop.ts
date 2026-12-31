@@ -19,6 +19,7 @@ export default defineDesktop({
     modePicker: { label: 'Toggle Mode Picker' },
     workspacePicker: { label: 'Toggle Workspace' },
     usagePanel: { label: 'Toggle Usage Panel' },
+    fpsCounter: { label: 'Toggle FPS Counter' },
     closeSurface: { label: 'Close Window', shortcut: 'Mod+W' },
     minimize: { role: 'minimize' },
     zoom: { role: 'zoom' },
@@ -44,7 +45,7 @@ export default defineDesktop({
         'usagePanel',
       ],
     },
-    { label: 'Window', items: ['minimize', 'zoom', '-', 'fullScreen', '-', 'closeSurface'] },
+    { label: 'Window', items: ['minimize', 'zoom', '-', 'fullScreen', '-', 'fpsCounter', 'closeSurface'] },
   ],
   windows: {
     main: {

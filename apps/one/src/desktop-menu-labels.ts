@@ -20,6 +20,7 @@ const commands = {
   modePicker: 'menu.toggle_runtime_mode_picker',
   workspacePicker: 'menu.toggle_workspace',
   usagePanel: 'menu.toggle_usage_panel',
+  fpsCounter: 'menu.toggle_fps_counter',
   closeSurface: 'menu.close_window',
   minimize: 'menu.minimize',
   zoom: 'menu.zoom',

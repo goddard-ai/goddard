@@ -178,6 +178,7 @@ import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
 import { useDesktopMenus } from './use-desktop-menus.macos'
+import { FpsCounter, FrameRateProvider } from './fps-counter'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { ContextMenu } from 'one/ui'
 import { AppCloseDialog } from './app-close-dialog.macos'
@@ -758,6 +759,7 @@ function DesktopWorkspace() {
   const importedWorkspaceBases = useRef<ReadonlyMap<string,string> | undefined>(undefined)
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
+  const [fpsVisible, setFpsVisible] = useState(false)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const terminalCloseOrigin = useRef<string | null>(null)
   const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
@@ -6888,6 +6890,7 @@ function DesktopWorkspace() {
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+    if (action === 'fps') return setFpsVisible(visible => !visible)
     if (action === 'sidebar') return toggleSidebar()
     if (fileFinderOpen || remoteFinderOpen) return
     if (action === 'run-script') return openProjectScripts(terminalId)
@@ -7169,6 +7172,7 @@ function DesktopWorkspace() {
   const viewAvailable = menuAvailable && !commandPaletteOpen && !daemonSettings
   const taskAvailable = viewAvailable && !selectedTerminalId && !githubPageOpen &&
     !!(remoteSelected || selectedTask)
+  useDesktopMenuCommand('fpsCounter', menuAvailable && !commandPaletteOpen, () => workspaceShortcut('fps'))
   useDesktopMenuCommand('openSettings', viewAvailable && !!remoteWorkspace, () => workspaceShortcut('settings'))
   useDesktopMenuCommand('newTask', fileAvailable, () => newTaskFromSelection())
   useDesktopMenuCommand('newTaskIn', fileAvailable, () => openTaskProjectPicker())
@@ -8503,12 +8507,13 @@ function DesktopWorkspace() {
           stop={() => setWatch(current => removeWatch(current, target))}
         />
       ))}
+      <FrameRateProvider enabled={fpsVisible && !rightVisible && !taskPanel}>
       <TaskOrCommit
         checkout={{ client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
         focusTask={focusPanelTask}
         panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !backgroundVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
-          ? <TaskPanelToggles panel={null} toggle={toggleTaskPanel} /> : null}
+          ? <><FpsCounter /><TaskPanelToggles panel={null} toggle={toggleTaskPanel} /></> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
         hidden={showWatch || githubPageOpen}
       >
@@ -8611,6 +8616,7 @@ function DesktopWorkspace() {
                 toggle={toggleTaskTerminal}
               />
             )}
+          {!selectedTerminalId && !remoteSelected && <FpsCounter />}
           {(gitCwd || bossChat) && connectedClient && (
             <TaskPanelToggles panel={rightVisible ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
@@ -8746,7 +8752,7 @@ function DesktopWorkspace() {
                   terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
                   terminal.shell.workingDirectory
                 )}
-                {selectedTerminalId && !split && terminalIsVisible(terminal) && paneMenu(terminal)}
+                {selectedTerminalId && !split && terminalIsVisible(terminal) && <><FpsCounter />{paneMenu(terminal)}</>}
               </header>
               {terminal.detached && (
                 <div role="status" className="error-message">
@@ -9721,6 +9727,7 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
+      </FrameRateProvider>
       {taskPanel === 'chooser' && taskPanelAvailable && <SurfaceChooser />}
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
