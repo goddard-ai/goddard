@@ -1,4 +1,4 @@
-import { useGitShortcuts } from './use-git-shortcuts'
+import { gitControlShortcut, useGitReviewShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -73,7 +73,7 @@ export function GitCommitDialog({
       active = false
     }
   }, [client, provider, receipt])
-  const shortcuts = useGitShortcuts('CommitDialog', checkout)
+  const shortcuts = useGitReviewShortcuts('CommitDialog', client, checkout, task?.id, review)
   const key = 'goddard.one.pending-commit:' + checkout
   useEffect(() => {
     alive.current = true
@@ -210,11 +210,7 @@ export function GitCommitDialog({
           className={styles.card}
           onBlur={shortcuts.reset}
           onKeyDown={(event) => {
-            const shortcut = shortcuts.match(
-              event,
-              event.nativeEvent.isComposing,
-              event.target === input.current,
-            )
+            const shortcut = gitControlShortcut(shortcuts, event, event.target === input.current)
             if (!shortcut) return
             event.preventDefault()
             event.stopPropagation()

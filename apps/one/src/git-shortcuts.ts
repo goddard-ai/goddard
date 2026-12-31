@@ -1,3 +1,5 @@
+import type { WakuClient } from '@waku/client'
+import { watchGitOperation } from './git-operation'
 import { optionLetter, shortcutLabel, shortcutSequence } from './shortcut-sequence'
 import { resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
 
@@ -67,21 +69,22 @@ export function gitShortcuts({ message, panel }: ReturnType<typeof gitShortcutPr
       return keys && shortcutLabel(keys)
     },
     match(
-      event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean },
+      event: ShortcutKey & { code?: string; repeat?: boolean; defaultPrevented?: boolean },
       composing: boolean,
       input: boolean,
       now = Date.now(),
     ) {
-      return sequence.match(event, composing, input ? message : panel, now)
+      return sequence.match(optionLetter(event), composing, input ? message : panel, now)
     },
   }
 }
 
-export function gitModalKey(
+export function gitControlKey(
   shortcuts: ReturnType<typeof gitShortcuts>,
-  event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean },
+  event: ShortcutKey & { code?: string; repeat?: boolean; defaultPrevented?: boolean },
   composing: boolean,
   button: boolean,
+  input = false,
 ) {
   // Enter and Space activate the focused button, including Cancel.
   if (
@@ -95,7 +98,7 @@ export function gitModalKey(
     shortcuts.reset()
     return event.repeat ? 'prefix' : null
   }
-  return shortcuts.match(event, composing, false)
+  return shortcuts.match(event, composing, input)
 }
 
 export function gitSettingsKey(
@@ -117,9 +120,25 @@ export function gitSettingsKey(
     shortcuts.reset()
     return event.repeat ? 'prefix' : 'clearFilter'
   }
-  const action = shortcuts.match(optionLetter(event), false, input)
+  const action = shortcuts.match(event, false, input)
   if (action === 'dismissSelection' && !selected) return null
   if (action) return action
   if (!input && selected && command && key === 'c') return event.repeat ? 'prefix' : 'copy'
   return null
+}
+
+// A disconnect or another surface taking ownership can happen between
+// keystrokes, even if React never renders the intermediate busy state.
+export function watchGitShortcutScope(
+  client: Pick<WakuClient, 'subscribeConnectionState'>,
+  checkout: string,
+  reset: () => void,
+) {
+  const disconnect = client.subscribeConnectionState(reset)
+  const stop = watchGitOperation(checkout, reset)
+  return () => {
+    disconnect()
+    stop()
+    reset()
+  }
 }

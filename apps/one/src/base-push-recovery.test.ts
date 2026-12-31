@@ -6,7 +6,7 @@ import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { retryBasePush } from './base-push-recovery'
 import { pendingGitOperation } from './git-operation'
 import { includeStoppedTargets, reviewBaseSync, syncCheckout } from './palette-sync'
-import { gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+import { gitControlKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
 
 function fixture() {
   const calls: { type: string; cwd: string; strategy?: string }[] = []
@@ -169,9 +169,9 @@ test('changed upstream, navigation and reconnect prevent stale retries', async (
 test('push dialog bindings respect focused buttons and saved keys', () => {
   const keys = gitShortcuts(gitShortcutProfile('PushBaseDialog'))
   const key = { key: 'Enter', metaKey: false, altKey: false, shiftKey: false, ctrlKey: false }
-  expect(gitModalKey(keys, key, false, false)).toBe('retryPush')
-  expect(gitModalKey(keys, key, false, true)).toBeNull()
-  expect(gitModalKey(keys, { ...key, key: 'Escape' }, false, true)).toBe('dismissPush')
+  expect(gitControlKey(keys, key, false, false)).toBe('retryPush')
+  expect(gitControlKey(keys, key, false, true)).toBeNull()
+  expect(gitControlKey(keys, { ...key, key: 'Escape' }, false, true)).toBe('dismissPush')
   const profile = new TextEncoder().encode(
     JSON.stringify({
       overrides: [
@@ -180,8 +180,8 @@ test('push dialog bindings respect focused buttons and saved keys', () => {
     }),
   ).buffer as ArrayBuffer
   const custom = gitShortcuts(gitShortcutProfile('PushBaseDialog', profile))
-  expect(gitModalKey(custom, key, false, false)).toBeNull()
-  expect(gitModalKey(custom, { ...key, key: 'r', metaKey: true }, false, false)).toBe('retryPush')
+  expect(gitControlKey(custom, key, false, false)).toBeNull()
+  expect(gitControlKey(custom, { ...key, key: 'r', metaKey: true }, false, false)).toBe('retryPush')
 })
 
 test('base recovery refreshes both checkouts after sync failure and only the origin on bare retry', async () => {

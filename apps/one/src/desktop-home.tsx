@@ -1,4 +1,3 @@
-import { optionLetter } from './shortcut-sequence'
 import { removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
@@ -7591,7 +7590,7 @@ function DesktopWorkspace() {
     if (daemonSettings || commandPaletteOpen || (!lastIssue && (!desktopPreferences.projectsPage || !browserProjects.length))) return
     const keyDown = (raw: Event) => {
       const event = raw as KeyboardEvent
-      const action = projectsKeys.match(optionLetter(event), event.isComposing, false)
+      const action = projectsKeys.match(event, event.isComposing, false)
       if (!action || (action === 'viewIssue' && !lastIssue) ||
         (action === 'toggleProjects' && (!desktopPreferences.projectsPage || !browserProjects.length))) return
       event.preventDefault()

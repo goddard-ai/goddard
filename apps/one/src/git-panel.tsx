@@ -1,7 +1,7 @@
 import { recordOperation } from './action-journal'
 import { abortLabel, conflictSummary, retryBaseDraft } from './git-conflict-text'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { useGitShortcuts, useGitModalKeys } from './use-git-shortcuts'
+import { gitControlShortcut, useGitReviewShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
 import { SurfaceActions, SurfaceStrip } from './surface-chooser'
@@ -217,7 +217,6 @@ function ReadyGitPanel({
   const [landingBusy, setLandingBusy] = useState(false)
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
-  const shortcuts = useGitShortcuts('GitPanel', JSON.stringify([checkout, task.id]))
   const mounted = useRef(true)
   const ownsCheckout = () =>
     client.connected &&
@@ -326,6 +325,9 @@ function ReadyGitPanel({
   const primary = gitPanelPrimary(snapshot)
   const blocked = pending || landingBusy || loading || uncertain || !!syncState
   const primaryDisabled = blocked || !primary || !!confirmAll
+  const shortcuts = useGitReviewShortcuts(
+    'GitPanel', client, checkout, task.id, enabled && !primaryDisabled && !overview ? baseline : null,
+  )
 
   // A confirmation opened on the old socket must not survive a same-client
   // reconnect, including a disconnect while the two discard patches load.
@@ -1150,7 +1152,7 @@ function ReadyGitPanel({
           shortcuts.reset()
           return
         }
-        const shortcut = shortcuts.match(event, event.nativeEvent.isComposing, !!target.closest('input, textarea'))
+        const shortcut = gitControlShortcut(shortcuts, event, !!target.closest('input, textarea'))
         if (!shortcut || (shortcut === 'dismissPanel' && !overview) || (shortcut === 'search' && !historySearch.current)) return
         event.preventDefault()
         event.stopPropagation()

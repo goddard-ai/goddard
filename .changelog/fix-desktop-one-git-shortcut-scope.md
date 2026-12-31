@@ -1,0 +1,1 @@
+- In One, a partially typed Git shortcut now cancels when the review changes, the daemon reconnects, or another Git operation takes over the checkout.

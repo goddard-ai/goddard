@@ -1,5 +1,7 @@
+import type { ConnectionStateListener } from '@waku/client'
+import { beginGitOperation } from './git-operation'
 import { expect, test } from 'bun:test'
-import { gitSettingsKey, gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+import { gitSettingsKey, gitControlKey, gitShortcutProfile, gitShortcuts, watchGitShortcutScope } from './git-shortcuts'
 
 function profile(...overrides: unknown[]) {
   return new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides })).buffer as ArrayBuffer
@@ -81,14 +83,14 @@ const enter = { ...cmd('Enter'), metaKey: false }
 const escape = { ...enter, key: 'Escape' }
 test('Git confirmation cards keep Enter on the focused button and isolate the panel shortcut', () => {
   const shortcuts = gitShortcuts(gitShortcutProfile('GitPanelModal'))
-  expect(gitModalKey(shortcuts, enter, false, false)).toBe('confirmModal')
-  expect(gitModalKey(shortcuts, enter, false, true)).toBeNull()
-  expect(gitModalKey(shortcuts, { ...enter, key: ' ' }, false, true)).toBeNull()
-  expect(gitModalKey(shortcuts, escape, false, true)).toBe('dismissModal')
-  expect(gitModalKey(shortcuts, cmd('Enter'), false, false)).toBeNull()
-  expect(gitModalKey(shortcuts, enter, true, false)).toBeNull()
-  expect(gitModalKey(shortcuts, { ...enter, repeat: true }, false, false)).toBe('prefix')
-  expect(gitModalKey(shortcuts, { ...enter, repeat: true }, false, true)).toBe('prefix')
+  expect(gitControlKey(shortcuts, enter, false, false)).toBe('confirmModal')
+  expect(gitControlKey(shortcuts, enter, false, true)).toBeNull()
+  expect(gitControlKey(shortcuts, { ...enter, key: ' ' }, false, true)).toBeNull()
+  expect(gitControlKey(shortcuts, escape, false, true)).toBe('dismissModal')
+  expect(gitControlKey(shortcuts, cmd('Enter'), false, false)).toBeNull()
+  expect(gitControlKey(shortcuts, enter, true, false)).toBeNull()
+  expect(gitControlKey(shortcuts, { ...enter, repeat: true }, false, false)).toBe('prefix')
+  expect(gitControlKey(shortcuts, { ...enter, repeat: true }, false, true)).toBe('prefix')
 })
 
 test('modal shortcuts follow their own profile and cannot resume across dialogs', () => {
@@ -104,12 +106,12 @@ test('modal shortcuts follow their own profile and cannot resume across dialogs'
   const keys = gitShortcutProfile('GitPanelModal', data)
   const commitAll = gitShortcuts(keys)
   const discard = gitShortcuts(keys)
-  expect(gitModalKey(commitAll, enter, false, false)).toBeNull()
-  expect(gitModalKey(commitAll, escape, false, false)).toBeNull()
-  expect(gitModalKey(commitAll, cmd('d'), false, true)).toBe('dismissModal')
-  expect(gitModalKey(commitAll, cmd('k'), false, false)).toBe('prefix')
-  expect(gitModalKey(discard, cmd('c'), false, false)).toBeNull()
-  expect(gitModalKey(commitAll, cmd('c'), false, false)).toBe('confirmModal')
+  expect(gitControlKey(commitAll, enter, false, false)).toBeNull()
+  expect(gitControlKey(commitAll, escape, false, false)).toBeNull()
+  expect(gitControlKey(commitAll, cmd('d'), false, true)).toBe('dismissModal')
+  expect(gitControlKey(commitAll, cmd('k'), false, false)).toBe('prefix')
+  expect(gitControlKey(discard, cmd('c'), false, false)).toBeNull()
+  expect(gitControlKey(commitAll, cmd('c'), false, false)).toBe('confirmModal')
   expect(gitShortcuts(gitShortcutProfile('GitPanel', data)).match(cmd('Enter'), false, true)).toBe(
     'primary',
   )
@@ -124,15 +126,15 @@ test('an ambiguous or unbound Git confirmation never falls back to confirming on
   const unbound = profile({ command_id: 'dialog.git.confirm', operation: 'unbind' })
   for (const data of [conflict, unbound]) {
     const keys = gitShortcuts(gitShortcutProfile('GitPanelModal', data))
-    expect(gitModalKey(keys, enter, false, false)).not.toBe('confirmModal')
+    expect(gitControlKey(keys, enter, false, false)).not.toBe('confirmModal')
   }
 })
 
 test('archive confirms by default, preserves focused buttons and follows archive profile overrides', () => {
   const keys = gitShortcuts(gitShortcutProfile('ArchiveDialog'))
-  expect(gitModalKey(keys, enter, false, false)).toBe('confirmArchive')
-  expect(gitModalKey(keys, enter, false, true)).toBeNull()
-  expect(gitModalKey(keys, escape, false, true)).toBe('dismissArchive')
+  expect(gitControlKey(keys, enter, false, false)).toBe('confirmArchive')
+  expect(gitControlKey(keys, enter, false, true)).toBeNull()
+  expect(gitControlKey(keys, escape, false, true)).toBe('dismissArchive')
   const custom = gitShortcuts(
     gitShortcutProfile(
       'ArchiveDialog',
@@ -143,8 +145,8 @@ test('archive confirms by default, preserves focused buttons and follows archive
       }),
     ),
   )
-  expect(gitModalKey(custom, enter, false, false)).toBeNull()
-  expect(gitModalKey(custom, cmd('j'), false, false)).toBe('confirmArchive')
+  expect(gitControlKey(custom, enter, false, false)).toBeNull()
+  expect(gitControlKey(custom, cmd('j'), false, false)).toBe('confirmArchive')
 })
 
 test('Git panel dismissal respects custom shortcuts without changing modal dismissal', () => {
@@ -234,4 +236,53 @@ test('last created issue uses the global Command Option I binding and respects r
   })))
   expect(replacement.match(cmd('j'), false, false)).toBe('viewIssue')
   expect(replacement.match({ ...cmd('i'), altKey: true }, false, false)).toBeNull()
+})
+
+test('a Git chord cannot outlive a socket or another operation on the reviewed checkout', () => {
+  const keys = gitShortcuts(gitShortcutProfile('GitPanel', profile({
+    ...confirm, command_id: 'dialog.git.primary',
+  })))
+  const checkout = 'ssh/east/review'
+  const listeners = new Set<ConnectionStateListener>()
+  const stop = watchGitShortcutScope({
+    subscribeConnectionState(listener) {
+      listeners.add(listener)
+      listener('connected')
+      return () => listeners.delete(listener)
+    },
+  }, checkout, keys.reset)
+  const start = () => expect(keys.match(cmd('k'), false, true)).toBe('prefix')
+  const finish = () => keys.match(cmd('c'), false, true)
+  start()
+  listeners.forEach(listener => listener('disconnected'))
+  listeners.forEach(listener => listener('connected'))
+  expect(finish()).toBeNull()
+  start()
+  beginGitOperation(checkout, 'commit')!()
+  expect(finish()).toBeNull()
+  start()
+  beginGitOperation('ssh/west/review', 'commit')!()
+  expect(finish()).toBe('primary')
+  start()
+  stop()
+  expect(listeners.size).toBe(0)
+  expect(finish()).toBeNull()
+})
+
+test('panel and commit shortcuts preserve focused buttons and match physical Option letters', () => {
+  for (const [surface, command_id, action] of [
+    ['GitPanel', 'dialog.git.primary', 'primary'],
+    ['CommitDialog', 'dialog.commit.confirm', 'commit'],
+  ] as const) {
+    const keys = gitShortcuts(gitShortcutProfile(surface, profile(
+      { command_id, operation: 'replace', sequence: [['enter']] },
+      { command_id, operation: 'add', sequence: [['alt', 'p']] },
+    )))
+    expect(gitControlKey(keys, enter, false, true)).toBeNull()
+    expect(gitControlKey(keys, { ...enter, repeat: true }, false, true)).toBe('prefix')
+    expect(gitControlKey(keys, enter, false, false)).toBe(action)
+    const option = { ...enter, key: 'π', code: 'KeyP', altKey: true }
+    expect(gitControlKey(keys, option, false, false, true)).toBe(action)
+    expect(gitControlKey(keys, option, true, false, true)).toBeNull()
+  }
 })
