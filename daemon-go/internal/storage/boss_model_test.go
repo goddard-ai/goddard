@@ -59,7 +59,9 @@ func TestBossModelHandoffRestoresOnlyDestinationConversation(t *testing.T) {
 		{"claude", "returning", "00000000-0000-4000-8000-000000000011"},
 		{"codex", "original", "00000000-0000-4000-8000-000000000012"},
 	} {
-		selection := BossModelSelection{Source: columns.Provider, Provider: step.provider, Model: "fixture", Restart: true, NewID: func() (string, error) { return step.notice, nil }}
+		// The first switch occurs on revival. The supervisor changes it
+		// back while the replacement is still queued for admission.
+		selection := BossModelSelection{Source: columns.Provider, Provider: step.provider, Model: "fixture", Restart: i == 0, NewID: func() (string, error) { return step.notice, nil }}
 		rollback := errors.New("roster rejected")
 		if err = live.UpdateBossModel(ctx, columns.ID, selection, func(context.Context, *sql.Conn) error { return rollback }); !errors.Is(err, rollback) {
 			t.Fatal("expected roster rollback", err)

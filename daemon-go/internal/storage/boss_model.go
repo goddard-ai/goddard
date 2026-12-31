@@ -21,7 +21,7 @@ type BossModelSelection struct {
 	NewID                   func() (string, error)
 }
 
-// UpdateBossModel applies a selection to an unstarted or retired runtime. The caller
+// UpdateBossModel applies a selection before admission. The caller
 // holds the task lifecycle and saves the ticket through the same transaction.
 func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selection BossModelSelection, commit func(context.Context, *sql.Conn) error) error {
 	provider, model, effort, restart := selection.Provider, selection.Model, selection.Effort, selection.Restart
@@ -32,24 +32,23 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selecti
 	if commit == nil || !columns.BossManaged || columns.MetadataRevision >= math.MaxInt64 {
 		return errors.New("employee session is unavailable")
 	}
-	if restart {
-		if columns.Provider != selection.Source {
-			return errors.New("employee source provider changed")
-		}
-		if !oneOf(columns.Status, "idle", "failed") {
-			return errors.New("employee runtime is still active")
-		}
-	} else if columns.Status != "idle" || columns.ArchivedAt != nil || metadataPresent(snapshot, "provider_cursor") {
-		return errors.New("employee model requires an idle task shell")
+	if columns.Provider != selection.Source {
+		return errors.New("employee source provider changed")
 	}
-	var turns []json.RawMessage
-	if json.Unmarshal(snapshot["turns"], &turns) != nil || !restart && len(turns) != 0 {
-		return errors.New("employee provider has already started")
+	// A queued ticket may be a revival with a saved conversation. Fence it
+	// exactly like a stopped employee before touching that conversation.
+	started := sessionStarted(snapshot)
+	if !oneOf(columns.Status, "idle", "failed") || (!restart && !started && columns.ArchivedAt != nil) {
+		return errors.New("employee model requires an inactive task shell")
+	}
+	var turns []struct{ Status string }
+	if json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) > 0 && turns[len(turns)-1].Status == "running" {
+		return errors.New("employee turn has not settled")
 	}
 	if err = ValidateStableProviderMode(provider, metadataString(snapshot, "runtime_mode")); err != nil {
 		return err
 	}
-	if restart && columns.Provider != provider && sessionStarted(snapshot) {
+	if started && columns.Provider != provider {
 		change, err := prepareBossHandoff(snapshot, columns, selection)
 		if err != nil {
 			return err
@@ -57,7 +56,7 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selecti
 		return s.commitProviderSwitch(ctx, task, change, commit)
 	}
 	candidate := cloneSession(snapshot)
-	if restart && sessionStarted(snapshot) && metadataString(snapshot, "model") != model {
+	if started && metadataString(snapshot, "model") != model {
 		if err = appendBossModelNotice(candidate, selection); err != nil {
 			return err
 		}
@@ -79,7 +78,11 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selecti
 	if err != nil {
 		return err
 	}
-	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, commit)
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated}
+	if started {
+		return s.commitProviderSwitch(ctx, task, change, commit)
+	}
+	return s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, commit)
 }
 
 func bossHandoff(from, to string) string {
