@@ -24,7 +24,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc;
 use subtle::ConstantTimeEq;
@@ -200,9 +200,34 @@ pub struct Credentials {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct IdentityFile {
-    namespace: String,
+    namespace: IdentityNamespace,
     controller: String,
     emergency: String,
+}
+
+// Hosts predating the steering fence deserialize namespace as a string
+// before opening the journal. The structured form makes them stop there,
+// before an unknown command can be mistaken for a torn journal tail.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum IdentityNamespace {
+    Plain(String),
+    Guarded {
+        #[serde(rename = "steerGuardV1")]
+        namespace: String,
+    },
+}
+
+fn contains_steer(frames: &[Frame]) -> bool {
+    frames.iter().any(|frame| {
+        matches!(
+            frame.record,
+            JournalRecord::Command {
+                action: CanonicalAction::Steer { .. },
+                ..
+            }
+        )
+    })
 }
 
 struct PendingRequest {
@@ -374,6 +399,9 @@ pub struct RuntimeHost {
     namespace: String,
     instance: Uuid,
     creds: Credentials,
+    root: PathBuf,
+    guarded_identity: Option<bool>,
+    steer_frames: bool,
     journal: Journal,
     factory: Arc<dyn AdapterFactory>,
     clock: Box<dyn Clock>,
@@ -445,7 +473,7 @@ impl RuntimeHost {
             return Err(HostError::AlreadyOwned);
         }
 
-        let creds = load_or_mint_identity(root, &options.namespace)?;
+        let (creds, guarded_identity) = load_or_mint_identity(root, &options.namespace)?;
         let (journal, frames) = Journal::open(&root.join("journal.log"), options.journal_fault)
             .map_err(|e| HostError::Io(e.to_string()))?;
 
@@ -453,6 +481,9 @@ impl RuntimeHost {
             namespace: options.namespace,
             instance: Uuid::new_v4(),
             creds,
+            root: root.to_owned(),
+            guarded_identity: Some(guarded_identity),
+            steer_frames: contains_steer(&frames),
             journal,
             factory,
             clock,
@@ -483,6 +514,7 @@ impl RuntimeHost {
         };
         host.tail_corrupt = host.journal.tail_corrupt();
         let drained_seen = host.fold(&frames);
+        host.guard_identity(host.compatibility_fence || host.steer_frames)?;
         let crashed = !frames.is_empty() && !drained_seen;
 
         if drained_seen {
@@ -734,6 +766,37 @@ impl RuntimeHost {
         Ok(grant)
     }
 
+    fn guard_identity(&mut self, guarded: bool) -> Result<(), HostError> {
+        if self.guarded_identity == Some(guarded) {
+            return Ok(());
+        }
+        let namespace = if guarded {
+            IdentityNamespace::Guarded {
+                namespace: self.namespace.clone(),
+            }
+        } else {
+            IdentityNamespace::Plain(self.namespace.clone())
+        };
+        // A replaced root must never receive the previous owner's credentials.
+        let current = load_credentials(&self.root)?;
+        if current.controller != self.creds.controller || current.emergency != self.creds.emergency {
+            return Err(HostError::Unauthorized);
+        }
+        // A directory sync can fail after rename. Retry the write even if
+        // the next operation requests the previously cached format.
+        self.guarded_identity = None;
+        write_identity(
+            &self.root,
+            &IdentityFile {
+                namespace,
+                controller: self.creds.controller.clone(),
+                emergency: self.creds.emergency.clone(),
+            },
+        )?;
+        self.guarded_identity = Some(guarded);
+        Ok(())
+    }
+
     /// Only a controller that explicitly requested the compatibility
     /// contract may change the durable fence. Its owner must arm before
     /// committing guarded work and release only after reconciling it all.
@@ -779,6 +842,9 @@ impl RuntimeHost {
             if window_epoch != epoch {
                 return Err(HostError::NoControl);
             }
+            if armed {
+                self.guard_identity(true)?;
+            }
             self.journal_record(JournalRecord::ControllerAcquired {
                 epoch,
                 retry_window_id: window,
@@ -792,6 +858,9 @@ impl RuntimeHost {
             self.compatibility_owner = armed.then_some(owner);
             self.compatibility_revision = armed.then_some(revision);
         }
+        // Release the legacy startup guard only after durable disarm and
+        // after compaction has removed every incompatible command.
+        self.guard_identity(armed || self.steer_frames)?;
         Ok(())
     }
 
@@ -940,6 +1009,10 @@ impl RuntimeHost {
             return Err(HostError::Capacity("journal budget exhausted".into()));
         }
 
+        if matches!(env.action, CanonicalAction::Steer { .. }) {
+            self.guard_identity(true)?;
+            self.steer_frames = true;
+        }
         self.journal_record(JournalRecord::Command {
             command_id: env.command_id,
             session: env.session,
@@ -2938,7 +3011,16 @@ impl RuntimeHost {
             return;
         }
         let frames = self.snapshot_frames();
+        let steer_frames = contains_steer(&frames);
         if self.journal.rewrite(self.now(), frames).is_err() {
+            self.persistence_ok = false;
+            return;
+        }
+        self.steer_frames = steer_frames;
+        if self
+            .guard_identity(self.compatibility_fence || steer_frames)
+            .is_err()
+        {
             self.persistence_ok = false;
         }
     }
@@ -3658,36 +3740,69 @@ pub fn load_credentials(root: &Path) -> Result<Credentials, HostError> {
     })
 }
 
-fn load_or_mint_identity(root: &Path, namespace: &str) -> Result<Credentials, HostError> {
+fn load_or_mint_identity(root: &Path, namespace: &str) -> Result<(Credentials, bool), HostError> {
     let path = root.join("identity.json");
     if path.exists() {
         let raw = fs::read(&path).map_err(io_err)?;
         let id: IdentityFile =
             serde_json::from_slice(&raw).map_err(|e| HostError::Malformed(e.to_string()))?;
-        if id.namespace != namespace {
+        let (stored, guarded) = match id.namespace {
+            IdentityNamespace::Plain(name) => (name, false),
+            IdentityNamespace::Guarded { namespace: name } => (name, true),
+        };
+        if stored != namespace {
             return Err(HostError::Unauthorized);
         }
-        return Ok(Credentials {
-            controller: id.controller,
-            emergency: id.emergency,
-        });
+        return Ok((
+            Credentials {
+                controller: id.controller,
+                emergency: id.emergency,
+            },
+            guarded,
+        ));
     }
     let id = IdentityFile {
-        namespace: namespace.to_string(),
+        namespace: IdentityNamespace::Plain(namespace.to_string()),
         controller: mint_credential(),
         emergency: mint_credential(),
     };
-    let raw = serde_json::to_vec_pretty(&id).map_err(|e| HostError::Malformed(e.to_string()))?;
-    fs::write(&path, &raw).map_err(io_err)?;
+    write_identity(root, &id)?;
+    Ok((
+        Credentials {
+            controller: id.controller,
+            emergency: id.emergency,
+        },
+        false,
+    ))
+}
+
+fn write_identity(root: &Path, id: &IdentityFile) -> Result<(), HostError> {
+    let raw = serde_json::to_vec_pretty(id)
+        .map_err(|_| HostError::Malformed("invalid runtime identity".into()))?;
+    let temporary = root.join(format!("identity-{}", Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    Ok(Credentials {
-        controller: id.controller,
-        emergency: id.emergency,
-    })
+    let mut file = options.open(&temporary).map_err(io_err)?;
+    let result = (|| -> io::Result<()> {
+        file.write_all(&raw)?;
+        file.sync_all()?;
+        drop(file);
+        #[cfg(unix)]
+        File::open(root)?.sync_all()?;
+        fs::rename(&temporary, root.join("identity.json"))?;
+        #[cfg(unix)]
+        File::open(root)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result.map_err(io_err)
 }
 
 fn io_err(e: std::io::Error) -> HostError {

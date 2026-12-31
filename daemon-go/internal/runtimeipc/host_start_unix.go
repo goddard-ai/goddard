@@ -177,14 +177,28 @@ func readHostCredentials(root, namespace string) (string, string, error) {
 		return "", "", errors.New("invalid runtime identity")
 	}
 	var identity struct {
-		Namespace  string `json:"namespace"`
-		Controller string `json:"controller"`
-		Emergency  string `json:"emergency"`
+		Namespace  json.RawMessage `json:"namespace"`
+		Controller string          `json:"controller"`
+		Emergency  string          `json:"emergency"`
 	}
-	if json.Unmarshal(data, &identity) != nil || identity.Namespace != namespace || identity.Controller == "" || identity.Emergency == "" {
+	if json.Unmarshal(data, &identity) != nil || !matchesIdentityNamespace(identity.Namespace, namespace) || identity.Controller == "" || identity.Emergency == "" {
 		return "", "", errors.New("invalid runtime identity")
 	}
 	return identity.Controller, identity.Emergency, nil
+}
+
+// Older hosts require a string namespace. An active steering fence or a
+// retained steer command requires a reader that recognizes this version.
+func matchesIdentityNamespace(raw json.RawMessage, want string) bool {
+	if want == "" {
+		return false
+	}
+	var name string
+	if json.Unmarshal(raw, &name) == nil {
+		return name == want
+	}
+	var guarded map[string]string
+	return json.Unmarshal(raw, &guarded) == nil && len(guarded) == 1 && guarded["steerGuardV1"] == want
 }
 
 func probeEmergency(ctx context.Context, endpoint Endpoint, credential string) error {

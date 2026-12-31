@@ -151,6 +151,10 @@ func TestGoSteerActionAgainstRustRuntime(t *testing.T) {
 		if e = client.SetCompatibilityFence(ctx, owner.Epoch, true, ownerID, 0); e != nil {
 			t.Fatal(e)
 		}
+		controller, emergency, readErr := readHostCredentials(root, "go-steer-fixture")
+		if readErr != nil || controller != identity.Controller || emergency == "" {
+			t.Fatalf("guarded host identity: %v", readErr)
+		}
 		if revision, e := client.AdvanceCompatibilityFence(ctx, owner.Epoch, ownerID, 0); e != nil || revision != 1 {
 			t.Fatalf("advance fence: %d %v", revision, e)
 		}

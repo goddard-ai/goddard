@@ -119,3 +119,18 @@ func TestHostCredentialsRequirePrivateRegularFile(t *testing.T) {
 		t.Fatal("symlinked credentials accepted")
 	}
 }
+
+func TestHostNamespaceVersion(t *testing.T) {
+	for _, tc := range []struct {
+		raw string
+		ok  bool
+	}{
+		{`"goddard"`, true}, {`{"steerGuardV1":"goddard"}`, true},
+		{`{"steerGuardV2":"goddard"}`, false}, {`{"steerGuardV1":"foreign"}`, false},
+		{`{"steerGuardV1":"goddard","future":"1"}`, false}, {`null`, false},
+	} {
+		if matchesIdentityNamespace([]byte(tc.raw), "goddard") != tc.ok {
+			t.Errorf("wrong namespace decision for %s", tc.raw)
+		}
+	}
+}

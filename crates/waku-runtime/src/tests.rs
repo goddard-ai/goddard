@@ -134,6 +134,16 @@ fn disposition(receipt: &CommandReceipt) -> &CommandDisposition {
     &receipt.disposition
 }
 
+fn legacy_can_open_identity(root: &TestRoot) -> bool {
+    #[derive(serde::Deserialize)]
+    struct LegacyIdentity {
+        namespace: String,
+    }
+    let bytes = std::fs::read(root.path().join("identity.json")).unwrap();
+    serde_json::from_slice::<LegacyIdentity>(&bytes)
+        .is_ok_and(|identity| !identity.namespace.is_empty())
+}
+
 #[test]
 fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
     #[derive(serde::Deserialize)]
@@ -171,6 +181,7 @@ fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
         ..Default::default()
     };
     let mut rig = open(&root, budgets);
+    assert!(legacy_can_open_identity(&root));
     let credential = rig.creds().0;
     let legacy = ClientHello::current();
     let mut compatible = ClientHello::current();
@@ -196,6 +207,9 @@ fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
     rig.host
         .set_compatibility_fence(&credential, grant.epoch, true, fence_owner, 0)
         .unwrap();
+    assert!(!legacy_can_open_identity(&root));
+    let reloaded = crate::host::load_credentials(root.path()).unwrap();
+    assert!(reloaded.controller == credential && reloaded.emergency == rig.creds().1);
     rig.fault.store(true, Ordering::SeqCst);
     assert_eq!(rig.host.advance_compatibility_fence(&credential, grant.epoch, fence_owner, 0), Err(HostError::PersistenceUnavailable));
     rig.fault.store(false, Ordering::SeqCst);
@@ -255,6 +269,7 @@ fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
             .set_compatibility_fence(&credential, owner.epoch, false, fence_owner, 1),
         Err(HostError::PersistenceUnavailable)
     );
+    assert!(!legacy_can_open_identity(&root));
     restored.fault.store(false, Ordering::SeqCst);
     assert!(matches!(
         restored.host.acquire_control(&credential, &legacy),
@@ -264,6 +279,7 @@ fn compatibility_fence_survives_restart_compaction_and_failed_writes() {
         .host
         .set_compatibility_fence(&credential, owner.epoch, false, fence_owner, 1)
         .unwrap();
+    assert!(legacy_can_open_identity(&root));
     drop(restored.host);
     let mut released = open(&root, Budgets::default());
     assert!(released.host.acquire_control(&credential, &legacy).is_ok());
@@ -316,6 +332,58 @@ fn compatibility_fence_without_owner_fails_closed_after_restart() {
 }
 
 #[test]
+fn rejected_steer_blocks_rollback_until_its_record_is_compacted_away() {
+    let root = TestRoot::new();
+    let mut rig = open(
+        &root,
+        Budgets {
+            retry_window_ms: 1_000,
+            compact_at_fraction: 0.0,
+            ..Default::default()
+        },
+    );
+    let credential = rig.creds().0;
+    let grant = rig.control();
+    let (session, _) = rig.admit(&grant);
+    let action = CanonicalAction::Steer {
+        delivery_id: Uuid::new_v4(),
+        turn_id: Uuid::new_v4(),
+        input: serde_json::json!("no active turn"),
+    };
+    let command = rig.session_env(&grant, Uuid::new_v4(), session, action);
+    let receipt = rig.host.execute(&credential, command).unwrap();
+    assert!(matches!(
+        receipt.disposition,
+        CommandDisposition::Rejected { .. }
+    ));
+    assert!(!legacy_can_open_identity(&root));
+
+    let fake = rig.factory.for_session(session).unwrap();
+    fake.emit_live();
+    let first = rig.events(&grant, session, 0).high_water;
+    rig.host
+        .acknowledge(&credential, grant.epoch, rig.cursor(session, first))
+        .unwrap();
+    assert!(!legacy_can_open_identity(&root));
+    rig.clock.advance(60_000);
+    let next = rig.control();
+    fake.emit_delta(Uuid::new_v4(), "next");
+    let high = rig.events(&next, session, first).high_water;
+    rig.host
+        .acknowledge(&credential, next.epoch, rig.cursor(session, high))
+        .unwrap();
+    assert!(legacy_can_open_identity(&root));
+    drop(rig.host);
+    let mut reopened = open(&root, Budgets::default());
+    assert!(
+        reopened
+            .host
+            .acquire_control(&credential, &ClientHello::current())
+            .is_ok()
+    );
+}
+
+#[test]
 fn steer_requires_an_open_turn_and_never_dispatches_a_retry_twice() {
     let root = TestRoot::new();
     let mut rig = open(&root, Budgets::default());
@@ -330,6 +398,8 @@ fn steer_requires_an_open_turn_and_never_dispatches_a_retry_twice() {
     };
     let before = rig.session_env(&grant, Uuid::new_v4(), session, steer.clone());
     let rejected = rig.host.execute(&rig.creds().0, before).unwrap();
+    // Even rejected actions have records that an older host cannot decode.
+    assert!(!legacy_can_open_identity(&root));
     assert!(matches!(
         rejected.disposition,
         CommandDisposition::Rejected {
