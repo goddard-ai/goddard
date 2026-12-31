@@ -1,0 +1,1 @@
+- In the One desktop composer, use Command-C or Command-X to copy complete pasted blocks and paste them into another task. Other apps receive readable quoted text.

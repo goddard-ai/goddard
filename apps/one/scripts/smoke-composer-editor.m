@@ -85,7 +85,28 @@ int main(void) {
         [view selectExpandedRange:NSMakeRange(2, [pastes[1][@"end"] unsignedIntegerValue] - 2)];
         CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(2, 2)));
         CHECK(view.window == nil && !NSApp.active);
-        NSData *result = [NSJSONSerialization dataWithJSONObject:view.draftSnapshot options:0 error:nil];
+        // GPUI stores legacy (non-UTI) types directly on NSPasteboard.
+        // Exercise the same calls as the One macOS clipboard adapter.
+        NSDictionary *clip = draft[@"clipboard"];
+        NSDictionary *received;
+        board = [NSPasteboard pasteboardWithUniqueName];
+        @try {
+            [board clearContents];
+            NSData *checksum = [[NSData alloc] initWithBase64EncodedString:clip[@"checksum"] options:0];
+            CHECK([board setString:clip[@"fallback"] forType:NSPasteboardTypeString]);
+            CHECK([board setData:checksum forType:@"zed-text-hash"]);
+            CHECK([board setData:[clip[@"metadata"] dataUsingEncoding:NSUTF8StringEncoding] forType:@"zed-metadata"]);
+            CHECK([board.types containsObject:@"zed-metadata"]);
+            received = @{
+                @"fallback": [board stringForType:NSPasteboardTypeString],
+                @"metadata": [[NSString alloc] initWithData:[board dataForType:@"zed-metadata"] encoding:NSUTF8StringEncoding],
+                @"checksum": [[board dataForType:@"zed-text-hash"] base64EncodedStringWithOptions:0],
+            };
+        } @finally {
+            [board releaseGlobally];
+        }
+        NSDictionary *output = @{@"clipboard": received, @"snapshot": view.draftSnapshot};
+        NSData *result = [NSJSONSerialization dataWithJSONObject:output options:0 error:nil];
         CHECK(result != nil);
         [NSFileHandle.fileHandleWithStandardOutput writeData:result];
     }

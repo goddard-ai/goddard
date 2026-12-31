@@ -21,14 +21,14 @@ export function prepareComposerSubmission(
   let cursor = 0
   let body = ''
   let display = ''
-  for (const { start, end } of pastes) {
+  for (const { start, end, category = 'Pasted text' } of pastes) {
     if (start < cursor || end <= start || end > text.length) return plain
     const before = text.slice(cursor, start)
     const raw = text.slice(start, end)
     const payload = raw.trim()
     if (!payload) return plain
     const lines = raw.split('\n').length - Number(raw.endsWith('\n'))
-    const label = lines > 1 ? `Pasted text (${lines} lines)` : 'Pasted text'
+    const label = lines > 1 ? `${category} (${lines} lines)` : category
     atoms.push({ label, payload })
     body += before + payload
     display += before + '\uFFF9' + label + '\uFFFA'

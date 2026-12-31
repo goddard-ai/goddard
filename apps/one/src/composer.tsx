@@ -73,7 +73,7 @@ import { composerListEdit, composerListKey, composerSubmitAction } from './compo
 import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
-import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
+import { clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
 import type { AnnotationSubmission } from './annotation-submission'
 import { prepareComposerSubmission } from './composer-submission'
 import { composerDraftTarget, emptyPushDraft } from './composer-drafts'
@@ -848,15 +848,16 @@ function EditableComposer({
   }
   function applyTextEdit(
     field: HTMLTextAreaElement,
-    edit: { value: string; cursor: number; fold?: boolean },
+    edit: { value: string; cursor: number; fold?: boolean; insertedPastes?: readonly InlinePaste[] },
     completionCurrent?: () => boolean,
   ) {
     const slot = store.drafts[draftTarget.id]
     const current = slot?.version
     const before = composerSelection(slot?.draft.text ?? '', field)
     before.pastes = slot?.pastes ?? []
-    const pastes = edit.fold
-      ? splicePastes(before.pastes, before.start, before.end, edit.cursor, true)
+    const inserted = edit.insertedPastes ?? edit.fold
+    const pastes = inserted
+      ? splicePastes(before.pastes, before.start, before.end, edit.cursor, inserted)
       : editedPastes(before.pastes, before.value, edit.value, edit.cursor)
     const after = { value: edit.value, start: edit.cursor, end: edit.cursor, pastes }
     const next = writeSelection(field, after, completionCurrent)
@@ -1247,7 +1248,16 @@ function EditableComposer({
             const connected = client?.connected && !pickingRef.current
             const allowSubmit = connected && !sendBlocked && !sending && !uncertain &&
               !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
-            const paste = composerPasteEdit(text, allowSubmit ? pasteSubmitWords : null, field)
+            const words = allowSubmit ? pasteSubmitWords : null
+            const clip = readClipboardPastes(text, words)
+            const start = field.selectionStart ?? field.value.length
+            const paste = clip ? {
+              kind: 'insert' as const,
+              value: field.value.slice(0, start) + clip.text + field.value.slice(field.selectionEnd ?? start),
+              cursor: start + clip.text.length,
+              insertedPastes: clip.pastes,
+              submit: clip.submit,
+            } : composerPasteEdit(text, words, field)
             if (paste.kind === 'native') return
             if (paste.kind === 'attachment') {
               if (!connected) return
@@ -1275,6 +1285,21 @@ function EditableComposer({
             if (promptBlocked) return
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
             if (event.nativeEvent.isComposing) return
+            if (editable && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+                !event.defaultPrevented && /^[cx]$/i.test(event.key)) {
+              const field = input.current as HTMLTextAreaElement | null
+              const current = store.drafts[draftTarget.id]
+              if (!field || !current?.pastes?.length || field.value !== current.draft.text) return
+              const selection = composerSelection(field.value, field)
+              if (!copyClipboardPastes({ ...selection, pastes: current.pastes })) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (event.key.toLowerCase() === 'x') {
+                const { value, start, end } = selection
+                applyTextEdit(field, { value: value.slice(0, start) + value.slice(end), cursor: start, insertedPastes: [] })
+              }
+              return
+            }
             if (editable && event.metaKey && !event.ctrlKey && !event.altKey &&
                 event.key.toLowerCase() === 'z') {
               const field = input.current as HTMLTextAreaElement | null

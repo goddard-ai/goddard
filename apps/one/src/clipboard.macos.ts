@@ -1,6 +1,8 @@
 import { NSPasteboard, NSPasteboard_PasteboardType } from 'one/macos/AppKit'
 import { FileAttributeType, FileManager, NSURL } from 'one/macos/Foundation'
 import { MAX_WIRE_MESSAGE_BYTES, type MessageAttachment, type WakuClient } from '@waku/client'
+import { copyComposerPastes, pasteComposerPastes } from './composer-clipboard'
+import type { ComposerSelection } from './composer-edit-history'
 import { importAttachmentBytes } from './attachments'
 import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
 
@@ -67,6 +69,33 @@ async function importClipboardDirectory(
     is_image: false,
     blob_reference: response.attachment.reference,
   }
+}
+
+// Use GPUI's two private pasteboard types alongside the public text. Plain
+// selections, files and unrelated pasteboard formats stay on One's own path.
+export function copyClipboardPastes(selection: ComposerSelection): boolean {
+  const { value, start, end, pastes } = selection
+  if (!pastes?.length || start === end) return false
+  const clip = copyComposerPastes(value, start, end, pastes)
+  if (!clip) return false
+  const metadata = new TextEncoder().encode(clip.metadata)
+  const board = NSPasteboard.general
+  board.clearContents()
+  return board.setString(clip.fallback, NSPasteboard_PasteboardType.string) &&
+    board.setData(clip.checksum, 'zed-text-hash') &&
+    board.setData(metadata.buffer, 'zed-metadata')
+}
+
+export function readClipboardPastes(text: string, submitWords: string | null) {
+  if (!text.includes('> **Pasted text**')) return
+  // NSPasteboardItem rejects GPUI's legacy type names as invalid UTIs.
+  const board = NSPasteboard.general
+  const change = board.changeCount
+  if (!board.types?.includes('zed-metadata')) return
+  const checksum = board.data('zed-text-hash')
+  const metadata = board.data('zed-metadata')
+  if (!checksum || !metadata || board.changeCount !== change) return
+  return pasteComposerPastes(text, new TextDecoder().decode(metadata), checksum, submitWords)
 }
 
 /** Capture Finder file URLs at paste time, before the clipboard can change. */

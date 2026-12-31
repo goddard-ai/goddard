@@ -1,20 +1,25 @@
 // Editor-only UTF-16 offsets in the expanded textarea value. Like the native
 // selection, these never cross the daemon boundary.
-export type InlinePaste = { start: number; end: number; revision: string }
+export type InlinePaste = { start: number; end: number; revision: string; category?: string }
 
 export function splicePastes(
   pastes: readonly InlinePaste[],
   start: number,
   end: number,
   cursor: number,
-  fold = false,
+  inserted: boolean | readonly InlinePaste[] = false,
 ): InlinePaste[] {
   const delta = cursor - end
   const result: InlinePaste[] = []
   for (const paste of pastes) {
     if (paste.end <= start) result.push(paste)
   }
-  if (fold && cursor > start) result.push({ start, end: cursor, revision: crypto.randomUUID() })
+  if (inserted === true && cursor > start)
+    result.push({ start, end: cursor, revision: crypto.randomUUID() })
+  if (typeof inserted !== 'boolean') {
+    for (const paste of inserted)
+      result.push({ ...paste, start: start + paste.start, end: start + paste.end })
+  }
   // An edit inside a paste leaves its text intact but retires its identity.
   for (const paste of pastes) {
     if (paste.start >= end)
