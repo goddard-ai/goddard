@@ -242,7 +242,11 @@ func (c *claude) chunk(kind, text string) error {
 	if kind == "agent_message_chunk" {
 		c.wroteText = true
 	}
-	return c.out.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": c.session, "update": object{"sessionUpdate": kind, "content": object{"type": "text", "text": text}}}})
+	return c.update(object{"sessionUpdate": kind, "content": object{"type": "text", "text": text}})
+}
+
+func (c *claude) update(update object) error {
+	return c.out.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": c.session, "update": update}})
 }
 
 func (c *claude) native(m object) error {
@@ -281,6 +285,21 @@ func (c *claude) native(m object) error {
 				}
 			}
 		}
+		if m["isReplay"] != true {
+			for _, value := range list(obj(m["message"])["content"]) {
+				b := obj(value)
+				if b["type"] != "tool_result" || str(b["tool_use_id"]) == "" {
+					continue
+				}
+				status := "completed"
+				if b["is_error"] == true {
+					status = "failed"
+				}
+				if err := c.update(object{"sessionUpdate": "tool_call_update", "toolCallId": b["tool_use_id"], "status": status, "rawOutput": b["content"]}); err != nil {
+					return err
+				}
+			}
+		}
 	case "stream_event":
 		e := obj(m["event"])
 		if e["type"] == "message_start" {
@@ -314,7 +333,17 @@ func (c *claude) native(m object) error {
 		suffix, matches := strings.CutPrefix(snapshot.String(), c.streamed.String())
 		c.streamed.Reset()
 		if matches {
-			return c.chunk("agent_message_chunk", suffix)
+			if err := c.chunk("agent_message_chunk", suffix); err != nil {
+				return err
+			}
+		}
+		for _, v := range list(message["content"]) {
+			b := obj(v)
+			if b["type"] == "tool_use" && str(b["id"]) != "" {
+				if err := c.toolCall(b); err != nil {
+					return err
+				}
+			}
 		}
 	case "result":
 		if err := c.usage(0, claudeWindow(obj(m["modelUsage"]), c.lastAssistantModel)); err != nil {
@@ -438,5 +467,29 @@ func (c *claude) usage(used, size uint64) error {
 	if used == 0 && size == 0 {
 		return nil
 	}
-	return c.out.Encode(object{"jsonrpc": "2.0", "method": "session/update", "params": object{"sessionId": c.session, "update": object{"sessionUpdate": "usage_update", "used": used, "size": size}}})
+	return c.update(object{"sessionUpdate": "usage_update", "used": used, "size": size})
+}
+
+func (c *claude) toolCall(b object) error {
+	title := str(b["name"])
+	kind := "other"
+	switch title {
+	case "Bash":
+		kind = "execute"
+	case "Read":
+		kind = "read"
+	case "Write", "Edit", "MultiEdit", "NotebookEdit":
+		kind = "edit"
+	case "WebFetch":
+		kind = "fetch"
+	case "WebSearch", "Grep", "Glob":
+		kind = "search"
+	case "Task", "Agent":
+		if description := strings.TrimSpace(str(obj(b["input"])["description"])); description != "" {
+			title = description
+		}
+	case "":
+		title = "Tool"
+	}
+	return c.update(object{"sessionUpdate": "tool_call", "toolCallId": b["id"], "title": title, "kind": kind, "status": "in_progress", "rawInput": b["input"]})
 }

@@ -191,6 +191,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	var finished, uncertain int
 	var providerError string
 	var tokens, window int
+	var startedRead, failedRead bool
 	var settlement struct {
 		Success bool
 		Summary string
@@ -221,6 +222,22 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal("Fx startup notice leaked into transcript")
 		}
 		switch msg.Event.Kind {
+		case "richActivity":
+			var item struct {
+				Kind, Title, Output string
+				Source              string `json:"source_id"`
+				Complete, Failed    bool
+			}
+			if err := json.Unmarshal(msg.Event.Payload, &item); err != nil {
+				t.Fatal(err)
+			}
+			if item.Kind == "fileRead" && item.Title == "Read" && item.Source == "read-fixture" {
+				if !item.Complete {
+					startedRead = true
+				} else if startedRead && item.Failed && item.Output == "fixture missing" {
+					failedRead = true
+				}
+			}
 		case "usageUpdated":
 			var usage struct{ ContextTokens, ContextWindow *int }
 			if err := json.Unmarshal(msg.Event.Payload, &usage); err != nil {
@@ -354,6 +371,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for finished <= i {
 			read()
 		}
+	}
+	if provider == "claude" && !failedRead {
+		t.Fatal("missing Claude tool start or failure")
 	}
 	if provider == "claude" && (tokens != 127 || window != 200000) {
 		t.Fatalf("Claude context usage = %d/%d", tokens, window)

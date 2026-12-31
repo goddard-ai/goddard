@@ -32,6 +32,8 @@ for line in sys.stdin:
             continue
         send("stream_event", event={"type":"content_block_delta","delta":{"type":"text_delta","text":"Claude stream"}})
         send("assistant", message={"model":"main","usage":{"input_tokens":999,"iterations":[{"input_tokens":555},{"input_tokens":20,"cache_read_input_tokens":100,"cache_creation_input_tokens":4,"output_tokens":3}]},"content":[{"type":"text","text":"Claude stream"}]})
+        send("assistant", message={"content":[{"type":"tool_use","id":"read-fixture","name":"Read","input":{"file_path":"fixture.txt"}}]})
+        send("user", message={"content":[{"type":"tool_result","tool_use_id":"read-fixture","is_error":True,"content":"fixture missing"}]})
         if msg["message"]["content"][0]["text"] == "input":
             send("control_request",request_id="question",request={"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Label?","header":"Release","options":[{"label":"fixture","description":"Fixture"}]}]}})
         else:
