@@ -749,6 +749,31 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
 		}
 		waitOutput(bossReply.Result.SessionID, "waiting")
+		received, err = os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sawRole := false
+		for _, line := range strings.Split(strings.TrimSpace(string(received)), "\n") {
+			var call struct {
+				Method string
+				Params struct{ Input []struct{ Text string } }
+			}
+			if json.Unmarshal([]byte(line), &call) != nil || call.Method != "turn/start" || len(call.Params.Input) != 1 {
+				continue
+			}
+			text := call.Params.Input[0].Text
+			if strings.Contains(text, "whose job title is Candidate Boss Actor") && strings.Contains(text, "Your supervisor is task "+firstChat) && strings.Contains(text, "Advance your assigned outcome.") && strings.HasSuffix(text, "</boss-persona>\n\ncancel") {
+				sawRole = true
+			}
+		}
+		if !sawRole {
+			t.Fatal("provider did not receive the employee role")
+		}
+		var employeePrompt string
+		if err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, bossReply.Result.SessionID).Scan(&employeePrompt); err != nil || employeePrompt != "cancel" {
+			t.Fatal("employee transcript changed", err)
+		}
 		helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER")
 		employeeCommand := func(args ...string) ([]byte, error) {
 			employee := bossReply.Result.SessionID

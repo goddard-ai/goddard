@@ -66,6 +66,20 @@ func (b *StableRuntimeBackend) SubmitBossDispatchPrompt(ctx context.Context, tas
 	}
 	input := storage.SubmittedPrompt{Message: prompt, SentByTask: &supervisor}
 	delivery := storage.StableSubmission{Input: prompt, BossDispatch: &identity}
+	if b.Start != nil && b.Start.EmployeePrompt != nil {
+		prefix, validate, err := b.Start.EmployeePrompt(ctx, task, supervisor, identity.Generation)
+		if err != nil {
+			return result, err
+		}
+		delivery.Input = prefix + prompt
+		ticket := authorize
+		authorize = func(ctx context.Context, conn *sql.Conn) error {
+			if err := ticket(ctx, conn); err != nil {
+				return err
+			}
+			return validate(ctx, conn)
+		}
+	}
 	for _, id := range []*string{&input.MessageID, &input.TurnID, &delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
 		*id, err = newID()
 		if err != nil {

@@ -109,6 +109,26 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		}, lease.Close, nil
 	}
+	runtime.Start.EmployeePrompt = func(ctx context.Context, task, supervisor string, generation uint64) (string, func(context.Context, *sql.Conn) error, error) {
+		raw, revision, err := boss.ReadSnapshot(ctx, db)
+		if err != nil {
+			return "", nil, err
+		}
+		prefix, err := boss.EmployeePersonaPrefix(raw, task, supervisor, generation)
+		if err != nil {
+			return "", nil, err
+		}
+		return prefix, func(ctx context.Context, conn *sql.Conn) error {
+			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
+			if err != nil {
+				return err
+			}
+			if current != revision {
+				return errors.New("Boss roster changed before employee prompt submission")
+			}
+			return nil
+		}, nil
+	}
 	runtime.Start.AuthorizeBossPrompt = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, func(), error) {
 		validate, release, err := authorizeBossChat(ctx, task)
 		if err != nil || validate == nil {
@@ -119,7 +139,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			release()
 			return "", nil, nil, err
 		}
-		prefix, err := boss.CoordinatorPersonaPrefix(raw, task)
+		prefix, err := boss.CoordinatorPersonaPrefix(raw, task, filepath.Join(owner.Root(), "boss", "files"))
 		if err != nil {
 			release()
 			return "", nil, nil, err
