@@ -18,7 +18,8 @@ export async function checkIntegrations(client: WakuClient, home: string) {
     { ...draft, name: 'Smoke tools', command: '/usr/bin/false', args: 'two words' },
     catalog.map((item) => item.id),
   )
-  if (typeof local === 'string') throw new Error('Invalid local MCP fixture.')
+  if (typeof local === 'string' || local.transport !== 'stdio')
+    throw new Error('Invalid local MCP fixture.')
   const id = local.id
   const config = Bun.file(join(home, '.copilot/mcp-config.json'))
   const entry = async () =>

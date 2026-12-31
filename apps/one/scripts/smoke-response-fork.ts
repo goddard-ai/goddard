@@ -14,7 +14,7 @@ import {
 import { createForkRecovery } from '../src/fork-recovery'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { findRecordedFork, forkResponse } from '../src/response-fork'
-import { readWorkspaceReview } from '../src/workspace-review-data'
+import { readLatestReviewTurn, readWorkspaceReview } from '../src/workspace-review-data'
 
 export async function checkResponseFork(
   client: WakuClient,
@@ -215,9 +215,16 @@ export async function checkResponseFork(
     )
     equal(git(cwd, 'rev-parse', copied.checkpoint.git_ref), commit)
     equal(git(cwd, 'rev-parse', originalRef), commit)
-    const review = await readWorkspaceReview(observer, cwd, {
-      lastTurn: { session_id: childId, turn_id: copied.id, turn_count: 2 },
-    })
+    // The parent has two later turns without checkpoints. Last turn should
+    // find the retained checkpoint there and the independent copy in the fork.
+    const parentSource = await readLatestReviewTurn(observer, source.id)
+    const forkSource = await readLatestReviewTurn(observer, childId)
+    ok(parentSource && forkSource)
+    deepEqual(parentSource.lastTurn, { session_id: source.id, turn_id: turn.id, turn_count: 2 })
+    deepEqual(forkSource.lastTurn, { session_id: childId, turn_id: copied.id, turn_count: 2 })
+    const review = await readWorkspaceReview(observer, cwd, forkSource)
+    const parentReview = await readWorkspaceReview(observer, cwd, parentSource)
+    equal(parentReview.patch, review.patch)
     ok(review.patch.includes('-original\n+answer two\n') && !review.patch.includes('later work'))
     const original = await observer.request({ type: 'hydrateSession', sessionId: source.id })
     ok(original.type === 'session' && original.session)

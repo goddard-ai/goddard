@@ -93,7 +93,7 @@ import { TerminalSession } from '../src/terminal-session'
 import { findRetainedTranscript } from '../src/transcript-find-pages'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readTaskChangeCounts, watchTaskChangeCounts } from '../src/task-change-counts'
-import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
+import { readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -1969,6 +1969,32 @@ async function checkLandingReconnect(
   }
 }
 
+// Exercise the same checkpoint selection as the Last turn control. Both
+// paths read the real daemon, with the window capability hidden on the second.
+async function checkLastTurnSource(client: WakuClient, task: AgentSession) {
+  if (!client.transcriptWindowsAvailable) throw new Error('The preview lacks transcript windows.')
+  const expected = task.turns[0]!
+  const read = async (windows: boolean) => {
+    const requests: string[] = []
+    const source = await readLatestReviewTurn({
+      transcriptWindowsAvailable: windows,
+      request(...args: Parameters<WakuClient['request']>) {
+        requests.push(args[0].type)
+        return client.request(...args)
+      },
+    } as WakuClient, task.id)
+    const route = windows ? 'readTranscriptWindow' : 'hydrateSession'
+    if (requests.length !== 1 || requests[0] !== route ||
+        source?.lastTurn.session_id !== task.id || source.lastTurn.turn_id !== expected.id ||
+        source.lastTurn.turn_count !== expected.turn_count)
+      throw new Error(`Last turn did not select the completed checkpoint via ${route} (${requests.join(', ')}).`)
+    return source
+  }
+  const bounded = await read(true)
+  await read(false)
+  return bounded
+}
+
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
   // The rewind preflight resolves a provider binary. This fixture has no
   // provider turns, so any attempt to invoke it must fail rather than run Codex.
@@ -2021,9 +2047,8 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
     window.window.turns.find((entry) => entry.id === turn.id)?.checkpoint?.files
   if (!files || !files.some((entry) => entry.path === 'unstaged.txt' && entry.additions === 1 && entry.deletions === 1))
     throw new Error('The bounded transcript did not carry the completed turn file details.')
-  const diff = await readWorkspaceReview(client, cwd, {
-    lastTurn: { session_id: task.id, turn_id: turn.id, turn_count: turn.turn_count },
-  })
+  const source = await checkLastTurnSource(client, task)
+  const diff = await readWorkspaceReview(client, cwd, source)
   if (!diff.patch.includes('-original\n+unwanted edit\n') || diff.patch.includes('later edit'))
     throw new Error('Reviewing a completed turn did not return its captured diff.')
   const reviewed = await inspectMessageRewind(client, target)
@@ -2898,6 +2923,8 @@ async function checkRepairedCheckpoint(client: WakuClient, task: AgentSession, r
       !indexed || indexed.checkpoint?.git_ref !== turn.checkpoint?.git_ref ||
       indexed.checkpoint?.files[0]?.path !== 'unstaged.txt')
     throw new Error('The bundled daemon did not preserve the repaired checkpoint and revision.')
+  await checkLastTurnSource(client, task)
+  console.log('Last turn selected the repaired checkpoint by bounded read and legacy hydration.')
 }
 
 const legacyTaskDraft = 'Unsent GPUI follow-up\nKeep the café example.'
