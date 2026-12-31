@@ -375,6 +375,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		persistentCodex := strings.Contains(capabilities.AdapterVersions["codex"], "+persistent.")
 
 		var integrationAddress, integrationToken string
+		var files *integrations.FileDelivery
 		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
 			credentials := &integrations.CredentialManager{Store: secretStore}
 			settings.ConnectIntegration = func(ctx context.Context, current []byte, id, variant, key string, providers json.RawMessage) (json.RawMessage, error) {
@@ -424,6 +425,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			defer listener.Close()
 			defer proxy.Close()
 			integrationAddress, integrationToken = listener.Addr().String(), token
+			files = &integrations.FileDelivery{Home: home, Address: integrationAddress, Token: token, Read: readSettings}
+			settings.RefreshIntegrations = func() {
+				files.Refresh(func(provider string) { fmt.Fprintf(stderr, "could not sync %s integration configuration\n", provider) })
+			}
+			settings.RefreshIntegrations()
 			go func() {
 				if err := proxy.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 					fmt.Fprintln(stderr, "integration proxy stopped")
@@ -433,6 +439,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 		codexStdio := strings.Contains(capabilities.AdapterVersions["codex"], "+stdio-mcp.1")
 		validateMCP = func(current, proposed []byte) error {
+			if files != nil {
+				return files.Validate(current, proposed, codexStdio)
+			}
 			return integrations.ValidateStableMCPUpdate(current, proposed, codexStdio, integrationAddress, integrationToken)
 		}
 
@@ -466,7 +475,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				}
 				return storage.SubagentChoices(raw, provider)
 			},
-			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
+			LaunchMCP: func(provider string, managed bool) (storage.CodexMCPLaunch, error) {
+				if files.Handles(provider) {
+					return storage.CodexMCPLaunch{}, files.Prepare(provider, managed)
+				}
 				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)
 			},
 			OnIngressExit: func(_, _ string, err error) {

@@ -119,11 +119,15 @@ func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, 
 // ValidateStableMCPUpdate permits changing launch-time Codex configuration
 // while preserving the effective settings of providers with unported delivery.
 func ValidateStableMCPUpdate(current, proposed []byte, codexStdio bool, proxyAddress, proxyToken string) error {
-	oldOther, err := otherProviderMCPSettings(current)
+	return validateStableMCPUpdate(current, proposed, codexStdio, proxyAddress, proxyToken, nil)
+}
+
+func validateStableMCPUpdate(current, proposed []byte, codexStdio bool, proxyAddress, proxyToken string, files *FileDelivery) error {
+	oldOther, err := otherProviderMCPSettings(current, files)
 	if err != nil {
 		return err
 	}
-	newOther, err := otherProviderMCPSettings(proposed)
+	newOther, err := otherProviderMCPSettings(proposed, files)
 	if err != nil {
 		return err
 	}
@@ -140,7 +144,7 @@ type enabledMCPSettings struct {
 	Servers      []storage.MCPServerSetting   `json:"mcp_servers"`
 }
 
-func otherProviderMCPSettings(snapshot []byte) (enabledMCPSettings, error) {
+func otherProviderMCPSettings(snapshot []byte, files *FileDelivery) (enabledMCPSettings, error) {
 	var settings enabledMCPSettings
 	if err := json.Unmarshal(snapshot, &settings); err != nil {
 		return enabledMCPSettings{}, err
@@ -150,13 +154,13 @@ func otherProviderMCPSettings(snapshot []byte) (enabledMCPSettings, error) {
 		return configured, nil
 	}
 	for _, server := range settings.Servers {
-		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool { return id == "codex" })
+		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool { return id == "codex" || files.Handles(id) })
 		if len(server.Providers) != 0 {
 			configured.Servers = append(configured.Servers, server)
 		}
 	}
 	for _, integration := range settings.Integrations {
-		integration.Providers = slices.DeleteFunc(integration.Providers, func(id string) bool { return id == "codex" })
+		integration.Providers = slices.DeleteFunc(integration.Providers, func(id string) bool { return id == "codex" || files.Handles(id) })
 		if len(integration.Providers) != 0 {
 			configured.Integrations = append(configured.Integrations, integration)
 		}

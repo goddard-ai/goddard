@@ -263,9 +263,21 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 		}
 	}
 	if mode == "ask" || named {
-		settings, err := json.Marshal(map[string]any{"subagents_enabled": named,
+		doc := map[string]any{"subagents_enabled": named,
 			"provider_route_classes":  map[string]any{provider: map[string]any{"easy": map[string]string{"model": "fixture-fast", "effort": "low"}}},
-			"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}})
+			"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}}
+		if provider == "copilot" {
+			doc["integrations_enabled"] = true
+			doc["mcp_servers"] = []map[string]any{
+				{"id": "local", "providers": []string{"copilot"}, "transport": "stdio", "command": "fixture-mcp", "args": []string{"serve"}, "env": map[string]string{"FIXTURE_VALUE": "local-only"}},
+				{"id": "remote", "providers": []string{"copilot"}, "transport": "http", "url": "https://example.invalid", "headers": map[string]string{"Authorization": "upstream-only"}},
+				{"id": "other", "providers": []string{"claude"}, "transport": "stdio", "command": "other"},
+			}
+			if err := os.WriteFile(filepath.Join(repo, "mcp"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		settings, err := json.Marshal(doc)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -461,6 +473,26 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal(err)
 		}
 		for read() != id {
+		}
+	}
+	if provider == "copilot" && mode == "ask" {
+		raw, err := os.ReadFile(filepath.Join(home, ".goddard", "settings.json"))
+		var settings map[string]any
+		if err != nil || json.Unmarshal(raw, &settings) != nil {
+			t.Fatal("missing fixture settings")
+		}
+		checkFile := func(enabled bool) {
+			t.Helper()
+			data, err := os.ReadFile(filepath.Join(home, ".copilot", "mcp-config.json"))
+			if err != nil || bytes.Contains(data, []byte("goddard_local")) != enabled || bytes.Contains(data, []byte("goddard_remote")) != enabled || bytes.Contains(data, []byte("upstream-only")) {
+				t.Fatal("Copilot file did not track daemon integration settings")
+			}
+		}
+		checkFile(true)
+		for _, enabled := range []bool{false, true} {
+			settings["integrations_enabled"] = enabled
+			send(map[string]any{"type": "updateSettings", "settings": settings})
+			checkFile(enabled)
 		}
 	}
 	var windowChoice, serviceTier, preset any

@@ -33,6 +33,18 @@ while True:
     if method=="connect":
         send(id=req["id"],result={"ok":True,"protocolVersion":3,"version":"fixture"})
     elif method in ("session.create","session.resume"):
+        assert "mcpServers" not in params
+        if os.path.exists("mcp"):
+            path = os.path.expanduser("~/.copilot/mcp-config.json")
+            assert os.stat(path).st_mode & 0o077 == 0
+            with open(path) as f:
+                servers = json.load(f)["mcpServers"]
+            assert set(servers)=={"goddard_local","goddard_remote"}
+            assert servers["goddard_local"]=={"command":"fixture-mcp","args":["serve"],"env":{"FIXTURE_VALUE":"local-only"}}
+            remote = servers["goddard_remote"]
+            assert remote["type"]=="http" and remote["url"].startswith("http://127.0.0.1:") and remote["url"].endswith("/mcp/remote")
+            assert remote["headers"]["Authorization"].startswith("Bearer ")
+            assert "upstream-only" not in json.dumps(servers) and "FIXTURE_VALUE" not in os.environ
         if os.path.exists("named"):
             agents = {a["name"]:a for a in params["customAgents"]}
             assert len(agents)==4 and "tools" not in agents["goddard-default"]

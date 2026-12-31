@@ -22,6 +22,7 @@ func SyncJSONProviderConfig(path string, keyPath []string, entries map[string]js
 		}
 	}
 	raw, err := os.ReadFile(path)
+	original, missing := raw, errors.Is(err, os.ErrNotExist)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("read provider config: %w", err)
 	}
@@ -76,7 +77,10 @@ func SyncJSONProviderConfig(path string, keyPath []string, entries map[string]js
 	if err != nil {
 		return errors.New("invalid provider configuration")
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+	if bytes.Equal(original, encoded) {
+		return nil
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create provider config directory: %w", err)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".goddard-config-*")
@@ -91,6 +95,11 @@ func SyncJSONProviderConfig(path string, keyPath []string, entries map[string]js
 	}
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("close provider config: %w", err)
+	}
+	// A provider may write its own preferences while we encode the merge.
+	current, err := os.ReadFile(path)
+	if (missing && !errors.Is(err, os.ErrNotExist)) || (!missing && (err != nil || !bytes.Equal(original, current))) {
+		return errors.New("provider configuration changed during sync")
 	}
 	if err = os.Rename(tmpPath, path); err != nil {
 		return fmt.Errorf("replace provider config: %w", err)

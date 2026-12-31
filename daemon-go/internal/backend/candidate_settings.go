@@ -16,6 +16,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	RefreshIntegrations     func()
 	ComputerUsePrincipal    func(context.Context, string) (bool, error)
 	PlanProviders           *FixtureProviderProbeBackend
 	resetCreditMu           sync.Mutex
@@ -225,6 +226,9 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 		if err != nil {
 			return nil, err
 		}
+		if b.RefreshIntegrations != nil {
+			b.RefreshIntegrations()
+		}
 		_ = b.Hub.BroadcastSettingsChanged(updated, transport.SubscriptionFromContext(ctx))
 		if authorizeID != nil {
 			if err := b.BeginIntegrationAuth(*authorizeID); err != nil {
@@ -257,6 +261,9 @@ func (b *CandidateSettingsBackend) CompleteIntegrationAuth(commit func([]byte) (
 	updated, err := commit(current)
 	if err != nil {
 		return err
+	}
+	if b.RefreshIntegrations != nil {
+		b.RefreshIntegrations()
 	}
 	return b.Hub.BroadcastSettingsChanged(updated, nil)
 }
