@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	InstructionPins   func(context.Context, string, json.RawMessage) (any, error)
 	PersonaDefaults   func(context.Context, string) (any, error)
 	ReportBlocker     func(context.Context, string, string) error
 	EditRoster        func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
@@ -66,6 +67,22 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "instructionPin":
+		if b.Enabled == nil || !b.Enabled(ctx) || b.InstructionPins == nil {
+			return nil, errors.New("instruction pins are unavailable")
+		}
+		op, err := bossOperationFields(fields["operation"], "type", "action")
+		if err != nil {
+			return nil, err
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		result, err := b.InstructionPins(ctx, agent, op["action"])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
 	case "reportBlocker":
 		if agent == "" {
 			return nil, errors.New("only a Boss employee can report a blocker")

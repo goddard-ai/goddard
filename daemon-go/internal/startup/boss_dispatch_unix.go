@@ -541,6 +541,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		InstructionPins: func(ctx context.Context, caller string, action json.RawMessage) (any, error) {
+			return gate.InstructionPins(ctx, db, caller, action, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
+		},
 		PersonaDefaults: func(ctx context.Context, caller string) (any, error) {
 			var result any
 			err := withBossState(ctx, caller, "only the boss or a human can inspect persona defaults", func(raw json.RawMessage) error {

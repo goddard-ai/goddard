@@ -893,12 +893,24 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("provider received %d turns with the updated Boss chat model, want 1", configuredTurns)
 		}
 
+		if helper != "" {
+			pin := exec.CommandContext(ctx, helper, "boss", "instructions", "pin", "--text", "Preserve fixture notes", "--retire-when", "After review", "--source-session", firstChat, "--source-message", "20000000-0000-4000-8000-000000000043", "--output", "json")
+			pin.Dir = bossWorkspace
+			pin.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + firstChat, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", firstChat, "ingress.json")}
+			if out, err := pin.CombinedOutput(); err != nil || !strings.Contains(string(out), "Preserve fixture notes") || !strings.Contains(string(out), "abandon") {
+				t.Fatalf("scoped instruction pin: %v %s", err, out)
+			}
+		}
 		send("20000000-0000-4000-8000-000000000044", map[string]any{
 			"type": "prompt", "prompt": "cancel", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000045", "messageId": "20000000-0000-4000-8000-000000000046",
 		}, firstChat)
 		waitOutput(firstChat, "waiting")
 		if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
+			received, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl"))
+			if err != nil || !strings.Contains(string(received), "Preserve fixture notes") || !strings.Contains(string(received), "Retire when: After review") {
+				t.Fatal("provider did not receive the scoped pin", err)
+			}
 			command := exec.CommandContext(ctx, helper, "boss", "assist", "--title", "Candidate Boss Assistant",
 				"--text", "assistant-answer", "--project", projectDir, "--model", "fixture", "--output", "json")
 			command.Dir = bossWorkspace
