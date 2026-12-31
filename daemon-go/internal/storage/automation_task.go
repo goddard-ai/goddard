@@ -19,14 +19,37 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 // AgentChild binds the sender posture read during selection to the same
 // durable request and source route when the child is inserted.
 type AgentChild struct {
+	Workspace                                        *string
 	FirstPrompt                                      SubmittedPrompt
 	ID, Provider, Model, Title, Sender, Mode, Effort string
 	Parent                                           map[string]json.RawMessage
 	Authorize                                        func(context.Context, *sql.Conn, string, string) error
 }
 
+// CheckAgentParent verifies the pending request before any checkout is
+// created. Do not hold SQLite or the host controller across Git operations.
+func (s *LiveSessions) CheckAgentParent(ctx context.Context, sender string, authorize func(context.Context, *sql.Conn, string) error) error {
+	a, ok := runtimeipc.IngressAuthorityFromContext(ctx)
+	if !ok || !isDeferredAgentCreate(a.Request) || authorize == nil {
+		return errors.New("agent creation authority unavailable")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	if err := verifyPermissionOwner(ctx, conn, a, sender); err != nil {
+		return err
+	}
+	return authorize(ctx, conn, sender)
+}
+
 func (s *LiveSessions) CreateAgentChild(ctx context.Context, child AgentChild, project Project, register bool, now uint64) error {
-	return s.createLocalTask(ctx, child.ID, child.Provider, child.Model, child.Title, project, register, nil, now, &child)
+	return s.createLocalTask(ctx, child.ID, child.Provider, child.Model, child.Title, project, register, child.Workspace, now, &child)
 }
 
 func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, selectedModel, title string, project Project, register bool, workspace *string, now uint64, child *AgentChild) error {

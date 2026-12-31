@@ -506,6 +506,34 @@ func testCandidate(t *testing.T, host string) {
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN messages m ON s.id=m.session_id WHERE s.id=? AND s.spawn_group_root=? AND s.title='Fixture child' AND s.provider='codex' AND s.model='fixture' AND json_extract(s.task_configuration,'$.configuration.options.mode')='ask' AND m.sent_by_task=? AND m.content='assistant-answer'`, child.ID, task, task).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("child did not inherit access, group or sender: count %d: %v", n, err)
 			}
+			repo := filepath.Join(t.TempDir(), "fixture-project")
+			if err := os.Mkdir(repo, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, args := range [][]string{{"init", "-b", "main"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "fixture"}} {
+				git := exec.CommandContext(ctx, "git", args...)
+				git.Dir = repo
+				if out, err := git.CombinedOutput(); err != nil {
+					t.Fatalf("prepare child repository: %v %s", err, out)
+				}
+			}
+			checkout := exec.CommandContext(ctx, helper, "create", "--project", repo, "--workspace", "worktree", "--base-branch", "main", "--text", "assistant-answer", "--output", "json")
+			checkout.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + child.ID, "GODDARD_RUNTIME_REQUEST_ID=21000000-0000-4000-8000-000000000012", "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", child.ID, "ingress.json")}
+			out, err = checkout.CombinedOutput()
+			var nested struct {
+				ID string `json:"task_id"`
+			}
+			if err != nil || json.Unmarshal(out, &nested) != nil || nested.ID == "" {
+				t.Fatalf("agent worktree create: %s %v", out, err)
+			}
+			waitOutput(nested.ID, "assistant done")
+			var path string
+			if err := db.QueryRowContext(ctx, `SELECT json_extract(workspace,'$.path') FROM sessions WHERE id=? AND spawn_group_root=? AND json_extract(workspace,'$.kind')='worktree' AND json_extract(workspace,'$.baseBranch')='main'`, nested.ID, task).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(path, "provider-starts.txt")); err != nil || path == repo {
+				t.Fatalf("nested provider worktree: %v", err)
+			}
 			runtime = previous
 		}
 		openCommand := map[string]any{

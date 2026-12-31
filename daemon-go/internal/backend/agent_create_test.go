@@ -30,6 +30,11 @@ func TestAgentChildSelection(t *testing.T) {
 	if mode, _, _, err := selection(`,"runtimeMode":"fullAccess","environment":"cloud"`); err != nil || mode != "ask" {
 		t.Fatalf("request overrode inherited access: %s %v", mode, err)
 	}
+	for _, extra := range []string{"", `,"baseBranch":" "`, `,"baseBranch":"--help"`} {
+		if _, _, err := selectAgentChild(json.RawMessage(`{"type":"agentCreateSession","workspace":"worktree","project":"/fixture","prompt":"hello"`+extra+`}`), parent); err == nil {
+			t.Fatalf("invalid worktree accepted %s", extra)
+		}
+	}
 	for _, environment := range []string{`"sandbox"`, `"cloud"`, `{"kind":"sandbox"}`} {
 		parent["environment"] = json.RawMessage(environment)
 		if _, _, _, err := selection(""); err == nil {

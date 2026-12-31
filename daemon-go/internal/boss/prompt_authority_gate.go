@@ -113,6 +113,23 @@ func (l *PromptAuthorityLease) AuthorizeLocalPrompt(ctx context.Context, conn *s
 	return nil
 }
 
+// AuthorizeLocalParent checks the existing sender before a child has a
+// session row. Creation rechecks both rows before committing the child.
+func (l *PromptAuthorityLease) AuthorizeLocalParent(ctx context.Context, conn *sql.Conn, source string) error {
+	route, err := l.resolveRoute(ctx, conn, source, source, true)
+	if err != nil || route.Kind != PromptRouteOrdinary || route.Target != source || route.Sender.Managed() || route.Sender.EmployeeIncludingRetired() {
+		return storage.ErrAgentPromptDenied
+	}
+	var allowed bool
+	if err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions WHERE id=? AND boss_managed=0 AND archived_at IS NULL AND friend_peer_id IS NULL)`, source).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return storage.ErrAgentPromptDenied
+	}
+	return nil
+}
+
 func (l *PromptAuthorityLease) resolveRoute(ctx context.Context, conn *sql.Conn, source, target string, allowUninitialized bool) (PromptRoute, error) {
 	if l == nil {
 		return PromptRoute{}, errors.New("Boss authority lease is closed")

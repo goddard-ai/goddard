@@ -39,8 +39,18 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	if err != nil {
 		return selection, child, err
 	}
-	if json.Unmarshal(raw, &selection) != nil || strings.TrimSpace(selection.Prompt) == "" || !filepath.IsAbs(selection.Project) || selection.Workspace != "local" {
-		return selection, child, errors.New("agent creation requires a local workspace, absolute project and prompt")
+	if json.Unmarshal(raw, &selection) != nil || strings.TrimSpace(selection.Prompt) == "" || !filepath.IsAbs(selection.Project) || (selection.Workspace != "local" && selection.Workspace != "worktree") {
+		return selection, child, errors.New("agent creation requires a local or worktree workspace, absolute project and prompt")
+	}
+	if selection.Workspace == "worktree" {
+		if selection.BaseBranch == nil {
+			return selection, child, errors.New("worktree sessions require a base branch")
+		}
+		base := strings.TrimSpace(*selection.BaseBranch)
+		if base == "" || strings.HasPrefix(base, "-") || strings.ContainsRune(base, 0) {
+			return selection, child, errors.New("invalid worktree base branch")
+		}
+		selection.BaseBranch = &base
 	}
 	child.Title = "New task"
 	if selection.Title != nil {
@@ -94,7 +104,7 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	return selection, child, nil
 }
 
-func (c *agentTaskCreator) persist(ctx context.Context, live *storage.LiveSessions, child storage.AgentChild, project storage.Project, register bool, now uint64) error {
+func (c *agentTaskCreator) withAuthority(work func(*boss.PromptAuthorityLease) error) error {
 	if !c.settings.mu.TryLock() {
 		return errors.New("settings are changing, retry agent creation")
 	}
@@ -114,8 +124,7 @@ func (c *agentTaskCreator) persist(ctx context.Context, live *storage.LiveSessio
 		return err
 	}
 	defer lease.Close()
-	child.Authorize = lease.AuthorizeLocalPrompt
-	return live.CreateAgentChild(ctx, child, project, register, now)
+	return work(lease)
 }
 
 func (b *StableRuntimeBackend) createChild(ctx context.Context, request transport.Request, sender string) (json.RawMessage, error) {
@@ -184,7 +193,7 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 		return nil, err
 	}
 	defer release()
-	if err := b.createAgentTask.persist(ctx, b.Sessions, child, project, register, now); err != nil {
+	if err := b.persistChild(ctx, child, selection, project, register, now); err != nil {
 		return nil, err
 	}
 	b.Hub.BroadcastTaskStateChanged(nil)
@@ -207,4 +216,38 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 		return nil, fmt.Errorf("created task %s could not submit its first prompt: %w", child.ID, err)
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentSessionCreated", "sessionId": child.ID}})
+}
+
+func (b *StableRuntimeBackend) persistChild(ctx context.Context, child storage.AgentChild, selection childSelection, project storage.Project, register bool, now uint64) error {
+	var checkout string
+	if selection.Workspace == "worktree" {
+		err := b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
+			return b.Sessions.CheckAgentParent(ctx, child.Sender, lease.AuthorizeLocalParent)
+		})
+		if err != nil {
+			return err
+		}
+		created, err := createWorkspaceWorktree(ctx, project.Path, nil, selection.BaseBranch, false, nil)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(map[string]string{"kind": "worktree", "path": created.Path, "name": created.Name, "baseBranch": *selection.BaseBranch})
+		if err != nil {
+			return err
+		}
+		saved := string(raw)
+		child.Workspace = &saved
+		checkout = created.Path
+	}
+	err := b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
+		child.Authorize = lease.AuthorizeLocalPrompt
+		return b.Sessions.CreateAgentChild(ctx, child, project, register, now)
+	})
+	if err != nil {
+		if checkout != "" {
+			return fmt.Errorf("created worktree %q requires reconciliation: %w", checkout, err)
+		}
+		return err
+	}
+	return nil
 }
