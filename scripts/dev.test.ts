@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -43,6 +43,9 @@ if (name === "bundle-stub") {
     for (const exe of ["Goddard", "Goddard Debug", "goddard-daemon", "goddard-debug-daemon", "goddard_js_repl"]) {
       writeFileSync(join(macos, exe), exe.includes("daemon") ? daemon : "#!/bin/sh\\nexec sleep 3600\\n");
       chmodSync(join(macos, exe), 0o755);
+    }
+    if (process.env.GODDARD_BUNDLE_GO_DAEMON === "1") {
+      for (const helper of ["goddard-iroh", "waku-runtime-host"]) writeFileSync(join(macos, helper), "");
     }
     writeFileSync(join(resources, "goddard-agent"), "#!/bin/sh\\nexit 0\\n");
     chmodSync(join(resources, "goddard-agent"), 0o755);
@@ -498,3 +501,48 @@ if (process.argv.includes("list")) {
     await rm(root, { recursive: true, force: true });
   }
 }, 20_000);
+
+test("Go debug builds use separate lanes and compile both runtime helpers", async () => {
+  const { root, env, bin, dataDir } = await makeWorkspace("goddard-dev-go-");
+  const argsPath = join(root, "build-args");
+  await writeFile(join(bin, "mbx"), `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(process.env.BUILD_ARGS, process.argv.slice(2).join(" ") + "\\n");
+`);
+  let output = "";
+  const terminal = new Bun.Terminal({
+    cols: 240,
+    rows: 40,
+    data(_terminal, bytes) { output += new TextDecoder().decode(bytes); },
+  });
+  const child = Bun.spawn([process.execPath, devScript, "--wait"], {
+    env: { ...env, GODDARD_BUNDLE_GO_DAEMON: "1", BUILD_ARGS: argsPath },
+    terminal,
+  });
+  try {
+    await waitFor(() => output.includes("Daemon listening") || child.exitCode !== null, 15000, "Go daemon startup");
+    expect(output).toContain("Daemon listening");
+    const args = await readFile(argsPath, "utf8");
+    expect(args).toContain("--bin goddard-iroh");
+    expect(args).toContain("--bin waku-runtime-host");
+    expect(args).toContain("--bin goddard-agent");
+    expect(args).not.toContain("--package waku-daemon");
+    expect(existsSync(join(dataDir, "debug", "go", "Goddard Debug.app"))).toBe(true);
+    terminal.write("q\n");
+    expect(await child.exited).toBe(0);
+    const rust = Bun.spawn([process.execPath, devScript, "--no-build"], {
+      env, stdout: "pipe", stderr: "pipe",
+    });
+    expect(await rust.exited).toBe(1);
+    const stderr = await new Response(rust.stderr).text();
+    const stdout = await new Response(rust.stdout).text();
+    expect(stdout + stderr).toContain("no completed build to launch");
+  } finally {
+    if (child.exitCode === null) {
+      child.kill();
+      await child.exited;
+    }
+    terminal.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30000);

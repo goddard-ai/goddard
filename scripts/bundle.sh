@@ -9,10 +9,6 @@ if [ "$#" -gt 2 ] || { [ -n "$debug_icon_override" ] && [ "$debug_icon_override"
 fi
 cargo_target_dir="${CARGO_TARGET_DIR:-target}"
 go_daemon_candidate="${GODDARD_BUNDLE_GO_DAEMON:-0}"
-if [ "$go_daemon_candidate" = "1" ] && [ "$profile" = "debug" ]; then
-  echo "bundle: the Go daemon candidate requires a release or nightly bundle" >&2
-  exit 2
-fi
 # Shared build cache (see scripts/cache-dir.ts): worktrees share the codesign
 # identity, downloaded SDKs, and compiled helpers instead of resolving them
 # per checkout.
@@ -264,8 +260,10 @@ if [ "$go_daemon_candidate" = "1" ]; then
   bundle_daemon_directory="$(cd "$contents/MacOS" && pwd)"
   (
     cd daemon-go
+    go_ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1"
+    if [ "$profile" = "debug" ]; then go_ldflags="-X main.debugBuild=1"; fi
     CGO_ENABLED=1 GOOS=darwin GOARCH="$(go env GOHOSTARCH)" \
-      ./scripts/go-with-whistle.sh build -trimpath -ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1" -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
+      ./scripts/go-with-whistle.sh build -trimpath -ldflags="$go_ldflags" -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
   )
   install -m 0755 "${GODDARD_IROH_BIN:-$cargo_target_dir/$profile/goddard-iroh}" "$iroh_executable"
   install -m 0755 "${WAKU_RUNTIME_HOST_BIN:-$cargo_target_dir/$profile/waku-runtime-host}" "$runtime_host_executable"
@@ -328,6 +326,10 @@ else
   codesign --force --options runtime --sign "$codesign_identity" "$sparkle_framework"
   codesign --force --options runtime --identifier "$bundle_identifier.js-repl" --sign "$codesign_identity" "$repl_executable"
   codesign --force --options runtime --identifier "$bundle_identifier.daemon" --sign "$codesign_identity" "$daemon_executable"
+  if [ "$go_daemon_candidate" = "1" ]; then
+    codesign --force --options runtime --identifier "$bundle_identifier.iroh" --sign "$codesign_identity" "$iroh_executable"
+    codesign --force --options runtime --identifier "$bundle_identifier.runtime-host" --sign "$codesign_identity" "$runtime_host_executable"
+  fi
   codesign --force --options runtime --identifier "$bundle_identifier.agent" --sign "$codesign_identity" "$agent_executable"
   codesign --force --options runtime --entitlements scripts/goddard.entitlements --sign "$codesign_identity" "$bundle"
 fi

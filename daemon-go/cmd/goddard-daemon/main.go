@@ -43,6 +43,21 @@ func main() {
 	}
 }
 
+// Only debug bundles use the watcher's data directory. An empty root would
+// silently select release storage in startup.OpenState.
+var debugBuild string
+
+func daemonDataRoot(debug bool) (string, error) {
+	if !debug {
+		return "", nil
+	}
+	dir := os.Getenv("GODDARD_DATA_DIR")
+	if dir == "" {
+		return "", errors.New("debug daemon requires GODDARD_DATA_DIR")
+	}
+	return filepath.Abs(dir)
+}
+
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("goddard-daemon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -96,7 +111,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if addr := listener.Addr().(*net.TCPAddr); !addr.IP.IsLoopback() && !*allowRemote {
 		return fmt.Errorf("refusing non-loopback daemon bind %s; pass --allow-non-loopback only after configuring authentication and exact browser origins", addr)
 	}
-	state, err := startup.OpenState(ctx, "", nil, func(format string, args ...any) {
+	dataRoot, err := daemonDataRoot(debugBuild == "1")
+	if err != nil {
+		return err
+	}
+	state, err := startup.OpenState(ctx, dataRoot, nil, func(format string, args ...any) {
 		fmt.Fprintf(stderr, format+"\n", args...)
 	})
 	if err != nil {

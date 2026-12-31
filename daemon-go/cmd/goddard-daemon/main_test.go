@@ -1401,3 +1401,19 @@ func testParentShutdown(t *testing.T, idle bool) {
 		t.Fatal("daemon remained up after shutdown")
 	}
 }
+
+func TestDebugDataRoot(t *testing.T) {
+	t.Setenv("GODDARD_DEV_DATA_DIR", t.TempDir())
+	t.Setenv("GODDARD_DATA_DIR", "")
+	if _, err := daemonDataRoot(true); err == nil {
+		t.Fatal("missing watcher directory would open release storage")
+	}
+	dir := t.TempDir()
+	t.Setenv("GODDARD_DATA_DIR", dir)
+	if got, err := daemonDataRoot(true); err != nil || got != dir {
+		t.Fatalf("debug root = %q, %v", got, err)
+	}
+	if got, err := daemonDataRoot(false); err != nil || got != "" {
+		t.Fatalf("release root override = %q, %v", got, err)
+	}
+}

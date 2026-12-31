@@ -57,6 +57,11 @@ if (serveMode && !isMacOS) {
   console.error("[goddard-dev] --serve requires macOS.");
   process.exit(2);
 }
+const goDaemon = process.env.GODDARD_BUNDLE_GO_DAEMON === "1";
+if (goDaemon && !isMacOS) {
+  console.error("[goddard-dev] Go daemon app bundles require macOS.");
+  process.exit(2);
+}
 const profile = serveMode ? "nightly" : "debug";
 const appName = serveMode ? "Goddard" : "Goddard Debug";
 const targetDir = resolve(root, process.env.CARGO_TARGET_DIR || "target");
@@ -66,9 +71,12 @@ const developmentDataDir = process.env.GODDARD_DATA_DIR || join(root, "temp");
 // `mbx clean`/`gc` would delete the last completed build and lock the app out
 // until a rebuild finished. The layout mirrors target/debug.
 const stableDir = join(developmentDataDir, "debug");
+// Keep completed bundles separate so an immediate launch or --no-build
+// cannot pick up a daemon built with the other implementation.
+const runtimeDir = goDaemon ? join(stableDir, "go") : stableDir;
 const executableSuffix = process.platform === "win32" ? ".exe" : "";
 const appPath = isMacOS
-  ? join(stableDir, `${appName}.app`)
+  ? join(runtimeDir, `${appName}.app`)
   : join(targetDir, `debug/goddard${executableSuffix}`);
 const daemonPath = join(
   targetDir,
@@ -90,7 +98,7 @@ const lanes = ["a", "b", "c", "d"] as const;
 type Lane = (typeof lanes)[number];
 const laned = isMacOS;
 const laneDirectory = serveMode ? "release-lanes" : "lanes";
-const laneRoot = join(stableDir, laneDirectory);
+const laneRoot = join(runtimeDir, laneDirectory);
 const laneAppPath = (lane: Lane) => join(laneRoot, lane, `${appName}.app`);
 const laneLinkTarget = (lane: Lane) => join(laneDirectory, lane, `${appName}.app`);
 const laneMarkerPath = (lane: Lane) => join(laneRoot, lane, ".complete");
@@ -172,7 +180,7 @@ function migrateLegacyTargetState(): void {
     [join(legacyDir, basename(daemonTokenPath)), daemonTokenPath],
     [join(legacyDir, basename(daemonInfoPath)), daemonInfoPath],
   ];
-  if (laned && !serveMode) {
+  if (laned && !serveMode && !goDaemon) {
     moves.push([join(legacyDir, "lanes"), laneRoot]);
     moves.push([join(legacyDir, `${appName}.app`), appPath]);
   }
@@ -239,6 +247,7 @@ const watchedDirectories = [
   "resources",
   "locales",
   "scripts",
+  ...(goDaemon ? ["daemon-go"] : []),
 ];
 const watchedFiles = ["Cargo.toml", "Cargo.lock", "build.rs"];
 const rebuildDebounceMs = 1_000;
@@ -772,6 +781,9 @@ function adoptAppLanes(): void {
     const complete =
       existsSync(join(laneAppPath(lane), "Contents", "MacOS", appName)) &&
       existsSync(laneDaemonPath(lane)) &&
+      (!goDaemon || ["goddard-iroh", "waku-runtime-host"].every((name) =>
+        existsSync(join(dirname(laneDaemonPath(lane)), name)),
+      )) &&
       existsSync(join(laneAppPath(lane), "Contents", "Resources", "goddard-agent")) &&
       existsSync(laneMarkerPath(lane));
     if (complete) completeLanes.push(lane);
@@ -852,7 +864,7 @@ async function build(target: BuildTarget): Promise<boolean> {
         "--bin",
         "goddard_js_repl",
         // The release bundle embeds its own daemon next to the executable.
-        ...(serveMode
+        ...(serveMode && !goDaemon
           ? ["--package", "waku-daemon", "--bin", "goddard-daemon"]
           : []),
         "--package",
@@ -928,11 +940,16 @@ async function buildDaemon(publishRuntime = true): Promise<boolean> {
   if (
     !(await cargoBuild("daemon", [
       ...(serveMode ? ["--profile", profile] : []),
-      "--package",
-      "waku-daemon",
-      ...(serveMode ? [] : ["--features", "dev-binary"]),
-      "--bin",
-      serveMode ? "goddard-daemon" : "goddard-debug-daemon",
+      ...(goDaemon
+        ? [
+            "--package", "waku-share", "--bin", "goddard-iroh",
+            "--package", "waku-runtime-host", "--bin", "waku-runtime-host",
+          ]
+        : [
+            "--package", "waku-daemon",
+            ...(serveMode ? [] : ["--features", "dev-binary"]),
+            "--bin", serveMode ? "goddard-daemon" : "goddard-debug-daemon",
+          ]),
       "--package",
       "waku-agent",
       "--bin",
@@ -1786,6 +1803,7 @@ function targetForChange(
     protocolDirty = true;
     return "app";
   }
+  if (directory === "daemon-go") return "daemon";
   if (directory !== "crates" || filename === null) return "app";
   const relativePath = filename.toString().replaceAll("\\", "/");
   if (daemonOnlyCrates.has(relativePath.split("/", 1)[0])) {
