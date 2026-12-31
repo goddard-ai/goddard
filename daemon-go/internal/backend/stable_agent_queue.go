@@ -334,7 +334,7 @@ func (b *StableRuntimeBackend) LaunchPlanningSession(ctx context.Context, task s
 	if err != nil {
 		return err
 	}
-	if columns.Planning == nil || !columns.BossManaged || columns.Status != "idle" || columns.ArchivedAt != nil || b.Start == nil || b.Start.AuthorizeBossPrompt == nil || b.Start.AuthorizeBossChat == nil {
+	if columns.Planning == nil || !columns.BossManaged || columns.Status != "connecting" || columns.ArchivedAt != nil || b.Start == nil || b.Start.AuthorizeBossPrompt == nil || b.Start.AuthorizeBossChat == nil {
 		return errors.New("planning session is unavailable")
 	}
 	binary, err := resolve(ctx, columns.Provider)
@@ -364,7 +364,7 @@ func (b *StableRuntimeBackend) LaunchPlanningSession(ctx context.Context, task s
 		defer closeLease()
 	}
 	delivery := storage.StableSubmission{MessageID: seed.MessageID, Input: prefix}
-	for _, id := range []*string{&seed.TurnID, &delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
+	for _, id := range []*string{&delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
 		*id, err = runtimeUUID()
 		if err != nil {
 			return err
@@ -375,9 +375,5 @@ func (b *StableRuntimeBackend) LaunchPlanningSession(ctx context.Context, task s
 	return owner.SubmitPlanningSeed(ctx, seed, delivery, uint64(now.Unix()), uint64(now.UnixMilli()), func() {
 		payload, _ := json.Marshal(map[string]any{"message": seed.Message, "turnId": seed.TurnID, "messageId": seed.MessageID, "sentByTask": seed.SentByTask, "hidden": false, "reportTrigger": nil, "referenceContext": nil})
 		b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
-		if queue, e := b.Sessions.AgentQueuedMessages(task); e == nil {
-			payload, _ = json.Marshal(map[string]any{"messages": queue})
-			b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: payload}, true)
-		}
 	}, check)
 }

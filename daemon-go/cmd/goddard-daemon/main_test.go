@@ -1102,7 +1102,7 @@ func testCandidate(t *testing.T, host string) {
 		planner := planning.Result.Session.ID
 		waitOutput(planner, "before")
 		var body, sender string
-		if err := db.QueryRowContext(ctx, `SELECT content,sent_by_task FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, planner).Scan(&body, &sender); err != nil || sender != firstChat || !strings.HasPrefix(body, "Plan a fixture\n\n") || strings.Contains(body, "<boss-persona>") || !strings.Contains(body, "plans/design.md") {
+		if err := db.QueryRowContext(ctx, `SELECT MIN(content),MIN(sent_by_task) FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0 HAVING COUNT(*)=1`, planner).Scan(&body, &sender); err != nil || sender != firstChat || !strings.HasPrefix(body, "Plan a fixture\n\n") || strings.Contains(body, "<boss-persona>") || !strings.Contains(body, "plans/design.md") {
 			t.Fatalf("planning seed: %v %s %s", err, sender, body)
 		}
 		if received, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl")); err != nil || !strings.Contains(string(received), "your role is product designer. Draft and revise the design doc at plans/design.md") {

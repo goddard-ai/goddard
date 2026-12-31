@@ -160,3 +160,27 @@ func TestPromptTitleStripsInjectedContext(t *testing.T) {
 		t.Fatalf("truncated context became title: %q", got)
 	}
 }
+
+func TestPlanningSeedMatchesOnlyAdoptedFirstPrompt(t *testing.T) {
+	marker := "{}"
+	sender := "00000000-0000-4000-8000-000000000001"
+	seed := SubmittedPrompt{Message: "design", TurnID: "00000000-0000-4000-8000-000000000002", MessageID: "00000000-0000-4000-8000-000000000003", SentByTask: &sender}
+	cols, row, err := AdoptPlanningSeed(SessionColumns{BossManaged: true, Planning: &marker, Status: "idle"}, sessionFields{"turns": json.RawMessage("[]"), "messages": json.RawMessage("[]")}, seed, 42)
+	if err != nil || !matchesPlanningSeed(cols, row, seed) {
+		t.Fatal("lost adopted prompt", err)
+	}
+	changed := seed
+	changed.SentByTask = nil
+	if matchesPlanningSeed(cols, row, changed) {
+		t.Fatal("changed sender")
+	}
+	changed = seed
+	changed.Message = "other"
+	if matchesPlanningSeed(cols, row, changed) {
+		t.Fatal("changed request")
+	}
+	row["turns"] = json.RawMessage(strings.Replace(string(row["turns"]), `"provider_turn_started":false`, `"provider_turn_started":true`, 1))
+	if matchesPlanningSeed(cols, row, seed) {
+		t.Fatal("accepted already started turn")
+	}
+}

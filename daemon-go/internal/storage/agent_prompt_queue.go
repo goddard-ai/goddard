@@ -232,10 +232,3 @@ func (s *LiveSessions) HasBossQueue(ctx context.Context, task string) (bool, err
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM session_details WHERE session_id=? AND json_array_length(data,'$.queued_messages')>0)`, task).Scan(&queued)
 	return queued, err
 }
-
-// QueuePlanningSeed preserves the initial request across provider startup.
-// Only the creator can immediately consume this exact message and sender.
-func QueuePlanningSeed(snapshot sessionFields, seed SubmittedPrompt, now uint64) (sessionFields, error) {
-	candidate, _, err := appendAgentMessage(snapshot, seed.MessageID, seed.SentByTask, seed.Message, now)
-	return candidate, err
-}

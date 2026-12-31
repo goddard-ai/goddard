@@ -22,6 +22,7 @@ type SubmittedPrompt struct {
 	ReportTrigger, ReferenceContext json.RawMessage
 	Attachments                     []json.RawMessage
 	Presentation                    *PromptPresentation
+	planningSeed                    bool // the creator already committed this first turn
 	agentQueue                      bool // internal drain of the oldest daemon-owned agent entry
 }
 
@@ -357,4 +358,31 @@ func promptAttachmentBody(body string, attachments []map[string]any) string {
 		body = strings.TrimRightFunc(prefix, unicode.IsSpace)
 	}
 	return body
+}
+
+// AdoptPlanningSeed records the initial visible turn before provider startup.
+// A launch failure leaves a normal transcript that the client can retry.
+func AdoptPlanningSeed(cols SessionColumns, row sessionFields, seed SubmittedPrompt, now uint64) (SessionColumns, sessionFields, error) {
+	if !cols.BossManaged || cols.Planning == nil || cols.Status != "idle" || sessionStarted(row) {
+		return cols, nil, errors.New("planning seed requires a new managed task")
+	}
+	return projectPromptSubmission(cols, row, seed, now, now*1000)
+}
+
+func matchesPlanningSeed(cols SessionColumns, row sessionFields, p SubmittedPrompt) bool {
+	if !cols.BossManaged || cols.Planning == nil || cols.Status != "connecting" {
+		return false
+	}
+	var messages, turns []sessionFields
+	if json.Unmarshal(row["messages"], &messages) != nil || len(messages) != 1 || json.Unmarshal(row["turns"], &turns) != nil || len(turns) != 1 {
+		return false
+	}
+	m, t := messages[0], turns[0]
+	sender := ""
+	if p.SentByTask != nil {
+		sender = *p.SentByTask
+	}
+	return jsonString(t["id"]) == p.TurnID && jsonString(t["status"]) == "running" && !metadataBool(t, "provider_turn_started") &&
+		jsonString(m["id"]) == p.MessageID && jsonString(m["turn_id"]) == p.TurnID && jsonString(m["role"]) == "user" &&
+		!metadataBool(m, "hidden") && jsonString(m["content"]) == p.Message && jsonString(m["sent_by_task"]) == sender
 }

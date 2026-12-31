@@ -184,8 +184,8 @@ func TestCreateBossPlanPreservesSeedOnLaunchFailure(t *testing.T) {
 	if err != nil || cols.Model == nil || *cols.Model != "gpt-6.1-sol" || cols.ReasoningEffort == nil || *cols.ReasoningEffort != "medium" || cols.Title != "Draft" {
 		t.Fatalf("wrong saved defaults %v", err)
 	}
-	var queue []struct{ Content string }
-	if json.Unmarshal(row["queued_messages"], &queue) != nil || len(queue) != 1 || !strings.HasPrefix(queue[0].Content, "Plan my change\n\n") || !strings.Contains(queue[0].Content, "plans/draft.md") {
+	var messages []struct{ Content, Role string }
+	if json.Unmarshal(row["messages"], &messages) != nil || len(messages) != 1 || messages[0].Role != "user" || !strings.HasPrefix(messages[0].Content, "Plan my change\n\n") || !strings.Contains(messages[0].Content, "plans/draft.md") {
 		t.Fatal("missing planning seed")
 	}
 	if err = create("workspace/plans/draft.md"); err == nil || !strings.Contains(err.Error(), "already exists") {

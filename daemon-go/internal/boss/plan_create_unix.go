@@ -56,7 +56,7 @@ func (p *PlanRequest) Prepare(root string) error {
 	return nil
 }
 
-// CreatePlan commits the roster and the seed queue in the same write reservation.
+// CreatePlan commits the roster and the first turn in the same write reservation.
 // expected binds the sender and project used to construct the session.
 func (l *PromptAuthorityLease) CreatePlan(ctx context.Context, conn *sql.Conn, caller, task string, p PlanRequest, raw json.RawMessage, expected *int64, shell SessionWrite) error {
 	return queueAttemptTransaction(ctx, conn, func() error {

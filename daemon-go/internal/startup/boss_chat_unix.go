@@ -109,6 +109,10 @@ func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				seed.SentByTask = &sender
 			}
 			seed.Message = plan.Prompt
+			seed.TurnID, err = resourcebroker.NewReservationID()
+			if err != nil {
+				return err
+			}
 			seed.MessageID, err = resourcebroker.NewReservationID()
 			if err != nil {
 				return err
@@ -138,7 +142,7 @@ func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return err
 		}
 		if plan != nil {
-			session, err = storage.QueuePlanningSeed(session, seed, now)
+			cols, session, err = storage.AdoptPlanningSeed(cols, session, seed, now)
 			if err != nil {
 				return err
 			}

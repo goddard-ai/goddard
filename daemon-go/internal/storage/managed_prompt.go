@@ -131,7 +131,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		attachment.mu.Unlock()
 		return empty, errors.New("compaction requires an compatible idle runtime")
 	}
-	if prompt.agentQueue && (userStopped || busy) {
+	if (prompt.agentQueue || prompt.planningSeed) && (userStopped || busy) {
 		attachment.mu.Unlock()
 		return empty, errAgentPromptNotReady
 	}
@@ -161,6 +161,9 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	}
 	if bossAuthorize != nil && (!columns.BossManaged || columns.ArchivedAt != nil || metadataBool(snapshot, "incognito")) {
 		return empty, errors.New("Boss dispatch requires an active persistent managed session")
+	}
+	if prompt.planningSeed && !matchesPlanningSeed(columns, snapshot, prompt) {
+		return empty, errors.New("planning seed changed before submission")
 	}
 	var senderEvidence *agentPromptSenderEvidence
 	if prompt.agentQueue {
@@ -497,13 +500,14 @@ func (a *ManagedStableAttachment) compactInput(snapshot sessionFields) (string, 
 	return "", false
 }
 
-// SubmitPlanningSeed moves the original queue entry to the transcript under
-// fresh planner authority. Queue validation checks content, ID and sender.
+// SubmitPlanningSeed certifies the adopted task, sender and first turn before
+// committing a runtime intent. The persona only accompanies provider input.
 func (a *ManagedStableAttachment) SubmitPlanningSeed(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, now, millis uint64, notify func(), authorize func(context.Context, *sql.Conn) error) error {
 	if authorize == nil || delivery.BossDispatch != nil {
 		return errors.New("planning authority is unavailable")
 	}
-	prompt.agentQueue = true
+	prompt.planningSeed = true
+	delivery.Input += prompt.Message
 	_, err := a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, now, millis, notify, nil, authorize)
 	return err
 }
