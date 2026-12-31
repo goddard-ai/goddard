@@ -152,6 +152,7 @@ mod unix {
                     ("cursor", "WAKU_RUNTIME_CURSOR_BINARY", AcpFactory::cursor),
                     ("droid", "WAKU_RUNTIME_DROID_BINARY", AcpFactory::droid),
                     ("fx", "WAKU_RUNTIME_FX_BINARY", AcpFactory::fx),
+                    ("grok", "WAKU_RUNTIME_GROK_BINARY", AcpFactory::grok),
                     ("kimi", "WAKU_RUNTIME_KIMI_BINARY", AcpFactory::kimi),
                 ] {
                     let binary = std::env::var_os(key).map(PathBuf::from).or_else(|| {

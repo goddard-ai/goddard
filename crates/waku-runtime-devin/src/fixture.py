@@ -14,6 +14,12 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+grok = Path(sys.argv[0]).name == "grok"
+if grok:
+    assert sys.argv[1:] in (["agent","stdio"],["agent","--reasoning-effort","high","stdio"])
+    assert os.environ["GROK_OAUTH2_REFERRER"] == "waku"
+    config = []
+
 cursor = Path(sys.argv[0]).name == "cursor-agent"
 if cursor:
     config[1]["id"] = "effort"
@@ -73,6 +79,20 @@ for raw in sys.stdin:
                                    ["spec", "Normal", "auto-low", "auto-medium", "auto-high"]],
             }
         reply(request, session)
+    elif method == "session/set_model":
+        params = request["params"]
+        assert grok and params["sessionId"] == "original"
+        if params["modelId"] == "model-b":
+            assert params["_meta"]["reasoningEffort"] == "high"
+            with Path("config-writes").open("a") as writes:
+                writes.write(json.dumps({"configId":"model","value":params["modelId"]}) + "\n")
+                writes.write(json.dumps({"configId":"thought_level","value":params["_meta"]["reasoningEffort"]}) + "\n")
+        else:
+            assert params["modelId"] == "model-a"
+        if Path("wrong-effort").exists():
+            reply(request, {"modelId":params["modelId"],"reasoningEffort":"low"})
+        else:
+            reply(request, {"modelId":params["modelId"]})
     elif method == "session/set_mode":
         assert (droid or fx or agy or cursor) and request["params"]["sessionId"] == "original"
         Path("access-mode").write_text(request["params"]["modeId"])
@@ -107,6 +127,17 @@ for raw in sys.stdin:
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         pending = request
+        if grok:
+            meta = request["params"]["_meta"]
+            assert meta["requestId"] == meta["promptId"]
+            send({"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":{"sessionId":"original","promptId":"unrelated","stopReason":"end_turn"}})
+            if request["params"]["prompt"][0]["text"] == "silent-failure":
+                context = {"sessionId":"original","promptId":meta["promptId"]}
+                send({"jsonrpc":"2.0","method":"_x.ai/session/update","params":dict(context,update={"sessionUpdate":"turn_completed","stop_reason":"rate_limit"})})
+                send({"jsonrpc":"2.0","method":"_x.ai/session/prompt_complete","params":dict(context,stopReason="end_turn")})
+                reply(pending, {"stopReason":"end_turn"})
+                pending = None
+                continue
         if kimi and request["params"]["prompt"][0]["text"] == "silent-failure":
             import time
             reply(pending, {"stopReason":"end_turn"})
@@ -134,6 +165,11 @@ for raw in sys.stdin:
             else:
                 update_value = {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "echo"}}
             send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "original", "update": update_value}})
+        elif grok and request["params"]["prompt"][0]["text"] == "input":
+            send({"jsonrpc":"2.0","id":"original-input","method":"_x.ai/ask_user_question","params":{"method":"x.ai/ask_user_question","params":{"sessionId":"original","questions":[
+                {"id":"label","question":"Choose","options":[{"label":"fixture","preview":"Run fixture"}]},
+                {"id":"notes","question":"Notes","options":[{"label":"None"}]}
+            ]}}})
         elif cursor and request["params"]["prompt"][0]["text"] == "input":
             send({"jsonrpc":"2.0","id":"original-input","method":"cursor/ask_question","params":{"questions":[
                 {"id":"label","prompt":"Choose a label","options":[{"label":"fixture"}]},

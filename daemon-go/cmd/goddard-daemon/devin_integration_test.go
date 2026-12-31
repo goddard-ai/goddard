@@ -24,6 +24,11 @@ func TestCandidateDevinACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
 }
 
+func TestCandidateGrokACP(t *testing.T) {
+	t.Run("manual", func(t *testing.T) { testACP(t, "grok", "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, "grok", "ask", true) })
+}
+
 func TestCandidateCursorACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "cursor", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "cursor", "ask", true) })
@@ -74,7 +79,7 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		effortID = "reasoning_effort"
 		expected := map[string]string{"ask": "Normal", "autoAcceptEdits": "auto-low", "auto": "auto-medium", "fullAccess": "auto-high"}[mode]
 		raw = bytes.Replace(raw, []byte(`read_text() == "Normal"`), []byte(`read_text() == "`+expected+`"`), 1)
-	} else {
+	} else if provider != "grok" {
 		raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
 	}
 	if provider == "goose" && !readonly {
@@ -293,6 +298,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 		} else {
 			answers := []any{map[string]any{"questionId": "label", "answers": []string{"fixture"}}}
+			if provider == "grok" {
+				answers = append(answers, map[string]any{"questionId": "notes", "answers": []string{"custom"}})
+			}
 			if provider == "cursor" {
 				answers = append(answers, map[string]any{"questionId": "targets", "answers": []string{"two", "one"}})
 			}
@@ -335,7 +343,20 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		Content map[string]string
 	}
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
-	if provider == "cursor" {
+	if provider == "grok" {
+		var native map[string]any
+		if err != nil || json.Unmarshal(raw, &native) != nil {
+			t.Fatalf("Grok response: %v", err)
+		}
+		got, _ := json.Marshal(native)
+		want := `{"annotations":{"Choose":{"preview":"Run fixture"},"Notes":{"notes":"custom"}},"answers":{"Choose":["fixture"],"Notes":["Other"]},"outcome":"accepted"}`
+		if readonly {
+			want = `{"outcome":"cancelled"}`
+		}
+		if string(got) != want {
+			t.Fatalf("Grok answer: %s", got)
+		}
+	} else if provider == "cursor" {
 		var native struct{ Answers map[string]any }
 		if err != nil || json.Unmarshal(raw, &native) != nil || native.Answers == nil {
 			t.Fatalf("invalid Cursor response: %s %v", raw, err)
@@ -351,14 +372,18 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	} else if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
 	}
-	if provider == "kimi" && !readonly {
+	if (provider == "kimi" || provider == "grok") && !readonly {
 		send(map[string]any{"type": "prompt", "prompt": "silent-failure", "runtimeMode": mode,
 			"turnId": "40000000-0000-4000-8000-000000000102", "messageId": "40000000-0000-4000-8000-000000000202"})
 		for finished < 3 {
 			read()
 		}
-		if settlement.Success || settlement.Summary != "" || providerError != "fixture quota exhausted" {
-			t.Fatalf("expected the current Kimi wire failure, got %+v %q", settlement, providerError)
+		wantFailure := "fixture quota exhausted"
+		if provider == "grok" {
+			wantFailure = "Grok stopped: rate_limit"
+		}
+		if settlement.Success || settlement.Summary != "" || providerError != wantFailure {
+			t.Fatalf("expected the current native failure, got %+v %q", settlement, providerError)
 		}
 	}
 	if mode == "ask" && !readonly {

@@ -615,6 +615,7 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 	}
 	return runtimeipc.HostExecutables{
 		Antigravity: resolve("antigravity"),
+		Grok:        resolve("grok"),
 		Cursor:      resolve("cursor"),
 		Devin:       resolve("devin"),
 		Goose:       resolve("goose"),

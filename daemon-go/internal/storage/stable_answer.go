@@ -47,7 +47,10 @@ func StableInputResolution(provider string, schema json.RawMessage, answers []St
 			values[answer.QuestionID] = map[string]any{"answers": append([]string{}, answer.Answers...)}
 		}
 		return json.Marshal(map[string]any{"answers": values})
-	case provider == "cursor" && len(schema) > 0 && bytes.HasPrefix(bytes.TrimSpace(schema), []byte("[")):
+	case oneOf(provider, "cursor", "grok") && bytes.HasPrefix(bytes.TrimSpace(schema), []byte("[")):
+		if provider == "grok" {
+			return grokQuestionResponse(schema, answers)
+		}
 		return cursorQuestionResponse(schema, answers)
 	case stableACPProvider(provider):
 		var schemaObject struct {

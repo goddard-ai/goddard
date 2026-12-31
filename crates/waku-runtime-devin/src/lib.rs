@@ -1,4 +1,4 @@
-//! ACP sessions for Antigravity, Cursor, Devin, Goose, Droid, Fx and Kimi, owned by the stable host.
+//! ACP sessions for Antigravity, Cursor, Devin, Goose, Droid, Fx, Grok and Kimi, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -67,6 +67,12 @@ impl AcpFactory {
             binary,
         }
     }
+    pub fn grok(binary: PathBuf) -> Self {
+        Self {
+            provider: "grok",
+            binary,
+        }
+    }
     pub fn fx(binary: PathBuf) -> Self {
         Self {
             provider: "fx",
@@ -124,6 +130,7 @@ struct Turn {
     delivery: Uuid,
     started: bool,
     produced_content: bool,
+    grok_stop: Option<String>,
     cancel_requested: bool,
 }
 struct State {
@@ -166,6 +173,76 @@ impl Shared {
             let _ = self.stop.try_send(());
         }
     }
+    // The extension can settle a turn before its typed response. Taking
+    // the same pending turn here fences the later callback by delivery ID.
+    fn grok_notice(&self, method: &str, params: &Value) {
+        let mut state = self.state.lock().unwrap();
+        if state.native_session.is_none()
+            || params.get("sessionId").and_then(Value::as_str) != state.native_session.as_deref()
+        {
+            return;
+        }
+        let Some(turn) = state.turn.as_mut() else {
+            return;
+        };
+        if params
+            .get("promptId")
+            .is_some_and(|id| id != &format!("waku-{}", turn.delivery))
+        {
+            return;
+        }
+        match method {
+            "_x.ai/session/update"
+                if params
+                    .pointer("/update/sessionUpdate")
+                    .and_then(Value::as_str)
+                    == Some("turn_completed") =>
+            {
+                if let Some(cause) = params
+                    .pointer("/update/stop_reason")
+                    .and_then(Value::as_str)
+                    .filter(|s| *s != "end_turn")
+                {
+                    turn.grok_stop = Some(cause.to_owned());
+                }
+            }
+            "_x.ai/session/prompt_complete" => {
+                self.started(&mut state);
+                let turn = state.turn.take().unwrap();
+                let reason = params
+                    .get("stopReason")
+                    .or_else(|| params.get("stop_reason"))
+                    .and_then(Value::as_str);
+                self.finish_grok(turn, reason);
+                for (_, (responder, format)) in state.inputs.drain() {
+                    let _ = responder.respond(format.cancel());
+                }
+                for (_, (responder, _)) in state.permissions.drain() {
+                    let _ = responder.respond(RequestPermissionResponse::new(
+                        RequestPermissionOutcome::Cancelled,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_grok(&self, turn: Turn, reason: Option<&str>) {
+        let turn_id = turn.id;
+        let result = match turn.grok_stop.as_deref().or(reason).unwrap_or("end_turn") {
+            "cancelled" if turn.cancel_requested => {
+                self.emit(ProviderEvent::TurnCancelled { turn_id });
+                return;
+            }
+            "end_turn" => serde_json::json!({"stopReason":"end_turn"}),
+            cause => serde_json::json!({
+                "status":"failed",
+                "nativeFailure":format!("Grok stopped: {cause}"),
+            }),
+        };
+        self.emit(ProviderEvent::TurnCompleted { turn_id, result });
+    }
+
     fn started(&self, state: &mut State) {
         if let Some(turn) = &mut state.turn
             && !turn.started
@@ -368,6 +445,7 @@ impl AdapterHandle for AcpHandle {
                     delivery: *delivery_id,
                     started: false,
                     produced_content: false,
+                    grok_stop: None,
                     cancel_requested: false,
                 });
                 if self
@@ -441,6 +519,9 @@ impl AdapterHandle for AcpHandle {
                     return refused(
                         "ACP configuration requires an idle session and newer revision",
                     );
+                }
+                if self.shared.provider == "grok" && target.model.is_none() {
+                    return refused("Grok requires a model when changing effort");
                 }
                 let native = native_target(self.shared.provider, &state.config, target);
                 if config_writes(self.shared.provider, &state.config, &native).is_err() {
@@ -640,11 +721,21 @@ async fn run_owned(
             ));
         }
     }
-    provider_args.push(binary.to_string_lossy().into_owned());
-    if shared.provider == "droid" {
-        provider_args.extend(["exec".into(), "--output-format".into()]);
+    if shared.provider == "grok" {
+        provider_args.push("GROK_OAUTH2_REFERRER=waku".into());
     }
-    provider_args.push("acp".into());
+    provider_args.push(binary.to_string_lossy().into_owned());
+    match shared.provider {
+        "droid" => provider_args.extend(["exec".into(), "--output-format".into(), "acp".into()]),
+        "grok" => {
+            provider_args.push("agent".into());
+            if let Some(effort) = requested.effort.as_ref().filter(|e| !e.is_empty()) {
+                provider_args.extend(["--reasoning-effort".into(), effort.clone()]);
+            }
+            provider_args.push("stdio".into());
+        }
+        _ => provider_args.push("acp".into()),
+    }
     #[cfg(unix)]
     let config = AcpAgentConfig::new("/bin/sh").args(
         [
@@ -726,11 +817,13 @@ async fn run_owned(
 enum InputFormat {
     Form(Value),
     Cursor(Vec<Value>),
+    Grok(Vec<Value>),
 }
 
 impl InputFormat {
     fn cancel(&self) -> Value {
         match self {
+            Self::Grok(_) => serde_json::json!({"outcome":"cancelled"}),
             Self::Cursor(_) => serde_json::json!({"answers":{}}),
             Self::Form(_) => serde_json::json!({"action":"cancel"}),
         }
@@ -739,6 +832,41 @@ impl InputFormat {
     fn response(&self, value: &Value) -> Option<Value> {
         match self {
             Self::Form(schema) => valid_input_response(schema, value).then(|| value.clone()),
+            Self::Grok(questions) => {
+                if value == &serde_json::json!({"action":"cancel"}) {
+                    return Some(self.cancel());
+                }
+                if value.get("outcome")?.as_str()? != "accepted" {
+                    return None;
+                }
+                let answers = value.get("answers")?.as_object()?;
+                if !answers.iter().all(|(text, answer)| {
+                    questions
+                        .iter()
+                        .any(|q| q.get("question").and_then(Value::as_str) == Some(text))
+                        && answer
+                            .as_array()
+                            .is_some_and(|a| a.iter().all(Value::is_string))
+                }) {
+                    return None;
+                }
+                if let Some(annotations) = value.get("annotations") {
+                    for (text, a) in annotations.as_object()? {
+                        if !answers.contains_key(text)
+                            || !a.as_object()?.iter().all(|(key, v)| {
+                                matches!(key.as_str(), "preview" | "notes") && v.is_string()
+                            })
+                        {
+                            return None;
+                        }
+                    }
+                }
+                let mut response = serde_json::json!({"outcome":"accepted","answers":answers});
+                if let Some(annotations) = value.get("annotations") {
+                    response["annotations"] = annotations.clone();
+                }
+                Some(response)
+            }
             Self::Cursor(questions) => {
                 if value == &serde_json::json!({"action":"cancel"}) {
                     return Some(self.cancel());
@@ -923,6 +1051,17 @@ fn config_writes(
     if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
         return Err("unsupported ACP configuration");
     }
+    if provider == "grok" {
+        if target.model.as_deref().is_some_and(|m| m.trim().is_empty())
+            || target
+                .effort
+                .as_deref()
+                .is_some_and(|e| e.trim().is_empty())
+        {
+            return Err("empty Grok model or effort");
+        }
+        return Ok(Vec::new());
+    }
     if provider == "fx"
         && let Some(route) = fx_gateway(options, target)
     {
@@ -978,6 +1117,37 @@ async fn configure(
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
     let target = &native_target(provider, &options, target);
     config_writes(provider, &options, target).map_err(config_error)?;
+    if provider == "grok" {
+        if let Some(model) = target.model.as_deref() {
+            let mut params = serde_json::json!({"sessionId":session,"modelId":model});
+            if let Some(effort) = target.effort.as_deref() {
+                params["_meta"] = serde_json::json!({"reasoningEffort":effort});
+            }
+            let request = UntypedMessage::new("session/set_model", params)?;
+            let reply = smol::future::race(connection.send_request(request).block_task(), async {
+                smol::Timer::after(Duration::from_secs(10)).await;
+                Err(config_error("Grok model response deadline"))
+            })
+            .await?;
+            // A successful legacy setter can return an empty object. Reject
+            // explicit contradictions even when JSON-RPC reports success.
+            let effort = reply
+                .get("reasoningEffort")
+                .or_else(|| reply.pointer("/_meta/reasoningEffort"));
+            if !reply.is_object()
+                || reply.get("modelId").is_some_and(|v| v != model)
+                || reply.get("success") == Some(&Value::Bool(false))
+                || reply.get("error").is_some_and(|e| !e.is_null())
+                || target
+                    .effort
+                    .as_deref()
+                    .is_some_and(|level| effort.is_some_and(|v| v != level))
+            {
+                return Err(config_error("Grok did not acknowledge the requested model"));
+            }
+        }
+        return Ok(options);
+    }
     if provider == "fx"
         && let Some(route) = fx_gateway(&options, target)
     {
@@ -1059,6 +1229,10 @@ fn initial_config(
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
     };
+    if provider == "grok" && requested.model.is_some() {
+        effective.model = requested.model.clone();
+        effective.effort = requested.effort.clone();
+    }
     if provider == "antigravity"
         && let Some(base) = requested.model.as_deref()
         && let Some(native) = effective.model.as_deref()
@@ -1145,8 +1319,20 @@ async fn connection(
         .on_receive_request({
             let shared = shared.clone();
             async move |request: UntypedMessage, responder: Responder<Value>, _connection| {
-                let params = request.params();
+                let mut params = request.params();
+                if shared.provider=="grok" && matches!(params.get("method").and_then(Value::as_str),Some("_x.ai/ask_user_question"|"x.ai/ask_user_question")) {
+                    params=params.get("params").unwrap_or(params);
+                }
                 let (format,subject) = match request.method() {
+                    "_x.ai/ask_user_question" | "x.ai/ask_user_question" if shared.provider=="grok" => {
+                        let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
+                        if !questions.iter().any(|q|q.get("question").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
+                            responder.respond(serde_json::json!({"outcome":"cancelled"}))?;
+                            return Ok(Handled::Yes);
+                        }
+                        let subject=serde_json::json!({"grokQuestions":questions});
+                        (InputFormat::Grok(questions),subject)
+                    }
                     "cursor/ask_question" if shared.provider=="cursor" => {
                         let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
                         if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
@@ -1184,6 +1370,9 @@ async fn connection(
         .on_receive_notification({
             let shared = shared.clone();
             async move |notice: UntypedMessage, _connection| {
+                if shared.provider=="grok" {
+                    shared.grok_notice(notice.method(),notice.params());
+                }
                 if shared.provider == "devin" && notice.method().trim_start_matches('_') == "cognition.ai/agent_stopped" {
                     let cause = notice.params().get("cause").and_then(Value::as_str);
                     let state = shared.state.lock().unwrap();
@@ -1246,7 +1435,15 @@ async fn connection(
                                 (native, offset)
                             }).await)
                         } else { None };
-                        let sent = connection.send_request(PromptRequest::new(session_id.clone(), vec![ContentBlock::Text(TextContent::new(text))]));
+                        let mut prompt=PromptRequest::new(session_id.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+                        if shared.provider=="grok" {
+                            let mut meta=serde_json::Map::new();
+                            let id=Value::String(format!("waku-{delivery_id}"));
+                            meta.insert("promptId".into(),id.clone());
+                            meta.insert("requestId".into(),id);
+                            prompt=prompt.meta(meta);
+                        }
+                        let sent=connection.send_request(prompt);
                         let callback = shared.clone();
                         sent.on_receiving_result(async move |result| {
                             // Kimi sometimes flushes a failed turn after an empty
@@ -1264,6 +1461,7 @@ async fn connection(
                             if result.is_ok() { callback.started(&mut state); }
                             let turn = state.turn.take().unwrap();
                             match result {
+                                _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
                                     let result = match native_failure.filter(|_| !turn.produced_content) {

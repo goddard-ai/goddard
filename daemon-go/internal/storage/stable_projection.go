@@ -1227,10 +1227,10 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					hasSummary = true
 				case map[string]any:
 					success = result["status"] == "done" || result["stopReason"] == "end_turn"
-					if columns.Provider == "kimi" && result["status"] == "failed" {
+					if oneOf(columns.Provider, "kimi", "grok") && result["status"] == "failed" {
 						detail, ok := result["nativeFailure"].(string)
 						if !ok || detail == "" {
-							return columns, nil, errors.New("missing Kimi turn failure")
+							return columns, nil, errors.New("missing native turn failure")
 						}
 						if err := projectFailure(detail, false); err != nil {
 							return columns, nil, err

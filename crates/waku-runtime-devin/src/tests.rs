@@ -117,6 +117,35 @@ fn goose_rejects_wrong_executable_and_provider_before_spawn() {
 }
 
 #[test]
+fn grok_refuses_conflicting_effort_before_admission() {
+    let fixture = Fixture::new();
+    let binary = fixture.root.join("grok");
+    std::fs::rename(&fixture.binary, &binary).unwrap();
+    std::fs::write(fixture.root.join("wrong-effort"), "").unwrap();
+    let (sink, rx) = sync_channel(16);
+    let session = AcpFactory::grok(binary.canonicalize().unwrap()).spawn(SessionContext {
+        session_id: Uuid::new_v4(),
+        generation: 1,
+        namespace: "grok-test".into(),
+        adapter: "grok".into(),
+        launch: json!({"cwd":fixture.root,"binary":binary}),
+        requested: RequestedConfig {
+            provider: Some("grok".into()),
+            model: Some("model-b".into()),
+            effort: Some("high".into()),
+            ..Default::default()
+        },
+        sink,
+    });
+    assert!(fixture.root.join("config-writes").exists());
+    assert!(session.is_err());
+    assert!(
+        !rx.try_iter()
+            .any(|event| matches!(event, ProviderEvent::SessionLive))
+    );
+}
+
+#[test]
 fn antigravity_uses_only_confirmed_packed_or_separate_effort_values() {
     for (model, effort, expected_model, expected_effort) in [
         ("model-b", Some("high"), "model-b", Some("high")),

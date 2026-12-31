@@ -194,7 +194,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -212,8 +212,11 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "droid":
 		_, err := droidAccessMode(mode)
 		return err
-	case "devin", "goose", "kimi", "cursor":
+	case "devin", "goose", "kimi", "cursor", "grok":
 		if mode != "ask" {
+			if provider == "grok" {
+				return errors.New("stable Grok requires supervised mode")
+			}
 			if provider == "cursor" {
 				return errors.New("stable Cursor requires supervised mode")
 			}

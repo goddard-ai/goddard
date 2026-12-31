@@ -203,3 +203,29 @@ func TestCursorQuestionsKeepWireIdentitiesAndMultipleChoice(t *testing.T) {
 		t.Fatalf("response: %s, %v", raw, err)
 	}
 }
+
+func TestGrokQuestionsPreserveChoicesAndAnnotateNotes(t *testing.T) {
+	opening := json.RawMessage(`{"event":{"kind":"requestOpened","requestId":"q","class":"input","subject":{"grokQuestions":[
+		{"question":"Choose","multiSelect":true,"options":[{"label":"A","preview":"not for multi-select","description":"First"}]},
+		{"id":"more","question":"Details?"}
+	]}}}`)
+	projected, err := ProjectStableRequest("grok", opening)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input struct{ Questions []stableInputQuestion }
+	if err := json.Unmarshal(projected.Payload, &input); err != nil {
+		t.Fatal(err)
+	}
+	q := input.Questions
+	if len(q) != 2 || q[0].ID != "Choose" || !q[0].MultiSelect || q[1].Header != "Question 2" || len(q[0].Options) != 1 || q[0].Options[0].Description == nil || *q[0].Options[0].Description != "First" {
+		t.Fatalf("questions: %+v", q)
+	}
+	raw, err := StableInputResolution("grok", projected.InputSchema, []StableInputAnswer{
+		{QuestionID: "Choose", Answers: []string{"A", "one", "two"}},
+		{QuestionID: "Details?", Answers: []string{"custom"}},
+	})
+	if err != nil || string(raw) != `{"annotations":{"Choose":{"notes":"one\ntwo"},"Details?":{"notes":"custom"}},"answers":{"Choose":["A"],"Details?":["Other"]},"outcome":"accepted"}` {
+		t.Fatalf("response: %s, %v", raw, err)
+	}
+}

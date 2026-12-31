@@ -108,6 +108,7 @@ func EnsureHost(ctx context.Context, root, namespace, binary string, providers H
 	cmd.Env = os.Environ()
 	for key, path := range map[string]string{
 		"WAKU_RUNTIME_ANTIGRAVITY_BINARY": providers.Antigravity,
+		"WAKU_RUNTIME_GROK_BINARY":        providers.Grok,
 		"WAKU_RUNTIME_CURSOR_BINARY":      providers.Cursor,
 		"WAKU_RUNTIME_DEVIN_BINARY":       providers.Devin,
 		"WAKU_RUNTIME_GOOSE_BINARY":       providers.Goose,
