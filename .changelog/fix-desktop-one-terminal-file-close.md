@@ -1,0 +1,1 @@
+- Warn before closing terminal panes with unsaved files in One and reopen the pending file on cancellation.

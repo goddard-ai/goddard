@@ -17,6 +17,7 @@ export function CloseDialog({
   icon,
   confirm,
   cancel,
+  focusCancel = false,
 }: {
   kind: 'app' | 'terminal'
   request: object | null
@@ -24,6 +25,7 @@ export function CloseDialog({
   lines: string[]
   label: string
   icon: 'power' | 'hide' | 'trash'
+  focusCancel?: boolean
   confirm: () => void
   cancel: () => void
 }) {
@@ -69,7 +71,7 @@ export function CloseDialog({
             </AlertDialog.Description>
           </div>
           <div className={styles.actions}>
-            <Action type="button" autoFocus onClick={confirm}>
+            <Action type="button" autoFocus={!focusCancel} onClick={confirm}>
               <svg
                 width="15"
                 height="15"
@@ -91,7 +93,7 @@ export function CloseDialog({
               </svg>
               {label}
             </Action>
-            <AlertDialog.Close data-close-cancel="" className={styles.action()}>
+            <AlertDialog.Close autoFocus={focusCancel} data-close-cancel="" className={styles.action()}>
               <svg
                 width="15"
                 height="15"

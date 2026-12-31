@@ -1404,6 +1404,10 @@ sync.on_base: "%{base} · %{summary}"
 terminal.starting: 正在启动终端…
 terminal.close_group_title: "关闭全部 %{count} 个终端窗格？"
 terminal.close_group_description: "关闭此组将停止组内的所有 shell 和正在运行的命令。"
+terminal.close_unsaved: "关闭将丢弃未保存的文件编辑（%{count} 个）。取消以检查这些编辑。"
+terminal.close_save_uncertain: "文件可能已保存到磁盘。关闭会丢弃本地编辑（%{count} 个）。取消以检查文件。"
+terminal.kill_discard: "关闭并丢弃编辑"
+terminal.close_file_changed: "文件编辑内容或保存状态已更改。请在关闭前检查文件。"
 terminal.close_unknown_description: "关闭终端将停止其 shell 和所有正在运行的命令。"
 terminal.close_title: 关闭此终端？
 terminal.close_title_named: "关闭 %{name}？"

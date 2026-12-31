@@ -6,12 +6,16 @@ export function TerminalCloseDialog({
   targets,
   title,
   running,
+  unsaved = 0,
+  uncertain = false,
   confirm,
   cancel,
 }: {
   targets: readonly string[] | null
   title?: string
   running: boolean
+  unsaved?: number
+  uncertain?: boolean
   confirm: () => void
   cancel: () => void
 }) {
@@ -21,6 +25,7 @@ export function TerminalCloseDialog({
   return (
     <CloseDialog
       kind="terminal"
+      focusCancel={unsaved > 0}
       request={count ? targets : null}
       cancel={cancel}
       confirm={confirm}
@@ -40,8 +45,17 @@ export function TerminalCloseDialog({
               ? 'terminal.close_description'
               : 'terminal.close_unknown_description',
         ),
+        ...(unsaved
+          ? [
+              desktopText(
+                locale,
+                uncertain ? 'terminal.close_save_uncertain' : 'terminal.close_unsaved',
+                { count: unsaved },
+              ),
+            ]
+          : []),
       ]}
-      label={desktopText(locale, 'terminal.kill')}
+      label={desktopText(locale, unsaved ? 'terminal.kill_discard' : 'terminal.kill')}
       icon="trash"
     />
   )

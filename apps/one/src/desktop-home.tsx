@@ -43,6 +43,7 @@ import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
 import { trackStandaloneTerminals } from './remote-terminals'
+import { fileEditors } from './git-file-editors'
 import { terminalFileRoot, terminalFileScope, terminalTaskProject } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useRemoteTaskSwitch } from './use-remote-task-switch'
@@ -808,7 +809,11 @@ function DesktopWorkspace() {
   const [fpsVisible, setFpsVisible] = useState(false)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const terminalCloseOrigin = useRef<string | null>(null)
-  const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
+  const [terminalClose, setTerminalClose] = useState<{
+    ids: string[]
+    files: ReturnType<typeof fileEditors.terminalChanges>
+  } | null>(null)
+  const terminalToClose = terminalClose?.ids ?? null
   const [cardHeight, setCardHeight] = useState(() =>
     terminalCardHeight(typeof window === 'undefined' ? 0 : window.innerHeight),
   )
@@ -6776,7 +6781,8 @@ function DesktopWorkspace() {
     const oldId = terminal.id
     if (terminalCloseIntents.current.has(oldId)) return
     const replacement =
-      paneClient(terminal)?.connected && taskState && !terminalToClose?.includes(oldId)
+      paneClient(terminal)?.connected && taskState && !terminalToClose?.includes(oldId) &&
+        !fileEditors.terminalChanges([oldId]).length
         ? relaunchTerminal(terminal, taskState.sessions, taskState.projects)
         : null
     if (!replacement) {
@@ -6801,14 +6807,38 @@ function DesktopWorkspace() {
     }
   }
 
-  function closeTerminal(ids: string[]) {
+  function reviewTerminalFile(ids: string[]) {
+    const pending = fileEditors.terminalChanges(ids)[0]
+    if (!pending) return false
+    const { scope, target } = pending
+    const pane = terminals.find(item => 'terminal:' + item.id === scope.taskId)
+    if (!pane || (pane.owner && !pane.detached)) return false
+    const client = paneClient(pane)
+    if (!client || scope.daemon !== (pane.remote ? standaloneScope(pane.remote) : daemonIdentity))
+      return false
+    selectTerminal(pane)
+    setProjectFile({
+      id: crypto.randomUUID(), projectId: scope.taskId, cwd: scope.cwd, target,
+      terminal: { anchor: pane.id, pane: pane.id, client, privateTask: scope.privateTask, remote: pane.remote },
+    })
+    return true
+  }
+
+  function closeTerminal(ids: string[], approved: ReturnType<typeof fileEditors.terminalChanges> = []) {
     const id = ids[0]
     const row = confirmedTerminalRow(sidebarTerminals, ids)
     if (!row) {
-      setTerminalToClose(null)
+      setTerminalClose(null)
       setWorkspaceError('The terminal group changed. Review it before closing.')
       return
     }
+    if (!fileEditors.releaseTerminalFiles(ids, approved)) {
+      setTerminalClose(null)
+      setWorkspaceError(desktopText(desktopPreferences.locale, 'terminal.close_file_changed'))
+      reviewTerminalFile(ids)
+      return
+    }
+    setProjectFile(file => file?.terminal && ids.includes(file.terminal.pane) ? null : file)
     for (const target of ids) {
       if (row.members.some((item) => item.id === target && item.deferred)) continue
       terminalCloseIntents.current.add(target)
@@ -6876,13 +6906,15 @@ function DesktopWorkspace() {
         return next
       })
     }
-    setTerminalToClose(null)
+    setTerminalClose(null)
   }
 
   function requestCloseTerminal(id: string) {
     const terminal = terminals.find((item) => item.id === id)
     if (!terminal) return
-    if (terminalCloseReason([terminal], !!paneClient(terminal)?.connected)) setTerminalToClose([id])
+    const files = fileEditors.terminalChanges([id])
+    if (files.length || terminalCloseReason([terminal], !!paneClient(terminal)?.connected))
+      setTerminalClose({ ids: [id], files })
     else closeTerminal([id])
   }
 
@@ -7573,10 +7605,11 @@ function DesktopWorkspace() {
     const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
     if (!group) return
     const ids = group.members.map(item => item.id)
-    if (terminalCloseReason(group.members, !!paneClient(group.anchor)?.connected)) {
+    const files = fileEditors.terminalChanges(ids)
+    if (files.length || terminalCloseReason(group.members, !!paneClient(group.anchor)?.connected)) {
       terminalCloseOrigin.current = focusedTerminalId && ids.includes(focusedTerminalId)
         ? focusedTerminalId : id
-      setTerminalToClose(ids)
+      setTerminalClose({ ids, files })
     } else closeTerminal(ids)
   }
   function closeTab(tab: PanelTab) {
@@ -10025,7 +10058,8 @@ function DesktopWorkspace() {
                       }))
                       if (code !== 0) selectTerminal(terminal)
                     }
-                    if (code === 0 && terminal.command?.close_on_success) {
+                    if (code === 0 && terminal.command?.close_on_success &&
+                        !fileEditors.terminalChanges([terminal.id]).length) {
                       closeTerminal([terminal.id])
                       return
                     }
@@ -11106,10 +11140,13 @@ function DesktopWorkspace() {
       />
       <TerminalCloseDialog
         targets={terminalToClose}
+        unsaved={terminalClose?.files.length ?? 0}
+        uncertain={terminalClose?.files.some(file => file.state.uncertain)}
         title={closingTerminal?.customTitle || closingTerminal?.title}
         running={terminals.some(item => terminalToClose?.includes(item.id) && item.shell.running)}
         cancel={() => {
-          setTerminalToClose(null)
+          setTerminalClose(null)
+          if (terminalToClose && reviewTerminalFile(terminalToClose)) return
           const pane = terminalCancelFocus(terminalToClose, terminalCloseOrigin.current, (id) =>
             terminals.some(item => item.id === id && terminalIsVisible(item)),
           )
@@ -11121,7 +11158,7 @@ function DesktopWorkspace() {
             taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
           }))
         }}
-        confirm={() => { if (terminalToClose) closeTerminal(terminalToClose) }}
+        confirm={() => { if (terminalClose) closeTerminal(terminalClose.ids, terminalClose.files) }}
       />
       {!githubPageOpen && !projectFile && bossWorkspace && bossDocument && connectedClient && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>

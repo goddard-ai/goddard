@@ -1432,6 +1432,10 @@ sync.on_base: "%{base} · %{summary}"
 terminal.starting: ターミナルを起動中…
 terminal.close_group_title: "ターミナルペインを %{count} 個すべて終了しますか？"
 terminal.close_group_description: "このグループを閉じると、グループ内のすべてのシェルと実行中のコマンドが停止します。"
+terminal.close_unsaved: "閉じると未保存のファイル編集（%{count} 件）が破棄されます。確認するにはキャンセルしてください。"
+terminal.close_save_uncertain: "保存がすでに完了している可能性があります。閉じると手元の編集（%{count} 件）が破棄されます。ファイルを確認するにはキャンセルしてください。"
+terminal.kill_discard: "終了して編集を破棄"
+terminal.close_file_changed: "ファイルの編集内容または保存状態が変わりました。閉じる前にファイルを確認してください。"
 terminal.close_unknown_description: "ターミナルを閉じると、シェルと実行中のコマンドが停止します。"
 terminal.close_title: このターミナルを終了しますか？
 terminal.close_title_named: "%{name} を終了しますか？"

@@ -34,7 +34,7 @@ export function editorKey(
 // or subscribe the entire strip to every keystroke.
 export function createFileEditors() {
   const editors = new Map<string, Editor>()
-  const roots = new WeakMap<Editor, string[]>()
+  const files = new WeakMap<Editor, { scope: FileEditorScope; target: GitFileTarget }>()
   const markers = new Map<string, Set<() => void>>()
 
   function release(key: string, editor: Editor) {
@@ -58,7 +58,7 @@ export function createFileEditors() {
       for (const notify of markers.get(key) ?? []) notify()
       if (!pending && !editor.hasSubscribers()) queueMicrotask(() => release(key, editor))
     })
-    roots.set(editor, target.root ? [scope.cwd, target.root] : [scope.cwd])
+    files.set(editor, { scope, target })
     editors.set(key, editor)
     return editor
   }
@@ -73,14 +73,52 @@ export function createFileEditors() {
     }
   }
 
+  function terminalChanges(ids: readonly string[]) {
+    const owners = new Set(ids.map((id) => 'terminal:' + id))
+    const pending = []
+    for (const [key, editor] of editors) {
+      if (!editor.hasPendingChanges()) continue
+      const file = files.get(editor)!
+      if (owners.has(file.scope.taskId)) pending.push({ key, ...file, state: editor.getSnapshot() })
+    }
+    return pending
+  }
+
+  // Recheck the entire group before releasing any buffer. A confirmation
+  // never covers edits or save transitions that happened under the dialog.
+  function releaseTerminalFiles(
+    ids: readonly string[],
+    approved: ReturnType<typeof terminalChanges>,
+  ) {
+    const current = terminalChanges(ids)
+    if (
+      current.length !== approved.length ||
+      current.some(
+        ({ key, state }, index) =>
+          state.saving || key !== approved[index]?.key || state !== approved[index]?.state,
+      )
+    )
+      return false
+    for (const { key } of current) {
+      editors.get(key)!.dispose()
+      editors.delete(key)
+      for (const notify of markers.get(key) ?? []) notify()
+    }
+    return true
+  }
+
   return {
+    terminalChanges,
+    releaseTerminalFiles,
     acquire,
     release,
     watch,
     inUse(path: string) {
       for (const editor of editors.values()) {
+        const { scope, target } = files.get(editor)!
         if (
-          roots.get(editor)?.some((root) => insideWorkspace(root, path)) &&
+          (insideWorkspace(scope.cwd, path) ||
+            (target.root && insideWorkspace(target.root, path))) &&
           (editor.hasSubscribers() || editor.hasPendingChanges())
         )
           return true

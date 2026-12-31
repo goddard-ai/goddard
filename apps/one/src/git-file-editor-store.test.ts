@@ -576,3 +576,58 @@ test('an explicit terminal finder root never adopts an unrelated repository', ()
     expect(target.root).toBe('/repo-other')
   }
 })
+
+test('terminal close covers only reviewed dirty buffers and rechecks the entire group', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const file = { path: 'file.ts', source: 'worktree' as const }
+  const panes = ['one', 'two']
+  const editors = await Promise.all(
+    [...panes, 'other'].map(async (pane) => {
+      const owner = terminalFileScope(pane, undefined, 'local', '/repo', false)
+      const editor = cache.acquire(f.client, owner, file)
+      await loaded(editor)
+      editor.edit(pane)
+      cache.release(editorKey(owner, file), editor)
+      return editor
+    }),
+  )
+  const first = cache.terminalChanges(panes)
+  expect(first.map(({ state }) => state.text)).toEqual(panes)
+  expect(cache.releaseTerminalFiles(panes, [])).toBeFalse()
+  expect(cache.releaseTerminalFiles(panes, cache.terminalChanges(['one']))).toBeFalse()
+  editors[1]!.edit('after confirmation opened')
+  expect(cache.releaseTerminalFiles(panes, first)).toBeFalse()
+  expect(cache.terminalChanges(panes)).toHaveLength(2)
+  expect(cache.releaseTerminalFiles(panes, cache.terminalChanges(panes))).toBeTrue()
+  expect(cache.terminalChanges(panes)).toHaveLength(0)
+  expect(cache.terminalChanges(['other'])[0]?.state.text).toBe('other')
+  expect(f.written).toBe(0)
+})
+
+test('a terminal save cannot be discarded in flight or after a lost reply changes its state', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const owner = terminalFileScope('pane', undefined, 'local', '/repo', false)
+  const editor = cache.acquire(f.client, owner, { path: 'file.ts', source: 'worktree' })
+  await loaded(editor)
+  editor.edit('draft')
+  const ids = ['pane']
+  const before = cache.terminalChanges(ids)
+  f.failWrite = true
+  f.delayWrite()
+  const save = editor.save()
+  await f.started
+  const during = cache.terminalChanges(ids)
+  expect(cache.releaseTerminalFiles(ids, during)).toBeFalse()
+  f.release()
+  await save
+  expect(cache.releaseTerminalFiles(ids, before)).toBeFalse()
+  expect(cache.releaseTerminalFiles(ids, during)).toBeFalse()
+  expect(cache.terminalChanges(ids)[0]?.state.uncertain).toBeTrue()
+  await editor.reconcile()
+  editor.acknowledge()
+  expect(cache.terminalChanges(ids)).toHaveLength(0)
+  expect(cache.releaseTerminalFiles(ids, [])).toBeTrue()
+  expect(f.written).toBe(1)
+})
