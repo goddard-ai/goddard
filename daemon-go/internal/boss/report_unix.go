@@ -151,17 +151,26 @@ func (g *PromptAuthorityGate) ReportBlocker(ctx context.Context, db *sql.DB, cal
 	if err != nil {
 		return err
 	}
-	identity, err := continuityObject(employee["identity"])
+	payload, name, err := blockerTrigger(live, employee, caller, id)
 	if err != nil {
 		return err
+	}
+	prompt := fmt.Sprintf("Employee %s (%s) reports a blocker that needs your attention: %s", name, caller, message)
+	return deliver(ctx, storage.BossReport{Target: target, Sender: caller, ID: id, Content: prompt, Trigger: payload}, commit)
+}
+
+func blockerTrigger(live *storage.LiveSessions, employee planFields, caller, id string) (json.RawMessage, string, error) {
+	identity, err := continuityObject(employee["identity"])
+	if err != nil {
+		return nil, "", err
 	}
 	name, err := continuityRequired[string](identity, "name")
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	title, err := planStringDefault(employee, "jobTitle", name)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	trigger := map[string]any{"eventId": id, "employee": caller, "employeeName": name, "jobTitle": title, "kind": "blocker", "boundary": "opening"}
 	if ref := live.ReportReference(caller); ref != nil {
@@ -169,10 +178,9 @@ func (g *PromptAuthorityGate) ReportBlocker(ctx context.Context, db *sql.DB, cal
 	}
 	payload, err := json.Marshal(trigger)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	prompt := fmt.Sprintf("Employee %s (%s) reports a blocker that needs your attention: %s", name, caller, message)
-	return deliver(ctx, storage.BossReport{Target: target, Sender: caller, ID: id, Content: prompt, Trigger: payload}, commit)
+	return payload, name, nil
 }
 
 func flagBlocker(raw json.RawMessage, caller, message string) (json.RawMessage, planFields, error) {

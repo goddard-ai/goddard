@@ -894,6 +894,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				fmt.Fprintln(stderr, "Boss planning archive:", err)
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
+			if err = gate.DeliverPlanBlockers(ctx, db, raw, runtime.Sessions, runtime.DeliverBossReport); err != nil {
+				fmt.Fprintln(stderr, "Boss plan blocker delivery:", err)
+			}
 			if cfg.ReadSettings != nil && roster.SessionID != "" {
 				if err = runtime.ResumeBossReport(ctx, roster.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {
 					// A missing chat provider must not strand unrelated employee dispatch.

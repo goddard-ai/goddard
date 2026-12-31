@@ -127,6 +127,46 @@ func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
 	if json.Unmarshal(queue[0], &message) != nil || !message.Hidden || message.Trigger.Employee != employee || message.Trigger.Kind != "blocker" || message.Trigger.EventID != message.ID || !strings.HasSuffix(message.Content, ": blocked") {
 		t.Fatal(message)
 	}
+	live.ReplaceProjects([]storage.Project{{ID: project, Path: "/fixture"}})
+	// Controller notices are independent of the CLI grant. A failed enqueue
+	// must leave the notice pending and a stale reconciliation pass must
+	// not enqueue it again after a successful retry.
+	const attempt = "10000000-0000-4000-8000-000000000005"
+	snapshot, revision, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := strings.Replace(string(snapshot), `"blocker":"blocked"`, `"blocker":"blocked","planBlockers":[{"id":"`+attempt+`","attempt":"`+attempt+`","runtimeGeneration":"`+project+`","binding":{"planId":"`+project+`"},"error":{"kind":"integrity","detail":"plan integrity failure"},"supervisorNotifiedAt":null}]`, 1)
+	if _, err = SaveSnapshot(ctx, db, &revision, json.RawMessage(pending)); err != nil {
+		t.Fatal(err)
+	}
+	retry := func() error {
+		return gate.DeliverPlanBlockers(t.Context(), db, json.RawMessage(pending), live, deliver)
+	}
+	fail = true
+	if err = retry(); err == nil || !strings.Contains(err.Error(), "simulated commit failure") {
+		t.Fatal("expected rollback", err)
+	}
+	fail = false
+	for range 2 {
+		if err = retry(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live, err = storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = live.BeginSessionUpdate(ctx, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	queue, err = live.AgentQueuedMessages(coordinator)
+	if err != nil || len(queue) != 2 {
+		t.Fatal("incorrect notice count", len(queue), err)
+	}
+	if json.Unmarshal(queue[1], &message) != nil || message.ID != attempt || !message.Hidden || message.Trigger.EventID != attempt || !strings.Contains(message.Content, "plan integrity failure") {
+		t.Fatal(message)
+	}
 	raw, rev, err := ReadSnapshot(ctx, db)
 	if err != nil {
 		t.Fatal(err)
