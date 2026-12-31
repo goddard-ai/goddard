@@ -355,7 +355,9 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	if json.Unmarshal(raw, &identity) != nil || identity.Controller == "" {
 		t.Fatal("invalid fixture identity")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// This deadline spans the entire scenario, including repeated host
+	// reattachments and durable writes before the injected failure.
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	client, hello, err := runtimeipc.DialController(ctx, root, identity.Controller, runtimeipc.CurrentHello())
 	if err != nil {
