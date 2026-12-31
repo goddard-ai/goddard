@@ -49,6 +49,10 @@ export function RemoteTerminalToggle({
 const restoredDocks = new WeakSet<RemoteDock>()
 const privateDocks = new WeakSet<RemoteDock>()
 
+export function canMoveRemoteDock(dock: RemoteDock) {
+  return restoredDocks.has(dock) && !privateDocks.has(dock)
+}
+
 export function PersistedRemoteTerminalDock({
   workspace,
   identity,
@@ -425,6 +429,7 @@ export function RemoteTerminalDock({
                   groupBusy={active && dockEscape.busy}
                   escapeDeadline={active ? dockEscape.deadline : 0}
                   terminalActions={terminalActions}
+                  workspaceFollowers={dock.followers}
                   focusRequest={focus}
                   onFocusChange={(value) => {
                     if (value && active) {

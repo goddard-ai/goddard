@@ -360,7 +360,7 @@ export class TerminalBridge {
   // A restored or interrupted connection can have missed shell markers.
   // Count even queued input so moving a task cannot erase an unfinished line.
   get canFollowWorkspace() {
-    return this.pristine && this.ready && !this.disposed && !this.exited &&
+    return this.pristine && this.session.attached && this.ready && !this.disposed && !this.exited &&
       this.inputRevision === 0 && this.inputEpoch !== null
   }
 

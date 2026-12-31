@@ -1510,3 +1510,23 @@ test('only an uninterrupted new shell without queued input can follow the task c
     expect(bridge.canFollowWorkspace).toBe(false)
   }
 })
+
+test('a workspace move cannot retire a shell until the daemon confirms its startup', async () => {
+  const opening = Promise.withResolvers<{ type: 'ack' }>()
+  const client = {
+    connected: true,
+    subscribe: () => () => {},
+    request: async (command: { type: string }) =>
+      command.type === 'openTerminal' ? opening.promise : { type: 'ack' },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/repo', {
+    write: async () => {}, title() {}, exit() {}, error() {},
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  expect(bridge.canFollowWorkspace).toBe(false)
+  opening.resolve({ type: 'ack' })
+  await Bun.sleep(0)
+  expect(bridge.canFollowWorkspace).toBe(true)
+  await bridge.close()
+})

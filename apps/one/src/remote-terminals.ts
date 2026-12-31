@@ -250,6 +250,7 @@ function createDock(owner: string, cwd: string) {
   }
   return {
     owner,
+    followers: new Map<string, () => boolean>(),
     key: crypto.randomUUID(),
     state,
     restoreLayout,

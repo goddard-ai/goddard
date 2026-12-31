@@ -1,0 +1,1 @@
+- When an SSH task changes checkouts, untouched terminals follow it and used shells remain available in the Terminals group on the original host.

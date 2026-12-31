@@ -190,10 +190,14 @@ export class TerminalSession {
     return this.opening
   }
 
+  get attached() {
+    return this.attachedEpoch === this.connectionEpoch
+  }
+
   // The socket can accept input before the daemon has delivered the retained
   // PTY tail. Screen-dependent actions must let that replay reach the renderer.
   get pendingAttachment() {
-    if (this.attachedEpoch === this.connectionEpoch) return
+    if (this.attached) return
     // The bridge queues open on the same turn it receives renderer readiness.
     return this.opening ?? Promise.resolve().then(() => this.opening)
   }

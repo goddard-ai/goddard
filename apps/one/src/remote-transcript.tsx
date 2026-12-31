@@ -29,9 +29,11 @@ import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPos
 import { desktopTaskCanRestore } from './desktop-task-selection'
 import {
   PersistedRemoteTerminalDock,
+  canMoveRemoteDock,
   RemoteTerminalToggle,
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
+import { planRemoteTerminalMove, type RemoteTerminalMove } from './remote-terminal-move'
 import { remoteDock } from './remote-terminals'
 import { FpsCounter } from './fps-counter'
 import { TaskPanelToggles } from './git-panel-toggle'
@@ -44,7 +46,7 @@ import type {
   WakuClient,
 } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { TranscriptTop, PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace-mount'
@@ -125,8 +127,10 @@ export function RemoteTranscript({
   positionNamespace,
   capturePasteAdvance,
   openPastedTextPanel,
+  onTerminalMove,
   ...terminal
 }: RemoteTerminalProps & {
+  onTerminalMove: (move: RemoteTerminalMove) => void
   enterSteers: boolean
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
@@ -173,6 +177,31 @@ export function RemoteTranscript({
   const findOpen = findRequest !== null
   const [focus, setFocus] = useState<number>()
   const git = useRemoteGit(workspace)
+  const previousGit = useRef(git)
+  const pendingMove = useRef<RemoteTerminalMove | undefined>(undefined)
+  useLayoutEffect(() => {
+    const prior = previousGit.current
+    previousGit.current = git
+    pendingMove.current = undefined
+    if (!prior || !git || prior.target.cwd === git.target.cwd ||
+        prior.task.incognito || git.task.incognito || prior.task.boss_managed || git.task.boss_managed)
+      return
+    const transport = workspace.remotes.knownTerminalScope(prior.hostId, prior.identity)
+    if (!transport || transport !== workspace.remotes.knownTerminalScope(git.hostId, git.identity)) return
+    const source = remoteDock(prior.identity, prior.task.id, prior.target.cwd)
+    if (!canMoveRemoteDock(source)) return
+    const location = (visit: typeof prior) => ({
+      identity: visit.identity, client: visit.client, host: { hostId: visit.hostId, transport },
+      task: visit.task.id, cwd: visit.target.cwd,
+    })
+    pendingMove.current = planRemoteTerminalMove(location(prior), location(git))
+  }, [workspace, git?.identity, git?.client, git?.task.id, git?.task.incognito,
+      git?.task.boss_managed, git?.target.cwd])
+  useEffect(() => {
+    const move = pendingMove.current
+    pendingMove.current = undefined
+    if (move && git?.current() && git.client === move.client) onTerminalMove(move)
+  })
   useEffect(() => {
     focusComposer.current = () => setFocus((n) => (n ?? 0) + 1)
     return () => {
