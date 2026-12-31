@@ -11,6 +11,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -18,15 +19,16 @@ import (
 // product features must be declared by the caller and are refused until their
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
-	Provider, Mode, CWD, Binary                                                   string
-	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset               *string
-	EnsureOpenCode                                                                func(context.Context) error
-	ValidateConfiguration                                                         bool
-	PersistentCodex                                                               bool
-	ResumeCursor                                                                  json.RawMessage
-	CodexMCP                                                                      CodexMCPLaunch
-	ProviderCursor, Sandbox, ComputerUse, MCPServers, Subagents, Agent, Ephemeral bool
-	AgentLaunch                                                                   *StableAgentLaunch
+	Provider, Mode, CWD, Binary                                        string
+	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset    *string
+	EnsureOpenCode                                                     func(context.Context) error
+	ValidateConfiguration                                              bool
+	PersistentCodex                                                    bool
+	ResumeCursor                                                       json.RawMessage
+	CodexMCP                                                           CodexMCPLaunch
+	ProviderCursor, Sandbox, ComputerUse, MCPServers, Agent, Ephemeral bool
+	Subagents                                                          subagents.Choices
+	AgentLaunch                                                        *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
 	BossAuthorize     func(context.Context, *sql.Conn) error
 	BossCoordinator   bool
@@ -78,7 +80,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if metadataBool(session, "quarantined") || metadataString(session, "environment") == "sandbox" {
 		return nil, errors.New("this task requires a sandbox runtime")
 	}
-	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents != nil && opts.Provider != "codex" || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
 	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
@@ -274,6 +276,13 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			}
 			launch["developerInstructions"] = opts.AgentLaunch.DeveloperInstructions
 		}
+	}
+	if opts.Provider == "codex" && resume == "" && opts.Subagents != nil {
+		hint := opts.Subagents.CodexHint()
+		if existing, ok := launch["developerInstructions"].(string); ok {
+			hint = existing + "\n\n" + hint
+		}
+		launch["developerInstructions"] = hint
 	}
 	return json.Marshal(launch)
 }

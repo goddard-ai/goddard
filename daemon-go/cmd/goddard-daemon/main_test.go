@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -86,7 +87,9 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal(err)
 		}
 		settings, _ := json.Marshal(map[string]any{
-			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
+			"subagents_enabled":      true,
+			"provider_route_classes": map[string]any{"codex": map[string]any{"easy": map[string]any{"model": "fixture-fast", "effort": "low"}}},
+			"agent_tools_enabled":    true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
 			"provider_binary_overrides": map[string]string{"codex": provider, "pi": provider},
 			"disabled_providers":        []string{"antigravity", "amp", "claude", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "goose", "grok", "kimi", "muse", "ohMyPi"},
 		})
@@ -490,6 +493,22 @@ func testCandidate(t *testing.T, host string) {
 		received, err := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
 		if err != nil || strings.Count(string(received), `"method": "turn/interrupt"`) != 1 {
 			t.Fatalf("surviving provider did not receive exactly one interrupt: %v", err)
+		}
+		var instructions string
+		for _, line := range bytes.Split(received, []byte("\n")) {
+			var msg struct {
+				Method string
+				Params struct{ DeveloperInstructions string }
+			}
+			if json.Unmarshal(line, &msg) == nil && msg.Method == "thread/start" {
+				instructions = msg.Params.DeveloperInstructions
+				break
+			}
+		}
+		for _, part := range []string{"goddard-agent", "goddard-fast", "model: `fixture-fast`", "reasoning_effort: `low`"} {
+			if !strings.Contains(instructions, part) {
+				t.Fatalf("missing developer instruction %q", part)
+			}
 		}
 		starts, err := os.ReadFile(filepath.Join(projectDir, "provider-starts.txt"))
 		if err != nil || len(strings.Fields(string(starts))) != 1 {

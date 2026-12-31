@@ -30,6 +30,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/usage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/whistle"
@@ -457,6 +458,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					}
 				}
 				return nil
+			},
+			LaunchSubagents: func(provider string) (subagents.Choices, error) {
+				raw, err := readSettings()
+				if err != nil {
+					return nil, err
+				}
+				return storage.SubagentChoices(raw, provider)
 			},
 			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
 				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -19,6 +20,7 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
+	LaunchSubagents       func(string) (subagents.Choices, error)
 	ComputerUseExperiment func() (bool, error)
 	Manager               *storage.StableRuntimeManager
 	Root, Credential      string
@@ -230,6 +232,12 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 
+	if cfg.LaunchSubagents != nil && opts.BossAuthorize == nil && !opts.BossCoordinator && opts.Provider == "codex" {
+		opts.Subagents, err = cfg.LaunchSubagents(opts.Provider)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if cfg.LaunchMCP != nil {
 		opts.CodexMCP, err = cfg.LaunchMCP(opts.Provider)
 		if err != nil {
