@@ -34,6 +34,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hintPath := ""
 	connected := false
 	emit := func(kind string, d object) {
 		d["sessionID"] = session
@@ -74,7 +75,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 			t.Error("request before subscription")
 		}
 		var p object
-		if r.Method == "POST" || r.Method == "PATCH" {
+		if r.Method == "POST" || r.Method == "PATCH" || r.Method == "PUT" {
 			_ = json.NewDecoder(r.Body).Decode(&p)
 		}
 		if r.URL.Path == "/api/session" {
@@ -89,13 +90,35 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 				t.Error("wrong workspace")
 			}
 		}
+		if strings.HasPrefix(r.URL.Path, "/api/experimental/session/"+session+"/instructions/entries/goddard-subagents-") {
+			switch r.Method {
+			case "PUT":
+				value, _ := p["value"].(string)
+				if mode != "auto" || hintPath != "" || !strings.Contains(value, "`reader`, `helper`") || strings.Contains(value, "private") || strings.Contains(value, "code review") {
+					t.Error("invalid OpenCode subagent hint")
+				}
+				hintPath = r.URL.Path
+			case "DELETE":
+				if r.URL.Path != hintPath {
+					t.Error("removed unrelated session hint")
+				}
+				hintPath = ""
+			default:
+				t.Error("unexpected instruction request")
+			}
+			w.WriteHeader(204)
+			return
+		}
 		base := "/api/session/" + session
 		switch r.URL.Path {
 		case "/api/agent":
 			if r.URL.Query().Get("location[directory]") != cwd {
 				t.Error("wrong agent catalog location")
 			}
-			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "code review", "name": "Review", "mode": "primary", "hidden": false}}})
+			_ = json.NewEncoder(w).Encode(object{"data": []object{{"id": "code review", "name": "Review", "mode": "primary", "hidden": false},
+				{"id": "reader", "name": "Reader", "mode": "subagent", "hidden": false},
+				{"id": "private", "name": "Private", "mode": "subagent", "hidden": true},
+				{"id": "helper", "name": "Helper", "mode": "all", "hidden": false}}})
 		case base + "/agent":
 			if p["agent"] != "code review" {
 				t.Error("incorrect resumed agent")
@@ -135,6 +158,9 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 			}
 			w.WriteHeader(204)
 		case base + "/prompt":
+			if (hintPath != "") != (mode == "auto") {
+				t.Error("unexpected subagent instruction state")
+			}
 			if p["delivery"] == "steer" {
 				if !switched || p["text"] != "bridge note" {
 					t.Error("unexpected steer")

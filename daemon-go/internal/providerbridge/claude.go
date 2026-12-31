@@ -15,6 +15,10 @@ import (
 // RunClaude starts exactly the executable selected by the host. The parent
 // applies the environment scrub and controls the working directory.
 func RunClaude(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	choices, args, err := bridgeSubagents(args)
+	if err != nil {
+		return err
+	}
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid Claude bridge launch")
 	}
@@ -23,7 +27,7 @@ func RunClaude(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 		return errors.New("invalid Claude access mode")
 	}
 	var session string
-	var err error
+
 	sessionFlag := "--session-id"
 	if len(args) == 5 {
 		sessionFlag = "--resume"
@@ -47,8 +51,17 @@ func RunClaude(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 	if args[3] != "" {
 		flags = append(flags, "--effort", args[3])
 	}
+	var instructions []string
 	if os.Getenv("GODDARD_RUNTIME_INGRESS") != "" {
-		flags = append(flags, "--append-system-prompt", "Use goddard-agent --help to discover the tools available to this task.")
+		instructions = append(instructions, "Use goddard-agent --help to discover the tools available to this task.")
+	}
+	if choices != nil {
+		agents, hint := choices.Claude()
+		flags = append(flags, "--agents", agents)
+		instructions = append(instructions, hint)
+	}
+	if len(instructions) > 0 {
+		flags = append(flags, "--append-system-prompt", strings.Join(instructions, "\n\n"))
 	}
 	c := streamSession{session: session, model: args[2], effort: args[3], out: json.NewEncoder(stdout), pending: make(map[string]control)}
 	if sessionFlag == "--resume" {

@@ -6,6 +6,14 @@ from pathlib import Path
 import sys
 
 omp = Path(sys.argv[0]).name == "omp"
+if Path("named").exists():
+    assert not omp and sys.argv[-2]=="--extension"
+    assert "goddardSubagents" in Path(sys.argv[-1]).read_text()
+    assert os.environ.pop("GODDARD_PI_BINARY")==sys.argv[0]
+    agents = json.loads(os.environ.pop("GODDARD_SUBAGENTS"))["agents"]
+    assert len(agents)==4 and agents[1]["read_only"] and not agents[2]["read_only"]
+    assert agents[1]["model"]=="fixture-fast" and agents[1]["effort"]=="low"
+    del sys.argv[-2:]
 assert sys.argv[1:] == ["--mode","rpc","--yolo" if omp else "--approve"]
 assert omp or os.environ["PI_SKIP_VERSION_CHECK"]=="1"
 assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)

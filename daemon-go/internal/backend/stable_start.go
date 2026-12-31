@@ -232,10 +232,15 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 
-	if cfg.LaunchSubagents != nil && opts.BossAuthorize == nil && !opts.BossCoordinator && opts.Provider == "codex" {
+	unsupportedSubagents := false
+	if cfg.LaunchSubagents != nil && opts.BossAuthorize == nil && !opts.BossCoordinator {
 		opts.Subagents, err = cfg.LaunchSubagents(opts.Provider)
 		if err != nil {
 			return nil, err
+		}
+		if opts.Subagents != nil && !subagents.Supported(opts.Provider) {
+			unsupportedSubagents = true
+			opts.Subagents = nil
 		}
 	}
 	if cfg.LaunchMCP != nil {
@@ -369,6 +374,12 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 	route.mu.Unlock()
+	if unsupportedSubagents && !reattached {
+		provider := providerDisplayNames[opts.Provider]
+		payload, _ := json.Marshal(map[string]any{"message": "Named subagents are unavailable for " + provider + "; this session will run without the Goddard helper roster.",
+			"i18n": map[string]any{"key": "errors.subagents_unsupported_provider", "args": map[string]string{"provider": provider}}})
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "localizedError", Payload: payload}, true)
+	}
 	go func() { exit := <-pump; cfg.OnExit(task, runtime, exit) }()
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "started", "supportsSteer": route.userSteer, "supportsUserInputActions": route.userInputActions}})
 }

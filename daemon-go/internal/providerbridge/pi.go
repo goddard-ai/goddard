@@ -11,10 +11,12 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type piSession struct {
+	subagentSpec           string
 	changeID               any
 	changeValue            string
 	window                 uint64
@@ -30,6 +32,10 @@ type piSession struct {
 }
 
 func RunPi(ctx context.Context, provider string, args []string, stdin io.Reader, stdout io.Writer) error {
+	choices, args, err := bridgeSubagents(args)
+	if err != nil {
+		return err
+	}
 	if (provider != "pi" && provider != "ohMyPi") || (len(args) != 4 && len(args) != 6) || !filepath.IsAbs(args[0]) || args[1] != "fullAccess" {
 		return errors.New("invalid Pi launch")
 	}
@@ -59,7 +65,24 @@ func RunPi(ctx context.Context, provider string, args []string, stdin io.Reader,
 	}
 	p.setup = append(p.setup, object{"type": "get_state"})
 	c := streamSession{pi: p, model: args[2], effort: args[3], out: json.NewEncoder(stdout)}
-	return c.run(ctx, stdin, args[0], []string{"--mode", "rpc", access})
+	flags := []string{"--mode", "rpc", access}
+	if choices != nil {
+		if p.omp {
+			return errors.New("Oh My Pi does not support named agents")
+		}
+		dir, err := os.MkdirTemp("", "goddard-pi-extension-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		path := filepath.Join(dir, "subagents.ts")
+		if err := os.WriteFile(path, []byte(subagents.PiExtension), 0600); err != nil {
+			return err
+		}
+		flags = append(flags, "--extension", path)
+		p.subagentSpec = choices.PiSpec()
+	}
+	return c.run(ctx, stdin, args[0], flags)
 }
 
 func (c *streamSession) nextPiCommand() error {

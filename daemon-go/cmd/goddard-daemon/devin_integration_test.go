@@ -256,8 +256,16 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 		raw = bytes.Replace(raw, []byte(`read_text() == "default"`), []byte(`read_text() == "`+expected+`"`), 1)
 	}
 	helper := ""
-	if mode == "ask" {
-		settings, err := json.Marshal(map[string]any{"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}})
+	named := (provider == "claude" || provider == "copilot" || provider == "openCode") && mode == "auto" || pi && savedCursor == nil
+	if named && provider != "ohMyPi" {
+		if err := os.WriteFile(filepath.Join(repo, "named"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "ask" || named {
+		settings, err := json.Marshal(map[string]any{"subagents_enabled": named,
+			"provider_route_classes":  map[string]any{provider: map[string]any{"easy": map[string]string{"model": "fixture-fast", "effort": "low"}}},
+			"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -319,6 +327,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	}
 	steering := provider != "fx" && provider != "droid"
 	var accepted []string
+	warnings := 0
 	read := func() string {
 		t.Helper()
 		var msg struct {
@@ -359,6 +368,13 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal("Fx startup notice leaked into transcript")
 		}
 		switch msg.Event.Kind {
+		case "localizedError":
+			if bytes.Contains(msg.Event.Payload, []byte("errors.subagents_unsupported_provider")) {
+				if !bytes.Contains(msg.Event.Payload, []byte(`"provider":"Oh My Pi"`)) {
+					t.Fatal("wrong provider in warning")
+				}
+				warnings++
+			}
 		case "steerAccepted":
 			var event struct{ Message, SubmissionID string }
 			if err := json.Unmarshal(msg.Event.Payload, &event); err != nil || event.SubmissionID == "" {
@@ -592,6 +608,13 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		send(map[string]any{"type": "compact"})
 		for finished < 4 {
 			read()
+		}
+		wantWarnings := 0
+		if provider == "ohMyPi" && named {
+			wantWarnings = 1
+		}
+		if warnings != wantWarnings {
+			t.Fatalf("unexpected named agent warning count %d", warnings)
 		}
 		if !settlement.Success {
 			t.Fatalf("builtin compaction failed: %+v", settlement)

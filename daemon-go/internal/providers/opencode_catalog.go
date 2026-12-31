@@ -119,16 +119,24 @@ func ParseOpenCodeModels(raw []byte, tr Translate) ([]Model, bool) {
 
 // ParseOpenCodePresets rejects a malformed roster instead of caching a subset.
 func ParseOpenCodePresets(raw []byte) ([]AgentPreset, bool) {
+	presets, _, ok := ParseOpenCodeAgents(raw)
+	return presets, ok
+}
+
+// ParseOpenCodeAgents splits the same validated catalog into primary presets and
+// visible delegation targets. An agent with mode "all" participates in both.
+func ParseOpenCodeAgents(raw []byte) ([]AgentPreset, []string, bool) {
+	var delegates []string
 	if !ValidCatalogJSON(raw) {
-		return nil, false
+		return nil, nil, false
 	}
 	var root map[string]json.RawMessage
 	if json.Unmarshal(raw, &root) != nil {
-		return nil, false
+		return nil, nil, false
 	}
 	var entries []json.RawMessage
 	if json.Unmarshal(root["data"], &entries) != nil || bytes.Equal(bytes.TrimSpace(root["data"]), []byte("null")) {
-		return nil, false
+		return nil, nil, false
 	}
 	result := []AgentPreset{}
 	for _, rawEntry := range entries {
@@ -141,7 +149,7 @@ func ParseOpenCodePresets(raw []byte) ([]AgentPreset, bool) {
 			Model       json.RawMessage `json:"model"`
 		}
 		if json.Unmarshal(rawEntry, &entry) != nil || entry.ID == nil || entry.Name == nil || entry.Mode == nil || entry.Hidden == nil || (*entry.Mode != "primary" && *entry.Mode != "subagent" && *entry.Mode != "all") {
-			return nil, false
+			return nil, nil, false
 		}
 		if len(entry.Model) > 0 && !bytes.Equal(bytes.TrimSpace(entry.Model), []byte("null")) {
 			var model struct {
@@ -150,14 +158,20 @@ func ParseOpenCodePresets(raw []byte) ([]AgentPreset, bool) {
 				Variant    *string `json:"variant"`
 			}
 			if json.Unmarshal(entry.Model, &model) != nil || model.ID == nil || model.ProviderID == nil {
-				return nil, false
+				return nil, nil, false
 			}
 		}
-		if *entry.Hidden || *entry.Mode == "subagent" {
+		if *entry.Hidden {
 			continue
 		}
 		id := strings.TrimSpace(*entry.ID)
 		if id == "" {
+			continue
+		}
+		if *entry.Mode != "primary" {
+			delegates = append(delegates, id)
+		}
+		if *entry.Mode == "subagent" {
 			continue
 		}
 		name := strings.TrimSpace(*entry.Name)
@@ -173,5 +187,5 @@ func ParseOpenCodePresets(raw []byte) ([]AgentPreset, bool) {
 		}
 		result = append(result, preset)
 	}
-	return result, true
+	return result, delegates, true
 }

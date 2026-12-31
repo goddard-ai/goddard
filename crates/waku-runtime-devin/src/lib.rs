@@ -222,6 +222,7 @@ struct State {
     configuring: bool,
 }
 struct Bridge {
+    subagents: Option<String>,
     executable: PathBuf,
     mode: String,
     resume: Option<String>,
@@ -503,7 +504,23 @@ impl AdapterFactory for AcpFactory {
             } else {
                 false
             };
+            let subagents = if matches!(self.provider, "claude" | "copilot" | "pi" | "openCode") {
+                payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("subagentChoices"))
+                    .map(|value| {
+                        let json = value.to_string();
+                        if !value.is_object() || json.len() > 32768 {
+                            return Err(SpawnError("invalid subagent choices".into()));
+                        }
+                        Ok(json)
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
             Some(Bridge {
+                subagents,
                 preset,
                 resume_detail,
                 fast,
@@ -1063,6 +1080,9 @@ async fn run_owned(
             "--provider-bridge".into(),
             shared.provider.into(),
         ]);
+        if let Some(choices) = &bridge.subagents {
+            provider_args.extend(["--subagents".into(), choices.clone()]);
+        }
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {

@@ -103,6 +103,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 	cmd := exec.CommandContext(ctx, binary, flags...)
 	if c.pi != nil && !c.pi.omp {
 		cmd.Env = append(os.Environ(), "PI_SKIP_VERSION_CHECK=1")
+		if c.pi.subagentSpec != "" {
+			cmd.Env = append(cmd.Env, "GODDARD_SUBAGENTS="+c.pi.subagentSpec, "GODDARD_PI_BINARY="+binary)
+		}
 	}
 	in, err := cmd.StdinPipe()
 	if err != nil {

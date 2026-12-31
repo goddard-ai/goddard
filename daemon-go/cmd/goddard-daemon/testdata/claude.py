@@ -15,6 +15,16 @@ assert arg("--permission-mode") == "EXPECTED_MODE"
 assert ("--dangerously-skip-permissions" in sys.argv) == (arg("--permission-mode") == "bypassPermissions")
 assert arg("--model") == "model-a"
 assert "--include-partial-messages" in sys.argv
+if Path("named").exists():
+    assert sys.argv.count("--append-system-prompt") == 1
+    assert "goddard-fast" in arg("--append-system-prompt")
+    agents = json.loads(arg("--agents"))
+    assert len(agents) == 4 and "tools" not in agents["goddard-heavy"]
+    fast = agents["goddard-fast"]
+    assert fast["model"] == "fixture-fast" and fast["effort"] == "low"
+    assert fast["tools"] == ["Read","Grep","Glob","LS","WebFetch","WebSearch"]
+else:
+    assert "--agents" not in sys.argv
 session = arg("--session-id")
 
 def send(kind, **attrs):

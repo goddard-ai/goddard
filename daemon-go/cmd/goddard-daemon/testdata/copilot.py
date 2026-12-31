@@ -33,6 +33,14 @@ while True:
     if method=="connect":
         send(id=req["id"],result={"ok":True,"protocolVersion":3,"version":"fixture"})
     elif method in ("session.create","session.resume"):
+        if os.path.exists("named"):
+            agents = {a["name"]:a for a in params["customAgents"]}
+            assert len(agents)==4 and "tools" not in agents["goddard-default"]
+            fast = agents["goddard-fast"]
+            assert fast["infer"] and fast["model"]=="fixture-fast" and fast["reasoningEffort"]=="low"
+            assert fast["tools"]==["view","grep","glob","web_search","web_fetch"]
+        else:
+            assert "customAgents" not in params
         assert params["agent"] == "code review" and params["contextTier"] == "long_context"
         if method=="session.resume":
             assert params["sessionId"]==session

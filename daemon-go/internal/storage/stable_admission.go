@@ -80,7 +80,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if metadataBool(session, "quarantined") || metadataString(session, "environment") == "sandbox" {
 		return nil, errors.New("this task requires a sandbox runtime")
 	}
-	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents != nil && opts.Provider != "codex" || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || (opts.Subagents != nil && !subagents.Supported(opts.Provider)) || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
 	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
@@ -230,6 +230,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
+			if opts.Subagents != nil {
+				launch["subagentChoices"] = opts.Subagents
+			}
 		}
 		if opts.Provider != "devin" {
 			if !filepath.IsAbs(opts.Binary) {
@@ -478,6 +481,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	stream, err := owner.OpenStream(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Subagents != nil && opts.Provider != "codex" && !stream.SupportsCapability("subagent-choices-v1") {
+		_ = stream.Close()
+		return nil, errors.New("named subagents require a newer runtime host")
 	}
 	inventory, err := stream.Reconcile(ctx, owner.Grant().Epoch)
 	if err != nil {

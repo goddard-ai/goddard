@@ -18,10 +18,13 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type openCodeSession struct {
+	named      bool
+	hintPath   string
 	detach     func()
 	client     *providers.OpenCodeClient
 	mode       string
@@ -45,6 +48,10 @@ func newOpenCodeID() (string, error) {
 }
 
 func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	choices, args, err := bridgeSubagents(args)
+	if err != nil {
+		return err
+	}
 	preset, args := bridgePreset(args)
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid OpenCode executable")
@@ -71,7 +78,7 @@ func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.
 		return errors.New("no verified OpenCode service")
 	}
 	defer client.Close()
-	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{client: client, mode: args[1], resume: len(args) == 5}}
+	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{named: choices != nil, client: client, mode: args[1], resume: len(args) == 5}}
 	// The shared service may publish events before the create request returns.
 	// Wait for server.connected, and never forward other sessions to ACP.
 	events := make(chan event, 32)
@@ -91,6 +98,9 @@ func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.
 	}
 	go readMessages(ctx, stdin, false, events)
 	defer func() {
+		if c.oc.hintPath != "" {
+			_, _ = c.openCodeRequest(http.MethodDelete, c.oc.hintPath, nil)
+		}
 		if c.oc.detach != nil {
 			c.oc.detach()
 		}
@@ -189,11 +199,15 @@ func (c *streamSession) openCodeOpen() error {
 		return errors.New("invalid OpenCode model")
 	}
 	agent := "build"
+	var delegates []string
 	if c.preset != "" {
 		agent = c.preset
+	}
+	if c.oc.named || c.preset != "" {
 		if raw, ok := c.oc.client.Request(http.MethodGet, "/api/agent?"+url.Values{"location[directory]": {cwd}}.Encode(), nil, 4<<20); ok {
 			var catalog struct{ Data []json.RawMessage }
-			if presets, valid := providers.ParseOpenCodePresets(raw); valid && json.Unmarshal(raw, &catalog) == nil && len(catalog.Data) > 0 {
+			if presets, names, valid := providers.ParseOpenCodeAgents(raw); valid && json.Unmarshal(raw, &catalog) == nil && len(catalog.Data) > 0 {
+				delegates = names
 				agent = "build"
 				for _, preset := range presets {
 					if preset.ID == c.preset {
@@ -229,7 +243,21 @@ func (c *streamSession) openCodeOpen() error {
 	if err != nil {
 		return err
 	}
-	return c.openCodeAgent()
+	if err := c.openCodeAgent(); err != nil {
+		return err
+	}
+	if c.oc.named {
+		// A retiring bridge must never delete its replacement's instructions.
+		key, err := wireuuid.New()
+		if err != nil {
+			return err
+		}
+		path := "/api/experimental/session/" + c.session + "/instructions/entries/goddard-subagents-" + key
+		if _, err := c.openCodeRequest(http.MethodPut, path, object{"value": subagents.OpenCodeHint(delegates)}); err == nil {
+			c.oc.hintPath = path
+		}
+	}
+	return nil
 }
 
 func (c *streamSession) openCodeSwitch(id any, model, effort string) error {
