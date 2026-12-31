@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -14,7 +15,8 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	Roster func(context.Context, string) (string, error)
+	HandoffSessions *storage.LiveSessions
+	Roster          func(context.Context, string) (string, error)
 	// Resources reads status unless given a validated reservation to clear.
 	Resources                  func(clearID string) (any, error)
 	Hub                        *transport.Hub
@@ -58,6 +60,9 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
 	}
+	if kind == "taskHandoffs" {
+		return b.taskHandoffs(ctx, agent, fields["operation"])
+	}
 	if kind == "resourceStatus" || kind == "clearResourceLock" {
 		keys := []string{"type"}
 		if kind == "clearResourceLock" {
@@ -86,7 +91,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if b.Resources == nil {
 			return nil, errors.New("Boss resource service is unavailable")
 		}
-		if err = b.activateEnabled(ctx); err != nil {
+		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
 		status, err := b.Resources(clearID)
@@ -232,7 +237,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		render := b.Context
 		if kind == "roster" {
-			if err = b.activateEnabled(ctx); err != nil {
+			if _, err = b.activateEnabled(ctx); err != nil {
 				return nil, err
 			}
 			render = b.Roster
@@ -340,17 +345,19 @@ func (b *BossViewBackend) forward(ctx context.Context, request transport.Request
 	return b.Fallback.Handle(ctx, request, agent)
 }
 
-func (b *BossViewBackend) activateEnabled(ctx context.Context) error {
+type bossViewSettings struct {
+	Enabled bool   `json:"boss_experiment_enabled"`
+	QA      string `json:"qa_branch"`
+}
+
+func (b *BossViewBackend) activateEnabled(ctx context.Context) (bossViewSettings, error) {
+	settings := bossViewSettings{Enabled: true}
 	if b.ReadSettings == nil || b.Activate == nil {
-		return errors.New("Boss service is unavailable")
+		return settings, errors.New("Boss service is unavailable")
 	}
 	raw, err := b.ReadSettings()
-	var settings struct {
-		Enabled bool `json:"boss_experiment_enabled"`
-	}
-	settings.Enabled = true
 	if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Enabled {
-		return errors.New("Boss is disabled by the experiment setting")
+		return settings, errors.New("Boss is disabled by the experiment setting")
 	}
-	return b.Activate(ctx)
+	return settings, b.Activate(ctx)
 }
