@@ -1,4 +1,5 @@
 import type { Automation, AutomationInput, AutomationSchedule, AutomationWorkspace, ProviderKind } from '@waku/client'
+import { providers } from './sidebar-model-detail'
 import { desktopText, type DesktopLocale } from './desktop-language'
 
 export type AutomationDraft = {
@@ -138,4 +139,26 @@ export function triggerLabel(automation: Automation, locale: DesktopLocale) {
     return desktopText(locale, 'automations.schedule_weekly', { day, time }) + zone
   }
   return desktopText(locale, schedule.kind === 'daily' ? 'automations.schedule_daily' : 'automations.schedule_weekdays', { time }) + zone
+}
+
+// A schedule stores one model ID per provider, without effort or speed variants.
+export function automationModelChoices(
+  models: ReadonlyMap<ProviderKind, readonly { id: string; name: string }[]>,
+  selected: ProviderKind,
+  query: string,
+  locale: DesktopLocale,
+) {
+  const available = new Map(models)
+  if (!available.has(selected)) available.set(selected, [])
+  const words = query.toLowerCase().trim().split(/\s+/)
+  return [...available].flatMap(([provider, rows]) => {
+    const choices = new Map([['', desktopText(locale, 'automations.model_default')]])
+    for (const model of rows) if (!choices.has(model.id)) choices.set(model.id, model.name || model.id)
+    const subtitle = providers[provider].name
+    return [...choices].flatMap(([model, label]) => {
+      const text = [label, subtitle, model].join(' ').toLowerCase()
+      if (!words.every(word => text.includes(word))) return []
+      return [{ key: JSON.stringify([provider, model]), label, subtitle, target: { provider, model } }]
+    })
+  })
 }

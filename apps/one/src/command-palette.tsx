@@ -126,6 +126,7 @@ export function CommandPalette({
   onAddRemoteHost,
   settings,
   issues,
+  onGoToAutomations,
   onGoToProjects,
   onGoToInbox,
   identifiers,
@@ -193,6 +194,7 @@ export function CommandPalette({
     created(item: CreatedIssue): void
     notify(message: string): void
   }
+  onGoToAutomations?: () => void
   onGoToProjects?: () => void
   onGoToInbox?: () => void
   identifiers?: readonly TaskIdentifier[]
@@ -830,6 +832,12 @@ export function CommandPalette({
       if (issues)
         add('new-github-issue', desktopText(locale, 'command_palette.new_github_issue'), undefined, 0,
           () => startIssue(issues.infer()), 'new create file github issue bug report ticket template')
+      if (onGoToAutomations)
+        add('go-to-automations', desktopText(locale, 'command_palette.go_to_automations'), workspaceShortcutHint(terminalBindings, 'toggleAutomations'), 0,
+          () => {
+            onClose()
+            onGoToAutomations()
+          }, 'go to automations scheduled tasks runs')
       if (onGoToProjects)
         add(
           'go-to-projects',
@@ -1073,6 +1081,7 @@ export function CommandPalette({
     settings,
     issues,
     templates,
+    onGoToAutomations,
     onGoToProjects,
     onGoToInbox,
     identifiers,
@@ -1222,7 +1231,9 @@ export function CommandPalette({
               }}
               onClick={entry.run}
             >
-              {entry.commandIcon && commandIcons[entry.commandIcon] ? (
+              {entry.id === 'go-to-automations' ? (
+                <span className={styles.removal}>{appearanceIcons.automations(14)}{entry.label}</span>
+              ) : entry.commandIcon && commandIcons[entry.commandIcon] ? (
                 <span className={styles.removal}>{commandIcons[entry.commandIcon](14)}{entry.label}</span>
               ) : entry.id === 'new-github-issue' || entry.id.startsWith('issue-web-') ? (
                 <span className={styles.removal}>

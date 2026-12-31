@@ -259,6 +259,11 @@
     "ja": "プロジェクトへ移動",
     "zh-CN": "前往项目"
   },
+  "command_palette.go_to_automations": {
+    "en": "Go to Automations",
+    "ja": "オートメーションへ移動",
+    "zh-CN": "前往自动化"
+  },
   "command_palette.manage_friends": {
     "en": "Manage friends",
     "ja": "フレンドを管理",
@@ -6944,15 +6949,360 @@
     "ja": "フレンド",
     "zh-CN": "好友"
   },
+  "automations.title": {
+    "en": "Automations",
+    "ja": "オートメーション",
+    "zh-CN": "自动化"
+  },
+  "automations.new": {
+    "en": "New",
+    "ja": "新規",
+    "zh-CN": "新建"
+  },
+  "automations.new_title": {
+    "en": "New automation",
+    "ja": "新しいオートメーション",
+    "zh-CN": "新建自动化"
+  },
+  "automations.edit_title": {
+    "en": "Edit automation",
+    "ja": "オートメーションを編集",
+    "zh-CN": "编辑自动化"
+  },
+  "automations.search": {
+    "en": "Search automations",
+    "ja": "オートメーションを検索",
+    "zh-CN": "搜索自动化"
+  },
+  "automations.search_placeholder": {
+    "en": "Search name, project, or prompt…",
+    "ja": "名前、プロジェクト、プロンプトで検索…",
+    "zh-CN": "搜索名称、项目或提示词…"
+  },
+  "automations.tab_schedules": {
+    "en": "Schedules",
+    "ja": "スケジュール",
+    "zh-CN": "计划"
+  },
+  "automations.tab_runs": {
+    "en": "Runs",
+    "ja": "実行",
+    "zh-CN": "运行记录"
+  },
+  "automations.empty_title": {
+    "en": "No automations yet",
+    "ja": "オートメーションはまだありません",
+    "zh-CN": "还没有自动化"
+  },
+  "automations.empty_hint": {
+    "en": "Schedule a prompt to run on a timer — New above starts one.",
+    "ja": "プロンプトをタイマーで実行するスケジュールです — 上の「新規」で開始できます。",
+    "zh-CN": "按计划定时运行提示词 — 点击上方“新建”即可创建。"
+  },
+  "automations.no_match": {
+    "en": "No matches",
+    "ja": "一致するものがありません",
+    "zh-CN": "没有匹配项"
+  },
+  "automations.no_match_hint": {
+    "en": "Try a different search.",
+    "ja": "別の検索語を試してください。",
+    "zh-CN": "试试其他搜索。"
+  },
+  "automations.runs_empty_title": {
+    "en": "No runs yet",
+    "ja": "実行履歴はまだありません",
+    "zh-CN": "还没有运行记录"
+  },
+  "automations.runs_empty_hint": {
+    "en": "Runs land here the first time a schedule fires or Run now is used.",
+    "ja": "スケジュールが初めて発火するか「今すぐ実行」を使うと、ここに表示されます。",
+    "zh-CN": "计划首次触发或使用“立即运行”后，运行记录会显示在这里。"
+  },
+  "automations.runs_heading": {
+    "en": "Run history",
+    "ja": "実行履歴",
+    "zh-CN": "运行历史"
+  },
+  "automations.enabled": {
+    "en": "Enabled",
+    "ja": "有効",
+    "zh-CN": "已启用"
+  },
+  "automations.paused": {
+    "en": "Paused",
+    "ja": "一時停止中",
+    "zh-CN": "已暂停"
+  },
+  "automations.run_now": {
+    "en": "Run now",
+    "ja": "今すぐ実行",
+    "zh-CN": "立即运行"
+  },
+  "automations.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "automations.pause": {
+    "en": "Pause",
+    "ja": "一時停止",
+    "zh-CN": "暂停"
+  },
+  "automations.resume": {
+    "en": "Resume",
+    "ja": "再開",
+    "zh-CN": "恢复"
+  },
+  "automations.delete": {
+    "en": "Delete",
+    "ja": "削除",
+    "zh-CN": "删除"
+  },
+  "automations.confirm_delete": {
+    "en": "Delete %{name}?",
+    "ja": "%{name} を削除しますか？",
+    "zh-CN": "删除 %{name}？"
+  },
+  "automations.confirm_delete_detail": {
+    "en": "The automation and its run history are deleted.",
+    "ja": "オートメーションとその実行履歴が削除されます。",
+    "zh-CN": "该自动化及其运行历史将被删除。"
+  },
+  "automations.save": {
+    "en": "Save",
+    "ja": "保存",
+    "zh-CN": "保存"
+  },
+  "automations.create": {
+    "en": "Create",
+    "ja": "作成",
+    "zh-CN": "创建"
+  },
+  "automations.cancel": {
+    "en": "Cancel",
+    "ja": "キャンセル",
+    "zh-CN": "取消"
+  },
+  "automations.open_task": {
+    "en": "Open task",
+    "ja": "タスクを開く",
+    "zh-CN": "打开任务"
+  },
   "automations.deleted_name": {
     "en": "Deleted automation",
     "ja": "削除されたオートメーション",
     "zh-CN": "已删除的自动化"
   },
+  "automations.detail_gone": {
+    "en": "Automation removed",
+    "ja": "オートメーションは削除されました",
+    "zh-CN": "自动化已移除"
+  },
+  "automations.detail_gone_hint": {
+    "en": "It was deleted on the daemon — the entry is gone.",
+    "ja": "デーモン上で削除されました — エントリはありません。",
+    "zh-CN": "它已在守护进程上被删除 — 条目已不存在。"
+  },
   "automations.daemon_unreachable": {
     "en": "That daemon is not connected.",
     "ja": "そのデーモンには接続されていません。",
     "zh-CN": "该守护进程未连接。"
+  },
+  "automations.command_failed": {
+    "en": "Automation command failed: %{error}",
+    "ja": "オートメーションコマンドに失敗しました：%{error}",
+    "zh-CN": "自动化命令失败：%{error}"
+  },
+  "automations.advanced": {
+    "en": "Advanced",
+    "ja": "詳細設定",
+    "zh-CN": "高级"
+  },
+  "automations.field_name": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-CN": "名称"
+  },
+  "automations.field_prompt": {
+    "en": "Prompt",
+    "ja": "プロンプト",
+    "zh-CN": "提示词"
+  },
+  "automations.field_schedule": {
+    "en": "Schedule",
+    "ja": "スケジュール",
+    "zh-CN": "计划"
+  },
+  "automations.field_time": {
+    "en": "Time",
+    "ja": "時刻",
+    "zh-CN": "时间"
+  },
+  "automations.field_cron": {
+    "en": "Cron",
+    "ja": "cron",
+    "zh-CN": "Cron"
+  },
+  "automations.field_timezone": {
+    "en": "Timezone",
+    "ja": "タイムゾーン",
+    "zh-CN": "时区"
+  },
+  "automations.field_agent": {
+    "en": "Agent",
+    "ja": "エージェント",
+    "zh-CN": "智能体"
+  },
+  "automations.field_model": {
+    "en": "Model",
+    "ja": "モデル",
+    "zh-CN": "模型"
+  },
+  "automations.field_project": {
+    "en": "Project",
+    "ja": "プロジェクト",
+    "zh-CN": "项目"
+  },
+  "automations.field_workspace": {
+    "en": "Workspace",
+    "ja": "ワークスペース",
+    "zh-CN": "工作区"
+  },
+  "automations.field_base_branch": {
+    "en": "Base branch",
+    "ja": "ベースブランチ",
+    "zh-CN": "基准分支"
+  },
+  "automations.field_host": {
+    "en": "Host",
+    "ja": "ホスト",
+    "zh-CN": "主机"
+  },
+  "automations.field_next_run": {
+    "en": "Next run",
+    "ja": "次回の実行",
+    "zh-CN": "下次运行"
+  },
+  "automations.field_last_run": {
+    "en": "Last run",
+    "ja": "前回の実行",
+    "zh-CN": "上次运行"
+  },
+  "automations.field_precheck": {
+    "en": "Precheck",
+    "ja": "事前チェック",
+    "zh-CN": "预检"
+  },
+  "automations.field_precheck_timeout": {
+    "en": "Timeout (s)",
+    "ja": "タイムアウト（秒）",
+    "zh-CN": "超时（秒）"
+  },
+  "automations.field_grace": {
+    "en": "Grace (min)",
+    "ja": "猶予（分）",
+    "zh-CN": "宽限（分钟）"
+  },
+  "automations.field_reuse": {
+    "en": "Reuse task",
+    "ja": "タスクを再利用",
+    "zh-CN": "复用任务"
+  },
+  "automations.field_enabled": {
+    "en": "Enabled",
+    "ja": "有効",
+    "zh-CN": "已启用"
+  },
+  "automations.name_placeholder": {
+    "en": "Weekday triage",
+    "ja": "平日のトリアージ",
+    "zh-CN": "工作日例行整理"
+  },
+  "automations.prompt_placeholder": {
+    "en": "What should the agent do each run?",
+    "ja": "各実行でエージェントに何をさせますか？",
+    "zh-CN": "每次运行时希望智能体做什么？"
+  },
+  "automations.timezone_placeholder": {
+    "en": "System zone",
+    "ja": "システムのタイムゾーン",
+    "zh-CN": "系统时区"
+  },
+  "automations.model_placeholder": {
+    "en": "Default",
+    "ja": "デフォルト",
+    "zh-CN": "默认"
+  },
+  "automations.model_default": {
+    "en": "Provider default",
+    "ja": "プロバイダーのデフォルト",
+    "zh-CN": "服务商默认"
+  },
+  "automations.precheck_placeholder": {
+    "en": "Shell command that must exit 0",
+    "ja": "終了コード 0 が必要なシェルコマンド",
+    "zh-CN": "必须以 0 退出的 Shell 命令"
+  },
+  "automations.grace_placeholder": {
+    "en": "Skip missed",
+    "ja": "取り逃し分をスキップ",
+    "zh-CN": "跳过错过的运行"
+  },
+  "automations.project_pick": {
+    "en": "Pick a project…",
+    "ja": "プロジェクトを選択…",
+    "zh-CN": "选择项目…"
+  },
+  "automations.session_pick": {
+    "en": "Pick a task…",
+    "ja": "タスクを選択…",
+    "zh-CN": "选择任务…"
+  },
+  "automations.session_missing": {
+    "en": "Task no longer exists",
+    "ja": "タスクはもう存在しません",
+    "zh-CN": "任务已不存在"
+  },
+  "automations.preset_hourly": {
+    "en": "Hourly",
+    "ja": "毎時",
+    "zh-CN": "每小时"
+  },
+  "automations.preset_daily": {
+    "en": "Daily",
+    "ja": "毎日",
+    "zh-CN": "每天"
+  },
+  "automations.preset_weekdays": {
+    "en": "Weekdays",
+    "ja": "平日",
+    "zh-CN": "工作日"
+  },
+  "automations.preset_weekly": {
+    "en": "Weekly",
+    "ja": "毎週",
+    "zh-CN": "每周"
+  },
+  "automations.preset_cron": {
+    "en": "Cron",
+    "ja": "cron",
+    "zh-CN": "Cron"
+  },
+  "automations.preset_webhook": {
+    "en": "Webhook",
+    "ja": "Webhook",
+    "zh-CN": "Webhook"
+  },
+  "automations.field_webhook": {
+    "en": "Webhook",
+    "ja": "Webhook",
+    "zh-CN": "Webhook"
+  },
+  "automations.webhook_hint": {
+    "en": "POSTs to the webhook URL fire a run — the URL is generated on save.",
+    "ja": "webhook URL への POST で実行が発火します — URL は保存時に生成されます。",
+    "zh-CN": "向该 webhook URL 发送 POST 请求即触发一次运行 — URL 在保存时生成。"
   },
   "automations.schedule_none": {
     "en": "No schedule",
@@ -7019,10 +7369,120 @@
     "ja": "土曜日",
     "zh-CN": "周六"
   },
+  "automations.workspace_local": {
+    "en": "Project directory",
+    "ja": "プロジェクトディレクトリ",
+    "zh-CN": "项目目录"
+  },
+  "automations.workspace_worktree": {
+    "en": "New worktree each run",
+    "ja": "実行ごとに新しいワークツリー",
+    "zh-CN": "每次运行新建工作树"
+  },
+  "automations.workspace_existing": {
+    "en": "Existing task",
+    "ja": "既存のタスク",
+    "zh-CN": "现有任务"
+  },
+  "automations.reuse_session": {
+    "en": "Reuse the last run's task while it's idle",
+    "ja": "アイドル中は前回実行のタスクを再利用",
+    "zh-CN": "上次运行的任务空闲时复用它"
+  },
+  "automations.host_local": {
+    "en": "This Mac",
+    "ja": "この Mac",
+    "zh-CN": "这台 Mac"
+  },
+  "automations.host_remote": {
+    "en": "Remote host",
+    "ja": "リモートホスト",
+    "zh-CN": "远程主机"
+  },
+  "automations.soon": {
+    "en": "in under a minute",
+    "ja": "1 分以内",
+    "zh-CN": "1 分钟内"
+  },
+  "automations.in_minutes": {
+    "en": "in %{count}m",
+    "ja": "%{count} 分後",
+    "zh-CN": "%{count} 分钟后"
+  },
+  "automations.in_hours": {
+    "en": "in %{count}h",
+    "ja": "%{count} 時間後",
+    "zh-CN": "%{count} 小时后"
+  },
+  "automations.in_days": {
+    "en": "in %{count}d",
+    "ja": "%{count} 日後",
+    "zh-CN": "%{count} 天后"
+  },
+  "automations.last_run_never": {
+    "en": "Never run",
+    "ja": "未実行",
+    "zh-CN": "从未运行"
+  },
+  "automations.status_pending": {
+    "en": "Pending",
+    "ja": "保留中",
+    "zh-CN": "待运行"
+  },
+  "automations.status_running": {
+    "en": "Running",
+    "ja": "実行中",
+    "zh-CN": "运行中"
+  },
+  "automations.status_completed": {
+    "en": "Completed",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "automations.status_failed": {
+    "en": "Failed",
+    "ja": "失敗",
+    "zh-CN": "失败"
+  },
+  "automations.status_precheck": {
+    "en": "Pre-check skipped",
+    "ja": "事前チェックでスキップ",
+    "zh-CN": "预检跳过"
+  },
+  "automations.status_missed": {
+    "en": "Missed",
+    "ja": "取り逃し",
+    "zh-CN": "已错过"
+  },
+  "automations.status_unavailable": {
+    "en": "Unavailable",
+    "ja": "利用不可",
+    "zh-CN": "不可用"
+  },
+  "automations.trigger_scheduled": {
+    "en": "Scheduled",
+    "ja": "スケジュール",
+    "zh-CN": "按计划"
+  },
+  "automations.trigger_manual": {
+    "en": "Manual",
+    "ja": "手動",
+    "zh-CN": "手动"
+  },
   "automations.trigger_webhook": {
     "en": "Webhook",
     "ja": "Webhook",
     "zh-CN": "Webhook"
+  },
+  "automations.refusal_count": {
+    "en": "skipped %{count}×",
+    "ja": "%{count} 回スキップ",
+    "zh-CN": "已跳过 %{count} 次"
+  },
+  "automations.grace_value": {
+    "en": "Run once if missed within %{count} min",
+    "ja": "取り逃してから %{count} 分以内なら 1 回実行",
+    "zh-CN": "错过时在 %{count} 分钟内补跑一次"
   },
   "automations.error_name_required": {
     "en": "Name is required.",
@@ -7053,6 +7513,21 @@
     "en": "Image",
     "ja": "画像",
     "zh-CN": "图片"
+  },
+  "sidebar.automations": {
+    "en": "Automations",
+    "ja": "オートメーション",
+    "zh-CN": "自动化"
+  },
+  "experiments.automations_title": {
+    "en": "Automations",
+    "ja": "オートメーション",
+    "zh-CN": "自动化"
+  },
+  "experiments.automations_description": {
+    "en": "An Automations page that schedules prompts on a timer — hourly, daily, weekdays, weekly, or cron — running each as its own task or into an existing one, with run history and one-off manual runs.",
+    "ja": "プロンプトをタイマーで実行するオートメーションページです — 毎時、毎日、平日、毎週、cron。それぞれを独立したタスクまたは既存タスクで実行し、実行履歴と手動の単発実行に対応します。",
+    "zh-CN": "新增“自动化”页面，可按计划定时运行提示词 — 每小时、每天、工作日、每周或 cron — 每次运行可作为独立任务或进入现有任务，并带有运行历史和单次手动运行。"
   },
   "keyboard_options.choose_model": {
     "en": "Choose a model",

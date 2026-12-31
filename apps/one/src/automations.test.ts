@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { Automation, AutomationRun, AutomationsState, WakuClient, WakuConnectionState } from '@waku/client'
 import {
+  automationInput, automationPreference, automationsPreferenceKey, nextAutomationRun, saveAutomation,
   automationRunRows, changeAutomation, scheduleRows, watchAutomations, type AutomationHost,
 } from './automations'
 
@@ -134,4 +135,43 @@ test('a newer document wins over a late seed, failed read, disconnect or unmount
   await Promise.resolve()
   expect(events.at(-1)).toBeNull()
   expect(stopped).toBe(2)
+})
+
+test('the Automations switch inherits desktop settings until explicitly changed for that owner', () => {
+  expect(automationsPreferenceKey('a')).not.toBe(automationsPreferenceKey('b'))
+  expect(automationPreference(null, true)).toBeTrue()
+  expect(automationPreference(null, false)).toBeFalse()
+  expect(automationPreference('0', true)).toBeFalse()
+  expect(automationPreference('1', false)).toBeTrue()
+})
+
+test('paused schedules hide computed occurrences and countdowns use daemon seconds', () => {
+  const a = schedule('Pause')
+  const now = 20000
+  for (const [seconds, label] of [[-1, 'in under a minute'], [60, 'in 1m'], [7201, 'in 2h'], [86400, 'in 1d']] as const) {
+    a.nextRunAt = now / 1000 + seconds
+    expect(nextAutomationRun(a, now, 'en')).toBe(label)
+  }
+  expect(nextAutomationRun({ ...a, enabled: false }, now, 'en')).toBe('—')
+})
+
+test('an open editor rejects changed definitions, deleted rows and switched clients before writing', async () => {
+  const owner = host('east', 'Original')
+  const original = owner.state.automations[0]!
+  const input = { ...automationInput(original), name: 'Replacement' }
+  const other = host('east', 'Original')
+  const save = (live?: AutomationHost) => saveAutomation(owner, original, input, live, 'en')
+  await expect(save(other)).rejects.toThrow()
+  await expect(save()).rejects.toThrow()
+  await expect(save({ ...owner, state: { automations: [], runs: [] } })).rejects.toThrow()
+  await expect(save({ ...owner, state: { automations: [schedule('Changed')], runs: [] } })).rejects.toThrow()
+  await expect(saveAutomation(owner, original, { ...input, id: null }, owner, 'en')).rejects.toThrow()
+  expect(owner.requests).toEqual([])
+  expect(other.requests).toEqual([])
+  owner.client.request = async command => {
+    owner.requests.push(command)
+    return { type: 'automation', automation: { ...original, name: 'Replacement' } }
+  }
+  await save({ ...owner, state: { automations: [{ ...original, lastRunAt: 25 }], runs: [run(25)] } })
+  expect(owner.requests).toEqual([{ type: 'upsertAutomation', input }])
 })

@@ -118,3 +118,41 @@ export async function changeAutomation(
   if (action === 'remove') return client.request({ type: 'removeAutomation', automationId })
   return client.request({ type: 'upsertAutomation', input: automationInput(automation, action === 'resume') })
 }
+
+export function automationsPreferenceKey(owner: string) {
+  return JSON.stringify(['goddard.one.automations.v1', owner])
+}
+
+export function automationPreference(saved: string | null, imported: boolean) {
+  return saved === '1' || (saved !== '0' && imported)
+}
+
+export function nextAutomationRun(a: Automation, now: number, locale: DesktopLocale) {
+  if (!a.enabled || a.nextRunAt == null) return '—'
+  const seconds = a.nextRunAt - Math.floor(now / 1000)
+  if (seconds < 60) return desktopText(locale, 'automations.soon')
+  if (seconds < 3600) return desktopText(locale, 'automations.in_minutes', { count: Math.floor(seconds / 60) })
+  if (seconds < 86400) return desktopText(locale, 'automations.in_hours', { count: Math.floor(seconds / 3600) })
+  return desktopText(locale, 'automations.in_days', { count: Math.floor(seconds / 86400) })
+}
+
+// Editing can span unrelated run broadcasts. Accept a new document only when
+// the reviewed definition and its connection are still the same.
+export async function saveAutomation(
+  owner: AutomationHost,
+  original: Automation | undefined,
+  input: AutomationInput,
+  live: AutomationHost | undefined,
+  locale: DesktopLocale,
+) {
+  if (!live || live.client !== owner.client || live.key !== owner.key || !owner.client.connected)
+    throw new Error(desktopText(locale, 'automations.daemon_unreachable'))
+  const latest = live.state.automations.find(a => a.id === input.id)
+  if ((original?.id ?? null) !== input.id || (original && (!latest ||
+      latest.createdAt !== original.createdAt || latest.webhookSecret !== original.webhookSecret ||
+      JSON.stringify(automationInput(latest)) !== JSON.stringify(automationInput(original)))))
+    throw new Error(desktopText(locale, 'automations.detail_gone'))
+  const reply = await owner.client.request({ type: 'upsertAutomation', input })
+  if (reply.type !== 'automation' || (input.id && reply.automation.id !== input.id))
+    throw new Error(desktopText(locale, 'automations.daemon_unreachable'))
+}

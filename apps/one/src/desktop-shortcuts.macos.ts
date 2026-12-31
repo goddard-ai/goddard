@@ -18,7 +18,7 @@ import {
 } from './composer-shortcuts'
 
 export const AvailableShortcuts = createContext({
-  inbox: false, projects: false, issue: false, restored: false, server: false,
+  automations: false, inbox: false, projects: false, issue: false, restored: false, server: false,
 })
 
 let cached:

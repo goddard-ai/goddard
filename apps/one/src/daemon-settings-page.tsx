@@ -329,6 +329,8 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  automationsEnabled,
+  changeAutomations,
   selectedProvider,
   providerTerminals,
   onDisabled,
@@ -360,6 +362,8 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  automationsEnabled: boolean
+  changeAutomations(enabled: boolean): boolean
   selectedProvider?: ProviderKind
   providerTerminals: CodingTerminals
   onDisabled(disabled: CodingValues['disabled']): void
@@ -452,6 +456,13 @@ export function DaemonSettingsPage({
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
+  const automationExperiment = {
+    label: desktopText(locale, 'experiments.automations_title'),
+    description: desktopText(locale, 'experiments.automations_description'),
+  }
+  const [automationFailed, setAutomationFailed] = useState(false)
+  const toggleAutomations = () => setAutomationFailed(!changeAutomations(!automationsEnabled))
+  const automationCard = acknowledged && matchesExperiment(query, 'Sessions & agents', automationExperiment)
   const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
   const pairing = usePairingSettings(friendsEnabled ? client : null, query)
   const alerts = useContext(SyncAlerts)
@@ -460,7 +471,7 @@ export function DaemonSettingsPage({
   )
   const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friends.rows).some(Boolean) ||
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
-  const experimentsVisible = branchVisible || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
+  const experimentsVisible = branchVisible || automationCard || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerGroups = computer ? computerResults(query, !external) : []
   const computerVisible = computerGroups.length > 0
@@ -881,11 +892,12 @@ export function DaemonSettingsPage({
           ))}
         </div>,
       )
+    const showAutomations = automationCard && belongs(automationExperiment, 'Sessions & agents')
     const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
     const showBranch = branchVisible && belongs(branchCard, 'Git & review')
     const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
     const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
-    if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showBranch || showFriends))
+    if (showExperimentsPage && (!searching || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
       add(
         'experiments',
         source,
@@ -921,11 +933,24 @@ export function DaemonSettingsPage({
                   can be turned off at any time.
                 </div>
               )}
-              {agentRows.length > 0 && (
+              {(showAutomations || agentRows.length > 0) && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
                   <div className={styles.cards}>
-                    {agentRows.map((field) => (
+                    {agentRows.includes('subagents_enabled') && (
+                      <SettingsSwitch switches={switches} field="subagents_enabled" />
+                    )}
+                    {showAutomations && (
+                      <SwitchCard
+                        {...automationExperiment}
+                        icon={commandIcons.zap(16)}
+                        enabled={automationsEnabled}
+                        toggle={toggleAutomations}
+                        retry={automationFailed ? toggleAutomations : undefined}
+                        error="Could not save this setting. Retry"
+                      />
+                    )}
+                    {agentRows.filter(field => field !== 'subagents_enabled').map((field) => (
                       <SettingsSwitch key={field} switches={switches} field={field} />
                     ))}
                   </div>

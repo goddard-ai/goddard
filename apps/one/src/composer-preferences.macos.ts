@@ -57,6 +57,7 @@ export function readMacDesktopPreferences(): {
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
+  automationsEnabled: boolean
   friendsEnabled: boolean
   workspace: import('./workspace-picker').WorkspacePreferences
   gitPanel: boolean
@@ -113,6 +114,7 @@ export function readMacDesktopPreferences(): {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
+    automationsEnabled: development,
     friendsEnabled: development,
     workspace: { accent: true, syncDefault: false, syncBranches: [] },
     gitPanel: development,
@@ -183,6 +185,7 @@ export function readMacDesktopPreferences(): {
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
       github_task_pull_requests_enabled?: unknown
+      automations_enabled?: unknown
       friends_enabled?: unknown
       git_panel_enabled?: unknown
       git_worktree_management_enabled?: unknown
@@ -259,6 +262,7 @@ export function readMacDesktopPreferences(): {
         typeof value.github_task_pull_requests_enabled === 'boolean'
           ? value.github_task_pull_requests_enabled
           : value.github_enabled === true,
+      automationsEnabled: typeof value.automations_enabled === 'boolean' ? value.automations_enabled : development,
       friendsEnabled: typeof value.friends_enabled === 'boolean' ? value.friends_enabled : development,
       workspace: {
         defaultWorkspace:

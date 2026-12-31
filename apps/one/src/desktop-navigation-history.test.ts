@@ -212,3 +212,18 @@ test('local source inspections support Back and Forward without becoming persist
   history.visit(task('latest'))
   expect(history.begin(-1, entry => entry !== source)).toEqual(task('first'))
 })
+
+test('Automations visits return from a run task and skip disabled pages without persisting a fake task', () => {
+  const history = createDesktopNavigationHistory()
+  const page = { kind: 'automations' } as const
+  history.visit(task('start'))
+  history.visit(page)
+  history.visit(page)
+  history.visit(task('run'))
+  expect(history.snapshot(available)).toEqual({ back: ['start'], forward: [] })
+  expect(history.begin(-1, available)).toEqual(page)
+  history.visit(page)
+  expect(history.begin(1, available)).toEqual(task('run'))
+  history.visit(task('run'))
+  expect(history.begin(-1, row => row.kind !== 'automations')).toEqual(task('start'))
+})

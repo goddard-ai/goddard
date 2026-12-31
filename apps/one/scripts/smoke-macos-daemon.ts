@@ -80,7 +80,7 @@ import { pushWorkspaceBranch } from '../src/workspace-push'
 import { gitLandingQueue } from '../src/git-landing-queue-state'
 import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
 import { automationDraft, validateAutomation } from '../src/automation-editor'
-import { changeAutomation, scheduleRows, watchAutomations, type AutomationHost } from '../src/automations'
+import { changeAutomation, saveAutomation, scheduleRows, watchAutomations, type AutomationHost } from '../src/automations'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -1636,9 +1636,10 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
   const stop = watchAutomations(client, state => {
     host = state ? { key: 'local', client, state } : undefined
   }, () => { failed = true })
-  async function waitFor(count: number) {
+  async function waitFor(count: number, name?: string) {
     const deadline = Date.now() + 5000
-    while (current()?.state.automations.length !== count) {
+    while (current()?.state.automations.length !== count ||
+        (name && current()?.state.automations[0]?.name !== name)) {
       if (failed || Date.now() >= deadline) throw new Error('Missing automation document.')
       await Bun.sleep(15)
     }
@@ -1668,10 +1669,20 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
         edit.time !== '09:05' || edit.timezone !== 'UTC' || edit.graceMinutes !== '15' ||
         !restored.automation.nextRunAt || restored.automation.webhookSecret !== null)
       throw new Error('The paused schedule did not round-trip through the editor.')
-    const removed = await changeAutomation(restored, 'remove', current, 'en')
+    const revised = validateAutomation({ ...edit, name: 'Edited fixture' }, restored.automation.id, 'en')
+    if ('error' in revised) throw new Error(revised.error)
+    await saveAutomation(restored.host, restored.automation, revised.input, current(), 'en')
+    const changed = await waitFor(1, 'Edited fixture')
+    const stale = await saveAutomation(restored.host, restored.automation,
+      { ...revised.input, name: 'Stale fixture' }, changed, 'en').then(() => false, () => true)
+    const peer = await writer.request({ type: 'getAutomations' })
+    if (!stale || peer.type !== 'automations' || peer.state.automations[0]?.name !== 'Edited fixture' ||
+        peer.state.automations[0]?.enabled || peer.state.runs.length)
+      throw new Error('A stale form replaced a newer schedule or dispatched a run.')
+    const removed = await changeAutomation(scheduleRows([changed], '')[0]!, 'remove', current, 'en')
     if (removed.type !== 'ack' || (await waitFor(0)).state.runs.length)
       throw new Error('Automation removal did not settle cleanly.')
-    console.log('Automation seed, peer broadcast, reconnect and removal passed without dispatch.')
+    console.log('Automation seed, peer broadcast, reconnect, edit, stale form rejection and removal passed without dispatch.')
   } finally {
     stop()
     writer.disconnect()

@@ -69,6 +69,7 @@ export type WorkspaceShortcut =
   | 'fps'
   | 'settings'
   | 'save'
+  | 'toggleAutomations'
   | 'toggleProjects'
   | 'viewIssue'
   | 'viewRestored'
@@ -95,6 +96,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'fps' ||
     action === 'settings' ||
     action === 'save' ||
+    action === 'toggleAutomations' ||
     action === 'toggleProjects' ||
     action === 'viewIssue' ||
     action === 'viewRestored' ||
@@ -170,6 +172,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     ['secondary', 'shift', 'enter'],
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
+  add('toggleAutomations', 'app.automations_page', ['secondary', 'alt', 'shift', 'u'])
   add('toggleProjects', 'app.projects_page', ['secondary', 'shift', 'p'])
   add('openServer', 'app.open_localhost', ['secondary', 'alt', 'o'])
   add('openServerTab', 'app.open_localhost_tab', ['secondary', 'alt', 'shift', 'o'])
@@ -178,7 +181,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   return bindings
 }
 
-export type ShortcutAvailability = { inbox: boolean; projects: boolean; issue: boolean; restored?: boolean; server?: boolean }
+export type ShortcutAvailability = { automations?: boolean; inbox: boolean; projects: boolean; issue: boolean; restored?: boolean; server?: boolean }
 
 export function availableBindings<T extends Binding<string>>(
   bindings: T[],
@@ -194,6 +197,7 @@ export function availableBindings<T extends Binding<string>>(
     if (action === 'openServerTab') return scope.server
     if (action === 'viewRestored') return scope.restored
     if (action === 'inbox') return scope.inbox
+    if (action === 'toggleAutomations') return scope.automations
     if (action === 'toggleProjects') return scope.projects
     if (action === 'viewIssue') return scope.issue
     return true

@@ -28,6 +28,7 @@ export function SettingsModelPicker<T extends Choice>({
   change,
   disabled,
   triggerClass,
+  onOpen,
 }: {
   label: string
   title: string
@@ -36,6 +37,7 @@ export function SettingsModelPicker<T extends Choice>({
   change: (row: T) => void
   disabled: boolean
   triggerClass: string
+  onOpen?(): void
 }) {
   const locale = useContext(DesktopLanguage)
   const [open, setOpen] = useState(false)
@@ -65,6 +67,7 @@ export function SettingsModelPicker<T extends Choice>({
     <Popover.Root
       open={open}
       onOpenChange={(next) => {
+        if (next) onOpen?.()
         setOpen(next)
         setQuery('')
         setActive(undefined)

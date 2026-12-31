@@ -498,3 +498,14 @@ test('a restore notice shadows only identical localhost bindings, including cust
   expect(workspaceShortcutHint(keys, 'openServerTab')).toBeUndefined()
   expect(workspaceShortcutHint(keys, 'openServer')).toBe('⌘U ⌘O')
 })
+
+test('the Automations page chord follows the experiment and user keybindings', () => {
+  const chord = { ...cmd('u'), shiftKey: true, altKey: true }
+  for (const automations of [true, false]) {
+    const keys = availableBindings(terminalShortcuts(), { automations, projects: false, inbox: false, issue: false })
+    expect(terminalShortcutMatcher(keys).match(chord, false)).toBe(automations ? 'toggleAutomations' : null)
+  }
+  const disabled = profile({ command_id: 'app.automations_page', operation: 'unbind' })
+  expect(workspaceShortcutHint(disabled, 'toggleAutomations')).toBeUndefined()
+  expect(terminalShortcutMatcher(disabled).match(chord, false)).toBeNull()
+})

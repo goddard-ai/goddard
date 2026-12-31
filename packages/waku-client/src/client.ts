@@ -214,6 +214,12 @@ export class WakuClient {
     this.clientId = options.clientId ?? this.randomUUID();
   }
 
+  /** HTTP routes share the socket host. Never forward connection credentials. */
+  get httpOrigin(): string {
+    const url = new URL(daemonUrl(this.address));
+    return (url.protocol === "wss:" ? "https://" : "http://") + url.host;
+  }
+
   get connected(): boolean {
     return this.state === "connected";
   }

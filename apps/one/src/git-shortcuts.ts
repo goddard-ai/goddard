@@ -16,6 +16,8 @@ const catalog = {
   dismissPanel: ['dialog.git.dismiss', 'GitPanel', ['escape']],
   dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
   dismissInbox: ['inbox.dismiss', 'InboxPage', ['escape']],
+  schedules: ['automations.tab.1', 'AutomationsPage', ['secondary', 'alt', '1']],
+  runs: ['automations.tab.2', 'AutomationsPage', ['secondary', 'alt', '2']],
   issues: ['projects.tab.1', 'ProjectsPage', ['secondary', 'alt', '1']],
   pulls: ['projects.tab.2', 'ProjectsPage', ['secondary', 'alt', '2']],
   activity: ['projects.tab.3', 'ProjectsPage', ['secondary', 'alt', '3']],

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Automation, AutomationSchedule } from '@waku/client'
-import { automationDraft, triggerLabel, validateAutomation } from './automation-editor'
+import { automationDraft, automationModelChoices, triggerLabel, validateAutomation } from './automation-editor'
 import { automationInput } from './automations'
 
 function existing(schedule: AutomationSchedule | null): Automation {
@@ -83,4 +83,17 @@ test('schedule labels use Sunday-based days and only scheduled triggers show a z
   expect(triggerLabel(existing({ kind: 'daily', hour: 8, minute: 1 }), 'zh-CN')).toBe('每天 08:01 · UTC')
   expect(triggerLabel(existing(null), 'en')).toBe('Webhook')
   expect(triggerLabel({ ...existing(null), webhookSecret: null }, 'en')).toBe('No schedule')
+})
+
+test('automation model choices keep matching IDs distinct across providers and collapse effort variants', () => {
+  const model = { id: 'same', name: 'Shared' }
+  const models = new Map([['codex', [model, model]], ['claude', [model]]] as const)
+  const options = automationModelChoices(models, 'codex', 'shared', 'en')
+  expect(options.map(row => row.target)).toEqual([
+    { provider: 'codex', model: 'same' },
+    { provider: 'claude', model: 'same' },
+  ])
+  expect(automationModelChoices(models, 'codex', 'CLAUDE same', 'en')).toEqual([options[1]!])
+  expect(automationModelChoices(new Map(), 'codex', '', 'en')[0]?.target)
+    .toEqual({ provider: 'codex', model: '' })
 })

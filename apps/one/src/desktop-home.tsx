@@ -321,6 +321,8 @@ import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import type { IssueTarget, CreatedIssue } from './github-new-issue'
 import { createProjectsViews } from './projects-views'
+import { AutomationsPage, AutomationsSidebar, createAutomationsView } from './automations-page'
+import { automationsPreferenceKey, automationPreference } from './automations'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
 import { githubProjects, workflowProject, remoteGithubDestination, type GithubDestination } from './github-project-owner'
 import { projectsTarget } from './github-browser'
@@ -480,7 +482,7 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const turnHandle = useRef<TurnNavigation['handle']['current']>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
-  const [githubPage, setGithubPage] = useState<'inbox' | 'projects' | null>(null)
+  const [githubPage, setGithubPage] = useState<'inbox' | 'projects' | 'automations' | null>(null)
   const githubPageOpen = githubPage !== null
   const [browserProjectId, setBrowserProjectId] = useState<string>()
   const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
@@ -600,6 +602,7 @@ function DesktopWorkspace() {
     worktreeManagement: false,
     projectsPage: false,
     reviewQueue: false,
+    automationsEnabled: false,
     friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
@@ -1365,6 +1368,9 @@ function DesktopWorkspace() {
     try {
       preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
       Object.assign(terminalPreferences, readTerminalPreferences(desktopPreferencesOwner, preferences.terminal, localStorage))
+      preferences.automationsEnabled = automationPreference(
+        localStorage.getItem(automationsPreferenceKey(desktopPreferencesOwner)), preferences.automationsEnabled,
+      )
       preferences.friendsEnabled = friendsEnabled(
         localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,
       )
@@ -7133,6 +7139,8 @@ function DesktopWorkspace() {
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
     if (action === 'viewRestored') return viewRestoredTask()
+    if (action === 'toggleAutomations')
+      return githubPage === 'automations' ? closeGithubPage() : openAutomations(terminalId)
     if (action === 'inbox') return toggleInbox(terminalId)
     if (action === 'toggleProjects' || action === 'viewIssue') {
       if (daemonSettings) return
@@ -7524,12 +7532,13 @@ function DesktopWorkspace() {
   const [lastIssue, setLastIssue] = useState<CreatedIssue>()
   const hasServer = !!server
   const availableShortcuts = useMemo(() => ({
+    automations: desktopPreferences.automationsEnabled,
     inbox: desktopPreferences.githubInbox,
     projects: desktopPreferences.projectsPage && browserProjects.length > 0,
     issue: !!lastIssue,
     restored: !!restored,
     server: hasServer,
-  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored, hasServer])
+  }), [desktopPreferences.automationsEnabled, desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored, hasServer])
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   // Never finish a Close chord on a different surface.
   useLayoutEffect(() => terminalKeys.current?.reset(), [
@@ -7745,6 +7754,14 @@ function DesktopWorkspace() {
     githubReturnFocus.current = null
     if (previous) queueMicrotask(previous)
   }
+  function openAutomations(terminalId?: string) {
+    if (!desktopPreferences.automationsEnabled || githubPage === 'automations') return
+    navigationVersion.current++
+    if (!githubPage) githubReturnFocus.current = captureShortcutFocus(terminalId)
+    setDaemonSettings(null)
+    setSelectedTerminalId(null)
+    setGithubPage('automations')
+  }
   function openInbox(terminalId?: string) {
     if (!desktopPreferences.githubInbox || githubPage === 'inbox') return
     navigationVersion.current++
@@ -7758,6 +7775,7 @@ function DesktopWorkspace() {
     else openInbox(terminalId)
   }
 
+  const automationsView = useMemo(createAutomationsView, [selectionScope])
   const projectsViews = useMemo(createProjectsViews, [selectionScope])
   const browserProject = useMemo(() => githubPage === 'projects'
     ? browserProjects.find(project => project.key === browserProjectId)
@@ -7924,7 +7942,8 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
     let entry: DesktopLocation | null = null
-    if (githubPage === 'inbox' && desktopPreferences.githubInbox) entry = { kind: 'inbox' }
+    if (githubPage === 'automations' && desktopPreferences.automationsEnabled) entry = { kind: 'automations' }
+    else if (githubPage === 'inbox' && desktopPreferences.githubInbox) entry = { kind: 'inbox' }
     else if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
     else if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
     else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
@@ -7961,6 +7980,7 @@ function DesktopWorkspace() {
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
 
   function historyTarget(entry: DesktopLocation) {
+    if (entry.kind === 'automations') return desktopPreferences.automationsEnabled
     if (entry.kind === 'inbox') return desktopPreferences.githubInbox
     if (entry.kind === 'projects')
       return restoreProjectsTarget(entry, desktopPreferences.projectsPage, browserProjects)
@@ -7979,6 +7999,7 @@ function DesktopWorkspace() {
     }
     const entry = taskHistory.begin(direction, (target) => !!historyTarget(target))
     if (!entry) return
+    if (entry.kind === 'automations') return openAutomations()
     if (entry.kind === 'inbox') return openInbox()
     if (entry.kind === 'projects') {
       navigationVersion.current++
@@ -8702,10 +8723,39 @@ function DesktopWorkspace() {
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
+        {desktopPreferences.automationsEnabled && (
+          <AutomationsSidebar open={githubPage === 'automations'}
+            toggle={() => githubPage === 'automations' ? closeGithubPage() : openAutomations()} />
+        )}
         <TransferIndicator open={() => setDaemonSettings({ page: 'friends' })} />
         </aside>
       </SidebarOptionProvider>}
 
+      {githubPage === 'automations' && desktopPreferences.automationsEnabled && (
+        <AutomationsPage
+          view={automationsView}
+          client={connectedClient}
+          remotes={chatHosts}
+          close={closeGithubPage}
+          notify={pushNotice}
+          provider={() => readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner).lastProvider}
+          selectedPath={projects.find(project => project.id === (focusedProjectId ?? selectedTask?.project_id))?.path}
+          catalog={host => {
+            if (!host) return taskState
+            const catalog = remoteWorkspace?.catalogs.hosts[host.hostId]?.catalog
+            return catalog && 'type' in catalog ? catalog : undefined
+          }}
+          current={host => host ? !!remoteWorkspace && ownsChatHost(remoteWorkspace.remotes, host)
+            : !!connectedClient && connectedClient === connectedClientRef.current}
+          openTask={(host, id) => {
+            if (!host) return void openLocalTranscriptTaskLink({ taskId: id })
+            const task = remoteWorkspace?.remotes.state.hosts[host.hostId]?.catalog?.sessions.find(row => row.id === id)
+            if (task && remoteWorkspace && ownsChatHost(remoteWorkspace.remotes, host))
+              selectRemoteTask(remoteTaskVisit(host.hostId, host.identity, task))
+            else pushNotice(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+          }}
+        />
+      )}
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
         <GithubProjects views={projectsViews} review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
           requestedIssue={requestedIssue} consumeIssue={() => setRequestedIssue(undefined)}
@@ -10627,6 +10677,20 @@ function DesktopWorkspace() {
             },
             notify: pushNotice,
           }}
+          automationsEnabled={desktopPreferences.automationsEnabled}
+          changeAutomations={enabled => {
+            try {
+              localStorage.setItem(automationsPreferenceKey(desktopPreferencesOwner), enabled ? '1' : '0')
+            } catch {
+              return false
+            }
+            if (!enabled && githubPage === 'automations') {
+              githubReturnFocus.current = null
+              setGithubPage(null)
+            }
+            setDesktopPreferences(current => ({ ...current, automationsEnabled: enabled }))
+            return true
+          }}
           friendsEnabled={desktopPreferences.friendsEnabled}
           changeFriends={(enabled) => {
             try {
@@ -10859,6 +10923,7 @@ function DesktopWorkspace() {
             created: issueCreated,
             notify: pushNotice,
           }}
+          onGoToAutomations={desktopPreferences.automationsEnabled ? () => openAutomations(paletteTerminalId ?? undefined) : undefined}
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? () => openProjects(paletteTerminalId ?? undefined) : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
           onUnarchive={row => void unarchiveFromPalette(row)}

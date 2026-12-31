@@ -457,6 +457,13 @@ describe("WakuClient", () => {
     expect(revisions).toEqual([7]);
   });
 
+  test("uses the socket host for HTTP routes without carrying credentials or URL parameters", () => {
+    expect(fixture().client.httpOrigin).toBe("http://127.0.0.1:4312");
+    expect(fixture({ address: "wss://user:example@host.invalid:8443/v1?x=y#fragment" }).client.httpOrigin)
+      .toBe("https://host.invalid:8443");
+    expect(fixture({ address: "ws://[::1]:9000/v1" }).client.httpOrigin).toBe("http://[::1]:9000");
+  });
+
   test("routes full automation documents on RPC connections until unsubscribed", async () => {
     const { client, sockets } = fixture({ receiveRuntimeEvents: false });
     const socket = await connect(client, sockets);

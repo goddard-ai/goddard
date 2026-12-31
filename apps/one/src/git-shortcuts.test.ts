@@ -293,3 +293,14 @@ test('Inbox clears a focused filter before dismissal and honors remapped dismiss
   expect(gitFilterKey(custom, cmd('q'), false, false, false)).toBe('prefix')
   expect(gitFilterKey(custom, cmd('d'), false, false, false)).toBe('dismissInbox')
 })
+
+test('Automations tab shortcuts work in the page search field and respect user overrides', () => {
+  const defaults = gitShortcuts(gitShortcutProfile('AutomationsPage'))
+  expect(defaults.match({ ...cmd('1'), altKey: true }, false, false)).toBe('schedules')
+  expect(defaults.match({ ...cmd('2'), altKey: true }, false, true)).toBe('runs')
+  const keys = gitShortcuts(gitShortcutProfile('AutomationsPage', profile({
+    command_id: 'automations.tab.2', operation: 'replace', sequence: [['cmd', 'r']],
+  })))
+  expect(keys.match({ ...cmd('2'), altKey: true }, false, true)).toBeNull()
+  expect(keys.match(cmd('r'), false, true)).toBe('runs')
+})

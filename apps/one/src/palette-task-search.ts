@@ -29,7 +29,7 @@ export function paletteFiltersOnly(parsed: SessionMessageSearchQuery) {
   return !parsed.text.trim() && !sessionMessageSearchIsBlank(parsed)
 }
 
-export function paletteTaskTitle(task: AgentSession) {
+export function paletteTaskTitle(task: Pick<AgentSession, 'title' | 'auto_title'>) {
   return task.title.trim() && task.title !== 'New task'
     ? task.title
     : task.auto_title?.trim() || 'New Task'
