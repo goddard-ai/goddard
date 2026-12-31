@@ -470,7 +470,22 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 	}
 	var scheduler backend.BossSchedulerConfig
+	finishPermissions := func(ctx context.Context, task string) error {
+		return gate.FinishPermissionChange(ctx, db, task, func() error { return runtime.StopBossProviderRuntime(ctx, task) }, func(id string) error { return broker.CancelPrepared(task, id) })
+	}
 	control := &backend.BossControlBackend{
+		SetPermissions: func(ctx context.Context, caller, task string, changes json.RawMessage) error {
+			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			if err != nil {
+				return err
+			}
+			defer release()
+			if err = gate.SetEmployeePermissions(ctx, db, caller, task, changes, &blockers); err != nil {
+				return err
+			}
+			defer wake()
+			return finishPermissions(ctx, task)
+		},
 		SetPersona: func(ctx context.Context, caller, task string, persona *string) error {
 			err := gate.SetEmployeePersona(ctx, db, caller, task, persona)
 			if err == nil {
@@ -895,6 +910,10 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			var roster struct {
 				boss.CoordinatorRoster
+				Employees []struct {
+					SessionID            string
+					PermissionTransition *json.RawMessage
+				}
 				ResourcePolicy struct{ Host json.RawMessage }
 			}
 			if err = json.Unmarshal(raw, &roster); err != nil {
@@ -920,6 +939,20 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				fmt.Fprintln(stderr, "Boss planning archive:", err)
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
+			for _, employee := range roster.Employees {
+				if employee.PermissionTransition == nil {
+					continue
+				}
+				release, err := runtime.LockBossTaskLifecycles(ctx, employee.SessionID)
+				if err != nil {
+					return err
+				}
+				err = finishPermissions(ctx, employee.SessionID)
+				release()
+				if err != nil {
+					fmt.Fprintln(stderr, "Boss permission recovery:", err)
+				}
+			}
 			if err = gate.DeliverPlanBlockers(ctx, db, raw, runtime.Sessions, runtime.DeliverBossReport); err != nil {
 				fmt.Fprintln(stderr, "Boss plan blocker delivery:", err)
 			}

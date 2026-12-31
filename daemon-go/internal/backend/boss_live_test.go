@@ -199,13 +199,13 @@ func TestEmployeeAgentScope(t *testing.T) {
 	target := &fallbackBackend{}
 	ingress := employeeAgentIngress{backend: target, task: "actor", runtime: "runtime", grant: func(ctx context.Context) context.Context { return ctx }}
 	request := transport.Request{StableIngress: true, SessionID: "actor", RuntimeID: "runtime"}
-	for _, bad := range []string{`{"type":"agentReadSession"}`, `{"type":"agentComputerUse"}`, `{"type":"boss","operation":{"type":"terminal"}}`, `{"type":"boss","operation":{"type":"reportBlocker","command":"x"}}`} {
+	for _, bad := range []string{`{"type":"boss","operation":{"type":"control","action":{"type":"stop"}}}`, `{"type":"agentReadSession"}`, `{"type":"agentComputerUse"}`, `{"type":"boss","operation":{"type":"terminal"}}`, `{"type":"boss","operation":{"type":"reportBlocker","command":"x"}}`} {
 		request.Command = json.RawMessage(bad)
 		if _, err := ingress.Handle(t.Context(), request, "actor"); err == nil || target.called {
 			t.Fatal(bad)
 		}
 	}
-	for _, good := range []string{`{"type":"reportBlocker","message":"blocked"}`, `{"type":"previewPlan","plan":"id"}`, `{"type":"readFile","path":"plans/example.md"}`, `{"type":"listFiles","path":"plans"}`} {
+	for _, good := range []string{`{"type":"control","sessionId":"worker","action":{"type":"setPermissions","permissions":{"computerUse":false}}}`, `{"type":"reportBlocker","message":"blocked"}`, `{"type":"previewPlan","plan":"id"}`, `{"type":"readFile","path":"plans/example.md"}`, `{"type":"listFiles","path":"plans"}`} {
 		target.called = false
 		request.Command = json.RawMessage(`{"type":"boss","operation":` + good + `}`)
 		if _, err := ingress.Handle(t.Context(), request, "other"); err == nil || target.called {

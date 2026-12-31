@@ -14,7 +14,7 @@ func (g *PromptAuthorityGate) SetEmployeePurpose(ctx context.Context, db *sql.DB
 	if purpose != "building" && purpose != "helping" {
 		return errors.New("unknown employee purpose")
 	}
-	return g.editEmployee(ctx, db, caller, task, func(_ planFields, employee planFields) error {
+	return g.editEmployee(ctx, db, caller, task, func(_ *sql.Conn, _ planFields, employee planFields) error {
 		employee["purpose"], _ = json.Marshal(purpose)
 		return nil
 	})
@@ -22,7 +22,7 @@ func (g *PromptAuthorityGate) SetEmployeePurpose(ctx context.Context, db *sql.DB
 
 // Authority and target may both change during rotation or retirement. Resolve
 // them in the transaction that writes the edit, including for retired targets.
-func (g *PromptAuthorityGate) editEmployee(ctx context.Context, db *sql.DB, caller, task string, edit func(planFields, planFields) error) error {
+func (g *PromptAuthorityGate) editEmployee(ctx context.Context, db *sql.DB, caller, task string, edit func(*sql.Conn, planFields, planFields) error) error {
 	lease, err := g.TryObserve()
 	if err != nil {
 		return err
@@ -64,7 +64,7 @@ func (g *PromptAuthorityGate) editEmployee(ctx context.Context, db *sql.DB, call
 						return err
 					}
 				}
-				if err = edit(state, employee); err != nil {
+				if err = edit(conn, state, employee); err != nil {
 					return err
 				}
 				employees[i], err = json.Marshal(employee)
@@ -134,7 +134,7 @@ func (l *PromptAuthorityLease) requireControl(ctx context.Context, conn *sql.Con
 func (g *PromptAuthorityGate) SetEmployeePlan(ctx context.Context, db *sql.DB, caller, task string, action planFields, blockers *PlanBlockers) (bool, error) {
 	retire := false
 	var blocked *planBlocker
-	err := g.editEmployee(ctx, db, caller, task, func(state, employee planFields) error {
+	err := g.editEmployee(ctx, db, caller, task, func(_ *sql.Conn, state, employee planFields) error {
 		var err error
 		retire, err = retagEmployeePlan(state, employee, action)
 		if err != nil || !retire {
@@ -148,20 +148,7 @@ func (g *PromptAuthorityGate) SetEmployeePlan(ctx context.Context, db *sql.DB, c
 		if !retire || !continuityPresent(employee["planReadiness"]) {
 			return nil
 		}
-		var ready deliveryReadiness
-		if err = json.Unmarshal(employee["planReadiness"], &ready); err != nil {
-			return err
-		}
-		if ready.Phase != "delivered" || !ready.Delivered || ready.Failure != nil {
-			return nil
-		}
-		// Fence follow-ups in the same commit as the changed assignment. The
-		// provider stop happens after commit and may need recovery.
-		report := planBlocker{task: task, ready: ready, failure: PlanBindingError{Kind: "bindingChanged", Detail: "Implementation blocked: assignment authority changed. Resolve the binding or grants, then retry."}}
-		changed, err := report.apply(employee, time.Now().Unix())
-		if changed {
-			blocked = &report
-		}
+		blocked, err = blockChangedAuthority(employee, task)
 		return err
 	})
 	if err == nil && blocked != nil {
@@ -287,7 +274,7 @@ func retagEmployeePlan(state, employee, action planFields) (bool, error) {
 // Each subsequent employee prompt reads its persona from the current roster.
 // Keep the assignment's original grants, pins and icon.
 func (g *PromptAuthorityGate) SetEmployeePersona(ctx context.Context, db *sql.DB, caller, task string, persona *string) error {
-	return g.editEmployee(ctx, db, caller, task, func(state, employee planFields) error {
+	return g.editEmployee(ctx, db, caller, task, func(_ *sql.Conn, state, employee planFields) error {
 		lifecycle, err := planStringDefault(employee, "state", "working")
 		if err != nil {
 			return err
@@ -335,4 +322,22 @@ func (g *PromptAuthorityGate) SetEmployeePersona(ctx context.Context, db *sql.DB
 		}
 		return errors.New("unknown persona")
 	})
+}
+
+func blockChangedAuthority(employee planFields, task string) (*planBlocker, error) {
+	var ready deliveryReadiness
+	if err := json.Unmarshal(employee["planReadiness"], &ready); err != nil {
+		return nil, err
+	}
+	if ready.Phase != "delivered" || !ready.Delivered || ready.Failure != nil {
+		return nil, nil
+	}
+	// Fence follow-ups in the same commit as the changed assignment. The
+	// provider stop happens after commit and may need recovery.
+	report := planBlocker{task: task, ready: ready, failure: PlanBindingError{Kind: "bindingChanged", Detail: "Implementation blocked: assignment authority changed. Resolve the binding or grants, then retry."}}
+	changed, err := report.apply(employee, time.Now().Unix())
+	if changed {
+		return &report, nil
+	}
+	return nil, err
 }

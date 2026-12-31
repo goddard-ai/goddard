@@ -77,6 +77,9 @@ func readComputerGrant(raw json.RawMessage, task string) (*employeeAssignment, e
 }
 
 func activeEmployeeAssignment(current map[string]json.RawMessage) (*employeeAssignment, error) {
+	if continuityPresent(current["permissionTransition"]) {
+		return nil, nil
+	}
 	lifecycle, err := planStringDefault(current, "state", "working")
 	if err != nil || lifecycle != "working" && lifecycle != "dispatching" {
 		return nil, err

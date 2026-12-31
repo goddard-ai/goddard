@@ -12,14 +12,15 @@ import (
 
 // BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
-	SetPersona func(context.Context, string, string, *string) error
-	SetPlan    func(context.Context, string, string, map[string]json.RawMessage) error
-	SetPurpose func(context.Context, string, string, string) error
-	Enabled    func(context.Context) bool
-	Composer   func(ctx context.Context, task, submission, prompt, delivery string) error
-	StartNow   func(context.Context, string, string) (BossSummonResult, error)
-	Stop       func(context.Context, string, string) error
-	Fallback   transport.RequestBackend
+	SetPermissions func(context.Context, string, string, json.RawMessage) error
+	SetPersona     func(context.Context, string, string, *string) error
+	SetPlan        func(context.Context, string, string, map[string]json.RawMessage) error
+	SetPurpose     func(context.Context, string, string, string) error
+	Enabled        func(context.Context) bool
+	Composer       func(ctx context.Context, task, submission, prompt, delivery string) error
+	StartNow       func(context.Context, string, string) (BossSummonResult, error)
+	Stop           func(context.Context, string, string) error
+	Fallback       transport.RequestBackend
 }
 
 func (b *BossControlBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -103,6 +104,8 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	keys := []string{"type"}
 	switch kind {
 	case "stop", "startNow":
+	case "setPermissions":
+		keys = append(keys, "permissions")
 	case "setPersona":
 		keys = append(keys, "personaId")
 	case "setPlan":
@@ -125,6 +128,16 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "setPermissions" {
+		if b.SetPermissions == nil {
+			return nil, errors.New("Boss permission control is unavailable")
+		}
+		changes, err := normalizePermissionOverrides(action["permissions"])
+		if err != nil {
+			return nil, err
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetPermissions(ctx, agent, id, changes))
 	}
 	if kind == "setPersona" {
 		if b.SetPersona == nil {

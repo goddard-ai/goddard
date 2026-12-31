@@ -170,6 +170,23 @@ func (e employeeAgentIngress) Handle(ctx context.Context, req transport.Request,
 		}
 		var key string
 		switch string(op["type"]) {
+		case `"control"`:
+			// The control backend checks supervisor authority and the captured
+			// assignment grant inside the same transaction as the roster write.
+			operation, err := bossOperationFields(command["operation"], "type", "sessionId", "action")
+			if err != nil {
+				return nil, denied
+			}
+			action, err := commandFields(operation["action"], false)
+			if err != nil {
+				return nil, denied
+			}
+			switch string(action["type"]) {
+			case `"setPermissions"`, `"setPlan"`, `"setPersona"`, `"setPurpose"`:
+				return e.backend.Handle(e.grant(ctx), req, agent)
+			default:
+				return nil, denied
+			}
 		case `"reportBlocker"`:
 			key = "message"
 		case `"listFiles"`, `"readFile"`:

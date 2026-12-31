@@ -80,7 +80,7 @@ func (l *PromptAuthorityLease) QueueComposerPrompt(ctx context.Context, conn *sq
 			if err != nil {
 				return false, err
 			}
-			stale, err = resumeComposerTicket(state, employee, ticket, id, prompt, session, uint64(time.Now().Unix()))
+			stale, err = requeueEmployeeTicket(state, employee, ticket, id, prompt, session, uint64(time.Now().Unix()), true)
 			if err != nil {
 				return false, err
 			}

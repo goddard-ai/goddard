@@ -195,6 +195,10 @@ func reopenComposerLinks(state, employee composerFields, id string, generation, 
 			break
 		}
 	}
+	return nil
+}
+
+func advanceOutcomeAssignment(state, employee composerFields, id string, generation, now uint64) error {
 	if !continuityPresent(employee["assignment"]) {
 		return nil
 	}
@@ -276,13 +280,20 @@ func reopenComposerLinks(state, employee composerFields, id string, generation, 
 	return nil
 }
 
-func resumeComposerTicket(state, employee, ticket composerFields, id, prompt string, session storage.ComposerResume, now uint64) ([]string, error) {
+func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt string, session storage.ComposerResume, now uint64, revival bool) ([]string, error) {
 	generation, err := continuityRequired[uint64](ticket, "generation")
 	if err != nil || generation == math.MaxUint64 {
 		return nil, errors.New("invalid admission generation")
 	}
 	generation++
-	if err := reopenComposerLinks(state, employee, id, generation, now); err != nil {
+	// A permission restart continues the existing chain attempt and grants.
+	// Only a revival reopens settled ownership and clears prior authority.
+	if revival {
+		if err := reopenComposerLinks(state, employee, id, generation, now); err != nil {
+			return nil, err
+		}
+	}
+	if err := advanceOutcomeAssignment(state, employee, id, generation, now); err != nil {
 		return nil, err
 	}
 	var stale []string
@@ -349,11 +360,13 @@ func resumeComposerTicket(state, employee, ticket composerFields, id, prompt str
 	}
 	employee["state"] = json.RawMessage(`"queued"`)
 	employee["queuedAt"], _ = json.Marshal(now)
-	for _, key := range []string{"expiredAt", "blocker", "planReadiness", "expiry"} {
-		delete(employee, key)
-	}
-	for _, key := range []string{"expired", "cancelled", "bossAuthority", "workspaceTransition"} {
-		employee[key] = json.RawMessage("false")
+	if revival {
+		for _, key := range []string{"expiredAt", "blocker", "planReadiness", "expiry"} {
+			delete(employee, key)
+		}
+		for _, key := range []string{"expired", "cancelled", "bossAuthority", "workspaceTransition"} {
+			employee[key] = json.RawMessage("false")
+		}
 	}
 	return stale, nil
 }

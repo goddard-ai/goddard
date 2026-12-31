@@ -742,7 +742,8 @@ func testCandidate(t *testing.T, host string) {
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
 				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
-				"newOutcome": map[string]string{"outcome": "Verify candidate dispatch"},
+				"permissions": map[string]any{"integrationIds": []string{"fixture-only"}},
+				"newOutcome":  map[string]string{"outcome": "Verify candidate dispatch"},
 			},
 		})
 		var bossReply struct{ Result struct{ SessionID string } }
@@ -830,6 +831,14 @@ func testCandidate(t *testing.T, host string) {
 
 		if helper != "" {
 			reportBlocker("fixture-blocker", "blocker received", 2)
+		}
+		send("20000000-0000-4000-8000-000000000884", map[string]any{"type": "boss", "operation": map[string]any{
+			"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]any{"type": "setPermissions", "permissions": map[string]any{"integrationIds": []string{}}},
+		}})
+		waitOutput(bossReply.Result.SessionID, "before")
+		var restarts int
+		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='user' AND content LIKE 'Your supervisor updated your permissions.%'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
+			t.Fatal("missing permission continuation", restarts, err)
 		}
 		send("20000000-0000-4000-8000-000000000033", map[string]any{
 			"type": "boss", "operation": map[string]any{

@@ -63,7 +63,7 @@ func readLiveComposer(ctx context.Context, conn *sql.Conn, task string) (*liveCo
 		if err != nil {
 			return nil, err
 		}
-		if lifecycle != "working" || cancelled || !continuityPresent(employee["ticket"]) {
+		if lifecycle != "working" || continuityPresent(employee["permissionTransition"]) || cancelled || !continuityPresent(employee["ticket"]) {
 			return nil, nil
 		}
 		ticket, err := continuityObject(employee["ticket"])
