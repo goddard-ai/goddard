@@ -252,10 +252,16 @@ func (a *ManagedStableAttachment) StopProviderSessionForSwitch(ctx context.Conte
 func waitRequestedStopEvent(ctx context.Context, host StableRuntimeReader, epoch uint64, row StableLink) (bool, error) {
 	wait, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
+	deadline, _ := wait.Deadline()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		confirmed, err := confirmRequestedStopEvent(wait, host, epoch, row)
+		// A socket dial can expire at the poll deadline before Done closes.
+		// Treat it like the timer below so the same stop is reconciled.
+		if errors.Is(err, context.DeadlineExceeded) && !time.Now().Before(deadline) {
+			return false, ctx.Err()
+		}
 		if confirmed || err != nil {
 			return confirmed, err
 		}

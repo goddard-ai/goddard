@@ -352,3 +352,22 @@ func TestProviderSwitchRetainsUnappliedRuntimeEvents(t *testing.T) {
 		})
 	}
 }
+
+type blockingStopReader struct{ StableRuntimeReader }
+
+func (blockingStopReader) Events(ctx context.Context, _ uint64, _ runtimeipc.EventCursor, _ uint64) (runtimeipc.EventPage, error) {
+	<-ctx.Done()
+	return runtimeipc.EventPage{}, fmt.Errorf("runtime socket: %w", ctx.Err())
+}
+
+func TestRequestedStopPollTimeoutLeavesTerminationPending(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if ok, err := waitRequestedStopEvent(ctx, blockingStopReader{}, 1, StableLink{}); ok || err != nil {
+		t.Fatalf("local timeout should leave stop pending: confirmed=%v err=%v", ok, err)
+	}
+	cancel()
+	if ok, err := waitRequestedStopEvent(ctx, blockingStopReader{}, 1, StableLink{}); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("lost caller cancellation: confirmed=%v err=%v", ok, err)
+	}
+}
