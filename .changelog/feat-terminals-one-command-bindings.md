@@ -1,0 +1,1 @@
+- Terminal command bars now use saved Generate, Insert, Run and Dismiss shortcuts and show their current keys in the footer.

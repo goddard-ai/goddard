@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { createTerminalCommand, recoverTerminalCommand, terminalCommandKey, type TerminalCommandReviews } from './terminal-command'
+import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from './terminal-command'
+import { terminalCommandShortcuts } from './terminal-command-shortcuts'
 
 function fixture() {
   const reviews: TerminalCommandReviews = new Map()
@@ -217,11 +218,12 @@ test('dismissal, changing terminal and unavailable provider never write a comman
 
 test('terminal command editor respects composition and multiline entry', () => {
   const event = { key: 'Enter', shiftKey: false, metaKey: false, altKey: false, ctrlKey: false }
-  expect(terminalCommandKey(event, true)).toBeNull()
-  expect(terminalCommandKey({ ...event, shiftKey: true }, false)).toBeNull()
-  expect(terminalCommandKey(event, false)).toBe('confirm')
-  expect(terminalCommandKey({ ...event, metaKey: true }, false)).toBe('run')
-  expect(terminalCommandKey({ ...event, key: 'Escape' }, false)).toBe('dismiss')
+  const keys = terminalCommandShortcuts()
+  expect(keys.match(event, true)).toBeNull()
+  expect(keys.match({ ...event, shiftKey: true }, false)).toBeNull()
+  expect(keys.match(event, false)).toBe('confirm')
+  expect(keys.match({ ...event, metaKey: true }, false)).toBe('run')
+  expect(keys.match({ ...event, key: 'Escape' }, false)).toBe('dismiss')
 })
 
 test('Enter uses the current task configuration even if the bar opened before the model changed', async () => {

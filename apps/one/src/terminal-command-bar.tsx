@@ -1,8 +1,10 @@
 import { TextArea } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useContext, useLayoutEffect, useRef } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { terminalCommandKey, type createTerminalCommand } from './terminal-command'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { terminalCommandShortcuts } from './terminal-command-shortcuts'
+import type { createTerminalCommand } from './terminal-command'
 import styles from './terminal-command-bar.style'
 
 export function TerminalCommandBar({
@@ -15,27 +17,55 @@ export function TerminalCommandBar({
   const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLTextAreaElement>(null)
   const { text, phase, error, bracketed, provider } = useSnapshot(bar.state)
+  const [keys, setKeys] = useState<ReturnType<typeof terminalCommandShortcuts>>()
+  useEffect(() => {
+    const shortcuts = terminalCommandShortcuts(desktopShortcutProfile())
+    setKeys(shortcuts)
+    window.addEventListener('blur', shortcuts.reset)
+    return () => window.removeEventListener('blur', shortcuts.reset)
+  }, [bar])
+  // A partially typed Run shortcut must never apply to newly generated or edited text.
+  useLayoutEffect(() => keys?.reset(), [keys, bar, focus, phase, text])
   const busy = phase === 'generating' || phase === 'sending'
   useLayoutEffect(() => {
     input.current?.focus()
   }, [bar, focus])
   useLayoutEffect(() => () => bar.dispose(), [bar])
   const blocked = phase === 'review' && !bracketed && text.includes('\n')
-  const hints = []
+  const hints: string[] = []
+  function hint(action: 'confirm' | 'run' | 'dismiss', label: string) {
+    const key = keys?.hint(action)
+    if (key) hints.push(key + ' ' + label)
+  }
   if (phase === 'generating') hints.push(desktopText(locale, 'terminal_command.generating'))
   if (phase === 'sending') hints.push(desktopText(locale, 'terminal_command.sending'))
-  if (phase === 'describe') hints.push('↵ ' + desktopText(locale, 'terminal_command.generate'))
+  if (phase === 'describe') hint('confirm', desktopText(locale, 'terminal_command.generate'))
   if (phase === 'review') {
     hints.push(desktopText(locale, 'terminal_command.via', { provider }))
     if (blocked) hints.push(desktopText(locale, 'terminal_command.multiline_blocked'))
     else {
-      hints.push('↵ ' + desktopText(locale, 'terminal_command.insert'))
-      hints.push('⌘↵ ' + desktopText(locale, 'terminal_command.run'))
+      hint('confirm', desktopText(locale, 'terminal_command.insert'))
+      hint('run', desktopText(locale, 'terminal_command.run'))
     }
   }
-  if (!blocked) hints.push('Esc ' + desktopText(locale, 'terminal_command.dismiss'))
+  if (!blocked) hint('dismiss', desktopText(locale, 'terminal_command.dismiss'))
   return (
-    <div className={styles.bar} onMouseDown={(event) => event.stopPropagation()}>
+    <div
+      className={styles.bar}
+      onMouseDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation()
+        const action = keys?.match(
+          event,
+          event.nativeEvent.isComposing,
+          event.target === input.current,
+        )
+        if (!action) return
+        event.preventDefault()
+        if (action === 'dismiss') bar.dismiss()
+        else if (action !== 'prefix') void bar.confirm(action === 'run')
+      }}
+    >
       <div className={styles.row}>
         <img src="/sparkle.svg" alt="" className={styles.icon} />
         <TextArea
@@ -53,15 +83,7 @@ export function TerminalCommandBar({
             bar.state.text = value
             bar.state.error = ''
           }}
-          onKeyDown={(event) => {
-            const action = terminalCommandKey(event, event.nativeEvent.isComposing)
-            event.stopPropagation()
-            if (!action) return
-            event.preventDefault()
-            if (event.repeat) return
-            if (action === 'dismiss') bar.dismiss()
-            else void bar.confirm(action === 'run')
-          }}
+          onBlur={() => keys?.reset()}
         />
       </div>
       {error && (

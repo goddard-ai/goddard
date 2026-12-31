@@ -3,22 +3,6 @@ import { proxy } from 'onyxia/valtio'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { generationInvocation, generationProviders } from './generation-invocation'
 
-export function terminalCommandKey(
-  event: {
-    key: string
-    metaKey: boolean
-    ctrlKey: boolean
-    altKey: boolean
-    shiftKey: boolean
-  },
-  composing: boolean,
-) {
-  if (composing || event.ctrlKey || event.altKey || event.shiftKey) return null
-  if (event.key === 'Escape' && !event.metaKey) return 'dismiss'
-  if (event.key === 'Enter') return event.metaKey ? 'run' : 'confirm'
-  return null
-}
-
 // Owned by a live dock, never serialized with the terminal layout. A new
 // renderer can recover text but cannot use the original shell or provider.
 export type TerminalCommandReviews = Map<string, { text: string }>
