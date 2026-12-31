@@ -197,6 +197,10 @@ func upsertPersona(root string, state, op planFields) (func() error, error) {
 	if err != nil {
 		return nil, err
 	}
+	return personaPublication(root, id, markdown, previous), nil
+}
+
+func personaPublication(root, id, markdown string, previous planFields) func() error {
 	return func() error {
 		parent, err := bossDirectory(root, "boss/files/personas/"+id, true)
 		if err != nil {
@@ -220,5 +224,5 @@ func upsertPersona(root string, state, op planFields) (func() error, error) {
 			return errors.New("persona Markdown changed outside Boss")
 		}
 		return publishBossFile(fd, file, markdown, true)
-	}, nil
+	}
 }

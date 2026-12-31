@@ -693,7 +693,15 @@ func testCandidate(t *testing.T, host string) {
 			}
 			return reply.Result.Session.ID
 		}
+		defaults := send("20000000-0000-4000-8000-000000000845", map[string]any{"type": "boss", "operation": map[string]any{"type": "personaDefault", "action": map[string]any{"type": "inspect"}}})
+		if !strings.Contains(string(defaults), `"type":"personaDefaults"`) || strings.Count(string(defaults), `"shippedRevision":`) != 6 {
+			t.Fatal("missing persona defaults")
+		}
 		firstChat := openChat("20000000-0000-4000-8000-000000000034")
+		afterOpen := send("20000000-0000-4000-8000-000000000844", map[string]any{"type": "boss", "operation": map[string]any{"type": "personaDefault", "action": map[string]any{"type": "inspect"}}})
+		if string(defaults) != string(afterOpen) {
+			t.Fatal("opening Boss replaced the initial persona defaults")
+		}
 		const customPersona = "20000000-0000-4000-8000-000000000849"
 		added := send("20000000-0000-4000-8000-000000000846", map[string]any{"type": "boss", "operation": map[string]any{
 			"type": "upsertPersona", "persona": map[string]any{"id": customPersona, "name": "Fixture Reviewer", "permissions": map[string]any{}, "markdown": "review fixture only"},

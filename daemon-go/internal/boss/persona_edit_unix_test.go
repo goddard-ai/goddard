@@ -186,3 +186,122 @@ func TestBossPersonaCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBossPersonaReview(t *testing.T) {
+	root := t.TempDir()
+	seed, err := os.ReadFile("../startup/fresh_boss_roster.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := continuityObject(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(caller, kind string, fields planFields, ok bool) {
+		t.Helper()
+		action := planFields{"role": json.RawMessage(`"boss"`)}
+		action["type"], _ = json.Marshal(kind)
+		for k, v := range fields {
+			action[k] = v
+		}
+		body, _ := json.Marshal(action)
+		before, _ := json.Marshal(state)
+		publish, err := editPersonaDefault(root, state, planFields{"action": body}, caller, 42)
+		if err == nil && publish != nil {
+			err = publish()
+		}
+		if (err == nil) != ok {
+			t.Fatal(kind, err)
+		}
+		if !ok {
+			after, _ := json.Marshal(state)
+			if string(after) != string(before) {
+				t.Fatal("rejected action changed state")
+			}
+		}
+	}
+	change := planFields{"markdown": json.RawMessage(`"retain the tail"`)}
+	run("", "reset", nil, false)
+	run("boss", "propose", change, true)
+	run("boss", "keep", nil, false)
+	run("boss", "adopt", change, false)
+	run("", "adopt", planFields{"markdown": change["markdown"], "expectedSaved": json.RawMessage(`"old"`)}, false)
+	run("", "adopt", change, true)
+	if !strings.Contains(string(state["personas"]), "retain the tail") {
+		t.Fatal("missing adopted text")
+	}
+	run("", "reset", nil, true)
+	run("boss", "undo", nil, true)
+	run("", "undo", nil, false)
+	if !strings.Contains(string(state["personas"]), "retain the tail") {
+		t.Fatal("undo lost customization")
+	}
+	run("boss", "propose", change, true)
+	run("", "keep", nil, true)
+	if strings.Contains(string(state["personaDefaults"]), "proposal") {
+		t.Fatal("proposal still pending")
+	}
+	run("boss", "propose", change, true)
+	run("boss", "dismissProposal", nil, true)
+	revisions := []personaRevision{{1, "base"}}
+	for kind, metadata := range map[string]planFields{
+		"adopt": {"proposal": json.RawMessage(`{"baselineMarkdown":"old"}`)},
+		"undo":  {"undo": json.RawMessage(`{"appliedMarkdown":"old","markdown":"previous"}`)},
+	} {
+		if _, err := reviewPersona(kind, change, metadata, revisions, "newer edit", 42); err == nil {
+			t.Fatal(kind, "overwrote edits")
+		}
+	}
+}
+
+func TestBossPersonaComparison(t *testing.T) {
+	for _, test := range []struct{ old, new, want string }{
+		{"same", "same", ""},
+		{"original", "changed", "@@\n-original\n+changed\n"},
+		{"a\r\nb\n", "a\nb", ""},
+		{"a\nb\nc\nd\ne\nf\ng\nh\ni", "b\nc\nd\ne\nf\ng\nh", "@@\n-a\n b\n c\n d\n@@\n f\n g\n h\n-i\n"},
+		{"a\nb\nc\nd\ne", "a\nb\nc\nd\ne\nf", "@@\n c\n d\n e\n+f\n"},
+	} {
+		if got := personaDiff(test.old, test.new); got != test.want {
+			t.Fatalf("comparison %q, want %q", got, test.want)
+		}
+	}
+	raw := json.RawMessage(`{"personaId":"20000000-0000-4000-8000-000000000001","personas":[{"id":"20000000-0000-4000-8000-000000000001","name":"Boss","markdown":"newer"}],"personaDefaults":{"boss":{"startingRevision":1,"undo":{"appliedMarkdown":"newer"},"proposal":{"baselineMarkdown":"older"}}},"personaDefaultNotice":{"updates":[{"role":"boss","adopted":false}]}}`)
+	view, err := InspectPersonaDefaults(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(view)
+	for _, want := range []string{`"updatePending":true`, `"undoApplies":true`, `"proposalStale":true`, `"shippedDiff":"@@`, `"customization":"newer"`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatal(want)
+		}
+	}
+}
+
+func TestBossChooseEmployeeBase(t *testing.T) {
+	root := t.TempDir()
+	const custom = "20000000-0000-4000-8000-000000000002"
+	state, err := continuityObject(json.RawMessage(`{"personaId":"20000000-0000-4000-8000-000000000001","personas":[{"id":"` + custom + `","name":"custom","markdown":"preserve this","permissions":{"computerUse":true}}],"personaDefaults":{"employee":{"seenRevision":1}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := planFields{"action": json.RawMessage(`{"type":"chooseEmployeeBase","personaId":"` + custom + `"}`)}
+	if _, err = editPersonaDefault(root, state, op, "agent", 10); err == nil {
+		t.Fatal("agent chose base")
+	}
+	if _, err = chooseEmployeeBase(root, state, "20000000-0000-4000-8000-000000000001"); err == nil {
+		t.Fatal("Boss selected as employee base")
+	}
+	publish, err := editPersonaDefault(root, state, op, "", 10)
+	if err != nil || publish == nil {
+		t.Fatal(err)
+	}
+	if err = publish(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "boss/files/personas", custom, "PERSONA.md"))
+	if err != nil || !strings.HasSuffix(string(data), "\n\npreserve this") || !strings.Contains(string(state["personas"]), `"computerUse":true`) || !strings.Contains(string(state["personaDefaultNotice"]), `"customized":true`) {
+		t.Fatal("base choice lost customization or permissions", err)
+	}
+}

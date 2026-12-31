@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	PersonaDefaults   func(context.Context, string) (any, error)
 	ReportBlocker     func(context.Context, string, string) error
 	EditRoster        func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
 	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
@@ -87,7 +88,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
-	case "upsertPersona", "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
+	case "personaDefault", "upsertPersona", "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.EditRoster == nil {
 			return nil, errors.New("Boss edits are unavailable")
 		}
@@ -95,6 +96,8 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		switch kind {
 		case "rename":
 			keys = []string{"type", "name"}
+		case "personaDefault":
+			keys = []string{"type", "action"}
 		case "upsertPersona":
 			keys = []string{"type", "persona"}
 		case "deletePersona":
@@ -133,6 +136,25 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
+		}
+		if kind == "personaDefault" {
+			action, err := commandFields(op["action"], false)
+			if err != nil {
+				return nil, err
+			}
+			if string(action["type"]) == `"inspect"` {
+				if _, err = bossOperationFields(op["action"], "type"); err != nil {
+					return nil, err
+				}
+				if b.PersonaDefaults == nil {
+					return nil, errors.New("persona inspection unavailable")
+				}
+				result, err := b.PersonaDefaults(ctx, agent)
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
+			}
 		}
 		state, err := b.EditRoster(ctx, agent, op)
 		if err != nil {

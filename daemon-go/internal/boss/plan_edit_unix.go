@@ -61,6 +61,8 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 		now := time.Now().Unix()
 		var publish func() error
 		switch kind {
+		case "personaDefault":
+			publish, err = editPersonaDefault(g.owner.Root(), state, op, caller, now)
 		case "upsertPersona":
 			publish, err = upsertPersona(g.owner.Root(), state, op)
 		case "deletePersona":

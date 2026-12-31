@@ -55,6 +55,14 @@ func personaRole(state planFields, id string) (string, error) {
 
 func composePersona(revisions []personaRevision, saved string) string {
 	latest := revisions[len(revisions)-1].Markdown
+	saved = personaCustomization(revisions, saved)
+	if strings.TrimSpace(saved) == "" {
+		return latest
+	}
+	return latest + "\n\n" + saved
+}
+
+func personaCustomization(revisions []personaRevision, saved string) string {
 	for i := len(revisions) - 1; i >= 0; i-- {
 		suffix, ok := strings.CutPrefix(saved, revisions[i].Markdown)
 		if !ok {
@@ -66,10 +74,7 @@ func composePersona(revisions []personaRevision, saved string) string {
 			break
 		}
 	}
-	if strings.TrimSpace(saved) == "" {
-		return latest
-	}
-	return latest + "\n\n" + saved
+	return saved
 }
 
 func refreshPersonaDefault(state planFields, role, saved string) (string, error) {

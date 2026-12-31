@@ -486,6 +486,36 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		PersonaDefaults: func(ctx context.Context, caller string) (any, error) {
+			var result any
+			err := withBossState(ctx, caller, "only the boss or a human can inspect persona defaults", func(raw json.RawMessage) error {
+				var err error
+				if len(raw) == 0 && caller == "" {
+					// First activation must issue stable persona IDs for later edits.
+					lease, err := gate.TryObserve()
+					if err != nil {
+						return err
+					}
+					defer lease.Close()
+					raw, _, err = boss.ReadSnapshot(ctx, db)
+					if err != nil {
+						return err
+					}
+					if len(raw) == 0 {
+						raw, err = freshBossRosterForOwner(owner)
+						if err != nil {
+							return err
+						}
+						if _, err = boss.SaveSnapshot(ctx, db, nil, raw); err != nil {
+							return err
+						}
+					}
+				}
+				result, err = boss.InspectPersonaDefaults(raw)
+				return err
+			})
+			return result, err
+		},
 		ReportBlocker: func(ctx context.Context, caller, message string) error {
 			err := gate.ReportBlocker(ctx, db, caller, message, runtime.Sessions, runtime.DeliverBossReport)
 			if err == nil {
