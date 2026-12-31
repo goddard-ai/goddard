@@ -110,6 +110,10 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 			break
 		}
 	}
+	// Resolve a missing projectless directory before canonicalizing it.
+	if err := b.ensureRuntimeDirectory(ctx, cwd); err != nil {
+		return err
+	}
 	cwd, err := savedRegisteredWorkspace(ctx, row["workspace"], cwd, cwd)
 	if err != nil {
 		return err

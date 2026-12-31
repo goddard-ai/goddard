@@ -63,3 +63,44 @@ func TestProjectlessWorkspaceCrossRestore(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeRestoresOnlyMissingProjectlessDirectories(t *testing.T) {
+	home := t.TempDir()
+	root := filepath.Join(home, ".goddard", "projects")
+	store := storage.NewProjectlessStore(root)
+	b := StableRuntimeBackend{Projectless: store}
+	path, err := store.CreateWorkspace("build sample")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(path, "session.txt")
+	if err := os.WriteFile(file, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ArchiveWorkspace(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ensureRuntimeDirectory(t.Context(), path); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(file); err != nil || string(got) != "saved" {
+		t.Fatalf("archive contents %q: %v", got, err)
+	}
+	empty := filepath.Join(root, "2026-12-31", "empty")
+	if err := b.ensureRuntimeDirectory(t.Context(), empty); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(empty); err != nil || !info.IsDir() {
+		t.Fatalf("missing empty workspace: %v", err)
+	}
+	missing := filepath.Join(home, "ordinary")
+	if err := b.ensureRuntimeDirectory(t.Context(), missing); err == nil {
+		t.Fatal("missing checkout accepted")
+	}
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatal("ordinary checkout was recreated")
+	}
+	if err := b.ensureRuntimeDirectory(t.Context(), file); err == nil {
+		t.Fatal("existing file accepted as a workspace")
+	}
+}

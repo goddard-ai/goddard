@@ -176,6 +176,22 @@ func (b *StableRuntimeBackend) StartBossRuntime(ctx context.Context, task, runti
 	return err
 }
 
+// Projectless workspaces are daemon-owned. A restored task may outlive
+// its directory, while an ordinary checkout must never be recreated.
+func (b *StableRuntimeBackend) ensureRuntimeDirectory(ctx context.Context, path string) error {
+	info, err := os.Stat(path)
+	if err == nil && info.IsDir() {
+		return nil
+	}
+	if errors.Is(err, os.ErrNotExist) && b.Projectless != nil && b.Projectless.IsProjectlessCatalogPath(path) {
+		if _, err = b.Projectless.RestoreWorkspace(ctx, path); err != nil {
+			return fmt.Errorf("could not recreate the task's projectless workspace %s: %w", path, err)
+		}
+		return nil
+	}
+	return errors.New("the task's working directory does not exist: " + path)
+}
+
 func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtimeID string, opts storage.StableAdmissionOptions, reattachOnly bool) (json.RawMessage, error) {
 	b.lifecycle.RLock()
 	defer b.lifecycle.RUnlock()
@@ -220,9 +236,8 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 
-	info, err := os.Stat(opts.CWD)
-	if err != nil || !info.IsDir() {
-		return nil, errors.New("the task's working directory does not exist: " + opts.CWD)
+	if err := b.ensureRuntimeDirectory(ctx, opts.CWD); err != nil {
+		return nil, err
 	}
 	b.mu.Lock()
 	busy := b.routes[task] != nil
