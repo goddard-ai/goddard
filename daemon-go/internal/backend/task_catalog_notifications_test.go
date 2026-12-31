@@ -208,3 +208,57 @@ func TestRustTaskCatalogSaveNotificationsOverWebSocket(t *testing.T) {
 	send(47)
 	barrier(48, false)
 }
+
+// Mirrors Rust task_metadata_incognito_adoption_keeps_the_client_high_water.
+func TestIncognitoMetadataAdoption(t *testing.T) {
+	ctx, root := t.Context(), t.TempDir()
+	db := seedHydrationDB(t, root, true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, _, err := live.BeginSessionUpdate(ctx, fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const privateID = "00000000-0000-4000-8000-000000000099"
+	session["id"] = json.RawMessage(`"` + privateID + `"`)
+	session["incognito"] = json.RawMessage("true")
+	session["metadata_revision"] = json.RawMessage("17")
+	projects, _ := live.CatalogSnapshot()
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &StableRuntimeBackend{Hub: hub}
+	metadata := &FixtureMetadataBackend{Sessions: live, Hub: hub, SaveGate: runtime.WithTaskStateSave, Projectless: storage.NewProjectlessStore(filepath.Join(root, "projects")), Blobs: storage.NewBlobStore(root), Now: func() uint64 { return 100 }}
+	check := func(command any, revision int) {
+		t.Helper()
+		data, err := json.Marshal(command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reply, err := metadata.Handle(ctx, transport.Request{Command: data}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var response struct {
+			Payload struct {
+				Sessions []struct {
+					Revision int `json:"metadata_revision"`
+					Title    string
+				}
+			}
+		}
+		if err = json.Unmarshal(reply, &response); err != nil || len(response.Payload.Sessions) != 1 || response.Payload.Sessions[0].Revision != revision || revision == 18 && response.Payload.Sessions[0].Title != "Private name" {
+			t.Fatalf("metadata acknowledgement: %s", reply)
+		}
+		var count int
+		if err = db.QueryRowContext(ctx, "SELECT COUNT(*) FROM sessions WHERE id=?", privateID).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("private session persisted: %d %v", count, err)
+		}
+	}
+	check(map[string]any{"type": "saveTaskState", "projects": projects, "sessions": []any{session}, "liveSessionIds": []string{privateID}, "sessionTails": []any{}}, 17)
+	check(map[string]any{"type": "updateTaskMetadata", "updates": []any{map[string]any{"session_id": privateID, "edit": map[string]any{"type": "rename", "title": "Private name"}}}}, 18)
+}
