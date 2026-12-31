@@ -11,7 +11,7 @@ import { createProjectsViews } from './projects-views'
 const local = { key: 'repo', id: 'repo', name: 'Example', path: '/checkout' }
 const remote = { ...local, key: 'remote-repo', remote: { hostId: 'box', identity: {} } }
 
-test('switching projects and closing onto a task supports Back and Forward without persisting checkout visits', () => {
+test('Back and Forward visit both checkouts but only the local Projects page survives restart', () => {
   const history = createDesktopNavigationHistory()
   const task = { kind: 'task', id: 'repo' } as const
   const here = projectsLocation(local)
@@ -25,7 +25,10 @@ test('switching projects and closing onto a task supports Back and Forward witho
     expect(history.begin(-1, exists)).toEqual(target)
     history.visit(target)
   }
-  expect(history.snapshot(() => true)).toEqual({ back: [], forward: ['repo'] })
+  expect(history.snapshot(() => true)).toEqual({
+    back: [],
+    forward: ['repo', { kind: 'projects', id: 'repo', path: '/checkout' }],
+  })
   for (const target of [here, there, task]) {
     expect(history.begin(1, exists)).toEqual(target)
     history.visit(target)

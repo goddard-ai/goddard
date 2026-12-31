@@ -93,7 +93,7 @@ import { queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { ArchivedEmployeeBadge } from './archived-employee-badge'
-import { localInspectionFor, matchesInspection, type LocalInspection, projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
+import { localInspectionFor, matchesInspection, type LocalInspection, projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, startupPage, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
 import { readGitTop, writeGitTop } from './git-panel-height'
 import { fileEditorLayout, filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
@@ -2005,6 +2005,7 @@ function DesktopWorkspace() {
     }))
   }
   const [lastDesktopProjectId, setLastDesktopProjectId] = useState<string | null>(null)
+  const initialHistory = useRef<{scope: string; history: ReturnType<typeof readDesktopTaskHistory>} | null>(null)
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
   const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
   useEffect(() => {
@@ -2022,6 +2023,16 @@ function DesktopWorkspace() {
       } : undefined
       setLastDesktopProjectId(readDesktopTaskProject(localStorage, selectionScope, taskState.projects, legacy))
       if (navigationVersion.current || selectedTaskId || remoteSelected) return
+      const history = readDesktopTaskHistory(localStorage, selectionScope, legacy, browserProjects)
+      initialHistory.current = { scope: selectionScope, history }
+      const page = startupPage(history, desktopPreferences, browserProjects)
+      if (page) {
+        // Keep the startup navigation version so the task underneath can
+        // still reconnect to its original remote host.
+        setSelectedTerminalId(null)
+        if (page.kind === 'projects') setBrowserProjectId(page.id)
+        setGithubPage(page.kind)
+      }
       const remote = readRemoteDesktopSelection(localStorage, selectionScope)
       if (remote) {
         setRemoteSelectionToRestore(remote)
@@ -8018,14 +8029,17 @@ function DesktopWorkspace() {
     try {
       if (initializedHistoryScope.current !== selectionScope) {
         initializedHistoryScope.current = selectionScope
-        taskHistory.restore(readDesktopTaskHistory(
+        const saved = initialHistory.current
+        initialHistory.current = null
+        taskHistory.restore(saved?.scope === selectionScope ? saved.history : readDesktopTaskHistory(
           localStorage, selectionScope,
           daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined,
+          browserProjects,
         ), entry)
       } else if (entry) taskHistory.visit(entry)
       if (taskState) {
         const eligible = new Set(taskState.sessions.filter(desktopTaskCanRestore).map((task) => task.id))
-        writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id)))
+        writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id), entry))
       }
     } catch {
       if (entry) taskHistory.visit(entry)
@@ -8033,7 +8047,7 @@ function DesktopWorkspace() {
     }
     refreshHistory((revision) => revision + 1)
   }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
-    browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox,
+    browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox, desktopPreferences.automationsEnabled,
     selectedTerminalId, historyLocalTask, localInspection,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
 

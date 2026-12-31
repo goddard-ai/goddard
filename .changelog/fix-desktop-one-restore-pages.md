@@ -1,0 +1,1 @@
+- Drafts, Automations, Inbox and local Projects now reopen with their Back and Forward history when you restart the One desktop app.

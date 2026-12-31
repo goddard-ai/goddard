@@ -59,12 +59,38 @@ export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocat
     first.inspection?.revision === second.inspection?.revision
 }
 
-type PersistedTaskHistory = { back: string[]; forward: string[] }
+type DesktopPage = Extract<DesktopLocation, { kind: 'drafts' | 'automations' | 'inbox' | 'projects' }>
+// Existing One histories store bare task IDs. Tagged pages cannot collide with
+// those IDs and older builds skip them when reading the same record.
+type Visit = string | DesktopPage
+type PersistedTaskHistory = { back: Visit[]; forward: Visit[]; active?: DesktopPage }
+type PagePreferences = { automationsEnabled: boolean; githubInbox: boolean; projectsPage: boolean }
+
+function durablePage(entry: DesktopLocation | null): DesktopPage | undefined {
+  if (entry?.kind === 'drafts' || entry?.kind === 'automations' || entry?.kind === 'inbox')
+    return { kind: entry.kind }
+  if (entry?.kind === 'projects' && !entry.identity)
+    return { kind: 'projects', id: entry.id, path: entry.path }
+}
+
+export function startupPage(history: PersistedTaskHistory, preferences: PagePreferences, projects: readonly GithubProject[]) {
+  const page = history.active
+  if (page?.kind === 'projects' && !restoreProjectsTarget(page, preferences.projectsPage, projects)) return
+  if (page?.kind === 'automations' && !preferences.automationsEnabled) return
+  if (page?.kind === 'inbox' && !preferences.githubInbox) return
+  return page
+}
+
 type StorageAccess = Pick<Storage, 'getItem' | 'setItem'>
 const HISTORY_LIMIT = 100
 const historyKey = (scope: string) => 'goddard.one.task-history.v1:' + encodeURIComponent(scope)
 
-export function readDesktopTaskHistory(storage: StorageAccess, scope: string, legacy?: () => unknown) {
+export function readDesktopTaskHistory(
+  storage: StorageAccess,
+  scope: string,
+  legacy?: () => unknown,
+  projects: readonly GithubProject[] = [],
+): PersistedTaskHistory {
   const raw = storage.getItem(historyKey(scope))
   const empty: PersistedTaskHistory = { back: [], forward: [] }
   let value: unknown
@@ -76,18 +102,48 @@ export function readDesktopTaskHistory(storage: StorageAccess, scope: string, le
   if (!value || typeof value !== 'object') return empty
   const state = value as Record<string, unknown>
   if (raw === null && state.app_state_version !== 1) return empty
-  function unpack(entries: unknown) {
+  const local = new Map(projects.filter(project => !project.remote).map(project => [project.id, project]))
+  function page(entry: unknown): DesktopPage | undefined {
+    if (raw === null) {
+      if (entry === 'drafts_page') return { kind: 'drafts' }
+      if (entry === 'automations_page') return { kind: 'automations' }
+      if (entry === 'inbox') return { kind: 'inbox' }
+      if (entry && typeof entry === 'object' && 'projects_page' in entry && typeof entry.projects_page === 'string') {
+        const project = local.get(entry.projects_page)
+        if (project) return projectsLocation(project)
+      }
+      return
+    }
+    if (!entry || typeof entry !== 'object' || !('kind' in entry)) return
+    if (entry.kind === 'drafts' || entry.kind === 'automations' || entry.kind === 'inbox')
+      return { kind: entry.kind }
+    if (entry.kind === 'projects' && !('identity' in entry) && 'id' in entry && 'path' in entry &&
+        typeof entry.id === 'string' && entry.id && typeof entry.path === 'string' && entry.path)
+      return { kind: 'projects', id: entry.id, path: entry.path }
+  }
+  function unpack(entries: unknown): Visit[] {
     if (!Array.isArray(entries)) return []
-    return entries.flatMap((entry: unknown) => {
+    return entries.flatMap((entry: unknown): Visit[] => {
       const id = raw === null
         ? (entry && typeof entry === 'object' && 'task' in entry ? entry.task : null)
         : entry
-      return typeof id === 'string' && id.length > 0 ? [id] : []
+      if (typeof id === 'string' && id) return [id]
+      const location = page(entry)
+      return location ? [location] : []
     }).slice(-HISTORY_LIMIT)
+  }
+  let active = raw === null ? undefined : page(state.active)
+  if (raw === null) {
+    // Follow GPUI's restore order. A later surface covers the earlier ones.
+    if (state.drafts_page === true) active = { kind: 'drafts' }
+    if (state.automations_page === true) active = { kind: 'automations' }
+    if (state.inbox_open === true) active = { kind: 'inbox' }
+    active = page({ projects_page: state.projects_page }) ?? active
   }
   return {
     back: unpack(raw === null ? state.navigation_back : state.back),
     forward: unpack(raw === null ? state.navigation_forward : state.forward),
+    ...(active && { active }),
   }
 }
 
@@ -150,16 +206,23 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       }
     },
     restore(history: PersistedTaskHistory, active: DesktopLocation | null) {
-      const fromTaskId = (id: string): DesktopLocation => ({ kind: 'task', id })
-      back = history.back.slice(-limit).map(fromTaskId)
-      forward = history.forward.slice(-limit).map(fromTaskId)
+      const fromVisit = (visit: Visit): DesktopLocation => typeof visit === 'string' ? { kind: 'task', id: visit } : visit
+      back = history.back.slice(-limit).map(fromVisit)
+      forward = history.forward.slice(-limit).map(fromVisit)
       current = active
       pending = null
     },
-    snapshot(includeTask: (id: string) => boolean): PersistedTaskHistory {
-      const taskIds = (stack: DesktopLocation[]) =>
-        stack.flatMap((entry) => entry.kind === 'task' && !entry.inspection && includeTask(entry.id) ? [entry.id] : [])
-      return { back: taskIds(back), forward: taskIds(forward) }
+    snapshot(includeTask: (id: string) => boolean, visible: DesktopLocation | null = current): PersistedTaskHistory {
+      const visits = (stack: DesktopLocation[]) =>
+        stack.flatMap((entry): Visit[] => {
+          if (entry.kind === 'task' && !entry.inspection && includeTask(entry.id)) return [entry.id]
+          const page = durablePage(entry)
+          return page ? [page] : []
+        })
+      // The last history entry can outlive its surface, e.g. closing Drafts
+      // into an empty workspace. Save only the page still on screen.
+      const active = durablePage(visible)
+      return { back: visits(back), forward: visits(forward), ...(active && { active }) }
     },
     visit(entry: DesktopLocation) {
       if (current && sameDesktopLocation(entry, current)) return

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
-import { localInspectionFor, matchesInspection, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
+import { localInspectionFor, matchesInspection, createDesktopNavigationHistory, startupPage, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 
 const task = (id: string): DesktopLocation => ({ kind: 'task', id })
 const available = () => true
@@ -116,7 +116,7 @@ test('Inbox participates in back and forward without persisting a synthetic task
   history.visit({ kind: 'inbox' })
   expect(history.begin(-1, available)).toEqual(shell)
   history.visit(shell)
-  expect(history.snapshot(available)).toEqual({ back: ['inbox'], forward: [] })
+  expect(history.snapshot(available)).toEqual({ back: ['inbox'], forward: [inbox] })
   expect(history.begin(1, available)).toEqual(inbox)
   history.visit(inbox)
   history.visit(task('inbox'))
@@ -220,7 +220,7 @@ test('Automations visits return from a run task and skip disabled pages without 
   history.visit(page)
   history.visit(page)
   history.visit(task('run'))
-  expect(history.snapshot(available)).toEqual({ back: ['start'], forward: [] })
+  expect(history.snapshot(available)).toEqual({ back: ['start', page], forward: [] })
   expect(history.begin(-1, available)).toEqual(page)
   history.visit(page)
   expect(history.begin(1, available)).toEqual(task('run'))
@@ -235,8 +235,100 @@ test('Drafts is a distinct visit between projects, excluded from persisted task 
   history.visit(page)
   history.visit(page)
   history.visit(task('destination'))
-  expect(history.snapshot(available)).toEqual({ back: ['start'], forward: [] })
+  expect(history.snapshot(available)).toEqual({ back: ['start', page], forward: [] })
   expect(history.begin(-1, available)).toEqual(page)
   history.visit(page)
   expect(history.begin(1, available)).toEqual(task('destination'))
+})
+
+function historyStorage() {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => { values.set(key, value) },
+  }
+}
+const pages = { automationsEnabled: true, githubInbox: true, projectsPage: true }
+const repo = { id: 'repo', key: 'repo', path: '/repo', name: 'Repo' }
+
+test('restart restores the visible page and both stacks without confusing page names and task IDs', () => {
+  const storage = historyStorage()
+  const first = createDesktopNavigationHistory()
+  const drafts = { kind: 'drafts' } as const
+  const auto = { kind: 'automations' } as const
+  first.visit(task('drafts'))
+  first.visit(drafts)
+  first.visit(auto)
+  expect(first.begin(-1, available)).toEqual(drafts)
+  first.visit(drafts)
+  writeDesktopTaskHistory(storage, 'profile', first.snapshot(available))
+  const saved = readDesktopTaskHistory(storage, 'profile')
+  const active = startupPage(saved, pages, [])
+  expect(active).toEqual(drafts)
+  const restarted = createDesktopNavigationHistory()
+  restarted.restore(saved, active ?? null)
+  expect(restarted.begin(-1, available)).toEqual(task('drafts'))
+  restarted.visit(task('drafts'))
+  expect(restarted.begin(1, available)).toEqual(drafts)
+  restarted.visit(drafts)
+  expect(restarted.begin(1, available)).toEqual(auto)
+  expect(first.snapshot(available, null).active).toBeUndefined()
+  expect(first.snapshot(available, task('explicit-link')).active).toBeUndefined()
+  expect(readDesktopTaskHistory(storage, 'different').active).toBeUndefined()
+})
+
+test('Rust page history imports only local project owners and honors page availability at startup', () => {
+  const storage = historyStorage()
+  const remote = { ...repo, id: 'remote', key: 'east:remote', remote: { hostId: 'east', identity: {} } }
+  const legacy = {
+    app_state_version: 1, projects_page: 'repo', drafts_page: true, automations_page: true, inbox_open: true,
+    navigation_back: ['drafts_page', { task: 'one' }, 'automations_page', { projects_page: 'remote' }],
+    navigation_forward: [{ projects_page: 'repo' }, 'inbox', 'unknown'],
+  }
+  const saved = readDesktopTaskHistory(storage, 'one', () => legacy, [repo, remote])
+  const project = { kind: 'projects', id: 'repo', path: '/repo' } as const
+  expect(saved.back).toEqual([{ kind: 'drafts' }, 'one', { kind: 'automations' }])
+  expect(saved.forward).toEqual([project, { kind: 'inbox' }])
+  expect(startupPage(saved, pages, [repo])).toEqual(project)
+  writeDesktopTaskHistory(storage, 'one', saved)
+  const reopened = readDesktopTaskHistory(storage, 'one')
+  expect(startupPage(reopened, pages, [repo])).toEqual(project)
+  expect(startupPage(reopened, pages, [])).toBeUndefined()
+  expect(startupPage(reopened, pages, [{ ...repo, remote: remote.remote }])).toBeUndefined()
+  expect(startupPage(saved, pages, [{ ...repo, path: '/moved' }])).toBeUndefined()
+  expect(startupPage(saved, { ...pages, projectsPage: false }, [repo])).toBeUndefined()
+  for (const [key, kind] of [['drafts_page', 'drafts'], ['automations_page', 'automations'], ['inbox_open', 'inbox']]) {
+    const imported = readDesktopTaskHistory(storage, 'legacy', () => ({ app_state_version: 1, [key]: true }))
+    expect(startupPage(imported, pages, [])?.kind).toBe(kind)
+    const disabled = { ...pages, automationsEnabled: false, githubInbox: false }
+    expect(startupPage(imported, disabled, [])?.kind).toBe(kind === 'drafts' ? kind : undefined)
+  }
+})
+
+test('workspace navigation never persists a remote project identity, path or transient surface', () => {
+  const history = createDesktopNavigationHistory()
+  history.visit({ kind: 'drafts' })
+  history.visit({ kind: 'projects', id: 'remote', path: '/remote', identity: {} })
+  expect(history.snapshot(available)).toEqual({ back: [{ kind: 'drafts' }], forward: [] })
+  history.visit({ kind: 'terminal', id: 'terminal' })
+  history.visit({ kind: 'inbox' })
+  const saved = history.snapshot(available)
+  expect(saved).toEqual({ back: [{ kind: 'drafts' }], forward: [], active: { kind: 'inbox' } })
+  const storage = historyStorage()
+  writeDesktopTaskHistory(storage, 'one', saved)
+  expect(readDesktopTaskHistory(storage, 'one', () => { throw new Error('legacy state') })).toEqual(saved)
+})
+
+test('task-only One records win over Rust page state and malformed page objects are ignored', () => {
+  const storage = historyStorage()
+  writeDesktopTaskHistory(storage, 'one', { back: ['inbox'], forward: ['drafts'] })
+  expect(readDesktopTaskHistory(storage, 'one', () => ({ app_state_version: 1, drafts_page: true })))
+    .toEqual({ back: ['inbox'], forward: ['drafts'] })
+  const invalid = JSON.stringify({
+    back: [{ kind: 'projects', id: 'repo', path: '/repo', identity: {} }, 'ok'],
+    forward: [null, { kind: 'remote' }, { kind: 'task', id: 'private' }],
+    active: { kind: 'projects', id: 'repo' },
+  })
+  expect(readDesktopTaskHistory({ ...storage, getItem: () => invalid }, 'one'))
+    .toEqual({ back: ['ok'], forward: [] })
 })
