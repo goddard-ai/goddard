@@ -345,6 +345,8 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         press('D', 'KeyD', {shiftKey: true}) || press('2', 'Digit2', {}) ||
                         press('[', 'BracketLeft', {}) || press(']', 'BracketRight', {}))
                         return 'Task navigation reached the shell.';
+                    if (press('u', 'KeyU', {}) || press('u', 'KeyU', {repeat: true}))
+                        return 'Usage shortcut reached the docked shell.';
                     if (press('l', 'KeyL', {}) || press('l', 'KeyL', {repeat: true}))
                         return 'Focus Composer reached the docked shell.';
                     window.terminalConfigureEscape(false, true, 0, false);
@@ -461,7 +463,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "focusComposer", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "usage", "focusComposer", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

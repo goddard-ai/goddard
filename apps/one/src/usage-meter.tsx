@@ -6,7 +6,7 @@ import { creditSummary, accountLinks, planMeter, resetLabel } from './plan-usage
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, Popover, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import {
   compactContext,
   reservedCompact,
@@ -40,7 +40,8 @@ export function UsageMeter({
   live,
   target,
   blocked,
-  restoreFocus,
+  restoreFocus: restoreComposer,
+  toggleCommand,
   onError,
 }: {
   allowAccountReset: boolean
@@ -50,6 +51,7 @@ export function UsageMeter({
   target: CompactTarget | null
   blocked: boolean
   restoreFocus: () => void
+  toggleCommand: RefObject<((restore?: () => void) => void) | null>
   onError: (message: string) => void
 }) {
   const [shortcut, setShortcut] = useState('')
@@ -67,6 +69,21 @@ export function UsageMeter({
   const credits = provider === 'codex' && allowAccountReset && target ? usage?.resetCredits : null
   const confirming =
     !!confirmation && confirmation === meter && !!credits && credits.availableCount > 0 && !blocked
+  const origin = useRef<(() => void) | null>(null)
+  function restoreFocus() {
+    const restore = origin.current ?? restoreComposer
+    origin.current = null
+    restore()
+  }
+  useLayoutEffect(() => {
+    if (blocked) origin.current = null
+    if (blocked || confirming) return
+    toggleCommand.current = (restore) => {
+      origin.current = restore ?? null
+      setOpen(value => !value)
+    }
+    return () => { toggleCommand.current = null }
+  }, [blocked, confirming, toggleCommand])
   useDesktopMenuCommand('usagePanel', !blocked && !confirming, () => setOpen(value => !value), open)
   useEffect(() => {
     if (!confirming) setConfirmation(null)

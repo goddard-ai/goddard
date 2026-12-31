@@ -1,4 +1,4 @@
-import { fileShortcuts } from './file-shortcuts'
+import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import { composerShortcuts, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 import { releasesTaskSwitch, taskNavigationProfile } from './task-navigation-shortcuts'
@@ -54,6 +54,7 @@ export function terminalGridBindings(
         ? [{ action: shortcut, keys, switcherOnly: !navigation.cycle.includes(row) }]
         : []
     }),
+    ...usageShortcuts(bytes, 'Terminal').bindings.map(binding => ({ ...binding, dockedOnly: true })),
     ...composerShortcuts(bytes, 'Terminal').map((keys) => ({
       action: 'focusComposer' as const,
       keys,

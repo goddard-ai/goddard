@@ -1,0 +1,1 @@
+- In One, open the usage panel from the command palette or press Command-U in a docked terminal.

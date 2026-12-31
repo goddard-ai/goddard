@@ -259,3 +259,25 @@ test('a bare remap cannot lock terminal typing while there are no switchable tas
   expect(grid.match({ ...plain, key: 'F8' }, false)).toBe('switch-forward')
   expect(grid.match({ ...plain, key: 'x' }, false)).toBeNull()
 })
+
+test('usage targets docked tasks, preserves shell Ctrl-U and supports saved terminal chords', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  const key = { ...find, key: 'u' }
+  expect(grid.match(key, false)).toBeNull()
+  expect(grid.match(key, false, true)).toBe('usage')
+  expect(grid.match({ ...key, repeat: true }, false, true)).toBe('prefix')
+  expect(grid.match({ ...plain, ctrlKey: true, key: 'u' }, false, true)).toBeNull()
+  const bytes = profile(
+    { command_id: 'app.usage_panel', operation: 'unbind' },
+    {
+      command_id: 'app.usage_panel',
+      operation: 'add',
+      context: 'Terminal',
+      sequence: [['cmd', 'y'], ['u']],
+    },
+  )
+  const custom = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(custom.match(key, false, true)).toBeNull()
+  expect(custom.match({ ...find, key: 'y' }, false, true)).toBe('prefix')
+  expect(custom.match({ ...plain, key: 'u' }, false, true)).toBe('usage')
+})

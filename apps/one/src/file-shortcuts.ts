@@ -24,11 +24,12 @@ export function fileShortcuts(bytes?: ArrayBuffer) {
   }
 }
 
-export function usageShortcuts(bytes?: ArrayBuffer) {
-  const keys = shortcutResolver(bytes)('app.usage_panel', '', '', ['secondary', 'u'])
+export function usageShortcuts(bytes?: ArrayBuffer, context: '' | 'Terminal' = '') {
+  const keys = shortcutResolver(bytes)('app.usage_panel', context, '', ['secondary', 'u'])
   const bindings = keys.map((keys) => ({ action: 'usage' as const, keys }))
   const sequence = shortcutSequence<'usage'>()
   return {
+    bindings,
     shortcut: keys.at(-1),
     reset: sequence.reset,
     match(event: KeyboardEvent) {

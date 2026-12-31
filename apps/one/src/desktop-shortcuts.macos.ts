@@ -1,4 +1,4 @@
-import { fileShortcuts } from './file-shortcuts'
+import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import { shortcutLabel } from './shortcut-sequence'
 import { useEffect, useState } from 'react'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
@@ -92,10 +92,12 @@ export function desktopTaskNavigation() {
 
 export function useFileShortcutHints() {
   const [hints, setHints] = useState<
-    Partial<Record<'newTask' | 'newTaskIn' | 'newProject', string>>
+    Partial<Record<'newTask' | 'newTaskIn' | 'newProject' | 'usage', string>>
   >({})
   useEffect(() => {
-    const { profile } = fileShortcuts(desktopShortcutProfile())
+    const bytes = desktopShortcutProfile()
+    const { profile } = fileShortcuts(bytes)
+    const usage = usageShortcuts(bytes).shortcut
     const label = (action: keyof typeof profile) => {
       const keys = profile[action].at(-1)
       return keys && shortcutLabel(keys)
@@ -104,6 +106,7 @@ export function useFileShortcutHints() {
       newTask: label('newTask'),
       newTaskIn: label('newTaskIn'),
       newProject: label('newProject'),
+      usage: usage && shortcutLabel(usage),
     })
   }, [])
   return hints

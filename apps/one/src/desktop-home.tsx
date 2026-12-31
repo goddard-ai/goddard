@@ -3018,6 +3018,40 @@ function DesktopWorkspace() {
     return composer
   }
 
+  function activePrompt() {
+    if (remoteSelected) return currentRemotePrompt()
+    const prompt = localPrompt.current
+    if (!selectedTerminalId && prompt && selectedTaskRef.current?.id === prompt.taskId &&
+        connectedClientRef.current === prompt.client) return prompt
+  }
+
+  // The palette blocks the meter until its close has committed.
+  const pendingUsage = useRef<{
+    taskId: string
+    client: WakuClient | null
+    visit: number
+    restore?: () => void
+  } | null>(null)
+  useEffect(() => {
+    if (commandPaletteOpen) return
+    const request = pendingUsage.current
+    pendingUsage.current = null
+    if (!request || request.visit !== navigationVersion.current) return
+    const prompt = activePrompt()
+    if (prompt?.taskId === request.taskId && prompt.client === request.client)
+      prompt.toggleUsage(request.restore)
+  }, [commandPaletteOpen])
+  function requestPaletteUsage() {
+    const prompt = activePrompt()
+    if (!prompt) return
+    pendingUsage.current = {
+      taskId: prompt.taskId,
+      client: prompt.client,
+      visit: navigationVersion.current,
+      restore: paletteTerminalId ? captureShortcutFocus(paletteTerminalId) : undefined,
+    }
+  }
+
   function restoreRemotePrompt(draft: ComposerDraft) {
     const composer = currentRemotePrompt()
     if (composer && currentRemoteHistory && composer.client === currentRemoteHistory.client)
@@ -6971,6 +7005,11 @@ function DesktopWorkspace() {
       if (workspaceCatalogs.current) setDaemonSettings({ page: 'general' })
       return
     }
+    if (action === 'usage') {
+      if (terminalId && taskAvailable && !showWatch && !projectFile && !rushPage)
+        activePrompt()?.toggleUsage(captureShortcutFocus(terminalId))
+      return
+    }
     if (isTerminalNavigation(action)) {
       if (desktopSelectionReady && connectedClient && taskState) navigateWorkspace(action)
       return
@@ -7957,10 +7996,7 @@ function DesktopWorkspace() {
           (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId) ||
           taskPanelElement()?.contains(document.activeElement) ||
           document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
-      const prompt = remoteSelected ? currentRemotePrompt() : localPrompt.current
-      if (!prompt || (!remoteSelected && (selectedTaskRef.current?.id !== prompt.taskId ||
-          connectedClientRef.current !== prompt.client))) return
-      if (prompt.insert(text)) event.preventDefault()
+      if (activePrompt()?.insert(text)) event.preventDefault()
     }
     document.addEventListener('keydown', typeToFocus)
     return () => document.removeEventListener('keydown', typeToFocus)
@@ -9620,10 +9656,10 @@ function DesktopWorkspace() {
               imageViewerOpen ||
               projectPickerOpen ||
               commandPaletteOpen ||
-              transcriptFindOpen ||
-              terminals.some(
-                (terminal) => terminal.id === focusedTerminalId && terminalIsVisible(terminal),
-              ),
+              transcriptFindOpen,
+            )}
+            terminalFocused={terminals.some(
+              (terminal) => terminal.id === focusedTerminalId && terminalIsVisible(terminal),
             )}
             key={selectedTask.id}
             task={selectedTask}
@@ -10582,6 +10618,9 @@ function DesktopWorkspace() {
             const current = runtime?.taskId === panelTask.id ? runtime.live?.session : null
             return taskIdentifiers((current ?? panelTask) as AgentSession)
           })()}
+          onToggleUsage={!daemonSettings && !selectedTerminalId && !githubPageOpen && !projectFile &&
+            !showWatch && !rushPage && (remoteSelected ? remoteRow && !remoteRow.status : viewedTask)
+            ? requestPaletteUsage : undefined}
           onCopyIdentifier={item => {
             void copyIdentifier(item.value).then(ok => pushNotice(ok
               ? desktopText(desktopPreferences.locale, item.copied) : 'Could not copy to clipboard.'))

@@ -127,6 +127,7 @@ export function CommandPalette({
   onGoToInbox,
   identifiers,
   onCopyIdentifier,
+  onToggleUsage,
 }: {
   startSync: boolean
   sync: SyncPickerContext
@@ -189,6 +190,7 @@ export function CommandPalette({
   onGoToInbox?: () => void
   identifiers?: readonly TaskIdentifier[]
   onCopyIdentifier(item: TaskIdentifier): void
+  onToggleUsage?: () => void
 }) {
   const fileHints = useFileShortcutHints()
   const [openedAt] = useState(() => performance.now())
@@ -814,6 +816,11 @@ export function CommandPalette({
           onCopyIdentifier(item)
         }, item.keywords)
       }
+      if (onToggleUsage)
+        add('toggle-usage', desktopText(locale, 'menu.toggle_usage_panel'), fileHints.usage, 0, () => {
+          onToggleUsage()
+          onClose()
+        }, 'toggle usage limits rate quota panel')
       if (issues)
         add('new-github-issue', desktopText(locale, 'command_palette.new_github_issue'), undefined, 0,
           () => startIssue(issues.infer()), 'new create file github issue bug report ticket template')
@@ -1060,6 +1067,7 @@ export function CommandPalette({
     onGoToInbox,
     identifiers,
     onCopyIdentifier,
+    onToggleUsage,
   ])
   const prompt = mode === 'base'
     ? git?.base

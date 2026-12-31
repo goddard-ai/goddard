@@ -90,6 +90,7 @@ export type ComposerPromptHandle = {
   restore(draft: ComposerDraft): boolean
   prepend(text: string): boolean
   insert(text: string, current?: () => boolean): boolean
+  toggleUsage(restore?: () => void): void
   stopFromTerminal(): void
 }
 
@@ -144,7 +145,8 @@ function EditableComposer({
   onFocusHandled,
   enterSteers = false,
   steerOldest,
-  escapeBlocked = false,
+  escapeBlocked: overlayBlocked = false,
+  terminalFocused = false,
   disableEscapeStop = false,
   onSetIncognito,
   capturePasteAdvance,
@@ -198,6 +200,7 @@ function EditableComposer({
   enterSteers?: boolean
   steerOldest?: (turnId: string | null) => Promise<void>
   escapeBlocked?: boolean
+  terminalFocused?: boolean
   disableEscapeStop?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
@@ -216,6 +219,8 @@ function EditableComposer({
     const preferences = readMacDesktopPreferences()
     setPasteSubmitWords(preferences.pasteSubmitWords)
   }, [])
+  const escapeBlocked = overlayBlocked || terminalFocused
+  const toggleUsage = useRef<((restore?: () => void) => void) | null>(null)
   const [stopping, setStopping] = useState(false)
   const [escapeArmed, setEscapeArmed] = useState(false)
   const escapeDeadline = useRef(0)
@@ -289,6 +294,7 @@ function EditableComposer({
     const handle: ComposerPromptHandle = {
       taskId: task.id,
       client,
+      toggleUsage: (restore) => toggleUsage.current?.(restore),
       stopFromTerminal() {
         if (busy && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
           void stopAction.current()
@@ -1550,7 +1556,8 @@ function EditableComposer({
             allowAccountReset={allowAccountReset}
             live={usageLive}
             target={client?.connected && compact?.client === client && compact.task.id === task.id ? compact : null}
-            blocked={escapeBlocked || !!goalEditor || !!disclosure}
+            toggleCommand={toggleUsage}
+            blocked={overlayBlocked || !!goalEditor || !!disclosure}
             restoreFocus={() => input.current?.focus()}
             onError={setSendError}
           />

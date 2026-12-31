@@ -35,6 +35,7 @@ export function isTerminalNavigation(action: unknown): action is TerminalNavigat
 export type WorkspaceShortcut =
   | TerminalSwitchAction
   | TerminalNavigation
+  | 'usage'
   | 'focusComposer'
   | 'newTask'
   | 'newTaskIn'
@@ -52,6 +53,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
   return (
     isTerminalSwitch(action) ||
     isTerminalNavigation(action) ||
+    action === 'usage' ||
     action === 'focusComposer' ||
     action === 'newTask' ||
     action === 'newTaskIn' ||
