@@ -58,7 +58,7 @@ import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMe
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
-import { friendsExperiment } from './friend-settings'
+import { friendsExperiment as friendCard } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage, useFriendSettings } from './friend-settings-page'
@@ -461,6 +461,11 @@ export function DaemonSettingsPage({
       // Show the warning again on the next visit.
     }
   }
+  const locale = useContext(DesktopLanguage)
+  const sessionGroup = desktopText(locale, 'experiments.group_sessions')
+  const reviewGroup = desktopText(locale, 'experiments.group_git')
+  const surfaceGroup = desktopText(locale, 'experiments.group_surfaces')
+  const friendsExperiment = friendCard(locale)
   const experimentWarning = (
     <section className={styles.warning}>
       <h2 className={styles.warningTitle}>
@@ -475,12 +480,11 @@ export function DaemonSettingsPage({
         >
           <path d="M10.3 3.9 2 18.2A2 2 0 0 0 3.7 21h16.6a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 3v1" />
         </svg>
-        Experiments can break things
+        {desktopText(locale, 'experiments.gate_title')}
       </h2>
-      These are unfinished features. They may be buggy, change or disappear without notice, and in the
-      worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.
+      {desktopText(locale, 'experiments.gate_body')}
       <button type="button" className={styles.confirm} onClick={acceptWarning}>
-        I understand the risks — show experiments
+        {desktopText(locale, 'experiments.gate_confirm')}
       </button>
     </section>
   )
@@ -495,11 +499,10 @@ export function DaemonSettingsPage({
   const switches = useDaemonSwitches(client, onDisabled)
   const staged = useMemo(() => inferenceDraft(), [client])
   useEffect(() => () => staged.clear(), [staged])
-  const locale = useContext(DesktopLanguage)
   const sessionCards = sessionExperiments(query, acknowledged, locale)
   const branchCard = reviewBranchCard(locale)
   const branchInput = useRef<HTMLInputElement>(null)
-  const branchVisible = acknowledged && matchesExperiment(query, 'Git & review', branchCard)
+  const branchVisible = acknowledged && matchesExperiment(query, reviewGroup, branchCard, locale)
   const branchText = switches.branchDraft ?? switches.values?.reviewBranch ?? ''
   const gitCards = gitExperiments(query, acknowledged, locale)
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
@@ -517,17 +520,19 @@ export function DaemonSettingsPage({
       setDictationFailed(changeDictation(field, !dictationPreferences[field]) ? null : field)
   }
   const experimentMatch = dictationPreferences && acknowledged &&
-    matchesExperiment(query, 'Sessions & agents', dictationCard)
+    matchesExperiment(query, sessionGroup, dictationCard, locale)
+  const dictationSearch = [desktopText(locale, 'settings.general'), desktopText(locale, 'settings.group_sessions'),
+    dictationCard.label, dictationCard.description].join(' ').toLowerCase()
   const dictationMatch = dictationPreferences?.dictationExperiment &&
-    matchesExperiment(query, desktopText(locale, 'settings.group_sessions'), dictationCard)
+    query.trim().toLowerCase().split(/\s+/).every(term => dictationSearch.includes(term))
   const automationExperiment = {
     label: desktopText(locale, 'experiments.automations_title'),
     description: desktopText(locale, 'experiments.automations_description'),
   }
   const [automationFailed, setAutomationFailed] = useState(false)
   const toggleAutomations = () => setAutomationFailed(!changeAutomations(!automationsEnabled))
-  const automationCard = acknowledged && matchesExperiment(query, 'Sessions & agents', automationExperiment)
-  const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
+  const automationCard = acknowledged && matchesExperiment(query, sessionGroup, automationExperiment, locale)
+  const friendsCard = acknowledged && matchesExperiment(query, surfaceGroup, friendsExperiment, locale)
   const pairing = usePairingSettings(friendsEnabled ? client : null, query)
   const alerts = useContext(SyncAlerts)
   const friends = useFriendSettings(
@@ -992,8 +997,8 @@ export function DaemonSettingsPage({
           ))}
         </div>,
       )
-    const showDictationExperiment = experimentMatch && belongs(dictationCard, 'Sessions & agents')
-    const showAutomations = automationCard && belongs(automationExperiment, 'Sessions & agents')
+    const showDictationExperiment = experimentMatch && belongs(dictationCard, sessionGroup)
+    const showAutomations = automationCard && belongs(automationExperiment, sessionGroup)
     const bossMatches = bossCards.filter(row => belongs(row))
     if (shows('boss') && (!searching || bossMatches.length)) {
       const options = bossOptions(locale)
@@ -1042,10 +1047,10 @@ export function DaemonSettingsPage({
         </div>
       ))
     }
-    const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
-    const showBranch = branchVisible && belongs(branchCard, 'Git & review')
-    const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
-    const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
+    const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), sessionGroup))
+    const showBranch = branchVisible && belongs(branchCard, reviewGroup)
+    const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), reviewGroup))
+    const showFriends = friendsCard && belongs(friendsExperiment, surfaceGroup)
     if (showExperimentsPage && (!searching || showDictationExperiment || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
       add(
         'experiments',
@@ -1056,13 +1061,12 @@ export function DaemonSettingsPage({
             <>
               {!query.trim() && (
                 <div className={styles.intro}>
-                  Unfinished features you can try early. Each is off by default, may change or disappear, and
-                  can be turned off at any time.
+                  {desktopText(locale, 'settings.experiments_description')}
                 </div>
               )}
               {(showDictationExperiment || showAutomations || agentRows.length > 0) && (
                 <section className={styles.group}>
-                  <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
+                  <h2 className={styles.groupTitle}>{sessionGroup}</h2>
                   <div className={styles.cards}>
                     {agentRows.includes('subagents_enabled') && (
                       <SettingsSwitch switches={switches} field="subagents_enabled" />
@@ -1094,7 +1098,7 @@ export function DaemonSettingsPage({
               )}
               {(reviewRows.length > 0 || showBranch) && (
                 <section className={styles.group}>
-                  <h2 className={styles.groupTitle}>Git &amp; review</h2>
+                  <h2 className={styles.groupTitle}>{reviewGroup}</h2>
                   <div className={styles.cards}>
                     {reviewRows.map((field) => {
                       const toggle = () =>
@@ -1147,7 +1151,7 @@ export function DaemonSettingsPage({
               )}
               {showFriends && (
                 <section className={styles.group}>
-                  <h2 className={styles.groupTitle}>App surfaces</h2>
+                  <h2 className={styles.groupTitle}>{surfaceGroup}</h2>
                   <div className={styles.cards}>
                     <SwitchCard
                       {...friendsExperiment}

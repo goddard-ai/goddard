@@ -1,11 +1,13 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { sidebarAge } from './sidebar-age'
 import type { FriendInfo, FriendsState } from '@waku/client'
 
-export const friendsExperiment = {
-  label: 'Friends',
-  description:
-    'A Settings → Friends page for friend-to-friend file transfers — share your friend code, accept incoming requests, and watch live transfer progress from a sidebar footer ring.',
-  icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+export function friendsExperiment(locale: DesktopLocale) {
+  return {
+    label: desktopText(locale, 'experiments.friends_title'),
+    description: desktopText(locale, 'experiments.friends_description'),
+    icon: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
+  }
 }
 
 export const friendCards = {

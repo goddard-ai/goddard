@@ -1,0 +1,1 @@
+- In the One desktop preview, search the command palette for Composer dictation, Automations, or the review branch to open their settings. Experiment names, group headings, and the opt-in warning now follow the selected language.

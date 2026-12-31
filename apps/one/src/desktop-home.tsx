@@ -11918,6 +11918,8 @@ function DesktopWorkspace() {
           settings={remoteWorkspace ? {
             open: setDaemonSettings,
             friends: desktopPreferences.friendsEnabled,
+            boss: experiments.boss,
+            dictationExperiment: localDictation,
             computerUse: experiments.computerUse,
             integrations: experiments.integrations,
             sound: desktopPreferences.completionSoundEnabled,

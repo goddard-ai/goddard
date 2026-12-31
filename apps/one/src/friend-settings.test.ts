@@ -18,7 +18,7 @@ test('Friends has a per-profile override and preserves imported settings otherwi
   expect(friendsEnabled('invalid', false)).toBe(false)
   expect(friendsEnabled('1', false)).toBe(true)
   expect(friendsEnabled('0', true)).toBe(false)
-  expect(matchesExperiment('surfaces friend', 'App surfaces', friendsExperiment)).toBe(true)
+  expect(matchesExperiment('surfaces friend', 'App surfaces', friendsExperiment('en'))).toBe(true)
   expect(friendRows('friend code').code).toBe(true)
   expect(friendRows('display name').name).toBe(true)
   expect(friendRows('accept decline').requests).toBe(true)

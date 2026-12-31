@@ -1,9 +1,9 @@
 import { computerRows, matchingComputerRows } from './computer-settings'
 import {
   gitExperiments,
+  reviewBranchCard,
   sessionExperiments,
   switchCard,
-  switchCards,
   type ListenerMode,
 } from './daemon-settings'
 import { desktopText, type DesktopLocale } from './desktop-language'
@@ -30,6 +30,8 @@ export type PaletteSettings = {
   commands?: boolean
   git?: boolean
   sidebarDrafts?: boolean
+  boss?: boolean
+  dictationExperiment?: boolean
 }
 
 type Setting = {
@@ -94,6 +96,7 @@ const titles = {
   general: [
     'settings.default_workspace',
     ...Object.values(sidebarTitles),
+    'settings.composer_dictation',
     'settings.new_worktree_base',
     'settings.sync_strategy',
     'settings.auto_fetch_remotes',
@@ -137,6 +140,7 @@ export function paletteSettings(
       continue
     const group = desktopText(locale, key)
     rows.push({ id: page + '-settings', page, label: group, keywords: page === 'appearance' ? desktopText(locale, 'settings.appearance_keywords')
+      : page === 'experiments' ? keywords + ' ' + desktopText(locale, 'settings.experiments_keywords')
       : page === 'boss' ? desktopText(locale, 'settings.boss_keywords')
       : page === 'git' ? keywords + ' ' + desktopText(locale, 'settings.git_keywords')
       : page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
@@ -155,6 +159,8 @@ export function paletteSettings(
     }
     if (page === 'boss' || page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
       for (const field of titles[page]) {
+        if (page === 'boss' && field !== 'experiments.boss_title' && !access.boss) continue
+        if (field === 'settings.composer_dictation' && (access.external || !access.dictationExperiment)) continue
         if (field === appearanceTitles.sidebarDraftPreviewColor && !access.sidebarDrafts) continue
         setting(field, desktopText(locale, field, { modifier: '⌘' }))
       }
@@ -184,7 +190,7 @@ export function paletteSettings(
       }
       if (access.debugBuild) setting('build', 'Build')
       setting('hosts', 'Remote hosts')
-      setting('awake', switchCards.keep_awake.label)
+      setting('awake', switchCard('keep_awake', locale).label)
     } else if (page === 'computer') {
       const available = matchingComputerRows('', !access.external)
       for (const field of Object.keys(available) as (keyof typeof available)[])
@@ -192,9 +198,15 @@ export function paletteSettings(
     } else if (page === 'experiments') {
       // The destination checks the saved warning acknowledgement before
       // applying any filter. This list never changes the experiment itself.
-      for (const field of sessionExperiments('', true)) setting(field, switchCard(field, locale).label)
-      for (const field of gitExperiments('', true)) setting(field, gitCard(field, locale).label)
-      setting('friends', friendsExperiment.label)
+      for (const field of sessionExperiments('', true, locale)) {
+        setting(field, switchCard(field, locale).label)
+        if (field === 'subagents_enabled') setting('automations', desktopText(locale, 'experiments.automations_title'))
+        if (field === 'wireframes_experiment_enabled' && !access.external)
+          setting('settings.composer_dictation', desktopText(locale, 'settings.composer_dictation'))
+      }
+      for (const field of gitExperiments('', true, locale)) setting(field, gitCard(field, locale).label)
+      setting('reviewBranch', reviewBranchCard(locale).label)
+      setting('friends', friendsExperiment(locale).label)
     }
   }
   return rows

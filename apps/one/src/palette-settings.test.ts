@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
-import { gitExperiments, listenerMode, listenerRows } from './daemon-settings'
+import { gitExperiments, listenerMode, listenerRows, matchesExperiment, reviewBranchCard, sessionExperiments } from './daemon-settings'
+import { bossRows } from './boss-settings'
+import { friendsExperiment } from './friend-settings'
 import { desktopText } from './desktop-language'
 import { paletteSettings, type PaletteSettings } from './palette-settings'
 import { terminalSettingsRows } from './terminal-settings'
@@ -108,5 +110,47 @@ test('GitHub browser palette entry uses the localized experiment title and respe
     expect(entry).toMatchObject({ page: 'experiments', label: title, query: title })
     expect(gitExperiments(title, false, locale)).toEqual([])
     expect(gitExperiments(title, true, locale)).toContain('githubBrowser')
+  }
+})
+
+test('dictation links distinguish the local experiment from its General control', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    const title = desktopText(locale, 'settings.composer_dictation')
+    const destinations = (options: PaletteSettings) => paletteSettings(locale, options, true)
+      .filter(row => row.query === title).map(row => row.page)
+    expect(destinations(access)).toEqual(['experiments'])
+    expect(destinations({ ...access, dictationExperiment: true })).toEqual(['general', 'experiments'])
+    expect(destinations({ ...access, external: true, dictationExperiment: true })).toEqual([])
+  }
+})
+
+test('palette experiment links use the destination language and preserve the warning', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    const rows = paletteSettings(locale, access, true)
+    const query = (key: string) => rows.find(row => row.id === 'setting:experiments:' + key)?.query
+    const sessions = desktopText(locale, 'experiments.group_sessions')
+    expect(sessionExperiments(sessions, true, locale)).toEqual(sessionExperiments('', true, locale))
+    for (const field of sessionExperiments('', true, locale)) {
+      const title = query(field)
+      expect(title).toBeTruthy()
+      expect(sessionExperiments(title!, true, locale)).toContain(field)
+      expect(sessionExperiments(title!, false, locale)).toEqual([])
+    }
+    expect(query('subagents_enabled')).toBe(desktopText(locale, 'experiments.subagents_title'))
+    expect(query('automations')).toBe(desktopText(locale, 'experiments.automations_title'))
+    expect(query('friends')).toBe(friendsExperiment(locale).label)
+    const branch = reviewBranchCard(locale)
+    expect(query('reviewBranch')).toBe(branch.label)
+    expect(matchesExperiment(branch.label, desktopText(locale, 'experiments.group_git'), branch, locale)).toBe(true)
+  }
+})
+
+test('Boss palette links only target controls enabled in the settings page', () => {
+  for (const boss of [false, true]) {
+    for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+      const links = paletteSettings(locale, { ...access, boss }, true)
+        .filter(row => row.page === 'boss' && row.query).map(row => row.query).sort()
+      expect(links).toEqual(bossRows(locale, '', true, boss).map(row => row.label).sort())
+    }
   }
 })

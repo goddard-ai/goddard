@@ -979,6 +979,16 @@
     "ja": "実験的機能",
     "zh-CN": "实验"
   },
+  "settings.experiments_keywords": {
+    "en": "experiments experimental beta preview unfinished opt in early big picture git panel github subagents projects page computer use auto model routing router evaluation jev",
+    "ja": "実験 実験的 ベータ プレビュー 未完成 早期 全体表示 git パネル github サブエージェント プロジェクトページ コンピュータ操作 自動モデルルーティング ルーター 評価 jev experiments experimental beta preview unfinished opt in early big picture panel subagents projects page computer use auto model routing router evaluation",
+    "zh-CN": "实验 experiments experimental beta 预览 preview 未完成 unfinished 提前 opt in early big picture 概览 git 面板 panel github 子智能体 subagents 项目 projects 页面 page 电脑操作 computer use auto 自动 模型 model 路由 routing router 评估 evaluation jev"
+  },
+  "settings.experiments_description": {
+    "en": "Unfinished features you can try early. Each is off by default, may change or disappear, and can be turned off at any time.",
+    "ja": "未完成の機能をいち早く試せます。各機能はデフォルトでオフで、変更や削除される可能性があり、いつでもオフにできます。",
+    "zh-CN": "可提前体验的未完成功能。各项默认关闭，可能变更或移除，随时可关闭。"
+  },
   "settings.archived": {
     "en": "Archived chats",
     "ja": "アーカイブ済みチャット",
@@ -1574,6 +1584,21 @@
     "ja": "プロジェクトページにレビュータブを追加します。レビュー用ブランチの提案コミットを古い順に表示し、コミットごとの承認、却下とリバート、承認済み範囲のリリースタスクを開始できます。ブランチ名は「設定 → デーモン」で変更でき、初期値は dev です。",
     "zh-CN": "在项目页面新增“审查”标签页，按从旧到新列出审查分支的提议提交，支持逐个批准、拒绝并回退，以及为已批准的范围启动发布任务。分支名可在“设置 → 守护进程”中配置，默认为 dev。"
   },
+  "experiments.subagents_title": {
+    "en": "Subagents",
+    "ja": "サブエージェント",
+    "zh-CN": "子智能体"
+  },
+  "experiments.subagents_description": {
+    "en": "Let a session delegate runs to named subagents with per-provider tiers and cost-labeled routing, shown legibly in the transcript. Claude Code, GitHub Copilot, and Pi support the full roster; Codex and OpenCode are advisory-only, and other providers remain disabled. Read-only helpers are enforced only where the provider exposes a tool policy. Applies to sessions started after turning it on.",
+    "ja": "セッションが実行を名前付きサブエージェントに委任できるようにします。Claude Code、GitHub Copilot、Pi は完全対応、Codex と OpenCode は助言のみ、それ以外のプロバイダーでは無効です。読み取り専用ヘルパーの強制は、ツールポリシーを提供するプロバイダーに限られます。有効化後に開始したセッションに適用されます。",
+    "zh-CN": "让会话把运行委派给具名子智能体，支持按服务商分档和带成本标注的路由，并在转录中清晰展示。Claude Code、GitHub Copilot 和 Pi 完全支持；Codex 和 OpenCode 仅提供建议；其他服务商保持禁用。只有提供工具策略的服务商会强制执行只读助手。对开启后启动的会话生效。"
+  },
+  "experiments.computer_use_title": {
+    "en": "Computer Use",
+    "ja": "コンピュータ操作",
+    "zh-CN": "电脑操作"
+  },
   "experiments.boss_title": {
     "en": "Boss and employees",
     "ja": "ボスと従業員",
@@ -1604,6 +1629,21 @@
     "ja": "オフ",
     "zh-CN": "关闭"
   },
+  "experiments.computer_use_description": {
+    "en": "Reveal the Computer Use settings page and let sessions drive Cua Driver capture and input through the bundled helper. Turning it off also turns Computer Use itself off.",
+    "ja": "コンピュータ操作の設定ページを表示し、同梱のヘルパーを通じてセッションが Cua Driver のキャプチャと入力を操作できるようにします。オフにするとコンピュータ操作自体もオフになります。",
+    "zh-CN": "显示“电脑操作”设置页，并让会话通过内置助手驱动 Cua Driver 的截屏与输入。关闭此项会同时关闭电脑操作本身。"
+  },
+  "experiments.friends_title": {
+    "en": "Friends",
+    "ja": "フレンド",
+    "zh-CN": "好友"
+  },
+  "experiments.friends_description": {
+    "en": "A Settings → Friends page for friend-to-friend file transfers — share your friend code, accept incoming requests, and watch live transfer progress from a sidebar footer ring.",
+    "ja": "設定 → フレンドのページです — フレンド間のファイル転送。フレンドコードを共有し、受信リクエストを承認し、サイドバーのフッターのリングで転送の進行を確認できます。",
+    "zh-CN": "新增“设置 → 好友”页面，用于好友间文件传输 — 分享你的好友码、接受传入请求，并从侧边栏底部的圆环查看实时传输进度。"
+  },
   "experiments.integrations_title": {
     "en": "MCP integrations",
     "ja": "MCP 連携",
@@ -1618,6 +1658,16 @@
     "en": "Open Jev settings",
     "ja": "Jev 設定を開く",
     "zh-CN": "打开 Jev 设置"
+  },
+  "experiments.composer_drafts_title": {
+    "en": "Composer drafts",
+    "ja": "入力欄の下書き",
+    "zh-CN": "输入框草稿"
+  },
+  "experiments.composer_drafts_description": {
+    "en": "Save and restore unfinished composer text and attachments across sessions and devices.",
+    "ja": "未完成の入力欄テキストと添付ファイルを、セッションやデバイスをまたいで保存して復元します。",
+    "zh-CN": "跨会话和设备保存并恢复未完成的输入框文本和附件。"
   },
   "providers.title_model": {
     "en": "Title cleanup model",
@@ -1663,6 +1713,46 @@
     "en": "Ranks indexed code candidates against an agent's source query.",
     "ja": "エージェントのソースクエリに照らして、インデックス済みコードの候補を順位付けします。",
     "zh-CN": "根据智能体的源查询，对已索引代码的候选项进行排序。"
+  },
+  "experiments.wireframes_title": {
+    "en": "Wireframes",
+    "ja": "ワイヤーフレーム",
+    "zh-CN": "线框图"
+  },
+  "experiments.wireframes_description": {
+    "en": "Preview low-fidelity screen wireframes from task agents and planning sessions as themed UI in the right panel. Turning this off hides previews without deleting the files.",
+    "ja": "タスクのエージェントや計画セッションが作成した低忠実度の画面ワイヤーフレームを、右パネルでテーマ付き UI としてプレビューします。オフにするとプレビューは非表示になりますが、ファイルは削除されません。",
+    "zh-CN": "在右侧面板中，将任务代理和规划会话生成的低保真界面线框图预览为带主题的 UI。关闭后会隐藏预览，但不会删除文件。"
+  },
+  "experiments.group_sessions": {
+    "en": "Sessions & agents",
+    "ja": "セッションとエージェント",
+    "zh-CN": "会话与智能体"
+  },
+  "experiments.group_git": {
+    "en": "Git & review",
+    "ja": "Git とレビュー",
+    "zh-CN": "Git 与审查"
+  },
+  "experiments.group_surfaces": {
+    "en": "App surfaces",
+    "ja": "アプリの画面",
+    "zh-CN": "应用界面"
+  },
+  "experiments.gate_title": {
+    "en": "Experiments can break things",
+    "ja": "実験的機能は不具合を起こす可能性があります",
+    "zh-CN": "实验功能可能导致问题"
+  },
+  "experiments.gate_body": {
+    "en": "These are unfinished features. They may be buggy, change or disappear without notice, and in the worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.",
+    "ja": "これらは未完成の機能です。バグがあり、予告なく変更または削除される可能性があり、最悪の場合データを破損する可能性があります。内容を理解している場合を除き、オフのままにしておくのがおすすめです。",
+    "zh-CN": "这些是未完成功能。它们可能有缺陷、随时变更或移除，最坏情况下可能损坏你的数据。除非你知道自己在做什么，否则最好保持关闭。"
+  },
+  "experiments.gate_confirm": {
+    "en": "I understand the risks — show experiments",
+    "ja": "リスクを理解しました — 実験的機能を表示",
+    "zh-CN": "我已了解风险 — 显示实验功能"
   },
   "status_markers.complete": {
     "en": "Complete",
