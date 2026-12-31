@@ -35,7 +35,7 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	item, err := strictFields(params["item"], "id", "type")
 	source := jsonString(item["id"])
 	itemType := jsonString(item["type"])
-	if err != nil || !oneOf(itemType, "mcpToolCall", "fileChange", "commandExecution", "webSearch") || source == "" {
+	if err != nil || !oneOf(itemType, "contextCompaction", "mcpToolCall", "fileChange", "commandExecution", "webSearch") || source == "" {
 		return nil, nil, errors.New("late structured output requires reconciliation")
 	}
 	matches := 0
@@ -56,6 +56,8 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	}
 	var activity, background map[string]any
 	switch itemType {
+	case "contextCompaction":
+		activity = codexCompactionActivity(item["id"], true)
 	case "webSearch":
 		cursor, ok := state.CodexTextCursors[runtime]
 		if !ok || cursor.Thread != *state.CodexThread || jsonString(params["turnId"]) != cursor.NativeTurn {
@@ -103,6 +105,9 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 		for i, existing := range items {
 			if jsonString(existing["source_id"]) != source {
 				continue
+			}
+			if itemType == "contextCompaction" && jsonString(existing["kind"]) != "tool" {
+				return nil, nil, errors.New("historical activity kind changed")
 			}
 			if itemType == "webSearch" && jsonString(existing["kind"]) != "search" {
 				return nil, nil, errors.New("historical activity kind changed")

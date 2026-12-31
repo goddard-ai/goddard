@@ -113,6 +113,7 @@ func TestLateCodexUnseenCompletionCreatesOneHistoricalActivity(t *testing.T) {
 	thread, nextNative := "thread", "next-native"
 	state := StableProjectionState{SettledRuntimeTurns: map[string]bool{runtime: true}, RuntimeTurnProducts: map[string]string{runtime: old}, CodexThread: &thread, CodexTurn: &nextNative, CodexTextCursors: map[string]stableCodexTextCursor{runtime: {Thread: thread, NativeTurn: "old-native", Next: 1}}}
 	for _, tc := range []struct{ name, item, expectedKind string }{
+		{"compaction", `{"id":"shared","type":"contextCompaction"}`, "tool"},
 		{"mcp", `{"id":"shared","type":"mcpToolCall","tool":"search","result":{"content":[{"type":"text","text":"answer"}]}}`, "search"},
 		{"file", `{"id":"shared","type":"fileChange","changes":[{"path":"a.go","kind":"update","diff":"@@ -1 +1 @@\n-old\n+new\n"}]}`, "fileChange"},
 	} {

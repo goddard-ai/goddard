@@ -16,6 +16,8 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 	}
 	const native = `{"type":"mcpToolCall","id":"cua-call","server":"goddard_js_repl","tool":"js","arguments":{"title":"List running apps via CUA","code":"cua.list_apps()"}}`
 	for _, tc := range []struct{ name, method, item string }{
+		{"compaction start", "started", `{"type":"contextCompaction","id":"compact-1"}`},
+		{"compaction end", "completed", `{"type":"contextCompaction","id":"compact-1"}`},
 		{"batch browse", "completed", `{"type":"webSearch","query":"","action":{"type":"other"},"results":[{"url":"https://openai.com"},{"url":"https://deepseek.com"}]}`},
 		{"nested query", "completed", `{"type":"webSearch","query":"","action":{"type":"search","queries":["GPT-5.6 Luna official"]}}`},
 		{"open page", "completed", `{"type":"webSearch","query":"","action":{"type":"openPage","url":"https://openai.com"}}`},
@@ -76,7 +78,7 @@ func TestCodexItemPresentationMatchesRust(t *testing.T) {
 			if err := json.Unmarshal(encoded, &got); err != nil {
 				t.Fatal(err)
 			}
-			for _, field := range []string{"kind", "title", "source_id", "complete", "tool_name", "mcp_server", "display_target", "display_description", "file_changes", "detail", "output", "image_urls"} {
+			for _, field := range []string{"kind", "title", "title_i18n", "source_id", "complete", "tool_name", "mcp_server", "display_target", "display_description", "file_changes", "detail", "output", "image_urls"} {
 				if !reflect.DeepEqual(got[field], rust[field]) {
 					t.Errorf("%s: Go %#v Rust %#v", field, got[field], rust[field])
 				}

@@ -203,9 +203,14 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		state.CodexCitationBuffer = ""
 		out.kind = "ignore"
 	case "item/started", "item/completed":
-		item, err := strictFields(params["item"], "type")
+		item, err := strictFields(params["item"], "type", "id")
 		if err != nil {
 			return out, errors.New("invalid Codex item")
+		}
+		if jsonString(item["type"]) == "contextCompaction" {
+			out.kind = "activity"
+			out.activity = codexCompactionActivity(item["id"], method == "item/completed")
+			return out, nil
 		}
 		if jsonString(item["type"]) == "mcpToolCall" {
 			out.activity, err = codexMCPActivity(params["item"], method == "item/completed")
@@ -290,4 +295,21 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 		out.kind = "ignore"
 	}
 	return out, nil
+}
+
+func codexCompactionActivity(rawID json.RawMessage, complete bool) map[string]any {
+	title, key := "Compacting context", "activity.compacting_context"
+	if complete {
+		title, key = "Compacted context", "activity.compacted_context"
+	}
+
+	activity := map[string]any{
+		"source_id": nil, "kind": "tool", "title": title, "title_i18n": map[string]string{"key": key},
+		"detail": nil, "failed": false, "complete": complete,
+	}
+	var id *string
+	if json.Unmarshal(rawID, &id) == nil && id != nil {
+		activity["source_id"] = *id
+	}
+	return activity
 }
