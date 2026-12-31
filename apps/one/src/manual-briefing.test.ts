@@ -89,7 +89,7 @@ test('manual replay reuses audio across task visits and playback owns only one t
   ends[0]!()
   expect(c.transport.active).toBeTrue()
   c.configure(settings, 'another')
-  expect(c.transport.active).toBeTrue()
+  expect(c.transport.active).toBeFalse()
   expect(c.state.generated[c.keyFor(reply.id)]).toBeUndefined()
   c.stop()
   c.configure(settings, 'task')

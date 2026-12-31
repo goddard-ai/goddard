@@ -60,17 +60,19 @@ export function useBriefingCommand() {
 function Action({
   label,
   run,
+  disabled,
   className,
   children,
 }: {
   label: string
   run(): void
+  disabled?: boolean
   className: string
   children: ReactNode
 }) {
   return (
     <Tooltip.Root>
-      <Tooltip.Trigger className={className} aria-label={label} onClick={run}>
+      <Tooltip.Trigger className={className} aria-label={label} disabled={disabled} onClick={run}>
         {children}
       </Tooltip.Trigger>
       <Tooltip.Popup className={transcript.tooltip} side="bottom" sideOffset={6}>
@@ -130,27 +132,35 @@ export function BriefingFooter({
 }
 
 function Transport({ controller }: { controller: ManualBriefing }) {
-  const { active, paused, remaining } = useSnapshot(controller.transport)
-  if (!active) return null
+  const { active, paused, remaining, waiting } = useSnapshot(controller.transport)
+  if (!active && !waiting) return null
   return (
     <div className={styles.controls}>
-      <Action className={styles.transport} label="Restart briefing" run={controller.restart}>
+      <Action
+        className={styles.transport}
+        disabled={!active}
+        label="Restart briefing"
+        run={controller.restart}
+      >
         {icons.restartAudio(12)}
       </Action>
       <Action
         className={styles.transport}
-        label={paused ? 'Resume' : 'Pause'}
+        disabled={!active}
+        label={active && !paused ? 'Pause' : 'Resume'}
         run={controller.toggle}
       >
-        {paused ? icons.run(12) : icons.pauseAudio(12)}
+        {active && !paused ? icons.pauseAudio(12) : icons.run(12)}
       </Action>
-      <Action className={styles.transport} label="Skip briefing" run={controller.stop}>
+      <Action className={styles.transport} label="Skip briefing" run={controller.skip}>
         {icons.skipAudio(12)}
       </Action>
-      <span className={styles.remaining}>
-        {String(Math.floor(remaining / 60)).padStart(2, '0')}:
-        {String(remaining % 60).padStart(2, '0')}
-      </span>
+      {active && (
+        <span className={styles.remaining}>
+          {String(Math.floor(remaining / 60)).padStart(2, '0')}:
+          {String(remaining % 60).padStart(2, '0')}
+        </span>
+      )}
     </div>
   )
 }

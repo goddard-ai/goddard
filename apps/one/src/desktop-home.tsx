@@ -326,6 +326,7 @@ import { restoreDisplayPreferences, saveDisplayPreference, type DisplayPreferenc
 import { watchPromptWarnings } from './prompt-warning'
 import { PromptPosition } from './use-prompt-landing'
 import { Briefings } from './briefing-controls'
+import { useAutomaticBriefings } from './use-automatic-briefings.macos'
 import { manualBriefing } from './manual-briefing'
 import { playSpeechClip } from './speech-player.macos'
 import { ResponseSpeed } from './message-footer'
@@ -9090,7 +9091,7 @@ function DesktopWorkspace() {
     play: playSpeechClip,
     error: key => pushNotice(desktopText(briefingLocale, key)),
   }), [connectedClient, desktopPreferencesOwner, briefingLocale])
-  const briefingTask = panelTaskId && panelClient && !introduction && !githubPageOpen && !projectFile && !showWatch && !rushPage
+  const briefingTask = panelTaskId && panelClient && !daemonSettings && !introduction && !githubPageOpen && !projectFile && !showWatch && !rushPage
     ? panelTaskId : undefined
   const briefingScope = briefingTask
     ? JSON.stringify([panelStorageScope, briefingTask, panelTask?.history_generation ?? 0])
@@ -9098,9 +9099,10 @@ function DesktopWorkspace() {
   const briefings = useMemo(() => briefingController && briefingSettings.voice_briefing_enabled
     ? { controller: briefingController, taskId: briefingTask, client: panelClient ?? null, scope: briefingScope }
     : null, [briefingController, briefingSettings.voice_briefing_enabled, briefingTask, panelClient, briefingScope])
-  useLayoutEffect(() => {
-    briefingController?.configure(briefingSettings, briefingScope)
-  }, [briefingController, briefingSettings, briefingScope])
+  useAutomaticBriefings(
+    connectedClient, briefingController, briefingSettings, taskState?.sessions, remoteWorkspace,
+    panelClient ?? null, briefingTask, panelTask?.history_generation ?? 0, briefingScope,
+  )
   useLayoutEffect(() => () => briefingController?.reset(), [briefingController])
   // Hidden task panes stay mounted behind other pages and standalone terminals.
   // Only the visible main composer may own the local microphone.

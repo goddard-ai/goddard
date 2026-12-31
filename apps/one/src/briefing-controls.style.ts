@@ -27,6 +27,7 @@ export default {
   }),
   controls: css({ display: 'flex', gap: '2px', alignItems: 'center' }),
   transport: css({
+    _disabled: { opacity: 0.4 },
     ...button,
     width: '24px',
     height: '24px',

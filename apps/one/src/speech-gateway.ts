@@ -187,9 +187,54 @@ export async function generateBriefing(
   const result = await source.request({ type: 'getInferenceCredential', provider })
   if (signal.aborted) return null
   if (result.type !== 'inferenceCredential' || !result.credential?.trim()) return null
+  const transcript = await requestSummary(
+    result.credential,
+    provider,
+    model,
+    instructions,
+    reply,
+    signal,
+    post,
+  )
+  if (!transcript || signal.aborted) return null
+  const [audio] = await synthesizeWithCredential(
+    result.credential,
+    gateway,
+    [transcript],
+    signal,
+    post,
+  )
+  return audio ? { transcript, audio } : null
+}
+
+export async function summarizeBriefing(
+  source: Pick<WakuClient, 'request'>,
+  provider: SpeechGateway['provider'],
+  model: string,
+  instructions: string,
+  reply: string,
+  signal: AbortSignal,
+  post: Post = fetch,
+) {
+  if (signal.aborted || !model.trim() || !reply) return null
+  const result = await source.request({ type: 'getInferenceCredential', provider })
+  if (signal.aborted || result.type !== 'inferenceCredential' || !result.credential?.trim())
+    return null
+  return requestSummary(result.credential, provider, model, instructions, reply, signal, post)
+}
+
+async function requestSummary(
+  credential: string,
+  provider: SpeechGateway['provider'],
+  model: string,
+  instructions: string,
+  reply: string,
+  signal: AbortSignal,
+  post: Post,
+) {
   const vercel = provider === 'vercelGateway'
   const headers: Record<string, string> = {
-    authorization: 'Bearer ' + result.credential,
+    authorization: 'Bearer ' + credential,
     'content-type': 'application/json',
   }
   if (vercel) headers['ai-gateway-protocol-version'] = '0.0.1'
@@ -226,12 +271,5 @@ export async function generateBriefing(
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
   }
-  const [audio] = await synthesizeWithCredential(
-    result.credential,
-    gateway,
-    [transcript],
-    signal,
-    post,
-  )
-  return audio ? { transcript, audio } : null
+  return transcript
 }

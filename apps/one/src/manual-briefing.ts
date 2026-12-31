@@ -47,7 +47,7 @@ export function manualBriefing(ports: Ports) {
     generated: {} as Record<string, boolean>,
     latest: '',
   })
-  const transport = proxy({ active: false, paused: false, remaining: 0 })
+  const transport = proxy({ active: false, paused: false, remaining: 0, waiting: false })
   const jobs = new Map<string, AbortController>()
   const clips = new Map<string, ArrayBuffer>()
   let active: { audio: ArrayBuffer; player: Player } | undefined
@@ -55,8 +55,12 @@ export function manualBriefing(ports: Ports) {
   let settings: VoiceBriefingSettings | undefined
   let scope = ''
   let latest: Reply | null = null
+  let skipWaiting: (() => void) | undefined
+  let automatic = false
+  let manualAction: ((id: string) => boolean) | undefined
   let generation = 0
   function stop() {
+    automatic = false
     generation++
     clearInterval(timer)
     active?.player.stop()
@@ -68,20 +72,25 @@ export function manualBriefing(ports: Ports) {
   function tick() {
     if (active) transport.remaining = Math.floor(Math.max(0, active.player.remaining()))
   }
-  function play(audio: ArrayBuffer) {
+  function play(audio: ArrayBuffer, auto = false) {
     if (!settings) return
     stop()
     const token = generation
     const player = ports.play(audio, settings.voice_briefing_volume, () => {
       if (token === generation) stop()
     })
-    if (!player) return ports.error('errors.voice_briefing_playback')
+    if (!player) {
+      if (!auto) ports.error('errors.voice_briefing_playback')
+      return
+    }
+    automatic = auto
     active = { audio, player }
     transport.active = true
     tick()
     timer = setInterval(tick, 250)
   }
   function toggle() {
+    automatic = false
     if (!active) return
     if (transport.paused) active.player.resume()
     else active.player.pause()
@@ -108,8 +117,14 @@ export function manualBriefing(ports: Ports) {
   }
   function configure(next: VoiceBriefingSettings, session: string) {
     if (!next.voice_briefing_enabled) return reset()
-    if (scope !== session) leave()
-    if (settings && JSON.stringify(speechGateway(settings)) !== JSON.stringify(speechGateway(next))) {
+    if (scope !== session) {
+      leave()
+      stop()
+    }
+    if (
+      settings &&
+      JSON.stringify(speechGateway(settings)) !== JSON.stringify(speechGateway(next))
+    ) {
       const selected = latest
       reset()
       select(selected)
@@ -124,8 +139,18 @@ export function manualBriefing(ports: Ports) {
   function keyFor(id: string) {
     return JSON.stringify([scope, id])
   }
+  function cache(key: string, audio: ArrayBuffer) {
+    clips.set(key, audio)
+    state.generated[key] = true
+    if (clips.size > 8) {
+      const oldest = clips.keys().next().value!
+      clips.delete(oldest)
+      delete state.generated[oldest]
+    }
+  }
   async function request(reply: Reply) {
     if (!settings || !scope || !ports.client.connected) return
+    if (manualAction?.(reply.id)) return
     const key = keyFor(reply.id)
     if (jobs.has(key)) return cancel(key)
     const clip = clips.get(key)
@@ -146,13 +171,7 @@ export function manualBriefing(ports: Ports) {
       )
       if (job.signal.aborted || !ports.client.connected) return
       if (!result) return ports.error('errors.voice_briefing')
-      clips.set(key, result.audio)
-      state.generated[key] = true
-      if (clips.size > 8) {
-        const oldest = clips.keys().next().value!
-        clips.delete(oldest)
-        delete state.generated[oldest]
-      }
+      cache(key, result.audio)
       play(result.audio)
     } catch {
       if (!job.signal.aborted) ports.error('errors.voice_briefing')
@@ -163,6 +182,44 @@ export function manualBriefing(ports: Ports) {
   return {
     state,
     transport,
+    onManual(action?: (id: string) => boolean) {
+      manualAction = action
+    },
+    pending(id: string) {
+      // Navigation may have moved the player to another scope by cleanup.
+      const key = keyFor(id)
+      state.pending[key] = true
+      return () => {
+        if (!jobs.has(key)) delete state.pending[key]
+      }
+    },
+    waiting(skip?: () => void) {
+      skipWaiting = skip
+      transport.waiting = !!skip
+    },
+    skip() {
+      if (active) stop()
+      else skipWaiting?.()
+    },
+    prepared(id: string, audio: ArrayBuffer) {
+      cache(keyFor(id), audio)
+    },
+    autoplay(id: string, audio: ArrayBuffer) {
+      if (!active && !jobs.size && settings?.voice_briefing_autoplay && scope) {
+        cache(keyFor(id), audio)
+        play(audio, true)
+      }
+    },
+    quiet(enabled: boolean) {
+      if (!active || !automatic || transport.paused === enabled) return
+      if (enabled) active.player.pause()
+      else active.player.resume()
+      transport.paused = enabled
+      tick()
+    },
+    stopAutomatic() {
+      if (automatic) stop()
+    },
     configure,
     reset,
     select,

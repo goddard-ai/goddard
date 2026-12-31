@@ -1,0 +1,1 @@
+- One desktop can prepare and play hosted voice briefings when you return to a task, with optional Jev filtering and quiet hours. Changing tasks stops reply playback.
