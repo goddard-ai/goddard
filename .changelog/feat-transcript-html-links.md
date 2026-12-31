@@ -1,0 +1,1 @@
+- Click an HTML file link in an agent response to open it in your default browser. Right-click and choose **View code** to read the source in the right panel.

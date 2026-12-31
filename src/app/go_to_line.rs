@@ -308,6 +308,7 @@ impl Waku {
     ) {
         let Some(editor) = self.right_panel_file_editors.get_mut(path) else {
             self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                show_source: false,
                 path: path.to_owned(),
                 position: Some((line, column.unwrap_or(1))),
                 heading: None,

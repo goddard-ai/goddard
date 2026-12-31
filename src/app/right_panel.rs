@@ -388,6 +388,39 @@ fn transcript_file_path(target: &str, workspace: Option<&Path>) -> Option<PathBu
     Some(workspace?.join(markdown_file_link_path_inner(raw)?))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkAction {
+    Open,
+    ViewCode,
+    Activity,
+}
+
+impl LinkAction {
+    fn route(self, target: &str, workspace: Option<&Path>) -> TranscriptLinkRoute {
+        match transcript_link_route(target, workspace) {
+            TranscriptLinkRoute::Finder(path) if self == Self::ViewCode => {
+                TranscriptLinkRoute::PanelFile(path.to_string_lossy().into_owned(), None)
+            }
+            route => route,
+        }
+    }
+
+    fn opens_in_browser(self, path: &Path) -> bool {
+        self == Self::Open && is_html_path(path)
+    }
+}
+
+fn is_html_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+fn is_html_link(target: &str) -> bool {
+    let reference = crate::model::ReferenceContext::decode_reference(target);
+    let target = reference.as_ref().map_or(target, |(_, path)| path.as_str());
+    transcript_file_path(target, Some(Path::new("."))).is_some_and(|path| is_html_path(&path))
+}
+
 fn transcript_link_route(target: &str, workspace: Option<&Path>) -> TranscriptLinkRoute {
     // A task reference never reaches the file or browser paths — a malformed
     // id is reported as a bad task link rather than opened externally.
@@ -2972,6 +3005,27 @@ mod tests {
     }
 
     #[test]
+    fn html_links_have_a_source_view_even_outside_the_workspace() {
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let outside = workspace.parent().unwrap().join("my report.HTML");
+        let file_url = url::Url::from_file_path(&outside).unwrap();
+        for target in ["report.html", "preview.HTM:12", file_url.as_str()] {
+            assert!(is_html_link(target));
+            let path = transcript_file_path(target, Some(workspace)).unwrap();
+            assert!(LinkAction::Open.opens_in_browser(&path));
+            assert!(!LinkAction::ViewCode.opens_in_browser(&path));
+            assert!(!LinkAction::Activity.opens_in_browser(&path));
+            assert!(matches!(
+                LinkAction::ViewCode.route(target, Some(workspace)),
+                TranscriptLinkRoute::PanelFile(..)
+            ));
+        }
+        for target in ["https://example.org/index.html", "icon.svg", "report.html.txt"] {
+            assert!(!is_html_link(target));
+        }
+    }
+
+    #[test]
     fn transcript_file_links_route_by_the_active_workspace() {
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
         let project_file = workspace.join("src/app/right_panel.rs");
@@ -4653,6 +4707,15 @@ impl Waku {
     }
 
     pub(super) fn open_transcript_link(&mut self, target: &str, cx: &mut Context<Self>) -> bool {
+        self.activate_transcript_link(target, LinkAction::Open, cx)
+    }
+
+    fn activate_transcript_link(
+        &mut self,
+        target: &str,
+        action: LinkAction,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.open_instruction_pin_link(target, cx) {
             return true;
         }
@@ -4680,17 +4743,21 @@ impl Waku {
                 cx.notify();
                 return true;
             }
-            let action = boss::deliverable_activation_action(
+            let activation = boss::deliverable_activation_action(
                 &path,
                 deliverable.directory || path.is_dir(),
                 path.is_file(),
             );
-            if action == boss::DeliverableActivationAction::RevealInFileManager {
+            if activation == boss::DeliverableActivationAction::RevealInFileManager {
                 // Keep the sidebar's directory/unsupported/missing-file fallback.
                 self.open_deliverable_task(DaemonKey::Local, deliverable.id, cx);
                 return true;
             }
             self.mark_deliverable_viewed(DaemonKey::Local, deliverable.id, cx);
+            if action.opens_in_browser(&path) {
+                crate::platform::open_html_in_browser(&path, cx);
+                return true;
+            }
             let file_path = path.to_string_lossy().into_owned();
             if let Some(editor) = self.right_panel_file_editors.get_mut(&file_path) {
                 editor.show_source = false;
@@ -4703,8 +4770,9 @@ impl Waku {
             let position =
                 file_link_location(&target).map(|(line, column)| (line, column.unwrap_or(1)));
             let heading = markdown_file_link_heading(&target);
-            if position.is_some() || heading.is_some() {
+            if action == LinkAction::ViewCode || position.is_some() || heading.is_some() {
                 self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                    show_source: action == LinkAction::ViewCode,
                     path: file_path,
                     position,
                     heading,
@@ -4749,7 +4817,7 @@ impl Waku {
                         } else if let Some(heading) = heading {
                             target.push_str(&format!("#{heading}"));
                         }
-                        this.open_transcript_link(&target, cx);
+                        this.activate_transcript_link(&target, action, cx);
                     }
                     Err(error) => {
                         this.show_toast(error.to_string());
@@ -4762,7 +4830,7 @@ impl Waku {
             return true;
         }
         let files_root = self.resolve_right_panel_files_root(cx);
-        let route = transcript_link_route(target, files_root.as_deref());
+        let route = action.route(target, files_root.as_deref());
         let linked_path = match &route {
             TranscriptLinkRoute::PanelFile(relative_path, _) => {
                 if Path::new(relative_path).is_absolute() {
@@ -4782,6 +4850,13 @@ impl Waku {
             cx.notify();
             return true;
         }
+        if let Some(path) = linked_path.as_deref()
+            && action.opens_in_browser(path)
+            && !self.is_remote_path(path)
+        {
+            crate::platform::open_html_in_browser(path, cx);
+            return true;
+        }
         match route {
             TranscriptLinkRoute::PanelFile(relative_path, heading) => {
                 // A `file:line` target rides the same pending slot the finder
@@ -4796,8 +4871,9 @@ impl Waku {
                 }
                 self.open_right_panel_surface(RightPanelSurface::Files, cx);
                 self.open_right_panel_file(relative_path.clone(), cx);
-                if location.is_some() || heading.is_some() {
+                if action == LinkAction::ViewCode || location.is_some() || heading.is_some() {
                     self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                        show_source: action == LinkAction::ViewCode,
                         path: relative_path,
                         position: location.map(|(line, column)| (line, column.unwrap_or(1))),
                         heading,
@@ -4914,6 +4990,12 @@ impl Waku {
                 cx.open_url(&open_target);
             }
         })];
+        if preview.is_none() && is_html_link(url) {
+            items.push(Self::view_code_item(
+                cx.entity().downgrade(),
+                url.to_owned(),
+            ));
+        }
         let web =
             url::Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https"));
         if web {
@@ -4967,7 +5049,7 @@ impl Waku {
         } else {
             return;
         };
-        self.open_transcript_link(&resolved.to_string_lossy(), cx);
+        self.activate_transcript_link(&resolved.to_string_lossy(), LinkAction::Activity, cx);
     }
 
     /// Open a named file in its OS default app — the user's editor for
@@ -5751,6 +5833,7 @@ impl Waku {
             && let Some(path) = self.visible_right_panel_file_path()
         {
             self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                show_source: false,
                 path,
                 position: None,
                 heading: None,
@@ -6067,6 +6150,7 @@ impl Waku {
         self.open_right_panel_surface(surface, cx);
         if position.is_some() || heading.is_some() {
             self.right_panel_pending_file_focus = Some(PendingFileFocus {
+                show_source: false,
                 path,
                 position,
                 heading,
@@ -9223,6 +9307,27 @@ impl Waku {
         items
     }
 
+    fn view_code_item(waku: WeakEntity<Self>, target: String) -> MenuItem {
+        MenuItem::new(tr!("common.view_code"), move |_, cx| {
+            let _ = waku.update(cx, |this, cx| {
+                this.activate_transcript_link(&target, LinkAction::ViewCode, cx);
+            });
+        })
+    }
+
+    pub(super) fn transcript_file_link_menu(
+        &self,
+        waku: &WeakEntity<Self>,
+        path: &str,
+        cx: &App,
+    ) -> Vec<MenuItem> {
+        let mut items = self.file_link_menu(waku, path, cx);
+        if is_html_link(path) {
+            items.insert(0, Self::view_code_item(waku.clone(), path.to_owned()));
+        }
+        items
+    }
+
     /// The `working_tree_row_menu` for a `file_link` target — the same
     /// actions, resolved from the link's possibly workspace-relative path.
     /// Runs at menu-open time, a one-shot user action, so the `is_dir`
@@ -10142,10 +10247,14 @@ impl Waku {
             None
         };
         let focus_pending = pending_open.is_some();
+        let show_source = pending_open
+            .as_ref()
+            .is_some_and(|pending| pending.show_source);
         let (position_pending, heading_pending) = pending_open
             .map(|pending| (pending.position, pending.heading))
             .unwrap_or_default();
         if let Some(editor) = self.right_panel_file_editors.get_mut(relative_path) {
+            editor.show_source |= show_source;
             if let Some(position) = position_pending {
                 editor.pending_position = Some(position);
             }
@@ -10207,7 +10316,7 @@ impl Waku {
                 image_pan_y: px(0.0),
                 image_viewport: None,
                 image_natural: None,
-                show_source: false,
+                show_source,
                 wireframe: None,
                 reading: false,
                 read_epoch: 0,

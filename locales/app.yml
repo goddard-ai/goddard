@@ -3030,6 +3030,8 @@ common.copy_url:
   en: Copy URL
 common.copy_file_path:
   en: Copy File Path
+common.view_code:
+  en: View code
 common.open_link:
   en: Open Link
 common.open_link_in_browser_tab:

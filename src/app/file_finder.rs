@@ -661,6 +661,7 @@ impl Waku {
         let query = self.file_finder.search.read(cx).content().to_owned();
         let (_, line, column) = split_position_suffix(&query);
         self.right_panel_pending_file_focus = Some(PendingFileFocus {
+            show_source: false,
             path: relative_path.clone(),
             position: line.map(|line| (line, column.unwrap_or(1))),
             heading: None,

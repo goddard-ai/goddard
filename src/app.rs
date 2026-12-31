@@ -1484,6 +1484,7 @@ impl Render for WakuPane {
 /// focus on the first frame its entity exists, and optionally the 1-based
 /// `(line, column)` a `path:line[:column]` query asked the caret to land on.
 struct PendingFileFocus {
+    show_source: bool,
     path: String,
     position: Option<(usize, usize)>,
     heading: Option<String>,
@@ -7587,7 +7588,7 @@ impl Waku {
                 let waku = cx.entity().downgrade();
                 Rc::new(move |path, cx| {
                     let mut items = waku
-                        .update(cx, |this, cx| this.file_link_menu(&waku, path, cx))
+                        .update(cx, |this, cx| this.transcript_file_link_menu(&waku, path, cx))
                         .unwrap_or_default();
                     // These lead the row's own menu — keep the boundary.
                     if !items.is_empty() {

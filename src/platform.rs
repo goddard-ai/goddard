@@ -1860,20 +1860,36 @@ fn termy_open_url(path: &std::path::Path) -> String {
 #[cfg(not(target_os = "macos"))]
 pub fn open_path_in_app(_: &std::path::Path, _: &str) {}
 
+#[cfg(target_os = "macos")]
+fn default_browser_bundle_id() -> Option<String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSBundle, NSString, NSURL};
+
+    let https = NSURL::URLWithString(&NSString::from_str("https://open.invalid"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&https)?;
+    Some(
+        NSBundle::bundleWithURL(&app)?
+            .bundleIdentifier()?
+            .to_string(),
+    )
+}
+
+pub fn open_html_in_browser(path: &std::path::Path, cx: &gpui::App) {
+    // The user may have associated .html files with a source editor.
+    #[cfg(target_os = "macos")]
+    if let Some(bundle_id) = default_browser_bundle_id() {
+        return open_path_in_app(path, &bundle_id);
+    }
+    open_with_default_app(path, cx);
+}
+
 /// The default browser's bundle id plus the flag a fresh process of it reads
 /// as "open a private window". Launch Services is asked for the https
 /// handler; Safari and unknown handlers have no CLI private path, so callers
 /// hide the item rather than open a plain window labeled private.
 #[cfg(target_os = "macos")]
 fn default_browser_private_mode() -> Option<(String, &'static str)> {
-    use objc2_app_kit::NSWorkspace;
-    use objc2_foundation::{NSBundle, NSString, NSURL};
-
-    let https = NSURL::URLWithString(&NSString::from_str("https://open.invalid"))?;
-    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&https)?;
-    let bundle_id = NSBundle::bundleWithURL(&app)?
-        .bundleIdentifier()?
-        .to_string();
+    let bundle_id = default_browser_bundle_id()?;
     let flag = match bundle_id.as_str() {
         "com.google.Chrome"
         | "com.google.Chrome.canary"
