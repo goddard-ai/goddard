@@ -2,9 +2,10 @@ import { gitControlShortcut, useGitReviewShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
-import { beginGitOperation, commitStatus, gitPanelFor } from './git-operation'
+import { watchCommitReview } from './git-commit-visit'
+import { commitStatus, gitPanelFor } from './git-operation'
 import { generationCatalog } from './generation-invocation'
 import {
   generationLabel,
@@ -55,6 +56,17 @@ export function GitCommitDialog({
   const cancelGeneration = useRef<(() => void) | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const { checkout, task, client } = context
+  const visit = useRef<ReturnType<typeof watchCommitReview> | null>(null)
+  const [expired, setExpired] = useState(false)
+  useLayoutEffect(() => {
+    setExpired(false)
+    const owner = watchCommitReview(context, () => setExpired(true))
+    visit.current = owner
+    return () => {
+      visit.current = null
+      owner.stop()
+    }
+  }, [context])
   const provider = task?.provider
   const [catalog, setCatalog] = useState<{
     client: typeof client
@@ -81,11 +93,13 @@ export function GitCommitDialog({
     input.current?.focus()
     setRecovery(null)
     setReview(null)
+    const owner = visit.current
+    const scope = { ...context, current: () => active && alive.current && !!owner?.current() }
     async function load() {
       try {
         if (receipt === null && acknowledged) {
           const next = await resumeCommitReview(
-            { ...context, current: () => active && alive.current && context.current() },
+            scope,
             acknowledged.recovery,
             localStorage,
             acknowledged.receipt,
@@ -97,10 +111,10 @@ export function GitCommitDialog({
           setReview(next.review)
           input.current?.focus()
         } else if (receipt === null) {
-          const data = await loadCommitReview(context)
+          const data = await loadCommitReview(scope)
           if (active) setReview(data)
         } else if (receipt !== undefined) {
-          const data = await loadCommitRecovery(context, receipt, localStorage)
+          const data = await loadCommitRecovery(scope, receipt, localStorage)
           if (active) setRecovery(data)
         } else if (active) {
           setError('Could not read commit state. Check local storage and try again.')
@@ -122,7 +136,7 @@ export function GitCommitDialog({
     }
   }, [context, receipt, acknowledged])
   const counts = review?.counts
-  const enabled = !pending && receipt === null && (!acknowledged || !!review)
+  const enabled = !expired && !pending && receipt === null && (!acknowledged || !!review)
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
   function close() {
     if (!alive.current) return
@@ -134,8 +148,9 @@ export function GitCommitDialog({
     const action = commitAction(requested, message)
     if (!review || busy.current || !enabled || (action === 'push' ? !counts?.can_push : !changes))
       return
-    const finish = context.current() && context.available() && beginGitOperation(checkout, action)
-    if (!finish) {
+    const reviewOwner = visit.current
+    const finish = alive.current && context.available() && reviewOwner?.begin(action)
+    if (!reviewOwner || !finish) {
       setError('The checkout or pending Git operation changed.')
       return
     }
@@ -152,7 +167,11 @@ export function GitCommitDialog({
     if (action === 'generate') cancelGeneration.current = release
     setPending(action)
     setError(null)
-    const active = { ...context, generationModels, current: () => alive.current && context.current() }
+    const active = {
+      ...context,
+      generationModels,
+      current: () => alive.current && reviewOwner.current(),
+    }
     try {
       const result = await runCommitAction(
         active,
@@ -164,7 +183,7 @@ export function GitCommitDialog({
         locale,
       )
       if (result.subject !== undefined) {
-        if (alive.current && context.current()) {
+        if (active.current()) {
           setMessage(result.subject)
           input.current?.focus()
         }
@@ -271,9 +290,9 @@ export function GitCommitDialog({
               </button>
             </div>
           )}
-          {error && (
+          {(expired || error) && (
             <div className={styles.error} role="alert">
-              {error}
+              {expired ? 'The checkout changed. Reopen the dialog to review it.' : error}
             </div>
           )}
           {receipt !== null && (
@@ -305,9 +324,9 @@ export function GitCommitDialog({
               </div>
               <button
                 type="button"
-                disabled={pending !== null || !recovery}
+                disabled={expired || pending !== null || !recovery}
                 onClick={() => {
-                  if (!recovery || receipt === undefined) return
+                  if (!recovery || receipt === undefined || !visit.current?.current()) return
                   setAcknowledged({ recovery, receipt })
                   setRecovery(null)
                   setMessage('')

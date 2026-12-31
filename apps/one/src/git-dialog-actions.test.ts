@@ -1,3 +1,5 @@
+import { watchCommitReview } from './git-commit-visit'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { mountedCommitReviews, registerCommitReviews } from './git-reviewed-patch'
 import { actionJournal } from './action-journal'
 import { suggestions } from './suggestion-settings'
@@ -56,13 +58,14 @@ function fixture() {
     setItem: (key: string, v: string) => values.set(key, v),
     removeItem: (key: string) => values.delete(key),
   } as unknown as Storage
-  let connection: ((state: 'connected' | 'disconnected') => void) | undefined
+  type Connection = (state: 'connected' | 'disconnected') => void
+  const connections = new Set<Connection>()
   const client = {
     connected: true,
-    subscribeConnectionState(listener: NonNullable<typeof connection>) {
-      connection = listener
+    subscribeConnectionState(listener: Connection) {
+      connections.add(listener)
       listener('connected')
-      return () => { connection = undefined }
+      return () => connections.delete(listener)
     },
     async request({ type, operation, discoverModels }: any) {
       if (type === 'getSettings') return { type: 'settings', settings: {} }
@@ -127,9 +130,10 @@ function fixture() {
     runCommitAction(context, { reviewed, workingPatch: null, stagedPatch: null, historyHead: undefined }, action, message, false, storage)
   return {
     context, state, run, calls, values, storage,
+    connections,
     reconnect() {
-      connection?.('disconnected')
-      connection?.('connected')
+      connections.forEach(listener => listener('disconnected'))
+      connections.forEach(listener => listener('connected'))
     },
   }
 }
@@ -1217,4 +1221,105 @@ test('changing a linked checkout in place during review prevents commit and push
     workspace.baseBranch = 'release'
     expect(matches(task, '/repo', 'release')).toBe(false)
   }
+})
+
+test('an interrupted summary, legacy index or working patch never becomes a commit review', async () => {
+  for (const interrupt of ['reconnect', 'operation', 'close']) {
+    for (const phase of ['summary', 'staged', 'working']) {
+      const f = mixedChanges()
+      const change = () => {
+        if (interrupt === 'reconnect') f.reconnect()
+        else if (interrupt === 'operation') beginGitOperation(f.context.checkout)!()
+        else f.state.active = false
+      }
+      if (phase === 'summary') f.state.afterInspect = change
+      else {
+        if (phase === 'staged') f.state.next = { ...f.state.next, staged_revision: undefined }
+        f.state.afterPatch = change
+      }
+      await expect(loadCommitReview(f.context)).rejects.toThrow('checkout changed')
+      expect(f.calls.filter(op => op.type === 'collectReviewDiff').map(op => op.source))
+        .toEqual(phase === 'summary' ? [] : [phase === 'staged' ? 'staged' : 'unstaged'])
+      expect(f.values.size).toBe(0)
+      expect(f.connections.size).toBe(0)
+    }
+  }
+})
+
+test('only the live dialog owns its review across generation and commit dispatch', async () => {
+  for (const interrupt of ['reconnect', 'operation', 'unmount']) {
+    const f = fixture()
+    let expired = 0
+    const visit = watchCommitReview(f.context, () => expired++)
+    await loadCommitReview(f.context)
+    beginGitOperation('other-host')!()
+    const finish = visit.begin('generate')!
+    expect(visit.begin('commit')).toBeNull()
+    finish()
+    expect(visit.current()).toBeTrue()
+    expect(expired).toBe(0)
+    if (interrupt === 'reconnect') f.reconnect()
+    if (interrupt === 'operation') beginGitOperation(f.context.checkout)!()
+    if (interrupt === 'unmount') visit.stop()
+    expect(visit.current()).toBeFalse()
+    expect(visit.begin('both')).toBeNull()
+    expect(visit.begin('push')).toBeNull()
+    expect(pendingGitOperation(f.context.checkout)).toBeUndefined()
+    expect(expired).toBe(interrupt === 'unmount' ? 0 : 1)
+    visit.stop()
+    expect(f.connections.size).toBe(0)
+  }
+})
+
+test('a busy checkout cannot start a review and only a fresh dialog can acquire it later', async () => {
+  const f = fixture()
+  const finish = beginGitOperation(f.context.checkout)!
+  const visit = watchCommitReview(f.context)
+  try {
+    await expect(loadCommitReview(f.context)).rejects.toThrow('checkout changed')
+    expect(f.calls).toEqual([])
+  } finally {
+    finish()
+  }
+  expect(visit.begin('commit')).toBeNull()
+  visit.stop()
+  const reopened = watchCommitReview(f.context)
+  const release = reopened.begin('commit')!
+  reopened.stop()
+  expect(pendingGitOperation(f.context.checkout)).toBeDefined()
+  release()
+  expect(f.connections.size).toBe(0)
+})
+
+test('a completed competing operation invalidates recovery reads without losing the receipt', async () => {
+  for (const phase of ['history', 'dialog', 'panel']) {
+    const f = fixture()
+    const baseline = await loadCommitReview(f.context)
+    const key = 'goddard.one.pending-commit:remote'
+    const receipt = 'pending:original'
+    f.values.set(key, receipt)
+    const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+    f.state.afterInspect = () => beginGitOperation(f.context.checkout)!()
+    const pending = phase === 'history'
+      ? loadCommitRecovery(f.context, receipt, f.storage)
+      : phase === 'dialog'
+        ? resumeCommitReview(f.context, recovery, f.storage, receipt)
+        : resumePanelCommitReview(f.context, baseline, f.storage, receipt)
+    await expect(pending).rejects.toThrow('changed')
+    expect(f.values.get(key)).toBe(receipt)
+    expect(f.connections.size).toBe(0)
+    expect(f.calls.some(op => ['commit', 'push'].includes(op.type))).toBeFalse()
+  }
+})
+
+test('repeated cleanup of a closed review leaves its replacement subscribed', () => {
+  const f = fixture()
+  const closed = watchCommitReview(f.context)
+  closed.stop()
+  const replacement = watchCommitReview(f.context)
+  closed.stop()
+  beginGitOperation(f.context.checkout)!()
+  expect(replacement.current()).toBeFalse()
+  replacement.stop()
+  expect(f.connections.size).toBe(0)
 })

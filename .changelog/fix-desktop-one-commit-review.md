@@ -1,0 +1,1 @@
+- Commit review now expires if the daemon disconnects or another Git operation takes the checkout. Interrupted recovery keeps the pending commit for a fresh history check.

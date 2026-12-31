@@ -2,7 +2,8 @@ import { recordOperation } from './action-journal'
 import { generationInvocation, generationProviders, pinnedModel, preferredModel } from './generation-invocation'
 import { invalidateCheckout } from './workspace-invalidation'
 import { desktopText, requestText, type DesktopLocale } from './desktop-language'
-import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
+import { watchCommitReview } from './git-commit-visit'
+import { requireClearGitJournal, watchGitCheckout } from './git-operation'
 import { sidebarCatalogModel } from './sidebar-model-detail'
 import type { AgentSession, CommitSnapshot, ProviderModel, WakuClient } from '@waku/client'
 import {
@@ -54,10 +55,10 @@ async function panel({ client, cwd, base }: CommitContext) {
 export async function loadCommitRecovery(context: CommitContext, receipt: string, storage: Storage) {
   const { client, cwd, checkout, task } = context
   const key = 'goddard.one.pending-commit:' + checkout
-  const visit = watchGitCheckout(client, () =>
-    client.connected && context.current() && !pendingGitOperation(checkout) &&
-    storage.getItem(key) === receipt,
-  )
+  const visit = watchCommitReview({
+    ...context,
+    current: () => context.current() && storage.getItem(key) === receipt,
+  })
   try {
     const changed = 'The checkout or pending commit changed. Reopen the dialog to review it.'
     if (!visit.current()) throw new Error(changed)
@@ -83,6 +84,19 @@ export async function loadCommitRecovery(context: CommitContext, receipt: string
 }
 
 export async function loadCommitReview(context: CommitContext, requireHistory = false) {
+  const visit = watchCommitReview(context)
+  try {
+    return await readCommitReview({ ...context, current: visit.current }, requireHistory)
+  } finally {
+    visit.stop()
+  }
+}
+
+async function readCommitReview(context: CommitContext, requireHistory: boolean) {
+  function check() {
+    if (!context.current()) throw new Error('The checkout changed. Reopen the dialog to review it.')
+  }
+  check()
   const [reviewed, result] = await Promise.all([
     panel(context),
     context.client.request({
@@ -90,6 +104,7 @@ export async function loadCommitReview(context: CommitContext, requireHistory = 
       operation: { type: 'inspectCommit', cwd: context.cwd },
     }),
   ])
+  check()
   if (
     result.type !== 'workspace' ||
     result.result.type !== 'commitSnapshot' ||
@@ -105,12 +120,14 @@ export async function loadCommitReview(context: CommitContext, requireHistory = 
   // commits and standalone pushes.
   // Both diff sources run git write-tree. Serialize them to avoid index lock contention.
   const baseline = await captureCommitBaseline(context.client, context.cwd, reviewed, requireHistory)
-  const workingPatch = reviewed.unstaged.length && context.current()
+  check()
+  const workingPatch = reviewed.unstaged.length
     ? await readWorkspaceReview(context.client, context.cwd, 'unstaged').then(
         data => ({ data }),
         () => null,
       )
     : null
+  check()
   const counts = commitCounts(result.result.snapshot, reviewed, workingPatch)
   return { ...baseline, workingPatch, counts }
 }
@@ -152,7 +169,7 @@ export async function resumeCommitReview(
   receipt: string,
 ) {
   const { review, head } = await refreshCommitReview(
-    context, recovery, storage, receipt, scope => loadCommitReview(scope, true),
+    context, recovery, storage, receipt, scope => readCommitReview(scope, true),
   )
   return { review, ...recoverCommitDraft(recovery.intent, context.task, head, review.reviewed.branch) }
 }
@@ -181,12 +198,13 @@ async function refreshCommitReview<T extends CommitBaseline>(
   load: (context: CommitContext) => Promise<T>,
 ) {
   if (recovery.head === undefined) throw new Error('Refresh the checkout to verify commit history.')
-  const { client, checkout } = context
-  const visit = watchGitCheckout(client, () =>
-    client.connected && context.current() && !pendingGitOperation(checkout) &&
-    storage.getItem('goddard.one.pending-commit:' + checkout) === receipt &&
-    storage.getItem('goddard.one.pending-sync:' + checkout) === null,
-  )
+  const { checkout } = context
+  const visit = watchCommitReview({
+    ...context,
+    current: () => context.current() &&
+      storage.getItem('goddard.one.pending-commit:' + checkout) === receipt &&
+      storage.getItem('goddard.one.pending-sync:' + checkout) === null,
+  })
   const changed = 'The checkout changed during recovery. Review the latest history before continuing.'
   try {
     if (!visit.current()) throw new Error(changed)
