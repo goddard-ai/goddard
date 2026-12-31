@@ -434,6 +434,47 @@ test('picker recovery retains the conflict until the selected project draft is s
   expect(records.size).toBe(0)
 })
 
+for (const change of ['sending', 'uncertain', 'replaced', 'disabled'] as const) {
+  test(`picker retains recovery when the draft becomes ${change} during the last checkout check`, async () => {
+    const { scope, state, storage } = fixture()
+    state.conflict = true
+    await syncCheckout(scope, target, true, storage)
+    const stopped = pickerConflict(scope, target.cwd, storage)!
+    let enabled = true
+    const store = createComposerDraftStore({
+      async request(command: { type: string }) {
+        if (command.type === 'getSettings')
+          return { type: 'settings', settings: { composer_drafts_experiment_enabled: enabled } }
+        if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient)
+    await store.load()
+    const draft = composerDraftTarget({ id: 'linked' }, 'linked')
+    const recovery = preparePickerResolution(stopped, storage, (prompt, _current, recheck) =>
+      saveResolutionDraft(store, draft, prompt, async () => {
+        await recheck()
+        const slot = store.drafts[draft.id]
+        if (!slot) return
+        if (change === 'sending') store.beginSend(draft.id)
+        if (change === 'uncertain') store.markUncertain(draft.id, 'message', slot.version)
+        if (change === 'replaced') {
+          store.edit(draft, 'Other notes')
+          store.edit(draft, prompt)
+          await store.save(draft)
+        }
+        if (change === 'disabled') {
+          enabled = false
+          await store.load()
+        }
+      }),
+    )
+    await expect(recovery).rejects.toThrow(/pending message|confirm/)
+    expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
+    expect(store.drafts[draft.id]?.draft.text).toContain('complete the merge')
+  })
+}
+
 test('a late draft acknowledgment after disconnect cannot complete recovery', async () => {
   const client = {
     async request(command: { type: string }) {

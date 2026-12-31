@@ -134,21 +134,29 @@ export async function saveResolutionDraft(
 ) {
   if (recheck) await recheck()
   const { id } = target
-  if (store.status !== 'ready' && store.status !== 'disabled')
+  const status = store.status
+  if (status !== 'ready' && status !== 'disabled')
     throw new Error('Drafts are not ready.')
-  if (store.sending[id] || store.uncertain[id])
-    throw new Error('Finish the pending message before resolving in chat.')
-  const persistent = store.status === 'ready' && !target.incognito
+  function requireIdle() {
+    if (store.sending[id] || store.uncertain[id])
+      throw new Error('Finish the pending message before resolving in chat.')
+  }
+  requireIdle()
+  const persistent = status === 'ready' && !target.incognito
   const existing = store.drafts[id]
   const text = resolutionDraftText(existing?.draft.text ?? '', prompt)
   // A retry after a confirmed save can reuse the prompt. A failed save
   // still has a dirty slot and will be flushed below.
   if (!existing || existing.draft.text !== text || existing.incognito !== Boolean(target.incognito))
     store.edit(target, text)
+  // A send can start or another edit can restore identical text during either await.
+  const version = store.drafts[id]?.version
   if (persistent) await store.save(target)
   if (recheck) await recheck()
+  requireIdle()
   const slot = store.drafts[id]
-  if (slot?.draft.text !== text || (persistent && (store.status !== 'ready' || slot.dirty)))
+  if (store.status !== status || slot?.draft.text !== text || slot.version !== version ||
+      (persistent && slot.dirty))
     throw new Error('Could not confirm the resolution draft. Check the draft before retrying.')
 }
 

@@ -1,0 +1,1 @@
+- Resolve in Chat keeps Git conflict recovery available if the draft changes or a message starts sending during the handoff.
