@@ -1,0 +1,1 @@
+- Recheck worktree selection before task recovery in One and reconcile lost repair replies without repeating the restore.

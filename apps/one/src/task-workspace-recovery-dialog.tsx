@@ -1,7 +1,7 @@
 import { useContext, useEffect, useRef, useState } from 'react'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import type { AgentSession, WakuClient } from '@waku/client'
+import type { AgentSession, RepoWorktree, WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { TaskToast } from './task-toast'
 import { existingWorktreeName, listExistingWorktrees } from './workspace-picker'
@@ -34,7 +34,7 @@ export function TaskWorkspaceRecovery({
   const locale = useContext(DesktopLanguage)
   const [notice, setNotice] = useState('')
   const [open, setOpen] = useState(false)
-  const [paths, setPaths] = useState<string[]>([])
+  const [entries, setEntries] = useState<RepoWorktree[]>([])
   const [start, setStart] = useState(0)
   const [pending, setPending] = useState(false)
   const locked = useRef(false)
@@ -66,7 +66,7 @@ export function TaskWorkspaceRecovery({
     setOpen(false)
     setNotice('')
   }
-  async function choose(action: 'locate' | 'restore' | 'existing', path?: string) {
+  async function choose(action: 'locate' | 'restore' | 'existing', entry?: RepoWorktree) {
     if (locked.current || !current()) return
     const version = visit.current
     const valid = () => version === visit.current && current()
@@ -76,22 +76,22 @@ export function TaskWorkspaceRecovery({
       if (action === 'locate') {
         const rows = await listExistingWorktrees(client, project)
         if (!valid()) return
-        const entries = rows.map((row) => row.path).filter(Boolean)
+        const entries = rows.filter((row) => row.path)
         if (!entries.length) {
           setOpen(false)
           setNotice(desktopText(locale, 'session.workspace_recovery_needed'))
           return
         }
-        setPaths(entries)
+        setEntries(entries)
         setStart(0)
         return
       }
-      if (action === 'existing' && !path) return
+      if (action === 'existing' && !entry) return
       await repairTaskWorkspace(
         client,
         task,
         project,
-        path ? { path, restore: false } : { path: null, restore: true },
+        entry ? { entry, restore: false } : { restore: true },
         valid,
       )
       if (!valid()) return
@@ -120,13 +120,13 @@ export function TaskWorkspaceRecovery({
         action={{
           label: desktopText(locale, 'session.recover_workspace'),
           run: () => {
-            setPaths([])
+            setEntries([])
             setOpen(true)
           },
         }}
       />
     ) : null
-  const page = paths.slice(start, start + 3)
+  const page = entries.slice(start, start + 3)
   return (
     <AlertDialog.Root
       open
@@ -146,7 +146,7 @@ export function TaskWorkspaceRecovery({
             </AlertDialog.Title>
             <AlertDialog.Description className={page.length ? recovery.paths : styles.description}>
               {page.length
-                ? page.join('\n')
+                ? page.map((row) => row.path).join('\n')
                 : desktopText(locale, 'session.workspace_recovery_detail')}
             </AlertDialog.Description>
           </div>
@@ -155,15 +155,15 @@ export function TaskWorkspaceRecovery({
               {desktopText(locale, 'common.cancel')}
             </Action>
             {page.length ? (
-              page.map((path) => (
+              page.map((row) => (
                 <Action
                   type="button"
-                  key={path}
+                  key={row.path}
                   disabled={pending}
-                  aria-label={path}
-                  onClick={() => void choose('existing', path)}
+                  aria-label={row.path}
+                  onClick={() => void choose('existing', row)}
                 >
-                  {existingWorktreeName(path)}
+                  {existingWorktreeName(row.path)}
                 </Action>
               ))
             ) : (
@@ -176,11 +176,11 @@ export function TaskWorkspaceRecovery({
                 </Action>
               </>
             )}
-            {paths.length > 3 && (
+            {entries.length > 3 && (
               <Action
                 type="button"
                 disabled={pending}
-                onClick={() => setStart(start + 3 >= paths.length ? 0 : start + 3)}
+                onClick={() => setStart(start + 3 >= entries.length ? 0 : start + 3)}
               >
                 {desktopText(locale, 'session.more_recovery_worktrees')}
               </Action>

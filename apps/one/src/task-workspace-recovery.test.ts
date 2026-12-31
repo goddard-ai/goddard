@@ -1,6 +1,6 @@
 import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
-import type { AgentSession, SessionWorkspace, WakuClient } from '@waku/client'
+import type { AgentSession, RepoWorktree, SessionWorkspace, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
 import { sendPrompt } from './send-prompt'
 import { withWorkspaceUse } from './workspace-use'
@@ -12,7 +12,8 @@ import {
 } from './task-workspace-recovery'
 
 const original: SessionWorkspace = { kind: 'worktree', name: 'original', path: '/original' }
-const restore = { path: null, restore: true } as const
+const restore = { restore: true } as const
+const main: RepoWorktree = { path: '/repo', head: 'abc', branch: 'dev', isMain: true }
 function fixture(workspace: SessionWorkspace | null) {
   const task: AgentSession = {
     ...newTask('project'),
@@ -30,14 +31,33 @@ function fixture(workspace: SessionWorkspace | null) {
       },
     ],
   }
-  const state = { live: task, saved: workspace, failSave: false }
+  const state = {
+    live: task,
+    saved: workspace,
+    failSave: false,
+    loseReply: false,
+    entries: [main],
+    interruptAt: '',
+    watchers: new Set<(state: string) => void>(),
+  }
   const calls: string[] = []
   const events: boolean[] = []
   const operations: unknown[] = []
   const client = {
     connected: true,
+    subscribeConnectionState(listener: (state: string) => void) {
+      state.watchers.add(listener)
+      listener('connected')
+      return () => state.watchers.delete(listener)
+    },
     async request(command: Parameters<WakuClient['request']>[0]) {
       calls.push(command.type === 'workspace' ? command.operation.type : command.type)
+      if (calls.at(-1) === state.interruptAt) {
+        for (const listener of state.watchers) {
+          listener('disconnected')
+          listener('connected')
+        }
+      }
       switch (command.type) {
         case 'loadTaskState':
           return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
@@ -45,10 +65,13 @@ function fixture(workspace: SessionWorkspace | null) {
           return { type: 'session', session: state.live }
         case 'workspace':
           operations.push(command.operation)
+          if (command.operation.type === 'listWorktrees')
+            return { type: 'workspace', result: { type: 'repoWorktrees', entries: state.entries } }
           const checkout = existingCheckoutReply(command)
           if (checkout) return checkout
           if (command.operation.type === 'recoverTaskWorkspace') {
             if (state.saved) state.live = { ...state.live, workspace: state.saved }
+            if (state.loseReply) throw new Error('reply lost')
             return { type: 'workspace', result: { type: 'taskWorkspace', workspace } }
           }
           return { type: 'workspace', result: { type: 'ack' } }
@@ -130,16 +153,24 @@ test('a moved checkout invalidates the recovery receipt before any provider work
 })
 
 test('manual recovery distinguishes snapshot and locate, preserves context and waits for send', async () => {
-  for (const choice of [restore, { path: '/repo', restore: false } as const]) {
+  for (const choice of [restore, { entry: main, restore: false } as const]) {
     const f = fixture(choice.restore ? original : { kind: 'local' })
     await repairTaskWorkspace(f.client, f.task, '/repo', choice, () => true)
     expect(f.operations).toEqual([
-      { type: 'recoverTaskWorkspace', session_id: f.task.id, ...choice },
+      ...(choice.restore ? [] : [{ type: 'listWorktrees', cwd: '/repo', skip_status: true }]),
+      {
+        type: 'recoverTaskWorkspace',
+        session_id: f.task.id,
+        path: choice.restore ? null : main.path,
+        restore: choice.restore,
+      },
     ])
     expect(f.state.live.pending_provider_context).toStartWith(
       'prior\n\nThe task workspace has been recovered.',
     )
-    expect(f.state.live.pending_provider_context).toContain(choice.path ?? '/original')
+    expect(f.state.live.pending_provider_context).toContain(
+      choice.restore ? '/original' : main.path,
+    )
     expect(f.calls).not.toContain('promptWithConfiguration')
     expect(f.events).toEqual([false])
   }
@@ -175,4 +206,82 @@ test('a failed reminder save still refreshes the recovered checkout and prevents
   expect(f.events).toEqual([false])
   await expect(f.repair()).rejects.toThrow('checkout changed')
   expect(f.operations).toHaveLength(1)
+})
+
+test('locate rejects a removed, ambiguous or replaced worktree before changing the task', async () => {
+  for (const entries of [
+    [],
+    [main, main],
+    [{ ...main, branch: null }],
+    [{ ...main, head: 'new' }],
+    [{ ...main, isMain: false }],
+    [{ ...main, path: '/other' }],
+  ]) {
+    const f = fixture(original)
+    f.state.entries = entries
+    await expect(
+      repairTaskWorkspace(f.client, f.task, '/repo', { entry: main, restore: false }, () => true),
+    ).rejects.toThrow('worktree changed')
+    expect(f.calls).toEqual(['loadTaskState', 'listWorktrees'])
+    expect(f.state.watchers.size).toBe(0)
+  }
+})
+
+test('reconnecting during manual repair invalidates the visit even if the client is back online', async () => {
+  for (const stage of ['loadTaskState', 'hydrateSession', 'recoverTaskWorkspace']) {
+    const f = fixture(original)
+    f.state.interruptAt = stage
+    await expect(f.repair()).rejects.toThrow('selected task')
+    expect(f.operations).toHaveLength(stage === 'recoverTaskWorkspace' ? 1 : 0)
+    expect(f.calls).not.toContain('saveTaskState')
+    expect(f.state.watchers.size).toBe(0)
+  }
+})
+
+test('a lost repair reply reconciles the saved checkout without replaying or writing context', async () => {
+  const f = fixture(original)
+  f.state.loseReply = true
+  await expect(f.repair()).rejects.toBeInstanceOf(RecoveryNoticeError)
+  expect(f.events).toEqual([false])
+  expect(f.calls.at(-1)).toBe('hydrateSession')
+  expect(f.calls).not.toContain('saveTaskState')
+  await expect(f.repair()).rejects.toThrow('checkout changed')
+  expect(f.operations).toHaveLength(1)
+  const missing = fixture(null)
+  missing.state.loseReply = true
+  await expect(missing.repair()).rejects.toThrow('reply lost')
+  expect(missing.events).toEqual([])
+  expect(missing.operations).toHaveLength(1)
+})
+
+test('a changed worktree ownership or base stops resume before checkpoint capture', async () => {
+  for (const change of [{ borrowed: true }, { baseBranch: 'other' }]) {
+    const f = fixture(original)
+    f.state.saved = { ...original, ...change }
+    await expect(f.send()).rejects.toThrow('task changed')
+    expect(f.operations).toHaveLength(1)
+  }
+})
+
+test('manual recovery refreshes another client’s assignment without overwriting it', async () => {
+  for (const workspace of [original, { kind: 'local' } as const]) {
+    const f = fixture(null)
+    f.state.live = { ...f.task, workspace }
+    await expect(f.repair()).rejects.toBeInstanceOf(RecoveryNoticeError)
+    expect(f.events).toEqual([false])
+    expect(f.operations).toHaveLength(0)
+    expect(f.calls).not.toContain('saveTaskState')
+  }
+  const transferred = fixture(null)
+  transferred.state.live = { ...transferred.task, workspace: { ...original, adoptedBy: 'other' } }
+  await expect(transferred.repair()).rejects.toThrow('checkout changed')
+  expect(transferred.events).toEqual([])
+})
+
+test('a runtime assignment winning a snapshot race never receives a restore reminder', async () => {
+  const f = fixture({ ...original, borrowed: true })
+  await expect(f.repair()).rejects.toBeInstanceOf(RecoveryNoticeError)
+  expect(f.events).toEqual([false])
+  expect(f.operations).toHaveLength(1)
+  expect(f.calls).not.toContain('saveTaskState')
 })
