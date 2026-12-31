@@ -879,11 +879,15 @@ mod tests {
                 has_report: false,
                 has_draft: false,
                 state: CheckState::Runnable(kind),
-            }],
+                result_detail: None,
+            }]
+            .into(),
             phase,
             notice: None,
             destination: "ready".into(),
             promotion: None,
+            ready_base: None,
+            ref_outcomes: Vec::new(),
             can_refresh: false,
         };
         let requests = Rc::new(RefCell::new(Vec::<Action>::new()));
