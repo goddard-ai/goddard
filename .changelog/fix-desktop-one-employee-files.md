@@ -1,0 +1,1 @@
+- Open employee transcript file links in their own checkout tabs beside Boss on local and SSH hosts.

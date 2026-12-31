@@ -4,6 +4,7 @@ import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
 import type { CustomCommandIcon, MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
+import type { FileEditorScope } from './git-file-editors'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelChoice } from './task-panel'
 
@@ -29,6 +30,7 @@ export type PanelTab = {
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & (
+  | { kind: 'employeeFile'; checkout: string; editor: FileEditorScope; file: { owner: string; target: GitFileTarget } }
   | { kind: 'employee'; taskId: string; messageId?: string; visit: string }
   | { kind: 'bossGoals' }
   | { kind: 'bossResources' }
@@ -222,7 +224,7 @@ export function openPanelDocument(
     state.tabs.find((tab) => tab.id === next.id)
   if (match) {
     return {
-      tabs: state.tabs.map((tab) => (tab === match ? { ...tab, file: next.file } : tab)),
+      tabs: state.tabs.map((tab) => (tab.kind === 'files' && tab === match ? { ...tab, file: next.file } : tab)),
       selected: { ...state.selected, [scope]: match.id },
     }
   }
@@ -270,7 +272,7 @@ export function rememberPanelFile(
   return {
     ...state,
     tabs: state.tabs.map((item) =>
-      item === tab ? { ...item, label, file: target ? { owner, target } : undefined } : item,
+      item.kind === 'files' && item === tab ? { ...item, label, file: target ? { owner, target } : undefined } : item,
     ),
   }
 }

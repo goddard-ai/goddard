@@ -45,6 +45,7 @@ type Props = Pick<
 > & {
   answers: Map<string, InputDraft>
   watchQueue(id: string): RemoteQueue | null
+  referencePath?: string
   checkout: EmployeeCheckout
   tab: EmployeeTab
   client: WakuClient
@@ -57,6 +58,7 @@ type Props = Pick<
 export function EmployeeChatPanel({
   tab,
   checkout,
+  referencePath,
   answers,
   watchQueue,
   client,
@@ -213,6 +215,7 @@ export function EmployeeChatPanel({
               onMoreActivity={(activity, field) =>
                 void paging.moreActivity(client, activity, field)
               }
+              referencePath={referencePath}
               onLinkPress={onLinkPress}
               revealActivityId={landingActivityId}
               revealActivityRow={landingActivityId ? landingRowKey : undefined}

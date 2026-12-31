@@ -1,3 +1,4 @@
+import { employeeDocument, employeeFileLink, employeeFileOwner, openEmployeeDocument, retainEmployeeDocuments } from './employee-files'
 import { EmployeeChatPanel } from './employee-chat-panel'
 import { employeePanelTarget, openEmployeeTab, retainEmployeeTabs, type EmployeeTab } from './employee-panel'
 import { isTerminalPicker, terminalPicker } from './terminal-picker'
@@ -8449,17 +8450,53 @@ function DesktopWorkspace() {
       .sort((a, b) => a.label.localeCompare(b.label))
   }, [bossChat, remoteSelected, liveGoalCatalog, projects, projectName, selectedChatHost?.hostId])
   const employeeCatalog = remoteSelected ? liveGoalCatalog?.sessions : taskState?.sessions
-  useEffect(() => {
-    if (bossChat && employeeCatalog) setPanelTabs(state => retainEmployeeTabs(state, panelScope, employeeCatalog))
-  }, [bossChat, panelScope, employeeCatalog])
   const employeeSessions = (employeeCatalog ?? []) as AgentSession[]
-  const employeeTask = employeeTab ? employeeSessions.find(session => session.id === employeeTab.taskId) : undefined
+  const employeeProjects = remoteSelected ? liveGoalCatalog?.projects : taskState?.projects
+  const employeeDaemon = selectedChatHost ? remoteFinderEditorOwner(selectedChatHost.identity) : daemonIdentity
+  function employeeOwner(task?: AgentSession) {
+    if (task && (!remoteSelected || selectedChatHost))
+      return employeeFileOwner(task, moveProjectFor(task, selectedChatHost ?? undefined)?.path, employeeDaemon)
+  }
+  useEffect(() => {
+    if (!bossChat || !employeeCatalog || !employeeProjects || (remoteSelected && !selectedChatHost)) return
+    setPanelTabs(state => retainEmployeeDocuments(
+      retainEmployeeTabs(state, panelScope, employeeCatalog), panelScope,
+      id => employeeOwner(employeeSessions.find(session => session.id === id)),
+    ))
+  }, [bossChat, panelScope, employeeCatalog, employeeProjects, employeeDaemon, remoteSelected, selectedChatHost?.identity])
+  const employeeFile = bossChat && activeTab?.kind === 'employeeFile' ? activeTab : undefined
+  const employeeId = employeeTab?.taskId ?? employeeFile?.editor.taskId
+  const employeeTask = employeeId ? employeeSessions.find(session => session.id === employeeId) : undefined
+  const checkout = employeeOwner(employeeTask)
   const employeeVisit = employeeTab && employeeTask
-    ? JSON.stringify([employeeTab.visit, !!employeeTask.incognito, employeeTask.archived_at ?? null])
+    ? JSON.stringify([employeeTab.visit, !!employeeTask.incognito, employeeTask.archived_at ?? null, checkout?.key])
     : undefined
-  const activeEmployeeVisit = useRef<string | undefined>(undefined)
-  activeEmployeeVisit.current = employeeVisit
-  const currentPanelEmployee = () => !!employeeVisit && activeEmployeeVisit.current === employeeVisit && managedVisit()
+  // Returning to the same tab starts a new visit. A pending file lookup or
+  // draft action from the previous visit must not become current again.
+  const employeePage = useMemo(() => ({ request: 0 }), [employeeVisit, employeeFile, checkout?.key, panelClient])
+  const activeEmployeePage = useRef(employeePage)
+  activeEmployeePage.current = employeePage
+  const currentEmployeePage = () => activeEmployeePage.current === employeePage && managedVisit()
+  const currentPanelEmployee = () => !!employeeVisit && currentEmployeePage()
+  function followEmployeeLink(target: string, resolved?: boolean) {
+    if (!panelClient || !currentPanelEmployee()) return
+    const request = ++employeePage.request
+    const link = transcriptTaskLink(target)
+    if (link?.taskId) return void visitPanelTask(link.taskId, link.messageId)
+    const local = !remoteSelected && daemonConfig.kind === 'unconfigured'
+    const file = employeeFileLink(checkout, target, local, resolved)
+    if (file.kind === 'external') return void One.Linking.open(target).catch(console.error)
+    if (file.kind === 'reveal') return revealWorkspacePath(file.path)
+    if (file.kind === 'blocked' || !checkout) return setWorkspaceError('This file is unavailable in the employee workspace.')
+    const current = () => currentPanelEmployee() && employeePage.request === request
+    void employeeDocument(panelClient, checkout, file, current).then(document => {
+      if (!document || !current()) return
+      setPanelTabs(state => openEmployeeDocument(state, panelScope, checkout.key, document.editor, document.target))
+      setMode(undefined)
+    }).catch(() => {
+      if (current()) setWorkspaceError('Could not open the linked file.')
+    })
+  }
   async function visitPanelTask(id: string | null, messageId?: string) {
     if (!id || !currentPanelEmployee()) return false
     if (!remoteSelected) return (await openTaskVisit(id, messageId, undefined, 'inspect')) === true
@@ -10471,17 +10508,31 @@ function DesktopWorkspace() {
             else await renameTask(employeeTask, title)
           }}
           onLand={landFromComposer}
-          onLinkPress={(target, resolved) => {
-            const link = transcriptTaskLink(target)
-            if (link?.taskId) void visitPanelTask(link.taskId, link.messageId)
-            else if (selectedChatHost) {
-              const file = transcriptFileLink(undefined, target, false, resolved)
-              if (file.kind === 'external') void One.Linking.open(target).catch(console.error)
-              else if (file.kind === 'file') openTranscriptFile(file)
-              else setWorkspaceError('This file is on the remote host outside the task workspace.')
-            } else followTranscriptLink(target, resolved)
-          }}
+          referencePath={checkout?.editor.cwd}
+          onLinkPress={followEmployeeLink}
         />
+      )}
+      {employeeFile && panelClient && employeeTask && checkout?.key === employeeFile.checkout && (
+        <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
+          <SurfaceStrip />
+          <GitFilePreview
+            key={employeeFile.id}
+            client={panelClient}
+            {...employeeFile.editor}
+            target={employeeFile.file.target}
+            projectName={projectName(employeeTask.project_id, selectedChatHost?.hostId)}
+            fileAnnotations={employeeFile.editor.cwd === checkout.editor.cwd ? {
+              store: selectedChatHost ? remoteDraftStore(selectedChatHost.identity) : drafts$,
+              task: employeeTask,
+              current: currentEmployeePage,
+            } : undefined}
+            onOpen={target => {
+              if (currentEmployeePage()) setPanelTabs(state =>
+                openEmployeeDocument(state, panelScope, checkout.key, employeeFile.editor, target))
+            }}
+            onClose={() => closeTab(employeeFile)}
+          />
+        </DesktopSidePanel>
       )}
       {bossChat && bossPanels && goalsTab && (
         <BossGoalsPanel key={goalsTab.id} controls={bossPanels.tasks} visible={activeTab?.kind === 'bossGoals'}

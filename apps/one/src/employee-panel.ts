@@ -60,7 +60,10 @@ export function employeePanelTarget(
 }
 
 // A second visit can carry a new transcript match. Keep the tab in place.
-export function openEmployeeTab(state: PanelTabs, tab: EmployeeTab): PanelTabs {
+export function openEmployeeTab(
+  state: PanelTabs,
+  tab: Extract<PanelTab, { kind: 'employee' | 'employeeFile' }>,
+): PanelTabs {
   const index = state.tabs.findIndex((item) => item.scope === tab.scope && item.id === tab.id)
   const tabs = state.tabs.slice()
   if (index < 0) tabs.push(tab)

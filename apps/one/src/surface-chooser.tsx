@@ -102,6 +102,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
     <div className={styles.strip} role="group" aria-label="Right panel tabs">
       {actions.tabs.map((tab) => {
         const active = actions.active === tab.id
+        const editorScope = tab.kind === 'employeeFile' ? tab.editor : actions.editorScope
         const label =
           tab.label ||
           (tab.kind === 'browser'
@@ -119,9 +120,9 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
             className={styles.tab}
             data-active={active}
           >
-            {actions.editorScope && tab.file?.target.source === 'worktree' ? (
+            {editorScope && tab.file?.target.source === 'worktree' ? (
               <FileTabButton
-                id={editorKey(actions.editorScope, tab.file.target)}
+                id={editorKey(editorScope, tab.file.target)}
                 path={tab.file.target.path}
                 label={label}
                 active={active}
@@ -153,7 +154,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                     strokeLinejoin="round"
                     aria-hidden="true"
                   >
-                    <path d={paths[tab.kind === 'submittedDiff' ? 'review' : tab.kind]} />
+                    <path d={paths[tab.kind === 'submittedDiff' ? 'review' : tab.kind === 'employeeFile' ? 'files' : tab.kind]} />
                   </svg>
                 )}
                 <span className={styles.title}>{label}</span>
