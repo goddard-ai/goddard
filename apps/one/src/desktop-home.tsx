@@ -88,6 +88,7 @@ import {
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSApplication, NSWorkspace } from 'one/macos/AppKit'
+import { createProjectBookmarks, type ProjectBookmark } from './remote-project-bookmarks'
 import { restoreDesktopWindow } from './app-close'
 import { queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
@@ -844,6 +845,7 @@ function DesktopWorkspace() {
     }
   }, [])
   function setSelectedTaskId(id: string | null, inspection?: LocalInspection) {
+    remotePage.current = null
     setLocalInspection(inspection)
     setGithubPage(null)
     workspaceCatalogs.current?.selection.clear()
@@ -2005,6 +2007,7 @@ function DesktopWorkspace() {
     }))
   }
   const [lastDesktopProjectId, setLastDesktopProjectId] = useState<string | null>(null)
+  const remotePage = useRef<ProjectBookmark | null>(null)
   const initialHistory = useRef<{scope: string; history: ReturnType<typeof readDesktopTaskHistory>} | null>(null)
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
   const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
@@ -2025,6 +2028,8 @@ function DesktopWorkspace() {
       if (navigationVersion.current || selectedTaskId || remoteSelected) return
       const history = readDesktopTaskHistory(localStorage, selectionScope, legacy, browserProjects)
       initialHistory.current = { scope: selectionScope, history }
+      if (desktopPreferences.projectsPage && history.active?.kind === 'projects' && 'bookmark' in history.active)
+        remotePage.current = history.active
       const page = startupPage(history, desktopPreferences, browserProjects)
       if (page) {
         // Keep the startup navigation version so the task underneath can
@@ -8006,11 +8011,16 @@ function DesktopWorkspace() {
       return next.current === previous.current ? next : null
     })
   }, [desktopPreferences.friendsEnabled, experiments.computerUse, experiments.integrations])
+  const bookmarks = useMemo(createProjectBookmarks, [selectionScope])
+  const [bookmarkRevision, updateBookmarks] = useState(0)
   const initializedHistoryScope = useRef<string | null>(null)
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
     let entry: DesktopLocation | null = null
-    if (githubPage === 'drafts') entry = { kind: 'drafts' }
+    if (navigationVersion.current || githubPage || selectedTerminalId || !desktopPreferences.projectsPage)
+      remotePage.current = null
+    if (remotePage.current) entry = remotePage.current
+    else if (githubPage === 'drafts') entry = { kind: 'drafts' }
     else if (githubPage === 'automations' && desktopPreferences.automationsEnabled) entry = { kind: 'automations' }
     else if (githubPage === 'inbox' && desktopPreferences.githubInbox) entry = { kind: 'inbox' }
     else if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
@@ -8039,17 +8049,50 @@ function DesktopWorkspace() {
       } else if (entry) taskHistory.visit(entry)
       if (taskState) {
         const eligible = new Set(taskState.sessions.filter(desktopTaskCanRestore).map((task) => task.id))
-        writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id), entry))
+        writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id), entry, bookmarks.lookup))
       }
     } catch {
       if (entry) taskHistory.visit(entry)
       setWorkspaceError('Could not load or save task navigation history.')
     }
     refreshHistory((revision) => revision + 1)
-  }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
+  }, [taskHistory, desktopSelectionReady, selectionScope, bookmarks, bookmarkRevision, browserProject?.key, browserProject?.path,
     browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox, desktopPreferences.automationsEnabled,
     selectedTerminalId, historyLocalTask, localInspection,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
+
+  useEffect(() => {
+    if (!desktopSelectionReady || !remoteWorkspace || !desktopPreferences.projectsPage) return
+    const { remotes } = remoteWorkspace
+    const wanted = taskHistory.pendingProjects(bookmarks.lookup)
+    if (browserProject?.remote) wanted.add(browserProject.key)
+    const candidates = browserProjects.filter(project => project.remote && wanted.has(project.key))
+    if (!candidates.length) return
+    let active = true
+    void Promise.all(candidates.map(async project => {
+      const checkout = projectsLocation(project)
+      if (bookmarks.lookup(checkout)) return false
+      await bookmarks.prepare(project, remotes)
+      return !!bookmarks.lookup(checkout)
+    })).then(changed => {
+      if (!active) return
+      const resolve = (saved: ProjectBookmark) => bookmarks.match(saved, candidates, remotes)
+      const pending = remotePage.current
+      const resume = pending && !navigationVersion.current && !githubPage && !selectedTerminalId &&
+        !daemonSettings ? resolve(pending) : undefined
+      if (resume !== undefined) remotePage.current = null
+      if (resume) {
+        setBrowserProjectId(resume.key)
+        setGithubPage('projects')
+      }
+      const rebound = taskHistory.bindProjects(resolve, resume)
+      if (changed.some(Boolean) || rebound) updateBookmarks(value => value + 1)
+    }).catch(() => {
+      if (active) setWorkspaceError('Could not restore remote project navigation.')
+    })
+    return () => { active = false }
+  }, [desktopSelectionReady, remoteWorkspace, desktopPreferences.projectsPage, bookmarks, browserProjects,
+    browserProject, taskHistory, githubPage, selectedTerminalId, daemonSettings])
 
   function historyTarget(entry: DesktopLocation) {
     if (entry.kind === 'drafts') return true

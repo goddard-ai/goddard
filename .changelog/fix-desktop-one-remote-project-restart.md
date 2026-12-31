@@ -1,0 +1,1 @@
+- One can reopen a remote Projects page after reconnecting to the same host and checkout, including visits in Back and Forward history.

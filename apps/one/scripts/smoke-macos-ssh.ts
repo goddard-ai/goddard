@@ -12,6 +12,8 @@ import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
 import { TerminalSession } from '../src/terminal-session'
+import { createProjectBookmarks } from '../src/remote-project-bookmarks'
+import { createDesktopNavigationHistory, projectsLocation } from '../src/desktop-navigation-history'
 import { stageSshAutomation } from './smoke-automations'
 import { stageLinkedDraft } from './smoke-drafts'
 import { checkReclaimSpace } from './smoke-reclaim-space'
@@ -448,6 +450,14 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         const identity = registry.identityFor(host.id)
         const scope = identity && await registry.terminalScopeFor(host.id, identity)
         if (!identity || !scope) throw new Error('Missing SSH terminal identity.')
+        const bookmarks = createProjectBookmarks()
+        const source = { ...project, key: JSON.stringify([host.id, project.id]), remote: { hostId: host.id, identity } }
+        await bookmarks.prepare(source, registry)
+        const visits = createDesktopNavigationHistory()
+        visits.visit(projectsLocation(source))
+        const saved = visits.snapshot(() => false, projectsLocation(source), bookmarks.lookup).active
+        if (!saved || saved.kind !== 'projects' || !('bookmark' in saved) || 'path' in saved)
+          throw new Error('Remote project navigation did not produce a scoped bookmark.')
         const resumeAutomation = await stageSshAutomation(original, 'remote:' + host.id, identity, directory)
         const resume = await startSshTerminal(original, task.id, directory)
         const resumeExited = await startSshTerminal(original, task.id, directory, true)
@@ -471,6 +481,13 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         if (registry.identityFor(host.id) !== identity ||
             await registry.terminalScopeFor(host.id, identity) !== scope)
           throw new Error('The replacement SSH connection lost its terminal identity.')
+        const checkout = catalog.projects.find(row => row.id === project.id)
+        if (!checkout) throw new Error('The remote checkout disappeared after reconnect.')
+        const current = { ...source, ...checkout }
+        const fresh = createProjectBookmarks()
+        await fresh.prepare(current, registry)
+        if (fresh.match(saved, [current], registry) !== current)
+          throw new Error('Could not resolve the saved project after SSH reconnect.')
         await writeFile(join(directory, 'release-shell'), '')
         await resume(next)
         await resumeExited(next)
@@ -478,7 +495,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       } finally {
         await registry.stop()
       }
-      console.log('One recovered the remote catalog and live terminal after losing its OpenSSH master.')
+      console.log('One recovered the remote catalog, Projects bookmark and live terminal after losing its OpenSSH master.')
     }
     checkReleaseRequests()
     if (promptCount !== (interactive ? 3 + extraConnections : 0))

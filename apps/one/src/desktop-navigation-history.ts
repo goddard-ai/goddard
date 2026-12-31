@@ -1,14 +1,18 @@
 import type { AgentSession } from '@waku/client'
+import type { ProjectBookmark, createProjectBookmarks } from './remote-project-bookmarks'
 import type { GithubProject } from './github-project-owner'
 
-type ProjectsLocation = { kind: 'projects'; id: string; path: string; identity?: object }
+type Checkout = { kind: 'projects'; id: string; path: string; identity?: object }
 
-export function projectsLocation(project: GithubProject): ProjectsLocation {
+type ProjectsLocation = Checkout | ProjectBookmark
+type BookmarkLookup = ReturnType<typeof createProjectBookmarks>['lookup']
+
+export function projectsLocation(project: GithubProject): Checkout {
   return { kind: 'projects', id: project.key, path: project.path, identity: project.remote?.identity }
 }
 
 export function restoreProjectsTarget(entry: ProjectsLocation, enabled: boolean, projects: readonly GithubProject[]) {
-  if (!enabled) return
+  if (!enabled || 'bookmark' in entry) return
   return projects.find(project => project.key === entry.id && project.path === entry.path &&
     project.remote?.identity === entry.identity)
 }
@@ -48,9 +52,12 @@ export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocat
   if (first.kind === 'automations' || second.kind === 'automations') return first.kind === second.kind
   if (first.kind === 'inbox' || second.kind === 'inbox') return first.kind === second.kind
   if (first.kind !== second.kind || first.id !== second.id) return false
-  if (first.kind === 'projects' || second.kind === 'projects')
-    return first.kind === 'projects' && second.kind === 'projects' &&
-      first.path === second.path && first.identity === second.identity
+  if (first.kind === 'projects' || second.kind === 'projects') {
+    if (first.kind !== 'projects' || second.kind !== 'projects') return false
+    if ('bookmark' in first || 'bookmark' in second)
+      return 'bookmark' in first && 'bookmark' in second && first.bookmark === second.bookmark
+    return first.path === second.path && first.identity === second.identity
+  }
   if (first.kind === 'terminal' || second.kind === 'terminal') return true
   if (first.kind === 'remote' && second.kind === 'remote' &&
       (first.hostId !== second.hostId || first.identity !== second.identity)) return false
@@ -66,11 +73,15 @@ type Visit = string | DesktopPage
 type PersistedTaskHistory = { back: Visit[]; forward: Visit[]; active?: DesktopPage }
 type PagePreferences = { automationsEnabled: boolean; githubInbox: boolean; projectsPage: boolean }
 
-function durablePage(entry: DesktopLocation | null): DesktopPage | undefined {
+function durablePage(entry: DesktopLocation | null, lookup?: BookmarkLookup): DesktopPage | undefined {
   if (entry?.kind === 'drafts' || entry?.kind === 'automations' || entry?.kind === 'inbox')
     return { kind: entry.kind }
-  if (entry?.kind === 'projects' && !entry.identity)
-    return { kind: 'projects', id: entry.id, path: entry.path }
+  if (entry?.kind === 'projects') {
+    if ('bookmark' in entry) return entry
+    if (!entry.identity) return { kind: 'projects', id: entry.id, path: entry.path }
+    const bookmark = lookup?.(entry)
+    if (bookmark) return { kind: 'projects', id: entry.id, bookmark }
+  }
 }
 
 export function startupPage(history: PersistedTaskHistory, preferences: PagePreferences, projects: readonly GithubProject[]) {
@@ -117,6 +128,12 @@ export function readDesktopTaskHistory(
     if (!entry || typeof entry !== 'object' || !('kind' in entry)) return
     if (entry.kind === 'drafts' || entry.kind === 'automations' || entry.kind === 'inbox')
       return { kind: entry.kind }
+    if (entry.kind === 'projects' && 'bookmark' in entry) {
+      if ('id' in entry && typeof entry.id === 'string' && entry.id &&
+          typeof entry.bookmark === 'string' && /^[a-f0-9]{64}$/.test(entry.bookmark))
+        return { kind: 'projects', id: entry.id, bookmark: entry.bookmark }
+      return
+    }
     if (entry.kind === 'projects' && !('identity' in entry) && 'id' in entry && 'path' in entry &&
         typeof entry.id === 'string' && entry.id && typeof entry.path === 'string' && entry.path)
       return { kind: 'projects', id: entry.id, path: entry.path }
@@ -212,16 +229,40 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       current = active
       pending = null
     },
-    snapshot(includeTask: (id: string) => boolean, visible: DesktopLocation | null = current): PersistedTaskHistory {
+    pendingProjects(lookup: BookmarkLookup) {
+      const ids = new Set<string>()
+      for (const entry of [...back, ...forward, current])
+        if (entry?.kind === 'projects' && ('bookmark' in entry || (entry.identity && !lookup(entry)))) ids.add(entry.id)
+      return ids
+    },
+    bindProjects(resolve: (saved: ProjectBookmark) => GithubProject | null | undefined, resume?: GithubProject | null) {
+      let changed = false
+      const bind = (entry: DesktopLocation) => {
+        if (entry.kind !== 'projects' || !('bookmark' in entry)) return entry
+        const project = resolve(entry)
+        if (!project) return entry
+        changed = true
+        return projectsLocation(project)
+      }
+      back = back.map(bind)
+      forward = forward.map(bind)
+      // Late hydration of the active page must not create a visit or clear Forward.
+      if (current?.kind === 'projects' && 'bookmark' in current && resume !== undefined) {
+        current = resume ? projectsLocation(resume) : null
+        changed = true
+      }
+      return changed
+    },
+    snapshot(includeTask: (id: string) => boolean, visible: DesktopLocation | null = current, lookup?: BookmarkLookup): PersistedTaskHistory {
       const visits = (stack: DesktopLocation[]) =>
         stack.flatMap((entry): Visit[] => {
           if (entry.kind === 'task' && !entry.inspection && includeTask(entry.id)) return [entry.id]
-          const page = durablePage(entry)
+          const page = durablePage(entry, lookup)
           return page ? [page] : []
         })
       // The last history entry can outlive its surface, e.g. closing Drafts
       // into an empty workspace. Save only the page still on screen.
-      const active = durablePage(visible)
+      const active = durablePage(visible, lookup)
       return { back: visits(back), forward: visits(forward), ...(active && { active }) }
     },
     visit(entry: DesktopLocation) {
