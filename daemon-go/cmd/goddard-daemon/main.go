@@ -332,6 +332,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Scratch: scratch, Plans: plans, AgentAskEnabled: toolsEnabled,
 		Maps: &backend.ProjectMaps{DB: state.DB, Settings: settings},
 	}
+	settings.ComputerRuntime = runtime
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
 	runtime.ResolveForkBinary = resolveAutomationProvider
 	runtime.CheckpointWorkspace = workspaceFiles

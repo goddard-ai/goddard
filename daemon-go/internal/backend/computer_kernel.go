@@ -57,13 +57,17 @@ func (k *computerKernel) cancel() <-chan struct{} {
 	return k.generation
 }
 
-func (k *computerKernel) close() {
+func (k *computerKernel) invalidate() {
 	k.mu.Lock()
 	if !k.closed {
 		k.closed = true
 		close(k.generation)
 	}
 	k.mu.Unlock()
+}
+
+func (k *computerKernel) close() {
+	k.invalidate()
 	k.gate <- struct{}{}
 	k.disconnect()
 	<-k.gate

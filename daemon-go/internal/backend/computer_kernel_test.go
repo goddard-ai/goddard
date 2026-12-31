@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 // A text-only protocol peer. No JavaScript, browser, or desktop is run.
@@ -143,5 +145,73 @@ func TestComputerKernelResetInvalidatesRunAndQueue(t *testing.T) {
 	k.close()
 	if _, err := k.call(t.Context(), k.current(), &code, nil, nil); err == nil {
 		t.Fatal("closed kernel restarted")
+	}
+}
+
+func TestComputerKernelRuntimeOwnership(t *testing.T) {
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub}
+	if err = b.Bind(fixtureID, fixtureProject, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	k := testTextKernel(t)
+	b.bindComputer(t.Context(), fixtureID, b.routes[fixtureID], k)
+	settings := evaluationFixture(t, `{"computer_use_enabled":true,"computer_use_experiment_enabled":true}`)
+	settings.ComputerRuntime = b
+	settings.ComputerUsePrincipal = func(context.Context, string) (bool, error) { return false, nil }
+	cmd := transport.Request{SessionID: fixtureID, RuntimeID: fixtureProject, Command: json.RawMessage(`{"type":"agentComputerUse","code":"fixture"}`), StableIngress: true}
+	if _, err = settings.Handle(t.Context(), cmd, fixtureID); err == nil {
+		t.Fatal("synchronous ingress")
+	}
+	cmd.DeferredIngress = true
+	cmd.RuntimeID = fixtureID
+	if _, err = settings.Handle(t.Context(), cmd, fixtureID); err == nil {
+		t.Fatal("stale runtime")
+	}
+	cmd.RuntimeID = fixtureProject
+	if out, err := settings.Handle(t.Context(), cmd, fixtureID); err != nil || !strings.Contains(string(out), `"result":1`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	cmd.Command = json.RawMessage(`{"type":"agentComputerUseReset"}`)
+	if out, err := settings.Handle(t.Context(), cmd, fixtureID); err != nil || !strings.Contains(string(out), `"result":0`) {
+		t.Fatalf("%s %v", out, err)
+	}
+	cmd.Command = json.RawMessage(`{"type":"agentComputerUse","code":"wait"}`)
+	done := make(chan error, 1)
+	go func() { _, err := settings.Handle(t.Context(), cmd, fixtureID); done <- err }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(k.cwd, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("kernel not started")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel := transport.Request{SessionID: fixtureID, RuntimeID: fixtureProject, Command: json.RawMessage(`{"type":"cancelComputerUse"}`)}
+	if _, err = b.Handle(t.Context(), cancel, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "cancelled") {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cancel blocked")
+	}
+	gen := k.current()
+	b.Unbind(fixtureID, fixtureProject)
+	select {
+	case <-gen:
+	case <-time.After(3 * time.Second):
+		t.Fatal("kernel survived runtime retirement")
+	}
+	if _, err = settings.Handle(t.Context(), cmd, fixtureID); err == nil {
+		t.Fatal("retired kernel")
 	}
 }

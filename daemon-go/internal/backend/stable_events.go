@@ -92,7 +92,7 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 		b.mu.Lock()
 		if b.routes[task] == route {
 			delete(b.routes, task)
-			close(route.retired)
+			route.retire()
 			b.Hub.EndRuntime(task, &runtime)
 		}
 		b.mu.Unlock()

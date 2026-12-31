@@ -79,7 +79,7 @@ func (b *StableRuntimeBackend) WithTaskStateSave(run func(map[string]string, fun
 				continue
 			}
 			delete(b.routes, id)
-			close(route.retired)
+			route.retire()
 			if route.pump != nil {
 				route.pump.cancel()
 			}
@@ -221,7 +221,7 @@ func (b *StableRuntimeBackend) retireRuntimeSetMatching(tasks []string, commit f
 			continue
 		}
 		delete(b.routes, id)
-		close(r.retired)
+		r.retire()
 		if r.pump != nil {
 			r.pump.cancel()
 		}

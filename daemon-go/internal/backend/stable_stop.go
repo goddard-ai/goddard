@@ -25,6 +25,7 @@ type stableStopRoute struct {
 	retired      chan struct{}
 	runtime      string
 	cwd          string
+	computer     *computerKernel
 	index        *workspaceIndex
 	owner        stableStopper
 	pump         *runtimeEventPump
@@ -130,7 +131,7 @@ func (b *StableRuntimeBackend) Bind(taskID, runtimeID string, owner stableStoppe
 			return errors.New("stable runtime identity is already bound")
 		}
 		b.routes[task] = next
-		close(old.retired)
+		old.retire()
 		if old.pump != nil {
 			old.pump.cancel()
 		}
@@ -163,7 +164,7 @@ func (b *StableRuntimeBackend) Unbind(taskID, runtimeID string) {
 	defer b.mu.Unlock()
 	if b.routes[task] == route && route.runtime == runtime {
 		delete(b.routes, task)
-		close(route.retired)
+		route.retire()
 		if route.pump != nil {
 			route.pump.cancel()
 		}
@@ -402,7 +403,11 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	defer route.mu.Unlock()
 	if control {
-		return stableDriverControl(kind, request.Command)
+		reply, err := stableDriverControl(kind, request.Command)
+		if err == nil && kind == "cancelComputerUse" && route.computer != nil {
+			route.computer.cancel()
+		}
+		return reply, err
 	}
 	if kind == "goal" {
 		request.SessionID = task

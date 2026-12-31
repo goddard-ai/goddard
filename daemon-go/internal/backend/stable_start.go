@@ -325,7 +325,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		b.mu.Lock()
 		if b.routes[task] == route {
 			delete(b.routes, task)
-			close(route.retired)
+			route.retire()
 			if route.pump != nil {
 				route.pump.cancel()
 			}
@@ -428,7 +428,7 @@ func (b *StableRuntimeBackend) recoverStoppedStart(ctx context.Context, task, ru
 	b.mu.Lock()
 	if b.routes[task] == route {
 		delete(b.routes, task)
-		close(route.retired)
+		route.retire()
 		if errors.Is(err, storage.ErrSwitchReplayChanged) {
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
 		}

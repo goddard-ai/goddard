@@ -17,6 +17,7 @@ import (
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
 	RefreshIntegrations     func()
+	ComputerRuntime         *StableRuntimeBackend
 	ComputerUsePrincipal    func(context.Context, string) (bool, error)
 	PlanProviders           *FixtureProviderProbeBackend
 	resetCreditMu           sync.Mutex

@@ -31,8 +31,6 @@ func (b *CandidateSettingsBackend) ComputerUseExperiment() (bool, error) {
 	return cfg.Experiment, err
 }
 
-// StableLink has no browser service. Match the Rust daemon's ordered
-// availability checks without starting an unscoped browser or running JS.
 func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, request transport.Request, agent, kind string) (json.RawMessage, error) {
 	fields, err := exactObject(request.Command, "type", "code", "title", "timeoutMs", "request")
 	if err != nil {
@@ -69,9 +67,9 @@ func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, reques
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentComputerUseResult", "result": map[string]any{"status": "unavailable", "reason": reason, "actions": []any{}}}})
 	}
+	var code, title *string
+	var timeout *uint64
 	if kind == "agentComputerUse" {
-		var code, title *string
-		var timeout *uint64
 		if json.Unmarshal(fields["code"], &code) != nil || code == nil || fields["title"] != nil && json.Unmarshal(fields["title"], &title) != nil || fields["timeoutMs"] != nil && json.Unmarshal(fields["timeoutMs"], &timeout) != nil {
 			return nil, errors.New("invalid computer use command")
 		}
@@ -79,7 +77,18 @@ func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, reques
 	if !cfg.Enabled || !cfg.Experiment {
 		return nil, errors.New("computer use is disabled")
 	}
-	return nil, errors.New("computer use is unavailable for this task")
+	if b.ComputerRuntime == nil {
+		return nil, errComputerUnavailable
+	}
+	kernel, err := b.ComputerRuntime.computerFor(ctx, request)
+	if err != nil {
+		return nil, err
+	}
+	result, err := kernel.call(ctx, kernel.current(), code, timeout, title)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentComputerUseResult", "result": result}})
 }
 
 func validComputerRun(raw json.RawMessage) bool {
@@ -146,4 +155,55 @@ func computerStrings(raw json.RawMessage) bool {
 		}
 	}
 	return true
+}
+
+var errComputerUnavailable = errors.New("computer use is unavailable for this task")
+
+// Only hold the route lock while verifying ownership. The approval reply
+// and cancel commands need that lock while the kernel is running.
+func (b *StableRuntimeBackend) computerFor(ctx context.Context, request transport.Request) (*computerKernel, error) {
+	if request.StableIngress && !request.DeferredIngress {
+		return nil, errComputerUnavailable
+	}
+	if b.Sessions != nil {
+		if err := b.Sessions.CheckComputerControl(ctx, request.SessionID); err != nil {
+			return nil, err
+		}
+	}
+	b.mu.Lock()
+	route := b.routes[request.SessionID]
+	b.mu.Unlock()
+	if route == nil {
+		return nil, errComputerUnavailable
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.routes[request.SessionID] != route || route.computer == nil || (request.StableIngress || request.RuntimeID != "" && request.RuntimeID != nilTask) && request.RuntimeID != route.runtime {
+		return nil, errComputerUnavailable
+	}
+	return route.computer, nil
+}
+
+// Called under the startup route lock before the runtime accepts requests.
+func (b *StableRuntimeBackend) bindComputer(ctx context.Context, task string, route *stableStopRoute, k *computerKernel) {
+	k.approvals = &computerApprovals{hub: b.Hub, task: task, runtime: route.runtime}
+	route.computer = k
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-route.retired:
+		}
+		k.close()
+	}()
+}
+
+// Reject new work synchronously with route removal. Pipe teardown and
+// process reaping stay off the backend lock.
+func (r *stableStopRoute) retire() {
+	if r.computer != nil {
+		r.computer.invalidate()
+	}
+	close(r.retired)
 }
