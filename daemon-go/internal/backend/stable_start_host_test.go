@@ -253,6 +253,23 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 
 		return
 	}
+	// Exercise both helper outcomes through the real runtime route, using only
+	// a text protocol peer for computer requests.
+	computerFixture := !agentAdmission && !failActivation
+	if computerFixture {
+		settings := evaluationFixture(t, `{"computer_use_enabled":true,"computer_use_experiment_enabled":true}`)
+		settings.ComputerRuntime = backend
+		backend.Fallback = settings
+		backend.Start.ComputerUseExperiment = settings.ComputerUseExperiment
+		peer := testTextKernel(t)
+		backend.Start.launchComputer = func(_ context.Context, cwd string) (*computerKernel, string, error) {
+			if provider == "codex" {
+				return nil, "", errors.New("fixture helper unavailable")
+			}
+			peer.cwd = cwd
+			return peer, "fixture-skill", nil
+		}
+	}
 	dispatcher := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: &HydrationBackend{Fallback: backend}}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatcher, Runtime: transport.NewRuntimeQueues(dispatcher)}
 	server := httptest.NewServer(&transport.Server{ProtocolVersion: 21, PrimaryToken: "fixture-token", Capabilities: transport.HelloCapabilities{DaemonVersion: "test"}, Pair: func(context.Context, string) transport.PairDecision { return transport.PairDecision{} }, Handle: connection.Handle})
@@ -271,7 +288,7 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		t.Fatal(err)
 	}
 	const runtime = "00000000-0000-4000-8000-000000000042"
-	opts := map[string]any{"provider": provider, "binary": "/fixture/provider", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
+	opts := map[string]any{"provider": provider, "binary": "/fixture/provider", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": computerFixture}
 	if agentAdmission {
 		if err := os.WriteFile(filepath.Join(opts["cwd"].(string), "entry.go"), []byte("package main\nfunc locateEntry() {}\n"), 0600); err != nil {
 			t.Fatal(err)
@@ -321,6 +338,17 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	}
 	if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["type"] != "started" {
 		t.Fatalf("start: %+v", started)
+	}
+	if computerFixture {
+		response := send("00000000-0000-4000-8000-000000000162", runtime, map[string]any{"type": "agentComputerUse", "code": "fixture"})
+		outcome := response["outcome"].(map[string]any)
+		if provider == "codex" {
+			if outcome["status"] != "error" {
+				t.Fatal("unavailable helper allowed execution")
+			}
+		} else if outcome["status"] != "ok" || outcome["payload"].(map[string]any)["result"] != float64(1) {
+			t.Fatalf("computer request: %+v", outcome)
+		}
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {

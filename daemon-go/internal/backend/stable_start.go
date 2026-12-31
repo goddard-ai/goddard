@@ -20,6 +20,7 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
+	launchComputer        func(context.Context, string) (*computerKernel, string, error)
 	LaunchSubagents       func(string) (subagents.Choices, error)
 	ComputerUseExperiment func() (bool, error)
 	Manager               *storage.StableRuntimeManager
@@ -147,7 +148,7 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 				return nil, err
 			}
 		}
-		if opts.ComputerUse {
+		if opts.ComputerUse && b.Start.launchComputer == nil {
 			return nil, errors.New("stable runtime Computer Use is not qualified")
 		}
 	}
@@ -277,6 +278,12 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 			opts.Agent, opts.AgentLaunch = true, launch
 		}
 	}
+	computer, computerErr := b.prepareComputer(ctx, task, &opts)
+	defer func() {
+		if computer != nil {
+			computer.close()
+		}
+	}()
 	now := uint64(time.Now().Unix())
 	if b.Now != nil {
 		now = b.Now()
@@ -312,6 +319,10 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
+	if computer != nil {
+		b.bindComputer(cfg.Context, task, route, computer)
+		computer = nil
+	}
 	route.userSteer = opts.BossAuthorize == nil && !opts.BossCoordinator && owner.SupportsUserSteer(opts.Provider)
 	route.userInputActions = opts.Provider == "muse" && owner.SupportsMuseInputActions()
 	route.localQueue = cfg.LocalAgent != nil && opts.BossAuthorize == nil && !opts.BossCoordinator
@@ -374,6 +385,11 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 	route.mu.Unlock()
+	if computerErr != nil {
+		detail := computerErr.Error()
+		payload, _ := json.Marshal(map[string]any{"message": "Computer Use could not start; the session will continue without it. Details: " + detail, "i18n": map[string]any{"key": "errors.computer_use_start_failed", "args": map[string]string{"error": detail}}})
+		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "localizedError", Payload: payload}, true)
+	}
 	if unsupportedSubagents && !reattached {
 		provider := providerDisplayNames[opts.Provider]
 		payload, _ := json.Marshal(map[string]any{"message": "Named subagents are unavailable for " + provider + "; this session will run without the Goddard helper roster.",

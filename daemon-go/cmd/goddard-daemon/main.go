@@ -515,6 +515,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				}
 			},
 		}
+		runtime.Start.ConfigureComputerUse(metadata.Blobs)
 		if err := configureLocalAgents(runtimeCtx, state, runtime, settings, home, executable, *agentHelper, stderr); err != nil {
 			return err
 		}

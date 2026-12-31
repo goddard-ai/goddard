@@ -21,6 +21,7 @@ import (
 // A kernel belongs to one task runtime. The gate serializes requests on its
 // private pipe. Generation cancellation must never wait behind a pipe write.
 type computerKernel struct {
+	cleanup                func()
 	blobs                  *storage.BlobStore
 	cwd, directory, helper string
 	approvals              *computerApprovals
@@ -72,6 +73,10 @@ func (k *computerKernel) close() {
 	k.invalidate()
 	k.gate <- struct{}{}
 	k.disconnect()
+	if k.cleanup != nil {
+		k.cleanup()
+		k.cleanup = nil
+	}
 	<-k.gate
 }
 
