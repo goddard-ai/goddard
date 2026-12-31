@@ -273,6 +273,19 @@ func TestDeferredComputerUseDoesNotReplayActions(t *testing.T) {
 	if claimed, out := reserve(); !claimed {
 		t.Fatalf("admission %s", out)
 	}
+	var stored string
+	if err := db.QueryRowContext(ctx, `SELECT subject_json FROM go_stable_ask_admissions WHERE request_id=?`, request.RequestID).Scan(&stored); err != nil || !json.Valid([]byte(stored)) || strings.Contains(stored, "fixture") || !matchesAdmissionSubject(stored, request) || !matchesAdmissionSubject(string(request.Subject), request) {
+		t.Fatal("computer request identity not protected")
+	}
+	altered := request
+	altered.Subject = json.RawMessage(`{"type":"agentComputerUse","code":"changed"}`)
+	if matchesAdmissionSubject(stored, altered) {
+		t.Fatal("altered computer request matched receipt")
+	}
+	altered.Subject = json.RawMessage(stored)
+	if matchesAdmissionSubject(stored, altered) {
+		t.Fatal("receipt identity accepted as request")
+	}
 	if claimed, out := reserve(); claimed || string(out) != string(stableIngressPending) {
 		t.Fatalf("duplicate %s", out)
 	}

@@ -2,7 +2,9 @@ package storage
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -29,6 +31,25 @@ func validIngressOutcome(raw json.RawMessage) bool {
 		return false
 	}
 	return (value.Outcome == "completed" && len(value.Result) != 0) || ((value.Outcome == "failed" || value.Outcome == "uncertain") && value.Detail != nil)
+}
+
+// Computer commands can contain supplied form values or private scripts.
+// They cannot be recovered by execution, so only retain an identity for
+// checking redelivery. A JSON string cannot be confused with a command object.
+func ingressAdmissionSubject(request runtimeipc.ForwardedRequest) string {
+	if !isDeferredComputerUse(request) {
+		return string(request.Subject)
+	}
+	sum := sha256.Sum256(request.Subject)
+	return `"computer-use-sha256:` + hex.EncodeToString(sum[:]) + `"`
+}
+
+func matchesAdmissionSubject(stored string, request runtimeipc.ForwardedRequest) bool {
+	if len(stored) > 0 && stored[0] == '"' {
+		return isDeferredComputerUse(request) && stored == ingressAdmissionSubject(request)
+	}
+	// Older admissions retained the original command object.
+	return stored == string(request.Subject)
 }
 
 // readStableIngressReceipt never executes work. It is safe to replay its
@@ -67,7 +88,7 @@ func readStableIngressReceipt(ctx context.Context, db *sql.DB, taskID string, se
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, false, err
 		}
-		if err == nil && (storedTask != task || storedSession != sid || storedGeneration < 0 || uint64(storedGeneration) != session.Generation || storedGrant != request.GrantID || storedClass != request.Class || storedSubject != string(request.Subject) || storedDeadline != strconv.FormatUint(request.DeadlineMS, 10)) {
+		if err == nil && (storedTask != task || storedSession != sid || storedGeneration < 0 || uint64(storedGeneration) != session.Generation || storedGrant != request.GrantID || storedClass != request.Class || !matchesAdmissionSubject(storedSubject, request) || storedDeadline != strconv.FormatUint(request.DeadlineMS, 10)) {
 			return ingressOutcome("failed", "ingress request does not match its admission"), true, nil
 		}
 		boundAdmission = err == nil
@@ -167,7 +188,7 @@ func reserveStableIngress(ctx context.Context, db *sql.DB, taskID string, sessio
 		// commands. Admission alone proves neither publication nor an answer.
 		_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS go_stable_ask_admissions (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, grant_id TEXT NOT NULL, class TEXT NOT NULL, subject_json TEXT NOT NULL, deadline_ms TEXT NOT NULL)`)
 		if err == nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO go_stable_ask_admissions VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, requestID, task, sid, int64(session.Generation), request.GrantID, request.Class, string(request.Subject), strconv.FormatUint(request.DeadlineMS, 10))
+			_, err = tx.ExecContext(ctx, `INSERT INTO go_stable_ask_admissions VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, requestID, task, sid, int64(session.Generation), request.GrantID, request.Class, ingressAdmissionSubject(request), strconv.FormatUint(request.DeadlineMS, 10))
 		}
 		if err == nil && len(host) != 0 {
 			instance, identityErr := "", error(nil)
