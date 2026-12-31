@@ -1,0 +1,1 @@
+- When you open several task notifications in quick succession, only the latest pending task opens, even during a remote reconnect.

@@ -26,3 +26,30 @@ export function taskNotificationTarget(
   ) return { taskId, identifier, remote: { hostId: remoteHostId, scope: remoteScope } }
   return null
 }
+
+type TaskTarget = NonNullable<ReturnType<typeof taskNotificationTarget>>
+export type TaskNotificationVisit = TaskTarget & { navigationVersion: number }
+
+// Native responses survive workspace remounts. React can batch several taps
+// into one render, so retire superseded responses as soon as they arrive.
+export function taskNotificationVisits(acknowledge: (identifier: string) => void) {
+  let pending: TaskNotificationVisit | null = null
+  return {
+    receive(target: TaskTarget, navigationVersion: number) {
+      const previous = pending
+      const visit = { ...target, navigationVersion }
+      pending = visit
+      // Acknowledging an identifier removes every native copy, even a newer tap.
+      if (previous && previous.identifier !== target.identifier) acknowledge(previous.identifier)
+      return visit
+    },
+    owns(visit: TaskNotificationVisit) {
+      return pending === visit
+    },
+    finish(visit: TaskNotificationVisit) {
+      if (pending !== visit) return
+      pending = null
+      acknowledge(visit.identifier)
+    },
+  }
+}

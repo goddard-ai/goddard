@@ -103,7 +103,7 @@ import {
   readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
 } from './desktop-task-selection'
 import { notificationId, notificationProfile } from './notification-profile'
-import { taskNotificationTarget } from './task-notification-target'
+import { taskNotificationTarget, taskNotificationVisits, type TaskNotificationVisit } from './task-notification-target'
 import { transcriptFilePath } from './file-finder-links'
 import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -842,12 +842,14 @@ function DesktopWorkspace() {
     taskId: string; key: string; rowKey: string; activityId?: string
   } | null>(null)
   useEffect(() => setLiveFindLanding(null), [selectedTaskId, connectedClient])
-  const [notificationTarget, setNotificationTarget] = useState<{
-    taskId: string
-    identifier: string
-    navigationVersion: number
-    remote?: { hostId: string; scope: string }
-  } | null>(null)
+  const visits = useMemo(() => taskNotificationVisits(
+    (identifier) => One.Notifications.acknowledgeResponse(identifier),
+  ), [])
+  const [notificationTarget, setNotificationTarget] = useState<TaskNotificationVisit | null>(null)
+  const finishVisit = useCallback((visit: TaskNotificationVisit) => {
+    visits.finish(visit)
+    setNotificationTarget((target) => target === visit ? null : target)
+  }, [visits])
   const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
   const draftTerminalGuard = useRef({ terminals, terminalStorage })
   draftTerminalGuard.current = { terminals, terminalStorage }
@@ -1171,7 +1173,7 @@ function DesktopWorkspace() {
         return
       }
       const target = taskNotificationTarget(request.identifier, request.content.data, profile)
-      if (target) setNotificationTarget({ ...target, navigationVersion: version })
+      if (target) setNotificationTarget(visits.receive(target, version))
     }
     const subscription = One.Notifications.addResponseReceivedListener(handle)
     for (const response of One.Notifications.getPendingResponses()) void handle(response)
@@ -1179,31 +1181,27 @@ function DesktopWorkspace() {
       active = false
       subscription.remove()
     }
-  }, [])
+  }, [visits])
 
   useEffect(() => {
-    if (!notificationTarget || notificationTarget.remote || !connectedClient || !taskState) return
+    if (!notificationTarget || notificationTarget.remote || !visits.owns(notificationTarget)) return
     if (notificationTarget.navigationVersion !== navigationVersion.current) {
-      One.Notifications.acknowledgeResponse(notificationTarget.identifier)
-      setNotificationTarget(null)
+      finishVisit(notificationTarget)
       return
     }
-    if (!taskState.sessions.some((task) => task.id === notificationTarget.taskId)) return
+    if (!connectedClient || !taskState?.sessions.some((task) => task.id === notificationTarget.taskId)) return
     revealVisit()
     void openTaskVisit(notificationTarget.taskId)
-    One.Notifications.acknowledgeResponse(notificationTarget.identifier)
-    setNotificationTarget(null)
-  }, [notificationTarget, connectedClient, taskState, revealVisit])
+    finishVisit(notificationTarget)
+  }, [notificationTarget, connectedClient, taskState, revealVisit, visits, finishVisit])
   useEffect(() => {
     const remote = notificationTarget?.remote
-    if (!remote || !remoteWorkspace) return
+    if (!remote || !remoteWorkspace || !visits.owns(notificationTarget)) return
     const { remotes, catalogs } = remoteWorkspace
     let active = true
-    const current = () => active && notificationTarget.navigationVersion === navigationVersion.current
-    const acknowledge = () => {
-      One.Notifications.acknowledgeResponse(notificationTarget.identifier)
-      setNotificationTarget((target) => target === notificationTarget ? null : target)
-    }
+    const current = () => active && visits.owns(notificationTarget) &&
+      notificationTarget.navigationVersion === navigationVersion.current
+    const acknowledge = () => finishVisit(notificationTarget)
     void (async () => {
       const identity = remotes.identityFor(remote.hostId)
       if (!identity || await remotes.terminalScopeFor(remote.hostId, identity) !== remote.scope) {
@@ -1238,7 +1236,7 @@ function DesktopWorkspace() {
       if (active) acknowledge()
     })
     return () => { active = false }
-  }, [notificationTarget, remoteWorkspace, revealVisit])
+  }, [notificationTarget, remoteWorkspace, revealVisit, visits, finishVisit])
 
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
