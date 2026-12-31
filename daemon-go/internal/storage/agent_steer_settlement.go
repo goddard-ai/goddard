@@ -74,8 +74,8 @@ func (m *StableRuntimeManager) settleManagedAgentSteerUnderControl(ctx context.C
 			if intent.Source != intent.Target {
 				cert.target = &agentPromptRouteProof{link: target, runtime: targetRuntime, epoch: epoch}
 			}
-			fields, err := strictFields(intent.Request.Subject, "type", "taskId", "prompt")
-			if err != nil || jsonString(fields["type"]) != "agentPrompt" || jsonString(fields["taskId"]) != intent.Target {
+			fields, err := strictFields(intent.Request.Subject, "type", "taskId", "threadId", "provider", "prompt")
+			if err != nil || jsonString(fields["type"]) != "agentPrompt" || !matchesPromptTarget(fields, intent.Target) {
 				return errors.New("invalid agent steer request")
 			}
 			message := jsonString(fields["prompt"])

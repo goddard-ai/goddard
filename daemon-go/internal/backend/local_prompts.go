@@ -33,6 +33,9 @@ func (b *StableRuntimeBackend) ConfigureLocalPrompts(manager *storage.StableRunt
 				return nil, nil, err
 			}
 			return func(ctx context.Context, conn *sql.Conn, source, target string, _ runtimeipc.ForwardedRequest) error {
+				if target == "" {
+					return lease.AuthorizeLocalParent(ctx, conn, source)
+				}
 				if err := lease.AuthorizeLocalPrompt(ctx, conn, source, target); err != nil {
 					return err
 				}

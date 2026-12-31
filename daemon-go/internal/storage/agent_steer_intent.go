@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -86,25 +85,13 @@ func insertAgentSteerIntent(ctx context.Context, conn *sql.Conn, intent agentSte
 		}
 	}
 	fields, err := strictFields(intent.Request.Subject, "type", "taskId", "threadId", "provider", "prompt", "delivery")
-	if err != nil || jsonString(fields["type"]) != "agentPrompt" || jsonString(fields["taskId"]) != intent.Target || strings.TrimSpace(jsonString(fields["prompt"])) == "" {
+	if err != nil || jsonString(fields["type"]) != "agentPrompt" || !matchesPromptTarget(fields, intent.Target) || strings.TrimSpace(jsonString(fields["prompt"])) == "" {
 		return errors.New("invalid agent steer request")
 	}
 	if raw, exists := fields["delivery"]; exists {
 		var supplied *string
 		if json.Unmarshal(raw, &supplied) != nil || supplied == nil || !oneOf(*supplied, "interrupt", "steer") {
 			return errors.New("invalid agent steer delivery")
-		}
-	}
-	if raw := bytes.TrimSpace(fields["threadId"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		return errors.New("agent steer target requires reconciliation")
-	}
-	if raw := bytes.TrimSpace(fields["provider"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-		var provider string
-		if json.Unmarshal(raw, &provider) != nil {
-			return errors.New("invalid agent steer provider")
-		}
-		if _, ok := canonicalProvider(provider); !ok {
-			return errors.New("invalid agent steer provider")
 		}
 	}
 	if strings.TrimSpace(intent.Input) == "" {

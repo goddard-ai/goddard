@@ -108,6 +108,9 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 			t.Fatal(err)
 		}
 		delete(value, "detail_loaded")
+		if task == target {
+			value["provider_cursor"] = map[string]string{"provider": "codex", "threadId": "queue-thread"}
+		}
 		raw, _ := json.Marshal(value)
 		var fields sessionFields
 		if err = json.Unmarshal(raw, &fields); err != nil {
@@ -163,8 +166,11 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 				authorityGate.Unlock()
 				return errors.New("authority gate was not retained through admission")
 			}
-			if gotSource != source || gotTarget != target || deny.Load() {
+			if gotSource != source || (gotTarget != "" && gotTarget != target) || deny.Load() {
 				return ErrAgentPromptDenied
+			}
+			if gotTarget == "" {
+				return nil
 			}
 			var count int
 			if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id IN (?,?) AND boss_managed=0`, source, target).Scan(&count); err != nil {
@@ -238,9 +244,15 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inspect.Close()
+	const deniedID = "10000000-0000-4000-8000-000000000009"
 	send := func(id string) {
 		t.Helper()
-		reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": id, "class": "cli", "subject": map[string]any{"type": "agentPrompt", "taskId": target, "prompt": "hello", "delivery": "queue"}, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
+		subject := map[string]any{"type": "agentPrompt", "threadId": " queue-thread ", "provider": "codex", "prompt": "hello", "delivery": "queue"}
+		if id == deniedID {
+			delete(subject, "threadId")
+			subject["taskId"] = target
+		}
+		reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": id, "class": "cli", "subject": subject, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}})
 		if !strings.Contains(string(reply), `"response":"ingress"`) {
 			t.Fatalf("ingress: %s", reply)
 		}
@@ -310,6 +322,12 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 	if err != nil || item == nil || !strings.Contains(string(item.Disposition), `"forwarded"`) {
 		t.Fatalf("unavailable target was acknowledged: %+v %v", item, err)
 	}
+	// A fresh lookup now selects the sender. Receipt replay must still
+	// schedule the admitted recipient, without a second queue insertion.
+	live.mu.Lock()
+	live.sessions[source]["provider_cursor"] = json.RawMessage(`{"provider":"codex","threadId":"queue-thread"}`)
+	live.sessions[target]["provider_cursor"] = json.RawMessage(`{"provider":"codex","threadId":"different"}`)
+	live.mu.Unlock()
 	ready.Store(true)
 	waitState(requestID, "completed")
 	queued, err := live.AgentQueuedMessages(target)
@@ -320,7 +338,7 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 		t.Fatalf("authenticated prompt invalidated source route: %q %v", activeRuntime, err)
 	}
 	deny.Store(true)
-	const deniedID = "10000000-0000-4000-8000-000000000009"
+
 	send(deniedID)
 	waitState(deniedID, "failed")
 	queued, err = live.AgentQueuedMessages(target)

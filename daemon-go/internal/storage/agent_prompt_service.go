@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
-	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // ErrAgentPromptDenied identifies an authorization refusal without exposing details.
@@ -59,7 +58,9 @@ type ExperimentalAgentPromptIngressConfig struct {
 }
 
 // AgentPromptAuthorizer reads authority inside the admission transaction. The
-// corresponding lease must remain held until the handler returns.
+// corresponding lease must remain held until the handler returns. An empty
+// target requests sender-only authorization before looking up a thread.
+// Admission always requires a second check with the resolved recipient.
 type AgentPromptAuthorizer func(context.Context, *sql.Conn, string, string, runtimeipc.ForwardedRequest) error
 
 func isAgentPromptIngress(request runtimeipc.ForwardedRequest) bool {
@@ -98,23 +99,13 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 		return nil
 	}
 	fields, err := strictFields(request.Subject, "type", "taskId", "threadId", "provider", "prompt", "delivery")
-	var kind, target, prompt string
+	var kind, prompt string
 	if err == nil {
-		err = errors.Join(json.Unmarshal(fields["type"], &kind), json.Unmarshal(fields["taskId"], &target), json.Unmarshal(fields["prompt"], &prompt))
+		err = errors.Join(json.Unmarshal(fields["type"], &kind), json.Unmarshal(fields["prompt"], &prompt))
 	}
 	_, deliveryValid := agentPromptDelivery(fields)
-	thread := bytes.TrimSpace(fields["threadId"])
-	normal, idErr := wireuuid.Normalize(target)
-	providerValid := true
-	if raw := bytes.TrimSpace(fields["provider"]); len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
-		var provider string
-		if json.Unmarshal(raw, &provider) != nil {
-			providerValid = false
-		} else {
-			_, providerValid = canonicalProvider(provider)
-		}
-	}
-	if err != nil || kind != "agentPrompt" || !deliveryValid || strings.TrimSpace(prompt) == "" || !providerValid || idErr != nil || normal != target || target == "00000000-0000-0000-0000-000000000000" || (len(thread) != 0 && !bytes.Equal(thread, []byte("null"))) {
+	selector, valid := promptSelector(fields)
+	if err != nil || kind != "agentPrompt" || !deliveryValid || strings.TrimSpace(prompt) == "" || !valid {
 		_, err = service.ServiceResult(ctx, epoch, request.RequestID, ingressOutcome("failed", "this agent prompt form requires reconciliation"))
 		return err
 	}
@@ -137,6 +128,37 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 	defer release()
 	if authorize == nil {
 		return errors.New("agent prompt authorizer is unavailable")
+	}
+	target, err := m.live.resolvePromptTarget(ctx, source, request, selector, func() error {
+		now := uint64(time.Now().UnixMilli())
+		if observed.GrantAuthorized == nil || !*observed.GrantAuthorized || observed.GrantExpiresAtMS == nil || *observed.GrantExpiresAtMS <= now || request.DeadlineMS <= now {
+			return ErrAgentPromptDenied
+		}
+		return config.Settings.withAgentPromptTools(func() error {
+			conn, err := m.live.db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
+				return err
+			}
+			defer conn.ExecContext(context.Background(), "ROLLBACK")
+			return authorize(ctx, conn, source, "", request)
+		})
+	})
+	if err != nil {
+		var refusal agentThreadError
+		switch {
+		case errors.Is(err, errAgentPromptGateBusy), errors.Is(err, ErrAgentPromptAuthorityBusy), errors.Is(err, ErrSessionWriteConflict):
+			return nil
+		case errors.Is(err, errAgentPromptToolsDisabled), errors.Is(err, ErrAgentPromptDenied):
+			refusal = "agent prompt is not authorized"
+		case !errors.As(err, &refusal):
+			return err
+		}
+		_, err = service.ServiceResult(ctx, epoch, request.RequestID, ingressOutcome("failed", refusal.Error()))
+		return err
 	}
 	scopedConfig := *config
 	scopedConfig.Authorize = authorize
@@ -192,9 +214,9 @@ func (m *StableRuntimeManager) serveAgentPromptUnderControl(ctx context.Context,
 	if err != nil {
 		return errors.New("invalid agent prompt request")
 	}
-	var kind, selected string
+	var kind string
 	_, deliveryValid := agentPromptDelivery(fields)
-	if json.Unmarshal(fields["type"], &kind) != nil || kind != "agentPrompt" || json.Unmarshal(fields["taskId"], &selected) != nil || selected != target || !deliveryValid {
+	if json.Unmarshal(fields["type"], &kind) != nil || kind != "agentPrompt" || !matchesPromptTarget(fields, target) || !deliveryValid {
 		return errors.New("invalid agent prompt target")
 	}
 	epoch := controller.Grant().Epoch
@@ -255,6 +277,13 @@ func (m *StableRuntimeManager) serveAgentPromptUnderControl(ctx context.Context,
 			return true, errors.New("invalid agent prompt receipt")
 		}
 		if value.Outcome == "completed" && value.Result.Type == "ack" {
+			var admitted string
+			if err = conn.QueryRowContext(ctx, `SELECT target_task FROM go_stable_agent_prompt_admissions WHERE request_id=?`, request.RequestID).Scan(&admitted); err != nil {
+				return true, err
+			}
+			if admitted != target {
+				return true, errAgentPromptIngressUncertain
+			}
 			if err = schedule(target); err != nil {
 				return true, err
 			}

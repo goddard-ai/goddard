@@ -30,6 +30,7 @@ func TestManagedAgentSteerPreparationAgainstRustHost(t *testing.T) {
 	t.Run("open", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "") })
 	t.Run("turn_closes", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, true, false, false, "") })
 	t.Run("dispatch", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, true, false, "") })
+	t.Run("thread", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, true, true, "thread") })
 	t.Run("lost_report", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, true, true, "") })
 	t.Run("worker_core", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "core") })
 	t.Run("worker_retry", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "retry") })
@@ -113,6 +114,10 @@ func TestManagedAgentSteerPreparationAgainstRustHost(t *testing.T) {
 }
 
 func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, dispatch, lostReport bool, worker string) {
+	byThread := worker == "thread"
+	if byThread {
+		worker = ""
+	}
 	fixture := os.Getenv("GODDARD_RUNTIME_FIXTURE_BINARY")
 	if fixture == "" {
 		t.Skip("set GODDARD_RUNTIME_FIXTURE_BINARY to the Rust runtime fixture")
@@ -232,6 +237,9 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 		}
 		delete(value, "detail_loaded")
 		if task == target {
+			if byThread {
+				value["provider_cursor"] = map[string]string{"provider": "codex", "threadId": "steer-thread"}
+			}
 			value["turns"] = []any{map[string]any{"id": productTurn, "turn_count": 1, "status": "running", "started_at": 1, "provider_turn_started": true}}
 		}
 		raw, _ := json.Marshal(value)
@@ -328,11 +336,16 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 		t.Fatal("agent authentication failed")
 	}
 	const requestID = "10000000-0000-4000-8000-000000000010"
+	subject := map[string]any{"type": "agentPrompt", "taskId": target, "prompt": "host steer", "delivery": "steer"}
+	if byThread {
+		delete(subject, "taskId")
+		subject["threadId"] = "steer-thread"
+	}
 	deadline := time.Now().Add(time.Minute)
 	if strings.HasPrefix(worker, "expire_") {
 		deadline = time.Now().Add(3 * time.Second)
 	}
-	if reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": requestID, "class": "cli", "subject": map[string]any{"type": "agentPrompt", "taskId": target, "prompt": "host steer", "delivery": "steer"}, "deadlineMs": deadline.UnixMilli()}}); !strings.Contains(string(reply), `"response":"ingress"`) {
+	if reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": requestID, "class": "cli", "subject": subject, "deadlineMs": deadline.UnixMilli()}}); !strings.Contains(string(reply), `"response":"ingress"`) {
 		t.Fatal("agent request was not forwarded")
 	}
 	service, err := owner.OpenServiceStream(ctx)

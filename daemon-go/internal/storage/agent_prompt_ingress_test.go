@@ -97,6 +97,17 @@ func TestAgentPromptQueueAndReceiptCommitTogether(t *testing.T) {
 			}
 		})
 	}
+	for _, subject := range []string{
+		`{"type":"agentPrompt","threadId":"other","prompt":"no","delivery":"queue"}`,
+		`{"type":"agentPrompt","threadId":"other","taskId":"` + target + `","prompt":"no","delivery":"queue"}`,
+		`{"type":"agentPrompt","threadId":" ","prompt":"no","delivery":"queue"}`,
+	} {
+		changed := *observed
+		changed.Request.Subject = json.RawMessage(subject)
+		if _, err := live.commitStableAgentPromptQueue(ctx, liveTestID, target, "test", instance, 7, func() uint64 { return 1000 }, &changed, authorize); err == nil {
+			t.Fatalf("invalid target accepted: %s", subject)
+		}
+	}
 	clockMS := uint64(1000)
 	expiringAuthority := func(context.Context, *sql.Conn) error { clockMS = 10000; return nil }
 	if _, err = live.commitStableAgentPromptQueue(ctx, liveTestID, target, "test", instance, 7, func() uint64 { return clockMS }, observed, expiringAuthority); err == nil {

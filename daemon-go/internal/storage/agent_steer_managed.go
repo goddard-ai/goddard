@@ -80,8 +80,8 @@ func (m *StableRuntimeManager) withManagedAgentSteerUnderControl(ctx context.Con
 		if err != nil {
 			return err
 		}
-		fields, err := strictFields(request.Subject, "type", "taskId", "prompt", "delivery")
-		if err != nil || jsonString(fields["type"]) != "agentPrompt" || jsonString(fields["taskId"]) != target || strings.TrimSpace(jsonString(fields["prompt"])) == "" {
+		fields, err := strictFields(request.Subject, "type", "taskId", "threadId", "provider", "prompt", "delivery")
+		if err != nil || jsonString(fields["type"]) != "agentPrompt" || !matchesPromptTarget(fields, target) || strings.TrimSpace(jsonString(fields["prompt"])) == "" {
 			return errors.New("invalid agent steer request")
 		}
 		if !m.mu.TryLock() {
@@ -148,6 +148,11 @@ func (m *StableRuntimeManager) withManagedAgentSteerUnderControl(ctx context.Con
 			if sourceTrack == nil || targetTrack == nil || sourceState == nil || targetState == nil || sourceTrack.reserved || targetTrack.reserved || sourceTrack.ephemeral || sourceTrack.cold || sourceTrack.missingDetail || sourceTrack.dirty || targetTrack.ephemeral || targetTrack.cold || targetTrack.missingDetail || targetTrack.dirty || sourceTrack.baseline == nil || targetTrack.baseline == nil || !sessionDetailLoaded(sourceState) || !sessionDetailLoaded(targetState) || metadataBool(sourceState, "boss_managed") || metadataBool(sourceState, "incognito") || targetTrack.columns.ArchivedAt != nil || metadataBool(targetState, "boss_managed") || metadataBool(targetState, "incognito") || metadataBool(targetState, "quarantined") {
 				live.mu.Unlock()
 				return ErrSessionWriteConflict
+			}
+			selector, _ := promptSelector(fields)
+			if prepared == nil && selector.thread != "" && !selector.matchesCursor(targetState["provider_cursor"]) {
+				live.mu.Unlock()
+				return errAgentPromptIngressUncertain
 			}
 			senderEvidence := live.agentPromptSenderLocked(source)
 			product := ""

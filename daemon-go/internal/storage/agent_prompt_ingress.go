@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -56,26 +55,15 @@ func (s *LiveSessions) commitCertifiedAgentPromptQueue(ctx context.Context, sour
 	if err != nil {
 		return nil, invalid
 	}
-	var kind, selected, content string
+	var kind, content string
 	delivery, deliveryValid := agentPromptDelivery(fields)
-	if json.Unmarshal(fields["type"], &kind) != nil || kind != "agentPrompt" || json.Unmarshal(fields["taskId"], &selected) != nil || selected != target || json.Unmarshal(fields["prompt"], &content) != nil || !deliveryValid {
+	if json.Unmarshal(fields["type"], &kind) != nil || kind != "agentPrompt" || !matchesPromptTarget(fields, target) || json.Unmarshal(fields["prompt"], &content) != nil || !deliveryValid {
 		return nil, invalid
 	}
 	if delivery == "steer" || (delivery == "interrupt" && (cert == nil || !cert.interruptQueueAllowed)) {
 		return nil, errAgentPromptSteerRequired
 	}
-	if raw := bytes.TrimSpace(fields["threadId"]); len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
-		return nil, invalid
-	}
-	if raw := bytes.TrimSpace(fields["provider"]); len(raw) != 0 && !bytes.Equal(raw, []byte("null")) {
-		var provider string
-		if json.Unmarshal(raw, &provider) != nil {
-			return nil, invalid
-		}
-		if _, ok := canonicalProvider(provider); !ok {
-			return nil, invalid
-		}
-	}
+	selector, _ := promptSelector(fields)
 	outcome := `{"outcome":"completed","result":{"type":"ack"}}`
 	check := func(ctx context.Context, conn *sql.Conn) error {
 		var current bool
@@ -112,7 +100,7 @@ WHERE l.session_id=? AND l.namespace=? AND l.runtime_instance=? AND l.runtime_se
 		}
 		return nil
 	}
-	return s.enqueueAgentPrompt(ctx, target, r.RequestID, source, content, initialMS/1000, check, cert)
+	return s.enqueueAgentPrompt(ctx, target, r.RequestID, source, content, initialMS/1000, check, cert, selector)
 }
 
 // readStableAgentPromptReceipt must be called under a SQLite write reservation
@@ -167,11 +155,8 @@ func readStableAgentPromptReceipt(ctx context.Context, conn *sql.Conn, source st
 	if task != source || sid != session.SessionID || generation < 0 || uint64(generation) != session.Generation || grant != request.GrantID || class != request.Class || subject != string(request.Subject) || deadline != strconv.FormatUint(request.DeadlineMS, 10) || hostNamespace != namespace || hostInstance != instance {
 		return ingressOutcome("failed", "agent prompt request does not match its admission"), true, nil
 	}
-	var command struct {
-		Type   string `json:"type"`
-		TaskID string `json:"taskId"`
-	}
-	if json.Unmarshal(request.Subject, &command) != nil || command.Type != "agentPrompt" || command.TaskID != target {
+	fields, err := strictFields(request.Subject, "type", "taskId", "threadId", "provider")
+	if err != nil || jsonString(fields["type"]) != "agentPrompt" || !matchesPromptTarget(fields, target) {
 		return uncertain(), true, nil
 	}
 	return outcome, true, nil

@@ -44,10 +44,10 @@ func (s *LiveSessions) AgentQueuedMessages(task string) ([]json.RawMessage, erro
 // the sender and ingress identity inside the same transaction as the write.
 // This alone does not start a runtime, drain the queue, or report acceptance.
 func (s *LiveSessions) EnqueueAgentPrompt(ctx context.Context, task, id, sender, content string, now uint64, authorize func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
-	return s.enqueueAgentPrompt(ctx, task, id, sender, content, now, authorize, nil)
+	return s.enqueueAgentPrompt(ctx, task, id, sender, content, now, authorize, nil, agentSelector{})
 }
 
-func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender, content string, now uint64, authorize func(context.Context, *sql.Conn) error, cert *agentPromptRouteCertification) ([]json.RawMessage, error) {
+func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender, content string, now uint64, authorize func(context.Context, *sql.Conn) error, cert *agentPromptRouteCertification, selector agentSelector) ([]json.RawMessage, error) {
 	if s == nil || authorize == nil {
 		return nil, errors.New("agent prompt authority is unavailable")
 	}
@@ -70,6 +70,9 @@ func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender,
 	}
 	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || metadataBool(snapshot, "boss_managed") || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
 		return nil, errors.New("agent prompt target requires reconciliation")
+	}
+	if selector.thread != "" && !selector.matchesCursor(snapshot["provider_cursor"]) {
+		return nil, errAgentPromptIngressUncertain
 	}
 	candidate, agent, err := appendAgentMessage(snapshot, id, &sender, content, now)
 	if err != nil {
