@@ -20,8 +20,9 @@ import (
 )
 
 type bossSummonState struct {
-	SessionID, PersonaID, EmployeePersonaID string
-	Personas                                []struct {
+	boss.CoordinatorRoster
+	PersonaID, EmployeePersonaID string
+	Personas                     []struct {
 		ID             string
 		DefaultPurpose *string
 		Permissions    json.RawMessage
@@ -64,11 +65,23 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			return result, err
 		}
 		var state bossSummonState
-		if len(raw) == 0 || json.Unmarshal(raw, &state) != nil || state.SessionID == "" {
+		if len(raw) == 0 || json.Unmarshal(raw, &state) != nil {
 			return result, errors.New("open the boss before summoning employees")
 		}
-		if caller != "" && caller != state.SessionID {
-			return result, errors.New("only the active Boss chat can summon through agent ingress")
+		supervisor := caller
+		if supervisor == "" {
+			supervisor = state.SessionID
+		}
+		if supervisor == "" {
+			return result, errors.New("open the boss before summoning employees")
+		}
+		if supervisor != state.SessionID {
+			if state.PlanFile(supervisor) == "" {
+				return result, errors.New("only the active Boss chat or a planning session can summon through agent ingress")
+			}
+			if assistant {
+				return result, errors.New("only Boss can summon an Assistant")
+			}
 		}
 		fingerprint, legacyFingerprint, err := backend.BossSummonFingerprints(input)
 		if err != nil {
@@ -177,7 +190,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			return result, err
 		}
 		now := uint64(time.Now().Unix())
-		employee := map[string]any{"sessionId": id, "supervisorId": state.SessionID, "identity": map[string]string{"id": id, "name": "Worker " + id[:8], "avatarSeed": id}, "personaId": personaID,
+		employee := map[string]any{"sessionId": id, "supervisorId": supervisor, "identity": map[string]string{"id": id, "name": "Worker " + id[:8], "avatarSeed": id}, "personaId": personaID,
 			"jobTitle": input.JobTitle, "createdAt": now, "workGoal": input.WorkGoal, "purpose": *purpose, "permissions": permissions, "bossAuthority": input.BossAuthority,
 			"needsAttention": input.NeedsAttention}
 		if !assistant {
