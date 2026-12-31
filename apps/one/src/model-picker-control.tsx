@@ -1,3 +1,4 @@
+import { useDesktopMenuCommand } from './desktop-menu-command'
 import { discoverPickerModels } from './model-discovery'
 import { routingReady } from './auto-route'
 import { supportsRouteEnvironment } from './execution-environment'
@@ -95,6 +96,7 @@ export function ModelPickerControl({
   } | null>(null)
   const suppressClick = useRef(false)
   const blocked = disabled || !client?.connected
+  useDesktopMenuCommand('modelPicker', !blocked, () => open(surface ? null : 'modal'), !!surface)
   const trigger = modelLabel(locale, task, models)
   const all = useMemo(
     () => (surface ? modelRows(locale, task, catalog, slots, recent, parked) : []),

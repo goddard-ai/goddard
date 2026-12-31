@@ -1,3 +1,4 @@
+import { useDesktopMenuCommand } from './desktop-menu-command'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Dialog, Input, VirtualList } from 'one/ui'
 import type { VirtualListHandle } from 'one'
@@ -49,6 +50,15 @@ export function BranchKeyboardPicker(props: Props) {
     const { snapshot, selected, mode } = latest.current
     return branchOptions(snapshot.branches, selected, mode, query, armed)
   }
+  useDesktopMenuCommand('branchPicker', !props.blocked && !creating, () => {
+    if (current.current) show(null)
+    else open(false)
+  }, !!cursor)
+  function open(armed: boolean) {
+    const next = options('', armed)
+    latest.current.refresh()
+    if (next.rows.length) show(next)
+  }
   function choose(index: number) {
     const row = current.current?.rows[index]
     if (!row?.enabled) return
@@ -64,11 +74,6 @@ export function BranchKeyboardPicker(props: Props) {
     // Keep the command registered while the palette owns the keyboard.
     if (props.blocked && cursor) show(null)
     const profile = workspaceKeys(desktopShortcutProfile(), 'branch')
-    function open(armed: boolean) {
-      const next = options('', armed)
-      latest.current.refresh()
-      if (next.rows.length) show(next)
-    }
     const command = { hint: profile.hint, open: () => open(false) }
     if (host) host.current = command
     function down(raw: Event) {

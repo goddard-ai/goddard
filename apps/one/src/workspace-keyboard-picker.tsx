@@ -1,3 +1,4 @@
+import { useDesktopMenuCommand } from './desktop-menu-command'
 import {
   Fragment,
   createContext,
@@ -56,6 +57,16 @@ export function WorkspaceKeyboardPicker({
       }}
     />
   )
+}
+
+function ChoiceMenuCommand({ mode, enabled, open, toggle }: {
+  mode: 'workspace' | 'access'
+  enabled: boolean
+  open: boolean
+  toggle: () => void
+}) {
+  useDesktopMenuCommand(mode === 'workspace' ? 'workspacePicker' : 'modePicker', enabled, toggle, open)
+  return null
 }
 
 export function KeyboardChoicePicker({
@@ -198,7 +209,7 @@ export function KeyboardChoicePicker({
   useLayoutEffect(() => {
     if (cursor) buttons.current[cursor.index]?.focus()
   }, [cursor])
-  return (
+  const dialog = (
     <Dialog.Root
       open={!!cursor}
       onOpenChange={(open) => {
@@ -314,6 +325,19 @@ export function KeyboardChoicePicker({
         </Dialog.Popup>
       </Dialog.Viewport>
     </Dialog.Root>
+  )
+  return (
+    <>
+      {(mode === 'workspace' || mode === 'access') && (
+        <ChoiceMenuCommand
+          mode={mode}
+          enabled={!blocked && !disabled && rows.length > 0}
+          open={!!cursor}
+          toggle={() => show(current.current ? null : openChoices(rows, false))}
+        />
+      )}
+      {dialog}
+    </>
   )
 }
 

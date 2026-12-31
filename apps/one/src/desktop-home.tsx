@@ -177,6 +177,7 @@ import {
 import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
+import { useDesktopMenuCommand } from './desktop-menu-command'
 import { ContextMenu } from 'one/ui'
 import { AppCloseDialog } from './app-close-dialog.macos'
 import { TerminalCloseDialog } from './terminal-close-dialog'
@@ -7158,6 +7159,38 @@ function DesktopWorkspace() {
         rushAttention.dismiss(rushPage)
       }} />
   }
+
+  const menuAvailable = !scriptPicker && !projectPickerOpen && !finderProjectPickerOpen &&
+    promptTemplateBody === null && !imageViewerOpen && !terminalToClose &&
+    !fileFinderOpen && !remoteFinderOpen
+  const fileAvailable = menuAvailable && !commandPaletteOpen && phase === 'connected' && !!connectedClient
+  const viewAvailable = menuAvailable && !commandPaletteOpen && !daemonSettings
+  const taskAvailable = viewAvailable && !selectedTerminalId && !githubPageOpen &&
+    !!(remoteSelected || selectedTask)
+  useDesktopMenuCommand('newTask', fileAvailable, () => newTaskFromSelection())
+  useDesktopMenuCommand('newTaskIn', fileAvailable, () => openTaskProjectPicker())
+  useDesktopMenuCommand('newProject', fileAvailable, () => openProjectPicker())
+  useDesktopMenuCommand('runProjectScript', fileAvailable, () =>
+    workspaceShortcut('run-script', (remoteSelected && !selectedTerminalId
+      ? remoteTerminalFocused.current : focusedTerminalId) || undefined))
+  useDesktopMenuCommand('palette', menuAvailable, () => {
+    setPaletteTerminalId(focusedTerminalId)
+    setCommandPaletteOpen(open => !open)
+  }, !!commandPaletteOpen)
+  useDesktopMenuCommand('sidebar', menuAvailable && !commandPaletteOpen, () => workspaceShortcut('sidebar'))
+  useDesktopMenuCommand('rightPanel', viewAvailable &&
+    panelShortcutAvailable('right', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
+    () => workspaceShortcut('right'))
+  useDesktopMenuCommand('gitPanel', viewAvailable &&
+    panelShortcutAvailable('git', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
+    () => workspaceShortcut('git'))
+  useDesktopMenuCommand('focusComposer', taskAvailable, focusPanelTask)
+  useDesktopMenuCommand('focusTerminal', taskAvailable && (remoteSelected
+    ? !!remoteRow && !remoteRow.task.boss_managed
+    : !!standaloneDock || (!!gitCwd && !draftTask && !selectedTask?.boss_managed)), () => {
+    if (remoteSelected) remoteTerminal.current?.('toggle')
+    else toggleTaskTerminal()
+  })
 
   useCommand('closeSurface', () => {
     const remote = !!remoteSelected && !selectedTerminalId

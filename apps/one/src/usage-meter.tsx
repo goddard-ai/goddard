@@ -1,3 +1,4 @@
+import { useDesktopMenuCommand } from './desktop-menu-command'
 import dialog from './archive-dialog.style'
 import { One } from 'one'
 import { useSnapshot, proxy } from 'onyxia/valtio'
@@ -62,6 +63,7 @@ export function UsageMeter({
   const credits = provider === 'codex' && allowAccountReset && target ? usage?.resetCredits : null
   const confirming =
     !!confirmation && confirmation === meter && !!credits && credits.availableCount > 0 && !blocked
+  useDesktopMenuCommand('usagePanel', !blocked && !confirming, () => setOpen(value => !value), open)
   useEffect(() => {
     if (!confirming) setConfirmation(null)
   }, [confirming])

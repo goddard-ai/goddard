@@ -1,0 +1,1 @@
+- The macOS File and View menus now expose task, project, script, panel, focus and composer controls. Full Screen is grouped with the other window controls.
