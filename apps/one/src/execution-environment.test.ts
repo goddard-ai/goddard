@@ -98,3 +98,27 @@ test('a daemon that loses a sandbox choice cannot start the prompt on the host',
   ).rejects.toThrow('settings changed')
   expect(calls).toEqual(['hydrateSession'])
 })
+
+test('combined access and environment picker keeps a saved chord across both strokes', () => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        {
+          command_id: 'workspace.toggle_environment',
+          operation: 'replace',
+          sequence: [['cmd', 'y'], ['e']],
+        },
+      ],
+    }),
+  ).buffer
+  const keys = effortKeys(bytes, 'access', true)
+  const start = {
+    key: 'y',
+    metaKey: true,
+    shiftKey: false,
+    altKey: false,
+    ctrlKey: false,
+  } as KeyboardEvent
+  expect(keys.match(start)).toBe('prefix')
+  expect(keys.match({ ...start, key: 'e', metaKey: false } as KeyboardEvent)).toBe('environment')
+})

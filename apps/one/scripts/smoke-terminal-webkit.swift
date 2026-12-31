@@ -345,6 +345,14 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         press('D', 'KeyD', {shiftKey: true}) || press('2', 'Digit2', {}) ||
                         press('[', 'BracketLeft', {}) || press(']', 'BracketRight', {}))
                         return 'Task navigation reached the shell.';
+                    const releaseCommand = () => document.dispatchEvent(
+                        new KeyboardEvent('keyup', {key: 'Meta', code: 'MetaLeft', cancelable: true})
+                    );
+                    if (press('.', 'Period', {}) || press('.', 'Period', {repeat: true}) ||
+                        press('ArrowUp', 'ArrowUp', {}) || releaseCommand() || !releaseCommand() ||
+                        press('.', 'Period', {}) || press('Escape', 'Escape', {}) || !releaseCommand() ||
+                        press('>', 'Period', {shiftKey: true}) || !releaseCommand())
+                        return 'Terminal access picker lost a step, cancellation or Command release.';
                     if (press('/', 'Slash', {}) || press('/', 'Slash', {repeat: true}))
                         return 'Choose Model reached the docked shell.';
                     if (press('u', 'KeyU', {}) || press('u', 'KeyU', {repeat: true}))
@@ -465,7 +473,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "modelPicker", "usage", "focusComposer", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

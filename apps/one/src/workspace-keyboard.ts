@@ -4,7 +4,7 @@ import type { FavoriteOption } from './favorite-cycle'
 import type { AgentSession, ProviderModel } from '@waku/client'
 import { modelAndEffort } from './sidebar-model-detail'
 import { requestText, desktopText, type DesktopLocale } from './desktop-language'
-import { resolveShortcut } from './composer-shortcuts'
+import { accessShortcuts, resolveShortcut } from './composer-shortcuts'
 import { shortcutLabel, shortcutSequence, optionLetter } from './shortcut-sequence'
 
 type WorkspaceOption = { kind: 'local' | 'planned' | 'current'; label: string; selected: boolean }
@@ -101,15 +101,13 @@ export function effortKeys(
   environmentEnabled = false,
 ) {
   if (mode === 'access') {
-    const controls = resolveShortcut(bytes, 'workspace.toggle_runtime_mode_picker', '', '', [
-      'secondary',
-      '.',
-    ]).map((keys) => ({ keys, action: 'forward' as const }))
-    const environment = resolveShortcut(bytes, 'workspace.toggle_environment', '', '', [
-      'secondary',
-      'shift',
-      '.',
-    ]).map((keys) => ({ keys, action: 'environment' as const }))
+    const profile = accessShortcuts(bytes)
+    const controls = profile.controls.map((keys) => ({ keys, action: 'forward' as const }))
+    const environment = profile.environment.map((keys) => ({
+      keys,
+      action: 'environment' as const,
+    }))
+    const bindings = environmentEnabled ? [...controls, ...environment] : controls
     const sequence = shortcutSequence<'forward' | 'environment'>()
     return {
       shortcut: controls.at(-1)?.keys,
@@ -126,9 +124,9 @@ export function effortKeys(
                 shiftKey: event.shiftKey,
                 repeat: event.repeat,
               }
-            : event,
+            : optionLetter(event),
           event.isComposing,
-          environmentEnabled ? [...controls, ...environment] : controls,
+          bindings,
         )
       },
     }

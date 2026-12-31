@@ -31,6 +31,14 @@ export function composerShortcuts(
   return resolveShortcut(bytes, 'workspace.focus_composer', context ?? '', '')
 }
 
+export function accessShortcuts(bytes?: ArrayBuffer, context: '' | 'Terminal' = '') {
+  const resolve = shortcutResolver(bytes)
+  return {
+    controls: resolve('workspace.toggle_runtime_mode_picker', context, '', ['secondary', '.']),
+    environment: resolve('workspace.toggle_environment', context, '', ['secondary', 'shift', '.']),
+  }
+}
+
 export function modelPickerShortcuts(bytes?: ArrayBuffer, context: '' | 'Terminal' = '') {
   return resolveShortcut(bytes, 'workspace.toggle_model_picker', context, '', ['secondary', '/'])
 }

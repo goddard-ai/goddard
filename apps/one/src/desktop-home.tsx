@@ -382,7 +382,7 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher, terminalSwitchActions, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
@@ -6992,6 +6992,12 @@ function DesktopWorkspace() {
   }
   const terminalSwitch = useRef<TerminalTaskSwitch | null>(null)
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
+    if (isTerminalAccess(action)) {
+      if (terminalId && taskAvailable && !showWatch && !projectFile && !rushPage &&
+          !transcriptFindOpen && !userInput && !permission && !daemonRequest)
+        activePrompt()?.terminalAccess(action, terminalId)
+      return
+    }
     if (isTerminalSwitch(action)) {
       if (terminalId && !scriptPicker && promptTemplateBody === null)
         terminalSwitch.current?.(terminalSwitchActions[action], terminalId, captureShortcutFocus(terminalId))

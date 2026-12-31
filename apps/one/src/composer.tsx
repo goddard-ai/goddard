@@ -15,6 +15,8 @@ import { pendingGitOperation, watchGitOperation } from './git-operation'
 import { type DispatchAutomatic, canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
 import { type PromptId, promptText, shortLabel, submittedPrompt, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
+import type { TerminalAccess } from './terminal-shortcuts'
+import { AccessCommandHost, type AccessCommand } from './workspace-keyboard-picker'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -90,6 +92,7 @@ export type ComposerPromptHandle = {
   restore(draft: ComposerDraft): boolean
   prepend(text: string): boolean
   insert(text: string, current?: () => boolean): boolean
+  terminalAccess(action: TerminalAccess, pane: string): void
   toggleUsage(restore?: () => void): void
   stopFromTerminal(): void
 }
@@ -220,6 +223,7 @@ function EditableComposer({
     setPasteSubmitWords(preferences.pasteSubmitWords)
   }, [])
   const escapeBlocked = overlayBlocked || terminalFocused
+  const accessCommand = useRef<AccessCommand | null>(null)
   const toggleUsage = useRef<((restore?: () => void) => void) | null>(null)
   const [stopping, setStopping] = useState(false)
   const [escapeArmed, setEscapeArmed] = useState(false)
@@ -294,6 +298,7 @@ function EditableComposer({
     const handle: ComposerPromptHandle = {
       taskId: task.id,
       client,
+      terminalAccess: (action, pane) => accessCommand.current?.(action, pane),
       toggleUsage: (restore) => toggleUsage.current?.(restore),
       stopFromTerminal() {
         if (busy && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
@@ -1385,7 +1390,7 @@ function EditableComposer({
         )}
         <div className={styles.actions}>
           {employeeRoute && <EmployeeDestination route={employeeRoute} disabled={sending || !!uncertain} />}
-          {modelControls}
+          <AccessCommandHost.Provider value={accessCommand}>{modelControls}</AccessCommandHost.Provider>
           {task.incognito && (
             <IncognitoChip
               disabled={!editable || sending || sendBlocked}

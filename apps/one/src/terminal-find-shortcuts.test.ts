@@ -301,3 +301,39 @@ test('model picker only opens from a docked task and uses the saved forward bind
     'modelPicker',
   )
 })
+
+test('only a docked access cycle commits on Command release, once', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  const period = { ...find, key: '.', code: 'Period' }
+  const release = { key: 'Meta', metaKey: false }
+  expect(grid.match(period, false)).toBeNull()
+  expect(grid.match({ ...plain, key: '.' }, false, true)).toBeNull()
+  expect(grid.match(period, false, true)).toBe('access-cycle')
+  expect(grid.match({ ...period, repeat: true }, false, true)).toBe('prefix')
+  expect(grid.match(period, false, true)).toBe('access-cycle')
+  expect(grid.match({ ...find, key: 'ArrowUp' }, false, true)).toBe('access-up')
+  expect(grid.releaseAccess({ key: 'Shift', metaKey: true })).toBe(false)
+  expect(grid.releaseAccess(release)).toBe(true)
+  expect(grid.releaseAccess(release)).toBe(false)
+  expect(grid.match(period, false, true)).toBe('access-cycle')
+  expect(grid.match(escape, false, true)).toBe('access-cancel')
+  expect(grid.releaseAccess(release)).toBe(false)
+  expect(grid.match({ ...period, key: '>', shiftKey: true }, false, true)).toBe('environment-open')
+  expect(grid.releaseAccess(release)).toBe(false)
+  expect(grid.match(period, false, true)).toBe('access-cycle')
+  grid.reset()
+  expect(grid.releaseAccess(release)).toBe(false)
+})
+
+test('terminal access remaps with no Command hold open without arming a change', () => {
+  const bytes = profile({
+    command_id: 'workspace.toggle_runtime_mode_picker',
+    operation: 'replace',
+    sequence: [['ctrl', 'y'], ['a']],
+  })
+  const grid = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(grid.match({ ...find, key: '.' }, false, true)).toBeNull()
+  expect(grid.match({ ...plain, key: 'y', ctrlKey: true }, false, true)).toBe('prefix')
+  expect(grid.match({ ...plain, key: 'a' }, false, true)).toBe('access-open')
+  expect(grid.switching()).toBe(false)
+})

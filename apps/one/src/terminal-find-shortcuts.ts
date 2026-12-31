@@ -1,5 +1,6 @@
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import {
+  accessShortcuts,
   composerShortcuts,
   modelPickerShortcuts,
   shortcutResolver,
@@ -46,6 +47,7 @@ export function terminalGridBindings(
     'n',
   ])
   const navigation = taskNavigationProfile(bytes)
+  const access = accessShortcuts(bytes, 'Terminal')
   return [
     ...commands,
     ...fileShortcuts(bytes).bindings,
@@ -59,6 +61,12 @@ export function terminalGridBindings(
         ? [{ action: shortcut, keys, switcherOnly: !navigation.cycle.includes(row) }]
         : []
     }),
+    ...access.controls.map((keys) => ({ action: 'access-open' as const, keys, dockedOnly: true })),
+    ...access.environment.map((keys) => ({
+      action: 'environment-open' as const,
+      keys,
+      dockedOnly: true,
+    })),
     ...modelPickerShortcuts(bytes, 'Terminal').map((keys) => ({
       action: 'modelPicker' as const,
       keys,
@@ -95,13 +103,20 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   // A fast Control release or another Tab can precede native overlay focus.
   // Once WebKit loses focus the desktop switcher owns subsequent input.
   let switching = false
+  let cyclingAccess = false
   function reset() {
     switching = false
+    cyclingAccess = false
     sequence.reset()
   }
   return {
     reset,
-    switching: () => switching,
+    switching: () => switching || cyclingAccess,
+    releaseAccess(event: Pick<KeyboardEvent, 'key' | 'metaKey'>) {
+      if (!cyclingAccess || event.metaKey || event.key !== 'Meta') return false
+      reset()
+      return true
+    },
     release(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'>) {
       if (!switching || !releasesTaskSwitch(event)) return false
       reset()
@@ -113,12 +128,38 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
         if (action === 'switch-confirm' || action === 'switch-cancel') reset()
         return action ?? 'prefix'
       }
+      if (cyclingAccess && !event.isComposing) {
+        if (event.key === 'ArrowUp') return 'access-up'
+        if (event.key === 'ArrowDown') return 'access-down'
+        if (event.key === 'Escape' || event.key === 'Enter') {
+          reset()
+          return event.key === 'Escape' ? 'access-cancel' : 'access-release'
+        }
+      }
       const active = docked ? dock : standalone
       const action = sequence.match(
-        optionLetter(event),
+        event.code === 'Period' && event.key === '>'
+          ? {
+              key: '.',
+              metaKey: event.metaKey,
+              ctrlKey: event.ctrlKey,
+              altKey: event.altKey,
+              shiftKey: event.shiftKey,
+              repeat: event.repeat,
+              defaultPrevented: event.defaultPrevented,
+            }
+          : optionLetter(event),
         !!event.isComposing,
         searching ? active.searching : active.idle,
       )
+      if (action === 'access-open' && event.metaKey) {
+        cyclingAccess = true
+        return 'access-cycle'
+      }
+      if (cyclingAccess) {
+        if (action !== 'environment-open') return 'prefix'
+        reset()
+      }
       // Bare remaps have no modifier release to end a handoff if there are
       // no switchable tasks. Let the native overlay own those immediately.
       if (action === 'switch-forward' || action === 'switch-backward')

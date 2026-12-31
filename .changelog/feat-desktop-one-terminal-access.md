@@ -1,0 +1,1 @@
+- In One, use Command-period in a docked terminal to cycle task access modes, or Shift-Command-period to open the combined access and environment picker when available.

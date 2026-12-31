@@ -32,7 +32,29 @@ export function isTerminalNavigation(action: unknown): action is TerminalNavigat
   )
 }
 
+export type TerminalAccess =
+  | 'access-cycle'
+  | 'access-open'
+  | 'environment-open'
+  | 'access-release'
+  | 'access-cancel'
+  | 'access-up'
+  | 'access-down'
+
+export function isTerminalAccess(action: unknown): action is TerminalAccess {
+  return (
+    action === 'access-cycle' ||
+    action === 'access-open' ||
+    action === 'environment-open' ||
+    action === 'access-release' ||
+    action === 'access-cancel' ||
+    action === 'access-up' ||
+    action === 'access-down'
+  )
+}
+
 export type WorkspaceShortcut =
+  | TerminalAccess
   | TerminalSwitchAction
   | TerminalNavigation
   | 'modelPicker'
@@ -52,6 +74,7 @@ export type WorkspaceShortcut =
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
+    isTerminalAccess(action) ||
     isTerminalSwitch(action) ||
     isTerminalNavigation(action) ||
     action === 'modelPicker' ||

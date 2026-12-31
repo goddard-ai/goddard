@@ -1,3 +1,4 @@
+import type { TerminalAccess } from './terminal-shortcuts'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import {
   Fragment,
@@ -29,6 +30,8 @@ import {
 } from './workspace-keyboard'
 import styles from './workspace-keyboard-picker.style'
 
+export type AccessCommand = (action: TerminalAccess, pane: string) => void
+export const AccessCommandHost = createContext<RefObject<AccessCommand | null> | null>(null)
 export type WorkspaceCommand = { hint?: string; open(): void }
 export const WorkspaceCommandHost = createContext<RefObject<WorkspaceCommand | null> | null>(null)
 const Row = createButton(() => styles.row)
@@ -59,13 +62,23 @@ export function WorkspaceKeyboardPicker({
   )
 }
 
-function ChoiceMenuCommand({ mode, enabled, open, toggle }: {
+function ChoiceMenuCommand({
+  mode,
+  enabled,
+  open,
+  toggle,
+}: {
   mode: 'workspace' | 'access'
   enabled: boolean
   open: boolean
   toggle: () => void
 }) {
-  useDesktopMenuCommand(mode === 'workspace' ? 'workspacePicker' : 'modePicker', enabled, toggle, open)
+  useDesktopMenuCommand(
+    mode === 'workspace' ? 'workspacePicker' : 'modePicker',
+    enabled,
+    toggle,
+    open,
+  )
   return null
 }
 
@@ -87,6 +100,8 @@ export function KeyboardChoicePicker({
   terminalFocused?: () => boolean
 }) {
   const locale = useContext(DesktopLanguage)
+  const accessHost = useContext(AccessCommandHost)
+  const terminalPane = useRef<string | null>(null)
   const latest = useRef({ choose, rows, disabled, terminalFocused })
   useLayoutEffect(() => {
     latest.current = { choose, rows, disabled, terminalFocused }
@@ -96,6 +111,7 @@ export function KeyboardChoicePicker({
   // A release can reach the document before React has mounted the dialog.
   const current = useRef<ChoiceCursor | null>(null)
   function show(next: ChoiceCursor | null) {
+    if (!next?.armed) terminalPane.current = null
     current.current = next
     setCursor(next)
   }
@@ -137,6 +153,42 @@ export function KeyboardChoicePicker({
       profile.reset()
       if (current.current) show(null)
     }
+    function openAccess(held: boolean) {
+      const rows = latest.current.rows
+      const cursor = current.current ?? openChoices(rows, false)
+      show(
+        held && !latest.current.disabled
+          ? stepAccess({ ...cursor, armed: true })
+          : openChoices(rows, false),
+      )
+    }
+    const terminalAccess: AccessCommand = (action, pane) => {
+      const active = current.current
+      if (blocked || (active && terminalPane.current !== pane)) return
+      if (action === 'access-up' || action === 'access-down') {
+        if (active?.armed) show(stepChoice(active, action === 'access-up' ? -1 : 1))
+        return
+      }
+      if (action === 'access-release' || action === 'access-cancel') {
+        if (active?.armed && terminalPane.current === pane)
+          finish(action === 'access-release' ? active.index : undefined)
+        return
+      }
+      if (
+        !active &&
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      )
+        return
+      if (action === 'environment-open' && !environmentEnabled) {
+        if (active?.armed) finish()
+        return
+      }
+      terminalPane.current = pane
+      openAccess(action === 'access-cycle')
+    }
+    if (mode === 'access' && accessHost && !blocked) accessHost.current = terminalAccess
     function down(raw: Event) {
       const e = raw as KeyboardEvent
       const active = current.current
@@ -168,8 +220,7 @@ export function KeyboardChoicePicker({
       if (match) {
         const armed = held(e) && !(mode === 'access' && latest.current.disabled)
         if (mode === 'access' && armed) {
-          const cursor = active ?? openChoices(latest.current.rows, false)
-          show(stepAccess({ ...cursor, armed }))
+          openAccess(true)
           return
         }
         const direction = match === 'backward' ? -1 : 1
@@ -201,11 +252,12 @@ export function KeyboardChoicePicker({
     window.addEventListener('blur', blur)
     return () => {
       if (host?.current === command) host.current = null
+      if (accessHost?.current === terminalAccess) accessHost.current = null
       document.removeEventListener('keydown', down, true)
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
     }
-  }, [host, blocked, mode, environmentEnabled])
+  }, [host, accessHost, blocked, mode, environmentEnabled])
   useLayoutEffect(() => {
     if (cursor) buttons.current[cursor.index]?.focus()
   }, [cursor])

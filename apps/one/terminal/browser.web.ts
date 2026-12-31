@@ -148,10 +148,12 @@ document.addEventListener('focusout', () => {
   send({ type: 'focus', focused: false })
 })
 document.addEventListener('keyup', (event) => {
-  if (!shortcuts.release(event)) return
+  const shortcut = shortcuts.releaseAccess(event) ? 'access-release'
+    : shortcuts.release(event) ? 'switch-confirm' : null
+  if (!shortcut) return
   event.preventDefault()
   event.stopImmediatePropagation()
-  send({ type: 'shortcut', shortcut: 'switch-confirm' })
+  send({ type: 'shortcut', shortcut })
 }, true)
 document.addEventListener(
   'keydown',
