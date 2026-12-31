@@ -87,7 +87,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
-	case "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
+	case "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.EditRoster == nil {
 			return nil, errors.New("Boss edits are unavailable")
 		}
@@ -95,6 +95,8 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		switch kind {
 		case "rename":
 			keys = []string{"type", "name"}
+		case "deletePersona":
+			keys = []string{"type", "personaId"}
 		case "setEmployeeIcon":
 			keys = []string{"type", "sessionId", "icon"}
 		case "renameEmployee":

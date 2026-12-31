@@ -60,6 +60,8 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 		}
 		now := time.Now().Unix()
 		switch kind {
+		case "deletePersona":
+			err = deletePersona(state, op)
 		case "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle":
 			err = editIdentity(state, op, kind, caller)
 		case "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
