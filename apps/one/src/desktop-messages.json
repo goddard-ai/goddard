@@ -8739,6 +8739,46 @@
     "ja": "プロジェクトを変更…",
     "zh-CN": "更换项目…"
   },
+  "session.workspace_recovery_needed": {
+    "en": "This task's workspace needs to be recovered. Your prompt has been kept.",
+    "ja": "このタスクのワークスペースを復旧する必要があります。プロンプトは保持されています。",
+    "zh-CN": "需要恢复此任务的工作区。你的提示已保留。"
+  },
+  "session.recover_workspace": {
+    "en": "Recover workspace…",
+    "ja": "ワークスペースを復旧…",
+    "zh-CN": "恢复工作区…"
+  },
+  "session.workspace_recovery_detail": {
+    "en": "Choose the existing checkout to keep all its files, or restore a workspace from this task's latest saved snapshot. Restoration cannot recover changes made after that snapshot. Pending prompts are kept until you continue.",
+    "ja": "すべてのファイルを保持するには既存のチェックアウトを選択してください。または、このタスクの最新の保存済みスナップショットからワークスペースを復元できます。スナップショットの作成後に行った変更は復元されません。送信待ちのプロンプトは、続行するまで保持されます。",
+    "zh-CN": "选择现有的检出目录以保留所有文件，或从此任务最近保存的快照中恢复工作区。快照创建后的更改无法恢复。待发送的提示会保留到你继续为止。"
+  },
+  "session.locate_worktree": {
+    "en": "Choose existing worktree…",
+    "ja": "既存のワークツリーを選択…",
+    "zh-CN": "选择现有工作树…"
+  },
+  "session.restore_task_workspace": {
+    "en": "Restore saved workspace",
+    "ja": "保存済みのワークスペースを復元",
+    "zh-CN": "还原已保存的工作区"
+  },
+  "session.more_recovery_worktrees": {
+    "en": "More worktrees…",
+    "ja": "ほかのワークツリー…",
+    "zh-CN": "更多工作树…"
+  },
+  "session.workspace_recovered": {
+    "en": "Workspace recovered. You can send your prompt again.",
+    "ja": "ワークスペースを復旧しました。プロンプトを再送信できます。",
+    "zh-CN": "工作区已恢复。你可以重新发送提示。"
+  },
+  "session.workspace_recovery_failed": {
+    "en": "Workspace recovery failed: %{error}",
+    "ja": "ワークスペースを復旧できませんでした：%{error}",
+    "zh-CN": "工作区恢复失败：%{error}"
+  },
   "terminal.go_to_primary_checkout": {
     "en": "Terminal: Go to primary .git checkout root",
     "ja": "ターミナル：主チェックアウトのルート（.git）へ移動",

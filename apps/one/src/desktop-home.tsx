@@ -370,6 +370,7 @@ import { archivableTask, removeArchivedTask, undoTaskArchive } from './task-arch
 import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
+import { TaskWorkspaceRecovery } from './task-workspace-recovery-dialog'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelCommandHost } from './model-picker-control'
 import { modelCommandForPrompt, type ModelCommand } from './model-picker'
@@ -11422,6 +11423,11 @@ function DesktopWorkspace() {
             }
           }}
         />
+      )}
+      {panelClient && panelTask && pullProjectPath && !selectedTerminalId && !githubPageOpen && !projectFile && (
+        <TaskWorkspaceRecovery key={JSON.stringify([chatDaemon, panelTask.id, pullProjectPath])}
+          client={panelClient} task={panelTask as AgentSession} project={pullProjectPath}
+          current={chatParentCurrent} refresh={refreshSideChats} notify={pushNotice} />
       )}
       {!archive.failure && !archive.preparing && !recoveryWarnings.length && taskToastVisible && (
         <TaskToast

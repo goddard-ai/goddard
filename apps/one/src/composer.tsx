@@ -57,6 +57,7 @@ import { PlanApprovalChip, PlanApprovalContext, SealedPlan } from './plan-approv
 import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
+import { WorkspaceRecoveryRequired } from './task-workspace-recovery'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
@@ -791,7 +792,8 @@ function EditableComposer({
         )
       if (!task.incognito && (!draftProjectId || onFirstPromptResolved))
         store.notePendingQueueSave(draftTarget.id, version)
-      setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
+      if (!(cause instanceof WorkspaceRecoveryRequired && cause.announced))
+        setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
       store.endSend(task.id)
     }
@@ -904,7 +906,8 @@ function EditableComposer({
       if (cause instanceof PromptDeliveryUncertainError)
         store.markUncertain(task.id, cause.messageId, version)
       if (!task.incognito) store.notePendingQueueSave(draftTarget.id, version)
-      setSendError(cause instanceof Error ? cause.message : 'Could not continue the task.')
+      if (!(cause instanceof WorkspaceRecoveryRequired && cause.announced))
+        setSendError(cause instanceof Error ? cause.message : 'Could not continue the task.')
     } finally {
       store.endSend(task.id)
     }

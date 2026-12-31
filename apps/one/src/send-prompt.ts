@@ -1,3 +1,4 @@
+import { recoverAssignedWorkspace } from './task-workspace-recovery'
 import { promptSubmitted } from './prompt-landing'
 import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
@@ -235,6 +236,13 @@ async function submitPrompt(
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   assertPromptTarget(selected, task, prepared)
+  // Only the prepared first turn owns permission to create a checkout.
+  // Older sessions can still carry the original draft intent after a restart.
+  if (!prepared && task.workspace?.kind === 'newWorktree') {
+    task = await recoverAssignedWorkspace(client, task, assertConnection)
+    selected = { ...selected, workspace: task.workspace }
+    assertPromptTarget(selected, task)
+  }
   if (review) await checkReview(client, selected, task)
   const continuation = continuing && !review ? checkContinuation(selected, task, continuing === 'settled') : undefined
   const parked = continuation?.queued
@@ -298,7 +306,9 @@ async function submitPrompt(
   if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
     throw new Error('The project checkout changed after the worktree was created.')
   if (task.workspace?.kind === 'newWorktree') {
-    task = prepared?.materializedWorktree
+    if (!prepared || task.turns.length !== 1 || task.provider_cursor)
+      throw new PreparedTaskChangedError('The task needs its original checkout before sending.')
+    task = prepared.materializedWorktree
       ? { ...task, workspace: prepared.materializedWorktree.workspace }
       : await createDraftWorktree(client, task, project.path, assertConnection, prepared?.worktreeOptions)
     if (task.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')

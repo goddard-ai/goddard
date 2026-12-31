@@ -1,0 +1,1 @@
+- One now looks up the original checkout before resuming a task and offers to reconnect an existing checkout or restore a saved snapshot when the assignment is missing.
