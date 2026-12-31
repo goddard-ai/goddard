@@ -253,6 +253,7 @@ export function RemoteTranscript({
   const catalog = host?.catalog
   const task =
     catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
+  const inspecting = task?.archived_at != null
   const checked = useRef<typeof search | null>(null)
   const parkedPosition = identity && sessionId
     ? selection.position(identity, sessionId) ?? positionStorage?.positions.get(sessionId)
@@ -308,29 +309,29 @@ export function RemoteTranscript({
   }, [workspace, hostId, identity, drafts])
   const [binding, setBinding] = useState<{ identity: object; queue: RemoteQueue } | null>(null)
   const [, changed] = useState(0)
-  const queue = binding && binding.identity === identity ? binding.queue : null
-  const checkpoints = hostId && identity ? workspace.catalogs.followUps.checkpointsFor(hostId, identity) : null
+  const queue = !inspecting && binding && binding.identity === identity ? binding.queue : null
+  const checkpoints = !inspecting && hostId && identity ? workspace.catalogs.followUps.checkpointsFor(hostId, identity) : null
   const transcriptCheckpoint = useTranscriptCheckpoint(
     checkpoints, sessionId,
     sessionId ? queue?.queues[sessionId] as readonly QueuedMessage[] | undefined : undefined,
   )
   useEffect(() => {
-    if (!hostId || !identity || !sessionId) return
+    if (inspecting || !hostId || !identity || !sessionId) return
     const queue = workspace.catalogs.followUps.watch(hostId, identity, sessionId)
     if (!queue) return
     setBinding({ identity, queue })
     return subscribe(queue, () => changed((n) => n + 1))
-  }, [workspace, hostId, identity, sessionId])
+  }, [workspace, hostId, identity, sessionId, inspecting])
   useEffect(() => {
     if (activeLive) queue?.observeLive(activeLive.session)
   }, [queue, activeLive])
   const forkScope = useRemoteTreeScope(workspace.remotes, hostId, identity || null)
   const landingCheckout = git ? JSON.stringify([git.target.daemon, git.target.cwd]) : null
   const gitOwner = useRemoteGitOwner(landingCheckout, forkScope)
-  const forkRecovery = useForkRecovery(forkScope, task?.id ?? null, !!task?.incognito)
+  const forkRecovery = useForkRecovery(forkScope, inspecting ? null : task?.id ?? null, !!task?.incognito)
   useEffect(() => setForkRecoveryMessage(null), [identity, sessionId])
   const replies = identity ? workspace.catalogs.repliesFor(identity) : undefined
-  const reading = !!data && !offline && !connecting && !searching
+  const reading = !inspecting && !!data && !offline && !connecting && !searching
   useEffect(() => {
     if (!reading || !client || !hostId || !task || !replies) return
     return watchTaskRead(
@@ -536,7 +537,7 @@ export function RemoteTranscript({
           <TaskLoadingMark key={key} started={transcript.taskId === sessionId ? transcript.loadingSince : null} />
         ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
-            greeting={() => (
+            greeting={inspecting ? undefined : () => (
               <NewTaskGreeting
                 saved
                 client={client}
@@ -598,7 +599,7 @@ export function RemoteTranscript({
             }}
             client={client}
             task={task as AgentSession}
-            onComposeMessage={(text) => {
+            onComposeMessage={inspecting ? undefined : (text) => {
               const catalog = workspace.remotes.state.hosts[hostId]?.catalog
               const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
               if (!current() || !latest || !!latest.incognito !== !!task.incognito) return
@@ -669,7 +670,7 @@ export function RemoteTranscript({
                 setForkRecoveryMessage('Could not clear fork recovery. Check local storage and retry.')
               }
             }}
-            onFork={(turnCount, turnId, historyGeneration) =>
+            onFork={inspecting ? undefined : (turnCount, turnId, historyGeneration) =>
               void forks.fork(
                 hostId, identity, sessionId, { turnCount, turnId, historyGeneration }, forkRecovery,
               )
@@ -765,7 +766,7 @@ export function RemoteTranscript({
             focus={() => { if (current()) setFocus(n => (n ?? 0) + 1) }}
           />
         )}
-        <TranscriptAnnotationOffer
+        {!inspecting && <TranscriptAnnotationOffer
           key={JSON.stringify([remoteFinderEditorOwner(identity), sessionId, !!task.incognito, 'annotation'])}
           owner={body}
           focus={() => setFocus((n) => (n ?? 0) + 1)}
@@ -777,10 +778,10 @@ export function RemoteTranscript({
             const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
             return current() && !!latest && !!latest.incognito === !!task.incognito
           }}
-        />
+        />}
         {taskLinkError && <div role="alert">{taskLinkError}</div>}
         {annotationError && <div role="alert">{annotationError}</div>}
-        <ModelOptions
+        {!inspecting && <ModelOptions
             accessScope={forkScope}
             transcriptReady={!!data}
             key={key + ':options'}
@@ -838,7 +839,7 @@ export function RemoteTranscript({
           client={client}
           {...actions}
         />
-        </ModelOptions>
+        </ModelOptions>}
       </div>
     </>
   )

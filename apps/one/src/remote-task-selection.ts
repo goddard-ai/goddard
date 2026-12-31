@@ -114,12 +114,15 @@ export function createRemoteTaskSelection(
         if (landingTarget) void landingTranscript.open(client, selected.sessionId, landingTarget)
       }
     }
-    if (client) void live.open(client, current.task as AgentSession)
+    if (client && !selected.inspection) void live.open(client, current.task as AgentSession)
   }
 
   const unsubscribe = subscribe(hosts, sync, true)
   return {
     state: readonly(state),
+    get inspection() {
+      return selected?.inspection ? { identity: selected.identity, client } : null
+    },
     transcript,
     landingTranscript,
     live,
@@ -197,7 +200,8 @@ export function createRemoteTaskSelection(
         const opened = await connect(target)
         if (request !== generation || !current() || resolve(target)?.client !== opened.client)
           return false
-        if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId)
+        if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId ||
+            !!selected?.inspection !== !!target.inspection)
           client = null
         clearLanding()
         draftCurrent = null

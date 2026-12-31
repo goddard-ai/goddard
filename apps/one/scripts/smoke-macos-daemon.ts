@@ -66,6 +66,7 @@ import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from 
 import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
+import { remoteTaskVisit } from '../src/remote-palette'
 import { sidebarDormancyTargets } from '../src/sidebar-selection'
 import { sidebarTaskDormant } from '../src/sidebar-tasks'
 import { restoreDormantWorkspace } from '../src/restore-dormant-workspace'
@@ -3417,6 +3418,34 @@ async function checkRemoteArchiveBatch(client: WakuClient, project: Project, add
     if (pending.length !== ids.length || pending.some((task, index) => task.id !== ids[index]) ||
         catalogs.remoteSidebarTasks().some(row => ids.includes(row.task.id)))
       throw new Error('Remote archive did not retain both receipts in order.')
+    const source = pending[0]!
+    const identity = remotes.identityFor(host.id)!
+    const inspection = remoteTaskVisit(host.id, identity, source, 'inspect')
+    if (!await catalogs.selection.select(inspection)) throw new Error('Could not inspect the archived source.')
+    const { transcript, live } = catalogs.selection
+    const deadline = Date.now() + 5000
+    while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)
+    const data = transcript.data
+    if (live.taskId || data?.kind !== 'window' || data.window.sessionId !== source.id ||
+        !data.window.entries.some(entry => entry.data.kind === 'message' &&
+          entry.data.message.id === tasks[0]!.messages[0]!.id))
+      throw new Error('Inspection did not open the saved transcript without a runtime.')
+    const reader = catalogs.selection.inspection
+    if (!reader?.client || reader.identity !== identity || reader.client !== remotes.clientFor(host.id))
+      throw new Error('Inspection search is not bound to its original remote client.')
+    const message = tasks[0]!.messages[0]!.id
+    catalogs.selection.reveal(message, catalogs.selection.captureVisit(host.id, source.id, reader.client))
+    const landing = catalogs.selection.landingTranscript
+    while (landing.loading && Date.now() < deadline) await Bun.sleep(25)
+    if (landing.data?.kind !== 'window' || landing.data.window.sessionId !== source.id ||
+        !landing.data.window.entries.some(entry => entry.data.kind === 'message' && entry.data.message.id === message))
+      throw new Error('Inspection could not navigate to a saved message.')
+    const inspected = await client.request({ type: 'loadTaskState' })
+    const unchanged = inspected.type === 'taskState' && inspected.sessions.find(row => row.id === source.id)
+    if (!unchanged || unchanged.archived_at !== source.archived_at ||
+        unchanged.metadata_revision !== source.metadata_revision || catalogs.remoteTaskDirectory(inspection))
+      throw new Error('Inspecting an archived task changed its receipt or exposed a working directory.')
+    console.log('Archived remote source opened without activating or restoring the task.')
     for (const receipt of pending) {
       const owner = batch.remoteFor(receipt)
       if (!owner) throw new Error('Lost the remote task restore callback.')
@@ -3427,7 +3456,7 @@ async function checkRemoteArchiveBatch(client: WakuClient, project: Project, add
       batch.forget([restored], owner.identity)
     }
     const state = await client.request({ type: 'loadTaskState' })
-    if (batch.receipts.length || state.type !== 'taskState' ||
+    if (catalogs.selection.state.sessionId || batch.receipts.length || state.type !== 'taskState' ||
         ids.some(id => state.sessions.filter(task => task.id === id && task.archived_at == null).length !== 1 ||
           catalogs.remoteSidebarTasks().filter(row => row.task.id === id).length !== 1))
       throw new Error('Remote Undo did not restore both tasks to the catalog and sidebar.')

@@ -1,0 +1,1 @@
+- In One, opening an archived source task from a remote Boss commit shows its saved transcript without restoring the task or starting a runtime.

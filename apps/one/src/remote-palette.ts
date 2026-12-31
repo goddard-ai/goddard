@@ -21,10 +21,12 @@ export function remoteTaskVisit(
   identity: object,
   task: Pick<AgentSession, 'id' | 'project_id' | 'archived_at' | 'metadata_revision' |
     'boss_managed' | 'friend_peer_id' | 'side_chat_of'>,
+  mode: 'visit' | 'inspect' = 'visit',
 ): RemoteTaskTarget {
   const target = { hostId, identity, projectId: task.project_id, sessionId: task.id }
-  if (task.archived_at == null || task.boss_managed || task.friend_peer_id || task.side_chat_of)
-    return target
+  if (task.archived_at == null || task.friend_peer_id || task.side_chat_of) return target
+  if (mode === 'inspect' || task.boss_managed)
+    return { ...target, inspection: { at: task.archived_at, revision: task.metadata_revision ?? 0 } }
   return { ...target, archive: { at: task.archived_at, revision: task.metadata_revision ?? 0 } }
 }
 

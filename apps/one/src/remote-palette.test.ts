@@ -49,9 +49,13 @@ test('only ordinary archived task visits request restoration', () => {
   const row = { id: 'same', project_id: 'repo' }
   const archived = { ...row, archived_at: 123, metadata_revision: 9 }
   expect(remoteTaskVisit('east', identity, archived).archive).toEqual({ at: 123, revision: 9 })
+  const inspection = remoteTaskVisit('east', identity, archived, 'inspect')
+  expect(inspection.archive).toBeUndefined()
+  expect(inspection.inspection).toEqual({ at: 123, revision: 9 })
+  expect(remoteTaskVisit('east', identity, { ...archived, boss_managed: true })).toEqual(inspection)
+  expect(remoteTaskVisit('east', identity, row, 'inspect')).toEqual(remoteTaskVisit('east', identity, row))
   for (const task of [
     row,
-    { ...archived, boss_managed: true },
     { ...archived, friend_peer_id: 'peer' },
     { ...archived, side_chat_of: 'parent' },
   ]) {

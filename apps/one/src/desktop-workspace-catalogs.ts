@@ -24,6 +24,7 @@ export type RemoteTaskTarget = {
   projectId: string
   sessionId: string
   archive?: { at: number; revision: number }
+  inspection?: { at: number; revision: number }
 }
 
 /** Maintain owner-scoped routing from the catalogs the shell has actually observed. */
@@ -94,10 +95,20 @@ export function createDesktopWorkspaceCatalogs(
     return { task, client }
   }
 
+  // Inspection can read the exact archived record, but must never authorize
+  // a placement change, rename or restore through currentTask.
+  function selectedTask(target: RemoteTaskTarget) {
+    const receipt = target.inspection
+    if (!receipt) return currentTask(target)
+    const row = currentTask(target, true)
+    return row && !target.archive && row.task.archived_at === receipt.at &&
+      (row.task.metadata_revision ?? 0) === receipt.revision ? row : null
+  }
+
   async function connectRemoteTask(target: RemoteTaskTarget) {
     const { hostId, identity, sessionId } = target
     if (remotes.identityFor(hostId) !== identity) throw new Error('The remote host has changed.')
-    if (!currentTask(target, !!target.archive))
+    if (target.inspection ? !selectedTask(target) : !currentTask(target, !!target.archive))
       throw new Error('Could not connect to this remote task.')
     if (remotes.state.hosts[hostId]?.phase !== 'connected' || !remotes.clientFor(hostId))
       await remotes.connect(hostId, true)
@@ -126,7 +137,7 @@ export function createDesktopWorkspaceCatalogs(
         if (current()) await remotes.connect(hostId)
       }
     }
-    const result = currentTask(target)
+    const result = selectedTask(target)
     if (!result?.client) throw new Error('Could not connect to this remote task.')
     return {
       task: result.task,
@@ -136,7 +147,7 @@ export function createDesktopWorkspaceCatalogs(
 
   const unsubscribe = subscribe(remotes.state, sync, true)
   sync()
-  const selection = createRemoteTaskSelection(remotes.state, connectRemoteTask, currentTask)
+  const selection = createRemoteTaskSelection(remotes.state, connectRemoteTask, selectedTask)
   const followUps = createRemoteFollowUps(remotes, selection)
   const archives = createRemoteArchives(remotes, selection, followUps)
   return {

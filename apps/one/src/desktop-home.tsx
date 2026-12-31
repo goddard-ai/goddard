@@ -2829,10 +2829,15 @@ function DesktopWorkspace() {
     ? remoteWorkspace.remotes.clientFor(remoteRow.target.hostId) : activeRemoteDraft?.client
   const findTask = remoteSelected ? remoteRow?.task : viewedTask
   const findClient = remoteSelected ? remoteFinderClient : connectedClient
-  const findKey = findTask ? remoteSelected ?? `local:${findTask.id}` : null
+  // Inspection supports transcript search without granting the Git shortcuts
+  // below a working directory or client for the archived task.
+  const inspection = remoteSelected && !selectedTerminalId
+    ? remoteWorkspace?.catalogs.selection.inspection : null
+  const transcriptClient = inspection ? inspection.client : findClient
+  const findKey = inspection ? remoteSelected : findTask ? remoteSelected ?? `local:${findTask.id}` : null
   const transcriptFindOwner = useMemo(
-    () => findKey && findClient ? { task: findKey, client: findClient } : null,
-    [findKey, findClient, findTask?.incognito, remoteRow?.target.identity],
+    () => findKey && transcriptClient ? { task: findKey, client: transcriptClient } : null,
+    [findKey, transcriptClient, findTask?.incognito, remoteRow?.target.identity, inspection?.identity],
   )
   const transcriptFindOpen = transcriptFind !== null && transcriptFind.owner === transcriptFindOwner
   // Never send a previous task's query to another daemon.
@@ -8058,7 +8063,7 @@ function DesktopWorkspace() {
           const catalog = remoteWorkspace?.remotes.state.hosts[hostId]?.catalog
           const task = catalog?.sessions.find(row => row.id === successor)
           if (!task) return unavailable()
-          return openRemoteTask(remoteTaskVisit(hostId, identity, task))
+          return openRemoteTask(remoteTaskVisit(hostId, identity, task, 'inspect'))
         }
         void select().then(opened => {
           if (opened && stillAssigned() && roster.recipients[successor]?.identity.id === next.identity.id)
@@ -10032,7 +10037,7 @@ function DesktopWorkspace() {
             }
             const identity = remoteWorkspace?.catalogs.identityFor(owner.host)
             const task = remoteWorkspace?.catalogs.hosts[owner.host]?.catalog?.sessions.find(item => item.id === commit.taskId)
-            if (identity && task) void openRemoteTask(remoteTaskVisit(owner.host, identity, task))
+            if (identity && task) void openRemoteTask(remoteTaskVisit(owner.host, identity, task, 'inspect'))
           }}
         />
       )}
