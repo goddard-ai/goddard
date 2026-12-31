@@ -522,6 +522,36 @@ fn admission_applies_explicit_configuration_before_session_live() {
 }
 
 #[test]
+fn agent_steer_joins_the_turn_without_a_user_acceptance() {
+    let fixture = Fixture::new();
+    let (mut handle, rx) = fixture.spawn(16);
+    let action = submit("wait for approval");
+    let CanonicalAction::Submit { turn_id, .. } = action else {
+        unreachable!()
+    };
+    handle.dispatch(&action);
+    let id = permission(&rx);
+    let steer = CanonicalAction::Steer {
+        turn_id,
+        delivery_id: Uuid::new_v4(),
+        input: json!("late steer"),
+    };
+    assert!(matches!(handle.dispatch(&steer), DispatchOutcome::Accepted));
+    handle.dispatch(&CanonicalAction::ResolveRequest {
+        request_id: id,
+        resolution: json!({"optionId":"allow"}),
+    });
+    assert!(
+        matches!(recv(&rx), ProviderEvent::TurnCompleted {turn_id: completed,..} if completed==turn_id)
+    );
+    assert!(matches!(
+        handle.dispatch(&steer),
+        DispatchOutcome::Rejected { .. }
+    ));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
 fn original_responder_survives_controller_absence_and_consumption_is_not_fabricated() {
     let fixture = Fixture::new();
     let (mut handle, rx) = fixture.spawn(16);

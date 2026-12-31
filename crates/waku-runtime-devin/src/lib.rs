@@ -171,9 +171,11 @@ struct Launch {
     agent: Option<AgentIngress>,
 }
 
-struct UserSteer {
+struct PromptSteer {
     delivery: Uuid,
-    hidden: bool,
+    // Agent submissions settle through the daemon's ingress ledger.
+    // Only user submissions need a separate journal event.
+    user_hidden: Option<bool>,
     registered: SyncSender<bool>,
 }
 enum Command {
@@ -182,7 +184,7 @@ enum Command {
         delivery_id: Uuid,
         text: String,
         compact: bool,
-        steer: Option<UserSteer>,
+        steer: Option<PromptSteer>,
     },
     InputAnswer {
         id: String,
@@ -730,10 +732,14 @@ impl AdapterHandle for AcpHandle {
                 delivery_id,
                 input,
             } => {
-                let (Some(message), Some(hidden)) =
-                    (input["message"].as_str(), input["hidden"].as_bool())
-                else {
-                    return refused("ACP steering requires a typed user message");
+                let (message, user_hidden) = match (
+                    input.as_str(),
+                    input["message"].as_str(),
+                    input["hidden"].as_bool(),
+                ) {
+                    (Some(message), _, _) => (message, None),
+                    (_, Some(message), Some(hidden)) => (message, Some(hidden)),
+                    _ => return refused("ACP steering requires text or a typed user message"),
                 };
                 let Some(turn) = state.turn.as_ref() else {
                     return refused("ACP turn already settled");
@@ -770,9 +776,9 @@ impl AdapterHandle for AcpHandle {
                         delivery_id: turn.delivery,
                         text: message.into(),
                         compact: false,
-                        steer: Some(UserSteer {
+                        steer: Some(PromptSteer {
                             delivery: *delivery_id,
-                            hidden,
+                            user_hidden,
                             registered,
                         }),
                     })
@@ -1941,8 +1947,8 @@ async fn connection(
                                 return Ok(());
                             };
                             let _state = callback.state.lock().unwrap();
-                            if accepted {
-                                callback.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message:text, hidden:steer.hidden });
+                            if accepted && let Some(hidden) = steer.user_hidden {
+                                callback.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message:text, hidden });
                             }
                             if !callback.overflow.load(Ordering::Acquire) {
                                 let _ = steer.registered.try_send(accepted);
@@ -1960,7 +1966,7 @@ async fn connection(
                         } else { None };
                         // Older bridges reject empty blocks. A missing extension
                         // must never turn compaction into an ordinary prompt.
-                        let accepted_text = steer.as_ref().map(|_| text.clone());
+                        let accepted_text = steer.as_ref().and_then(|s| s.user_hidden).map(|hidden| (text.clone(),hidden));
                         let blocks = if compact { vec![] } else { vec![ContentBlock::Text(TextContent::new(text))] };
                         let mut prompt=PromptRequest::new(session_id.clone(), blocks);
                         if compact {
@@ -2059,11 +2065,13 @@ async fn connection(
                             }
                             Ok(())
                         })?;
-                        if let (Some(steer), Some(state), Some(message)) = (steer, lease.as_mut(), accepted_text) {
+                        if let (Some(steer), Some(state)) = (steer, lease.as_mut()) {
                             let turn=state.turn.as_mut().unwrap();
                             turn.pending_prompts.push(prompt_id);
                             turn.steered=true;
-                            shared.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message, hidden:steer.hidden });
+                            if let Some((message,hidden)) = accepted_text {
+                                shared.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message, hidden });
+                            }
                             if !shared.overflow.load(Ordering::Acquire) {
                                 let _ = steer.registered.try_send(true);
                             }
