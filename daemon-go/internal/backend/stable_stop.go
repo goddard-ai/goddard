@@ -320,7 +320,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	control := false
 	switch kind {
-	case "applyOptions", "cancel", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
+	case "applyOptions", "cancel", "compact", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
 	case "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "runComputerTool", "rejectComputerTool", "rollback", "fork":
 		control = true
 	default:

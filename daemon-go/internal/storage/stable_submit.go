@@ -17,6 +17,7 @@ type StableSubmission struct {
 	DeliveryID, RuntimeTurnID        string
 	PermitCommandID, SubmitCommandID string
 	Input, RuntimeMode               string
+	Compact                          bool                  `json:"compact,omitempty"`
 	BossDispatch                     *BossDispatchIdentity `json:"bossDispatch,omitempty"`
 }
 
@@ -62,6 +63,9 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	}
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
+	}
+	if submission.Compact && (!precommitted || !requireActive || bossAuthorized || submission.Input != "" || a.stream == nil || !a.stream.SupportsCapability("codex-compact-v1")) {
+		return empty, errors.New("native compaction is unavailable")
 	}
 	if submission.BossDispatch != nil && !bossAuthorized {
 		return empty, errors.New("Boss dispatch submission authority changed")
@@ -118,21 +122,28 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 			}
 		}
 	}
-	var messages []map[string]json.RawMessage
-	if json.Unmarshal(live.sessions[a.taskID]["messages"], &messages) != nil {
-		live.mu.Unlock()
-		return empty, errors.New("invalid saved prompt transcript")
-	}
-	found := false
-	for _, message := range messages {
-		if jsonString(message["id"]) == submission.MessageID && jsonString(message["turn_id"]) == submission.ProductTurnID && jsonString(message["role"]) == "user" {
-			found = true
-			break
+	if submission.Compact {
+		if jsonString(live.sessions[a.taskID]["provider"]) != "codex" {
+			live.mu.Unlock()
+			return empty, errors.New("compaction provider changed")
 		}
-	}
-	if !found {
-		live.mu.Unlock()
-		return empty, errors.New("runtime submission has no saved prompt")
+	} else {
+		var messages []map[string]json.RawMessage
+		if json.Unmarshal(live.sessions[a.taskID]["messages"], &messages) != nil {
+			live.mu.Unlock()
+			return empty, errors.New("invalid saved prompt transcript")
+		}
+		found := false
+		for _, message := range messages {
+			if jsonString(message["id"]) == submission.MessageID && jsonString(message["turn_id"]) == submission.ProductTurnID && jsonString(message["role"]) == "user" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			live.mu.Unlock()
+			return empty, errors.New("runtime submission has no saved prompt")
+		}
 	}
 	baseline := *track.baseline
 	track.reserved = true
@@ -255,7 +266,11 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		return empty, errors.New("runtime dispatch permission requires reconciliation")
 	}
 	attachment.gate.releasePending = false
-	action, err := json.Marshal(map[string]any{"op": "submit", "deliveryId": submission.DeliveryID, "turnId": submission.RuntimeTurnID, "input": submission.Input})
+	var input any = submission.Input
+	if submission.Compact {
+		input = map[string]string{"type": "compact"}
+	}
+	action, err := json.Marshal(map[string]any{"op": "submit", "deliveryId": submission.DeliveryID, "turnId": submission.RuntimeTurnID, "input": input})
 	if err != nil {
 		attachment.stopped = true
 		return empty, err

@@ -4,6 +4,7 @@ with open('provider-starts.txt','a') as f: f.write(str(os.getpid())+'\n')
 with open('provider-environment.json','w') as f: json.dump(sorted(k for k in os.environ if k.startswith('GODDARD_') or k=='WAKU_STABLE_RUNTIME_ROOT'),f)
 thread='fixture-thread'
 turn='native-turn'
+compact_count=0
 def emit(v): print(json.dumps(v),flush=True)
 def notice(m,p): emit({'method':m,'params':p})
 def request(i,m): emit({'id':i,'method':m,'params':{'threadId':thread,'turnId':turn,'tool':'runtime_probe','arguments':{},'callId':'call'}})
@@ -13,6 +14,17 @@ for line in sys.stdin:
     method=v.get('method')
     if method=='initialize': emit({'id':v['id'],'result':{}})
     elif method=='thread/start': emit({'id':v['id'],'result':{'thread':{'id':thread}}})
+    elif method=='thread/compact/start':
+        assert v['params']=={'threadId':thread}
+        compact_count+=1
+        if compact_count==2:
+            emit({'id':v['id'],'error':{'code':-32000,'message':'fixture refusal'}})
+            continue
+        emit({'id':v['id'],'result':{}})
+        notice('turn/started',{'threadId':thread,'turn':{'id':'compact-turn','status':'inProgress'}})
+        for stage in ('started','completed'):
+            notice('item/'+stage,{'threadId':thread,'turnId':'compact-turn','item':{'type':'contextCompaction','id':'compact-item'}})
+        notice('turn/completed',{'threadId':thread,'turn':{'id':'compact-turn','status':'completed'}})
     elif method=='turn/start':
         emit({'id':v['id'],'result':{'turn':{'id':turn}}})
         notice('turn/started',{'threadId':thread,'turn':{'id':turn,'status':'inProgress'}})

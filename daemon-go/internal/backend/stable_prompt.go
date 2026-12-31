@@ -32,6 +32,17 @@ type parsedStablePrompt struct {
 
 func parseStablePrompt(raw json.RawMessage, kind string, newID func() (string, error)) (parsedStablePrompt, error) {
 	var out parsedStablePrompt
+	if kind == "compact" {
+		if _, err := exactObject(raw, "type"); err != nil {
+			return out, err
+		}
+		var err error
+		out.prompt.TurnID, err = newID()
+		if err == nil {
+			out.prompt.MessageID, err = newID()
+		}
+		return out, err
+	}
 	names := []string{"type", "prompt", "turnId", "messageId", "hidden", "attachments"}
 	if kind == "prompt" {
 		names = append(names, "runtimeMode")
@@ -146,7 +157,7 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 			return nil, err
 		}
 	}
-	delivery := storage.StableSubmission{MessageID: parsed.prompt.MessageID, ProductTurnID: parsed.prompt.TurnID, Input: parsed.input}
+	delivery := storage.StableSubmission{MessageID: parsed.prompt.MessageID, ProductTurnID: parsed.prompt.TurnID, Input: parsed.input, Compact: kind == "compact"}
 	for _, dest := range []*string{&delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
 		*dest, err = newID()
 		if err != nil {
@@ -173,6 +184,9 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	notified := false
 	notify := func() {
 		notified = true
+		if delivery.Compact {
+			return
+		}
 		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
 	}
 	var receipt runtimeipc.CommandReceipt
@@ -188,6 +202,9 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		if release != nil {
 			defer release()
 		}
+	}
+	if delivery.Compact && authorize != nil {
+		return nil, errors.New("Boss compaction requires rotation coordination")
 	}
 	if authorize != nil {
 		coordinator, ok := route.owner.(stableBossChatPrompter)

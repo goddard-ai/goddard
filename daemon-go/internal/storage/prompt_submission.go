@@ -171,10 +171,7 @@ func projectPromptSubmission(columns SessionColumns, session map[string]json.Raw
 					candidate["auto_title_is_prompt"] = json.RawMessage("true")
 				}
 			}
-			encoded, _ := json.Marshal(map[string]any{"id": turnID, "turn_count": len(turns) + 1, "status": "running", "provider_turn_started": false, "started_at": now, "completed_at": nil, "checkpoint": nil})
-			var turn map[string]json.RawMessage
-			_ = json.Unmarshal(encoded, &turn)
-			turns = append(turns, turn)
+			turns = append(turns, newProductTurn(turnID, len(turns)+1, now))
 			active = turnID
 			columns.Status = "connecting"
 			candidate["status"], _ = json.Marshal(columns.Status)
@@ -294,6 +291,13 @@ func projectPromptSubmission(columns SessionColumns, session map[string]json.Raw
 	columns.UpdatedAt = now
 	candidate["updated_at"], _ = json.Marshal(now)
 	return columns, candidate, nil
+}
+
+func newProductTurn(turnID string, count int, now uint64) sessionFields {
+	encoded, _ := json.Marshal(map[string]any{"id": turnID, "turn_count": count, "status": "running", "provider_turn_started": false, "started_at": now, "completed_at": nil, "checkpoint": nil})
+	var turn map[string]json.RawMessage
+	_ = json.Unmarshal(encoded, &turn)
+	return turn
 }
 
 func promptTitle(input string) string {

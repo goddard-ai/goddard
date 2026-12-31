@@ -1012,10 +1012,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 						return columns, nil, errors.New("duplicate projected turn identity")
 					}
 				}
-				created, _ := json.Marshal(map[string]any{"id": turnID, "turn_count": len(turns) + 1, "status": "running", "provider_turn_started": false, "started_at": nowSeconds, "completed_at": nil, "checkpoint": nil})
-				var turn map[string]json.RawMessage
-				_ = json.Unmarshal(created, &turn)
-				turns = append(turns, turn)
+				turns = append(turns, newProductTurn(turnID, len(turns)+1, nowSeconds))
 				columns.LastReplyAt = clonePtr(&nowSeconds)
 				candidate["last_reply_at"], _ = json.Marshal(nowSeconds)
 				activity := map[string]any{"at": nowMillis, "landed": false}

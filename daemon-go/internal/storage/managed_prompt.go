@@ -126,13 +126,18 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		attachment.mu.Unlock()
 		return empty, errors.New("Boss chat is still stopping its previous turn")
 	}
-	if prompt.agentQueue && (userStopped || attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed) {
+	busy := attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed
+	if delivery.Compact && (bossAuthorize != nil || prompt.agentQueue || a.stream == nil || !a.stream.SupportsCapability("codex-compact-v1") || busy) {
+		attachment.mu.Unlock()
+		return empty, errors.New("compaction requires an idle runtime with native compaction support")
+	}
+	if prompt.agentQueue && (userStopped || busy) {
 		attachment.mu.Unlock()
 		return empty, errAgentPromptNotReady
 	}
 	row := attachment.row
 	attachment.mu.Unlock()
-	if !prompt.agentQueue && !stopped {
+	if !prompt.agentQueue && !delivery.Compact && !stopped {
 		a.manager.mu.Lock()
 		delete(a.manager.agentUserStops, a.taskID)
 		a.manager.mu.Unlock()
@@ -166,29 +171,54 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 			delivery.Input = agentPromptEnvelope(a.taskID, evidence, prompt.Message)
 		}
 	}
-	delivery.Input, err = providerSwitchInput(snapshot, delivery.Input)
-	if err != nil {
-		return empty, err
-	}
-	// Refuse a suppressed echo before emitting an event or sending input. The
-	// full active-turn/agent queue path has additional coordination to port.
-	updated, candidate, err := projectPromptSubmission(columns, snapshot, prompt, nowSeconds, nowMillis)
-	if err != nil {
-		return empty, err
-	}
-	var messages []map[string]json.RawMessage
-	if json.Unmarshal(candidate["messages"], &messages) != nil {
-		return empty, errors.New("invalid submitted prompt")
-	}
-	found := false
-	for _, item := range messages {
-		if jsonString(item["id"]) == message && jsonString(item["turn_id"]) == productTurn && jsonString(item["role"]) == "user" {
-			found = true
-			break
+	var updated SessionColumns
+	var candidate sessionFields
+	if delivery.Compact {
+		if jsonString(snapshot["provider"]) != "codex" || columns.ArchivedAt != nil || delivery.Input != "" {
+			return empty, errors.New("native compaction requires a live Codex session")
 		}
-	}
-	if !found {
-		return empty, errors.New("prompt could not be assigned to the requested turn")
+		// Compaction is a provider turn without a user message. Only the
+		// durable command intent and provider activity belong in its history.
+		var turns []sessionFields
+		if json.Unmarshal(snapshot["turns"], &turns) != nil || (len(turns) > 0 && jsonString(turns[len(turns)-1]["status"]) == "running") {
+			return empty, errors.New("compaction requires an idle transcript")
+		}
+		for _, turn := range turns {
+			if jsonString(turn["id"]) == productTurn {
+				return empty, errors.New("duplicate compaction turn")
+			}
+		}
+		updated, candidate = cloneColumns(columns), cloneSession(snapshot)
+		updated.Status, updated.UpdatedAt = "connecting", nowSeconds
+		candidate["status"], _ = json.Marshal(updated.Status)
+		candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		turns = append(turns, newProductTurn(productTurn, len(turns)+1, nowSeconds))
+		candidate["turns"], _ = json.Marshal(turns)
+	} else {
+		delivery.Input, err = providerSwitchInput(snapshot, delivery.Input)
+		if err != nil {
+			return empty, err
+		}
+		// Refuse a suppressed echo before emitting an event or sending input. The
+		// full active-turn/agent queue path has additional coordination to port.
+		updated, candidate, err = projectPromptSubmission(columns, snapshot, prompt, nowSeconds, nowMillis)
+		if err != nil {
+			return empty, err
+		}
+		var messages []map[string]json.RawMessage
+		if json.Unmarshal(candidate["messages"], &messages) != nil {
+			return empty, errors.New("invalid submitted prompt")
+		}
+		found := false
+		for _, item := range messages {
+			if jsonString(item["id"]) == message && jsonString(item["turn_id"]) == productTurn && jsonString(item["role"]) == "user" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return empty, errors.New("prompt could not be assigned to the requested turn")
+		}
 	}
 	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated, certifyRoute: &row, agentPromptSender: senderEvidence}
 	if owner, ok := a.owner.(interface {
@@ -386,6 +416,10 @@ func (a *ManagedStableAttachment) ResumePreparedPrompt(ctx context.Context, comm
 	}
 	if len(turns) == 0 || jsonString(turns[len(turns)-1]["id"]) != intent.Submission.ProductTurnID || jsonString(turns[len(turns)-1]["status"]) != "running" {
 		return empty, errors.New("prepared prompt turn is no longer active")
+	}
+	if intent.Submission.Compact {
+		// The turn has no corresponding user event to republish.
+		return a.submitSavedPromptLocked(ctx, intent.Submission, true, true, false)
 	}
 	var submitted *SubmittedPrompt
 	for _, message := range messages {

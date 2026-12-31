@@ -134,6 +134,38 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fixture starts with one saved user message. Compact must not add a second.
+	send(client, "00000000-0000-4000-8000-000000000053", runtime, map[string]any{"type": "compact"})
+	compactDeadline := time.Now().Add(5 * time.Second)
+	for {
+		var cards, completed, prompts int
+		err = checkDB.QueryRow(`SELECT count(*),count(CASE WHEN json_extract(t.data,'$.status')='completed' AND e.compact LIKE '%Compacted context%' THEN 1 END),
+			(SELECT count(*) FROM messages WHERE session_id=? AND role='user')
+			FROM transcript_entries e JOIN transcript_turns t USING(session_id,turn_id)
+			WHERE e.session_id=? AND e.compact LIKE '%compact-item%'`, fixtureSession, fixtureSession).Scan(&cards, &completed, &prompts)
+		if err != nil || cards > 1 || prompts != 1 || time.Now().After(compactDeadline) {
+			t.Fatalf("native compaction cards=%d completed=%d prompts=%d err=%v", cards, completed, prompts, err)
+		}
+		if completed == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	// A refused RPC has no native turn/completed notice. It must settle
+	// the saved turn and let the configured prompt below run.
+	send(client, "00000000-0000-4000-8000-000000000055", runtime, map[string]any{"type": "compact"})
+	compactDeadline = time.Now().Add(5 * time.Second)
+	for {
+		var failed int
+		err = checkDB.QueryRow(`SELECT count(*) FROM transcript_turns WHERE session_id=? AND json_extract(data,'$.status')='failed'`, fixtureSession).Scan(&failed)
+		if err != nil || time.Now().After(compactDeadline) {
+			t.Fatalf("refused compaction did not settle: %d %v", failed, err)
+		}
+		if failed == 1 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 	var rejectedCount int
 	err = checkDB.QueryRow(`SELECT count(*) FROM messages WHERE session_id=? AND content=?`, fixtureSession, "must-not-run").Scan(&rejectedCount)
 	_ = checkDB.Close()
@@ -159,7 +191,27 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 		}
 		seen = foundError(item)
 	}
+	// The callback turn is still open even though its tool failed.
+	const busyRequest = "00000000-0000-4000-8000-000000000054"
+	if err = client.WriteJSON(map[string]any{"type": "request", "requestId": busyRequest, "sessionId": fixtureSession, "runtimeId": runtime, "command": map[string]any{"type": "compact"}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var item map[string]any
+		if err = client.ReadJSON(&item); err != nil {
+			t.Fatal(err)
+		}
+		if item["type"] == "response" && item["requestId"] == busyRequest {
+			if item["outcome"].(map[string]any)["status"] != "error" {
+				t.Fatal("compacted an active turn")
+			}
+			break
+		}
+	}
 	received, err := os.ReadFile(filepath.Join(root, "received.jsonl"))
+	if strings.Count(string(received), `"method": "thread/compact/start"`) != 2 || strings.Count(string(received), `"method": "turn/start"`) != 1 {
+		t.Fatal("expected two native compact requests and one normal prompt")
+	}
 	if err != nil || !strings.Contains(string(received), `"model": "fixture-selected"`) {
 		t.Fatalf("selected model did not reach provider: %v", err)
 	}

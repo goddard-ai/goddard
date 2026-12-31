@@ -567,9 +567,11 @@ impl AdapterHandle for CodexAdapter {
                 turn_id,
                 input,
             } => {
-                let Some(text) = input.as_str().filter(|text| text.len() < MAX_MESSAGE / 2) else {
+                let compact = input == &json!({"type":"compact"});
+                let text = input.as_str().filter(|text| text.len() < MAX_MESSAGE / 2);
+                if !compact && text.is_none() {
                     return refused("input must be a text string");
-                };
+                }
                 let thread = {
                     let mut state = self.state.lock();
                     if state.turn.is_some() {
@@ -591,7 +593,12 @@ impl AdapterHandle for CodexAdapter {
                 if let Some(effort) = &self.requested.effort {
                     params["effort"] = json!(effort);
                 }
-                match self.rpc("turn/start", params) {
+                let (method, params) = if compact {
+                    ("thread/compact/start", json!({"threadId":thread}))
+                } else {
+                    ("turn/start", params)
+                };
+                match self.rpc(method, params) {
                     Ok(result) => {
                         let mut state = self.state.lock();
                         let mut started = false;
@@ -616,11 +623,19 @@ impl AdapterHandle for CodexAdapter {
                         DispatchOutcome::Accepted
                     }
                     Err(RpcError::Refused) => {
-                        self.state.lock().turn = None;
-                        refused("Codex refused turn/start")
+                        let pending = self.state.lock().turn.take();
+                        // The controller persisted an operation turn before dispatch.
+                        // A refused compact has no native turn boundary to close it.
+                        if compact && pending.is_some() {
+                            self.emit(ProviderEvent::TurnCompleted {
+                                turn_id: *turn_id,
+                                result: json!({"turn":{"status":"failed","error":{"message":"Codex refused context compaction"}}}),
+                            });
+                        }
+                        refused(&format!("Codex refused {method}"))
                     }
                     Err(RpcError::Unknown) => DispatchOutcome::Unknown {
-                        detail: "turn/start acceptance unconfirmed; never resend".into(),
+                        detail: format!("{method} acceptance unconfirmed; never resend"),
                     },
                 }
             }
