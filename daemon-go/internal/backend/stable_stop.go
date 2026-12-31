@@ -25,6 +25,7 @@ type stableStopRoute struct {
 	retired      chan struct{}
 	runtime      string
 	cwd          string
+	index        *workspaceIndex
 	owner        stableStopper
 	pump         *runtimeEventPump
 	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
@@ -38,6 +39,7 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
+	Maps                 *ProjectMaps
 	SidebarBoss          *SidebarBoss
 	StopRemovedEmployees func(context.Context, []string)
 	IdleGate             *transport.IdleShutdownGate
@@ -230,6 +232,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return b.forkSessionResponse(ctx, request)
+	}
+	if kind == "agentProjectMap" {
+		return b.projectMap(ctx, request, agent)
 	}
 	if kind == "agentAsk" {
 		return b.handleAgentAsk(ctx, request, agent)

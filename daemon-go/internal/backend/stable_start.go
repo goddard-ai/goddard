@@ -249,6 +249,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
+	if b.Maps != nil && opts.Agent && !opts.BossCoordinator {
+		b.bindIndex(cfg.Context, route, opts.CWD)
+	}
 	if opts.BossAuthorize != nil && !opts.BossCoordinator {
 		route.composer = b.Start.AuthorizeComposer
 	}

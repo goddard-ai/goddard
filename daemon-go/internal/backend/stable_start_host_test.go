@@ -193,6 +193,7 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		descriptorDir = filepath.Join(t.TempDir(), "agent")
 		backend.Fallback = &AgentReadBackend{Sessions: live}
 		backend.Start.CertifyAgentRead = true
+		backend.Maps = &ProjectMaps{DB: db}
 		backend.Start.AgentLaunch = func(_ context.Context, task string) (*storage.StableAgentLaunch, error) {
 			if task != fixtureID {
 				t.Fatalf("wrong agent task: %s", task)
@@ -271,6 +272,11 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 	}
 	const runtime = "00000000-0000-4000-8000-000000000042"
 	opts := map[string]any{"provider": provider, "binary": "/fixture/provider", "cwd": t.TempDir(), "mode": "ask", "computerUseEnabled": false}
+	if agentAdmission {
+		if err := os.WriteFile(filepath.Join(opts["cwd"].(string), "entry.go"), []byte("package main\nfunc locateEntry() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var observed []map[string]any
 	send := func(id, runtimeID string, command map[string]any) map[string]any {
 		t.Helper()
@@ -340,6 +346,14 @@ func testStableStartWebSocket(t *testing.T, provider string, failActivation, age
 		_ = conn.Close()
 		if err != nil || retained != runtime {
 			t.Fatalf("agent read lost clean route: %q %v", retained, err)
+		}
+		// Only read is certified free of durable effects. Maps may log
+		// an evaluation and therefore use ordinary ingress accounting.
+		lookup := exec.CommandContext(ctx, helper, "map", "--text", "locateEntry", "--intent", "locate")
+		lookup.Env = append([]string{}, cli.Env...)
+		lookup.Env[len(lookup.Env)-1] = "GODDARD_RUNTIME_REQUEST_ID=10000000-0000-4000-8000-000000000034"
+		if out, e := lookup.CombinedOutput(); e != nil || !strings.Contains(string(out), "entry.go:2") || !strings.Contains(string(out), "local fallback") {
+			t.Fatalf("map via agent CLI: %s %v", out, e)
 		}
 		return
 	}

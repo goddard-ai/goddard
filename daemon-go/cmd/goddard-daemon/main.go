@@ -280,6 +280,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtime := &backend.StableRuntimeBackend{
 		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
 		Scratch: scratch, Plans: plans, AgentAskEnabled: toolsEnabled,
+		Maps: &backend.ProjectMaps{DB: state.DB, Settings: settings},
 	}
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
 	runtime.ResolveForkBinary = resolveAutomationProvider

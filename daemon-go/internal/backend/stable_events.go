@@ -70,6 +70,9 @@ func (b *StableRuntimeBackend) pollRuntimeExpected(ctx context.Context, taskID, 
 	}
 	result, err := poller.PollAndNotify(ctx, 0, seconds, millis, newID, func(events []storage.StableDriverEvent) {
 		for _, event := range events {
+			if event.Kind == "turnFinished" && route.index != nil {
+				route.index.refresh(b.Start.Context, false)
+			}
 			b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: event.Kind, Payload: event.Payload}, event.Replayable)
 		}
 	}, func() bool { return b.Hub.NeedsSettlementSnapshot(task) })
