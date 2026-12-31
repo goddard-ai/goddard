@@ -1,3 +1,4 @@
+import { usePickerFavorite } from './picker-favorite'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { discoverPickerModels } from './model-discovery'
 import { routingReady } from './auto-route'
@@ -79,6 +80,7 @@ export function ModelPickerControl({
         detail?: never
       }
   const [surface, setSurface] = useState<'panel' | 'modal' | null>(null)
+  const favoriteKey = usePickerFavorite(!!surface && !disabled)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState<string | null>(null)
   const [catalog, setCatalog] = useState(new Map<ProviderKind, ProviderModel[]>())
@@ -264,6 +266,10 @@ export function ModelPickerControl({
         event.isComposing
       )
         return
+      if (surface && favoriteKey.current?.(event, () => open(null))) {
+        keys.reset()
+        return
+      }
       const match = keys.match(event)
       if (match) {
         if (

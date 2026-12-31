@@ -1,3 +1,4 @@
+import { usePickerFavorite } from './picker-favorite'
 import type { TerminalAccess } from './terminal-shortcuts'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import {
@@ -108,6 +109,7 @@ export function KeyboardChoicePicker({
   })
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
   const [cursor, setCursor] = useState<ChoiceCursor | null>(null)
+  const favoriteKey = usePickerFavorite(!!cursor && !blocked)
   // A release can reach the document before React has mounted the dialog.
   const current = useRef<ChoiceCursor | null>(null)
   function show(next: ChoiceCursor | null) {
@@ -193,6 +195,10 @@ export function KeyboardChoicePicker({
       const e = raw as KeyboardEvent
       const active = current.current
       if (blocked || latest.current.terminalFocused?.() || e.defaultPrevented || e.isComposing) {
+        profile.reset()
+        return
+      }
+      if (active && favoriteKey.current?.(e, () => show(null))) {
         profile.reset()
         return
       }

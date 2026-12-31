@@ -1,0 +1,1 @@
+- In One, use numbered model favorites while a composer picker is open. Choosing a favorite dismisses the picker without applying its highlighted option.

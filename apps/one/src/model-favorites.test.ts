@@ -3,6 +3,7 @@ import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
 import {
   favoriteKeys,
+  dispatchFavorite,
   favoritePatch,
   favoriteSlots,
   rememberedWindows,
@@ -192,4 +193,84 @@ test('a different provider cannot silently replace a started conversation', asyn
   state.latest.provider_session_id = 'existing'
   await expect(choose()).rejects.toThrow('conversation compaction')
   expect((await choose(true))?.patch.provider).toBe('codex')
+})
+
+test('a picker favorite closes the armed choice before selection and ignores empty slots', () => {
+  const actions: string[] = []
+  const profile = favoriteKeys()
+  const press = (digit: number, flags: Partial<KeyboardEvent> = {}) =>
+    dispatchFavorite(
+      profile,
+      {
+        key: '¡',
+        code: 'Digit' + digit,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: true,
+        metaKey: true,
+        preventDefault: () => actions.push('prevent'),
+        stopImmediatePropagation: () => actions.push('stop'),
+        ...flags,
+      } as KeyboardEvent,
+      [star, null, 'auto'],
+      (favorite) => actions.push(favorite === 'auto' ? 'auto' : favorite.model),
+      { dismiss: () => actions.push('dismiss') },
+    )
+  expect(press(2)).toBe(false)
+  expect(press(1, { isComposing: true })).toBe(false)
+  expect(press(1, { defaultPrevented: true })).toBe(false)
+  expect(actions).toEqual([])
+  expect(press(1)).toBe(true)
+  expect(press(1, { repeat: true })).toBe(true)
+  expect(press(3)).toBe(true)
+  expect(actions).toEqual([
+    'prevent',
+    'stop',
+    'dismiss',
+    'alpha',
+    'prevent',
+    'stop',
+    'prevent',
+    'stop',
+    'dismiss',
+    'auto',
+  ])
+})
+
+test('a blocked workspace prefix cannot finish in another picker', () => {
+  const profile = favoriteKeys(
+    new TextEncoder().encode(
+      JSON.stringify({
+        overrides: [
+          { command_id: 'model.favorite.1', operation: 'replace', sequence: [['cmd', 'g'], ['m']] },
+        ],
+      }),
+    ).buffer,
+  )
+  const actions: string[] = []
+  const press = (key: string, blocked = false) =>
+    dispatchFavorite(
+      profile,
+      {
+        key,
+        metaKey: key === 'g',
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        preventDefault() {},
+        stopImmediatePropagation() {},
+      } as KeyboardEvent,
+      [star],
+      () => actions.push('select'),
+      {
+        blocked: () => blocked,
+        dismiss: () => actions.push('dismiss'),
+      },
+    )
+  expect(press('g', true)).toBe(false)
+  expect(press('m')).toBe(false)
+  expect(press('g')).toBe(true)
+  expect(actions).toEqual([])
+  expect(press('m')).toBe(true)
+  expect(actions).toEqual(['dismiss', 'select'])
 })

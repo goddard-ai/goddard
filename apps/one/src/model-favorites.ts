@@ -113,6 +113,32 @@ export function favoriteKeys(bytes?: ArrayBuffer) {
   }
 }
 
+export function dispatchFavorite(
+  profile: ReturnType<typeof favoriteKeys>,
+  event: KeyboardEvent,
+  slots: readonly FavoriteSlot[],
+  choose: (favorite: ModelFavorite | 'auto') => void,
+  options?: { blocked?: () => boolean; dismiss?: () => void },
+) {
+  if (event.defaultPrevented || event.isComposing || !slots.length) {
+    profile.reset()
+    return false
+  }
+  const slot = profile.match(event)
+  if (slot === null || (slot !== 'prefix' && !slots[slot])) return false
+  if (options?.blocked?.()) {
+    profile.reset()
+    return false
+  }
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (slot !== 'prefix') {
+    options?.dismiss?.()
+    choose(slots[slot]!)
+  }
+  return true
+}
+
 export function normalizeFavorite(
   favorite: ModelFavorite,
   models: readonly ProviderModel[],

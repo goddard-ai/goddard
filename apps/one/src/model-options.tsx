@@ -2,6 +2,7 @@ import { ProviderSwitchDialog } from './provider-switch-dialog'
 import { proposeSwitch, switchProvider, type SwitchProposal } from './provider-switch'
 import { providers } from './sidebar-model-detail'
 import { autoCatalog } from './auto-route'
+import { PickerFavoriteHost, type PickFavorite } from './picker-favorite'
 import { ModelPickerControl } from './model-picker-control'
 import { modelTraits } from './model-traits'
 import { ModelTraitsMenu } from './model-traits-menu'
@@ -28,8 +29,8 @@ import type { AgentSession, ProviderModel, ProviderAgentPreset, WakuClient } fro
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   DesktopFavorites,
-  type ModelFavorite,
   favoriteKeys,
+  dispatchFavorite,
   modelKey,
   resolveFavorite,
 } from './model-favorites'
@@ -282,9 +283,7 @@ export function ModelOptions({
       active = false
     }
   }, [cycleEnabled, slots, recent, task.provider, providerLocked, client])
-  const pickFavorite = useRef<
-    ((item: ModelFavorite | 'auto', fillDefault: boolean) => void) | null
-  >(null)
+  const pickFavorite = useRef<PickFavorite | null>(null)
   const latest = useRef({ target, onChange, terminalFocused, saving })
   useLayoutEffect(() => {
     latest.current = { target, onChange, terminalFocused, saving }
@@ -308,27 +307,17 @@ export function ModelOptions({
         profile.reset()
         return
       }
-      const slot = profile.match(event)
-      if (slot === null || (slot !== 'prefix' && !slots[slot])) return
-      if (
-        document.querySelector(
+      dispatchFavorite(profile, event, slots, (favorite) => pickFavorite.current?.(favorite, true), {
+        blocked: () => !!document.querySelector(
           '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
-        )
-      ) {
-        profile.reset()
-        return
-      }
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      if (slot === 'prefix') return
-      const favorite = slots[slot]
-      if (!favorite) return
-      pickFavorite.current?.(favorite, true)
+        ),
+      })
     }
     pickFavorite.current = (favorite, fillDefault) => {
       const owner = latest.current.target
-      if (pending || latest.current.saving || latest.current.terminalFocused?.() || owner === null)
-        return
+      // Terminal focus excludes global shortcuts. A choice made inside the
+      // picker remains valid while WebKit's focus-out notification is in flight.
+      if (pending || latest.current.saving || !client.connected || owner === null) return
       const current = () => mounted && (owner === undefined || !!owner?.current())
       pending = true
       setSaving(true)
@@ -536,7 +525,7 @@ export function ModelOptions({
     </>
   )
   return (
-    <>
+    <PickerFavoriteHost.Provider value={pickFavorite}>
       {proposal && <ProviderSwitchDialog proposal={proposal} respond={respond} />}
       {client && picker}
       {error && (
@@ -581,6 +570,6 @@ export function ModelOptions({
       >
         {children}
       </ComposerModelControls.Provider>
-    </>
+    </PickerFavoriteHost.Provider>
   )
 }

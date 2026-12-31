@@ -1,3 +1,4 @@
+import { usePickerFavorite } from './picker-favorite'
 import { useDesktopMenuCommand } from './desktop-menu-command'
 import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { Dialog, Input, VirtualList } from 'one/ui'
@@ -41,6 +42,7 @@ export function BranchKeyboardPicker(props: Props) {
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
   const creating = name !== null
+  const favoriteKey = usePickerFavorite(!!cursor && !creating && !props.blocked)
   function show(next: BranchCursor | null) {
     current.current = next
     setCursor(next)
@@ -89,6 +91,10 @@ export function BranchKeyboardPicker(props: Props) {
             '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
           ))
       ) {
+        profile.reset()
+        return
+      }
+      if (active && favoriteKey.current?.(event, () => show(null))) {
         profile.reset()
         return
       }
