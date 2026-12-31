@@ -21,7 +21,7 @@ import { commandIcons } from './command-icons'
 import { commandDetail, commandLabel, loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
-import { paletteKey } from './palette-navigation'
+import { usePaletteShortcuts } from './use-palette-shortcuts'
 import {
   compactContext,
   reservedCompact,
@@ -563,7 +563,7 @@ export function CommandPalette({
         add(
           'sync-branch',
           desktopText(locale, 'command_palette.sync_branch'),
-          workspaceShortcutHint(terminalBindings, 'save'),
+          workspaceShortcutHint(terminalBindings, 'sync-branch') ?? workspaceShortcutHint(terminalBindings, 'save'),
           0,
           () => setSyncPicker(syncContext()),
           'sync branch pull rebase merge upstream tracking checkout update git',
@@ -1103,6 +1103,8 @@ export function CommandPalette({
     input.current?.focus()
   }, [mode, syncPicker, backup, browseWorktrees, scriptPickerOpen])
   const highlighted = results[index]?.id
+  const keys = usePaletteShortcuts('CommandPalette', mode === 'base' ? picker : mode, highlighted, searchKey)
+  useLayoutEffect(() => keys.current?.reset(), [syncPicker, backup, browseWorktrees, scriptPickerOpen, commit, issueForm])
   // Snapshot the actual highlight (including the default first result) when
   // a batch arrives. Arrow keys alone should never reorder existing rows.
   useLayoutEffect(() => {
@@ -1151,14 +1153,14 @@ export function CommandPalette({
         className={styles.dialog}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          const action = paletteKey(
+          const action = keys.current?.match(
             event,
             event.nativeEvent.isComposing,
-            performance.now() - openedAt,
             index,
             results.length,
+            performance.now() - openedAt,
           )
-          if (action === null) return
+          if (action == null) return
           event.preventDefault()
           event.stopPropagation()
           if (action === 'dismiss') {
@@ -1172,7 +1174,9 @@ export function CommandPalette({
           } else if (typeof action === 'number') {
             setSelected(action)
             setSelectedId(results[action]?.id ?? null)
-          } else if (action === 'confirm' && !(mode === 'remove' && event.repeat)) results[index]?.run()
+          } else if (action === 'sync' && (git || sync.projects.length)) {
+            setSyncPicker(syncContext())
+          } else if (action === 'confirm') results[index]?.run()
         }}
       >
         <Input

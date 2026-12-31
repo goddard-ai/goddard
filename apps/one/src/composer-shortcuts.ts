@@ -89,9 +89,13 @@ export function shortcutResolver(bytes?: ArrayBuffer) {
     command: string,
     context: string | undefined,
     catalogContext: string | undefined,
-    defaultKeys: string[],
+    defaultKeys: string[] | string[][],
   ): Stroke[][] => {
-    const defaults = defaultKeys.length ? [[stroke(defaultKeys)!]] : []
+    const defaults = Array.isArray(defaultKeys[0])
+      ? defaultKeys.map((keys) => [stroke(keys)!])
+      : defaultKeys.length
+        ? [[stroke(defaultKeys)!]]
+        : []
     const replacements: Stroke[][] = []
     const additions: Stroke[][] = []
     let suppressed = false

@@ -66,6 +66,7 @@ export type WorkspaceShortcut =
   | 'fps'
   | 'settings'
   | 'save'
+  | 'sync-branch'
   | 'run-script'
   | 'sidebar'
   | 'right'
@@ -86,6 +87,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'fps' ||
     action === 'settings' ||
     action === 'save' ||
+    action === 'sync-branch' ||
     action === 'run-script' ||
     action === 'sidebar' ||
     action === 'right' ||
@@ -113,6 +115,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
       bindings.push({ action, keys: sequence })
   }
   // These commands must also work while a WebKit PTY owns keyboard focus.
+  add('sync-branch', 'app.sync_branch', [])
   add('save', 'app.save_file', ['secondary', 's'])
   add('run-script', 'app.run_script', ['secondary', 'r'])
   add('fps', 'app.fps_counter', ['secondary', 'alt', 'shift', 'f'])

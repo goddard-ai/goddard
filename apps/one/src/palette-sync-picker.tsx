@@ -5,7 +5,7 @@ import { createButton } from 'onyxia/pandacss'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { BranchCounts } from './branch-counts'
 import { GitActionIcon } from './git-action-icon'
-import { paletteKey } from './palette-navigation'
+import { usePaletteShortcuts } from './use-palette-shortcuts'
 import {
   includeStoppedTargets,
   reviewBaseSync,
@@ -165,6 +165,12 @@ export function SyncPicker({
         }))
   const index = syncChoiceIndex(rows, cursor)
   const selected = rows[index]?.id
+  const keys = usePaletteShortcuts(
+    scope ? 'SyncBranch' : 'CommandPalette',
+    review ?? scope ?? context,
+    selected,
+    query,
+  )
   useEffect(() => {
     if (selected) {
       setCursor(selected)
@@ -267,25 +273,15 @@ export function SyncPicker({
         className={scope ? styles.card : styles.projects}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          const action = paletteKey(
-            event,
-            event.nativeEvent.isComposing,
-            Infinity,
-            index,
-            rows.length,
-          )
-          if (action === null) return
+          const action = keys.current?.match(event, event.nativeEvent.isComposing, index, rows.length)
+          if (action == null) return
           event.preventDefault()
           event.stopPropagation()
-          if (event.repeat && event.key === 'Enter') return
-          if (action === 'dismiss') {
-            dismiss(scope ? close : back)
-          } else if (typeof action === 'number') setCursor(rows[action]?.id ?? null)
-          else if (
-            rows[index] &&
-            (action === 'confirm' || (!scope && event.key === 'Enter' && event.shiftKey))
-          )
-            void activate(rows[index]!, event.shiftKey)
+          if (action === 'sync') dismiss(close)
+          else if (action === 'dismiss') dismiss(scope ? close : back)
+          else if (typeof action === 'number') setCursor(rows[action]?.id ?? null)
+          else if (rows[index] && (action === 'confirm' || action === 'keep'))
+            void activate(rows[index]!, action === 'keep')
         }}
       >
         <Input

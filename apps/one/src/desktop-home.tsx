@@ -7037,12 +7037,14 @@ function DesktopWorkspace() {
       runTaskShortcut(action)
       return
     }
-    if (action === 'save') {
-      return routeSaveShortcut(() => {
+    if (action === 'save' || action === 'sync-branch') {
+      const openSync = () => {
         syncPreviousFocus.current = captureShortcutFocus(terminalId)
         setPaletteTerminalId(terminalId ?? null)
         setCommandPaletteOpen('sync')
-      }, { plan: planVisible, terminal: !!terminalId, report: pushNotice })
+      }
+      if (action === 'sync-branch') return openSync()
+      return routeSaveShortcut(openSync, { plan: planVisible, terminal: !!terminalId, report: pushNotice })
     }
     if (panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length))
       toggleTaskPanel(action)

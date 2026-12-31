@@ -1,0 +1,1 @@
+- One honors saved Sync Branch and picker shortcuts, including separate bindings for selecting a project and syncing it while keeping the picker open.
