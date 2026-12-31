@@ -44,7 +44,9 @@ func automaticApproval(provider, mode string, opening json.RawMessage) (string, 
 			return "", nil, false
 		}
 		readonly := jsonString(tool["kind"]) == "execute" && json.Unmarshal(tool["rawInput"], &input) == nil && stableReadonlyAgentInput(input)
-		full := oneOf(provider, "droid", "fx", "antigravity", "claude") && mode == "fullAccess"
+		// Claude enforces bypassPermissions itself. Any remaining request
+		// is an explicit escalation, even in Full Access.
+		full := oneOf(provider, "droid", "fx", "antigravity") && mode == "fullAccess"
 		if !readonly && !full {
 			return "", nil, false
 		}

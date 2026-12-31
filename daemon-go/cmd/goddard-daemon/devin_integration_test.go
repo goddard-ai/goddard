@@ -195,6 +195,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	sequence := 10
 	var permission string
 	var finished, uncertain int
+	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude")
 	var providerError string
 	var tokens, window int
 	var startedRead, failedRead bool
@@ -256,7 +257,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 				window = *usage.ContextWindow
 			}
 		case "permission", "userInputRequested":
-			if (readonly || mode == "fullAccess") && msg.Event.Kind == "permission" {
+			if automaticApproval && msg.Event.Kind == "permission" {
 				t.Fatal("automatic request reached client")
 			}
 			var card struct{ RequestID string }
@@ -338,7 +339,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			cmd["configuration"] = map[string]any{"provider": provider, "options": opts}
 		}
 		send(cmd)
-		if i == 0 && (readonly || mode == "fullAccess") {
+		if i == 0 && automaticApproval {
 			for finished == 0 {
 				read()
 			}
