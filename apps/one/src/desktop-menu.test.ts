@@ -44,7 +44,7 @@ test('Window keeps native full screen and routes Command-W through the workspace
   expect(desktop.commands.fullScreen.role).toBe('toggleFullScreen')
   expect(menu.items.slice(-2)).toEqual(['fpsCounter', 'closeSurface'])
   expect(desktop.commands.fpsCounter).not.toHaveProperty('shortcut')
-  expect(desktop.commands.closeSurface.shortcut).toBe('Mod+W')
+  expect(desktop.commands.closeSurface).not.toHaveProperty('shortcut')
   expect(desktop.commands.closeSurface).not.toHaveProperty('role')
 })
 
@@ -159,7 +159,7 @@ test('menu tracking shows profile hints and releases keys back to the workspace'
   ].map((id) => ({
     title: id,
     representedObject: id,
-    keyEquivalent: id === 'closeSurface' ? 'w' : '',
+    keyEquivalent: '',
   }))
   const menu = { items } as unknown as Parameters<NonNullable<typeof delegate.menuWillOpen>>[0]
   for (let i = 0; i < 2; i++) {
@@ -169,7 +169,46 @@ test('menu tracking shows profile hints and releases keys back to the workspace'
     expect(items[3]?.title).toBe('modelPicker    ⌘K M')
     expect(items[4]).toMatchObject({ keyEquivalentModifierMask: ['option', 'shift', 'command'] })
     delegate.menuDidClose!(menu)
-    expect(items.map((item) => item.keyEquivalent)).toEqual(['', '', '', '', '', '', 'w'])
+    expect(items.map((item) => item.keyEquivalent)).toEqual(['', '', '', '', '', '', ''])
     expect(items[3]?.title).toBe('modelPicker')
   }
+})
+
+test('Close Window follows the same remapped chord in the menu and workspace', async () => {
+  const { desktopMenuShortcuts } = await import('./desktop-menu-shortcuts')
+  const { terminalShortcuts, terminalShortcutMatcher } = await import('./terminal-shortcuts')
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'app.close_window', operation: 'replace', sequence: [['cmd', 'y'], ['w']] },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const delegate = desktopMenuShortcuts(bytes)
+  const item = { title: 'Close Window', representedObject: 'closeSurface', keyEquivalent: '' }
+  const menu = { items: [item] } as unknown as Parameters<
+    NonNullable<typeof delegate.menuWillOpen>
+  >[0]
+  delegate.menuWillOpen!(menu)
+  expect(item.title).toBe('Close Window    ⌘Y W')
+  delegate.menuDidClose!(menu)
+  expect(item.title).toBe('Close Window')
+  const matcher = terminalShortcutMatcher(terminalShortcuts(bytes))
+  const key = {
+    key: 'w',
+    code: 'KeyW',
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    defaultPrevented: false,
+    isComposing: false,
+    repeat: false,
+  }
+  expect(matcher.match(key, false)).toBeNull()
+  expect(matcher.match({ ...key, key: 'y' }, false)).toBe('prefix')
+  matcher.reset()
+  expect(matcher.match({ ...key, metaKey: false }, false)).toBeNull()
+  expect(matcher.match({ ...key, key: 'y' }, false)).toBe('prefix')
+  expect(matcher.match({ ...key, metaKey: false }, false)).toBe('close')
 })

@@ -346,8 +346,9 @@ test('floating terminal close and dismiss use dock bindings without claiming sid
     expect(grid.match(close, searching, true)).toBe('close-docked')
     expect(grid.match(escape, searching, true)).toBe('dismiss-docked')
     for (const event of [close, escape]) {
-      expect(grid.match(event, searching, false)).toBeNull()
-      expect(grid.match(event, searching, true, false)).toBeNull()
+      const outside = event === close ? 'close' : null
+      expect(grid.match(event, searching, false)).toBe(outside)
+      expect(grid.match(event, searching, true, false)).toBe(outside)
       expect(grid.match({ ...event, repeat: true }, searching, true)).toBe('prefix')
       expect(grid.match({ ...event, isComposing: true }, searching, true)).toBeNull()
     }
@@ -367,7 +368,11 @@ test('custom dock actions share prefixes, reset across surfaces and honor unbind
     operation: 'replace',
     sequence: [['cmd', 'y'], ['h']],
   }
-  const grid = terminalGridMatcher(terminalGridBindings(profile(close, dismiss)))
+  const grid = terminalGridMatcher(
+    terminalGridBindings(
+      profile(close, dismiss, { command_id: 'app.close_window', operation: 'unbind' }),
+    ),
+  )
   const first = { ...find, key: 'y' }
   const last = { ...plain, key: 'w' }
   expect(grid.match({ ...find, key: 'w' }, false, true)).toBeNull()
@@ -395,4 +400,23 @@ test('a delayed close cannot change scope between a floating pane and a tab grou
   expect(terminalCloseTarget('close-docked', false)).toBeNull()
   expect(terminalCloseTarget('close', true)).toBeNull()
   expect(terminalCloseTarget('close', false)).toBe('group')
+})
+
+test('global Close targets one floating pane even when dock Close is unbound', () => {
+  const bytes = profile(
+    { command_id: 'terminal.close_docked', operation: 'unbind' },
+    { command_id: 'app.close_window', operation: 'replace', sequence: [['cmd', 'y'], ['w']] },
+  )
+  const grid = terminalGridMatcher(terminalGridBindings(bytes))
+  for (const [docked, floating] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const) {
+    expect(grid.match({ ...find, key: 'w' }, false, docked, floating)).toBeNull()
+    expect(grid.match({ ...find, key: 'y' }, false, docked, floating)).toBe('prefix')
+    expect(grid.match({ ...plain, key: 'w' }, false, docked, floating)).toBe(
+      floating ? 'close-docked' : 'close',
+    )
+  }
 })

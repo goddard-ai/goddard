@@ -1,9 +1,10 @@
+import { terminalDockBindings } from './terminal-dock-shortcuts'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-type Action = 'confirm' | 'run' | 'dismiss'
+type Action = 'confirm' | 'run' | 'dismiss' | 'close'
 
-export function terminalCommandShortcuts(bytes?: ArrayBuffer) {
+export function terminalCommandShortcuts(bytes?: ArrayBuffer, floating = false) {
   const resolve = shortcutResolver(bytes)
   const input = 'TerminalCommandBar > TextInput'
   function bind(action: Action, context: string, ...defaults: string[]): Binding<Action>[] {
@@ -12,12 +13,23 @@ export function terminalCommandShortcuts(bytes?: ArrayBuffer) {
       keys,
     }))
   }
+  // Close remains reachable over the editor. Dismiss Docked Terminal is
+  // excluded by its catalog context so Escape only cancels the editor.
+  const close = [
+    ...resolve('app.close_window', '', '', ['secondary', 'w']),
+    ...(floating
+      ? terminalDockBindings(bytes).flatMap((row) =>
+          row.action === 'close-docked' ? [row.keys] : [],
+        )
+      : []),
+  ].map((keys) => ({ action: 'close' as const, keys }))
   const bindings = [
+    ...close,
     ...bind('confirm', input, 'enter'),
     ...bind('run', input, 'secondary', 'enter'),
     ...bind('dismiss', input, 'escape'),
   ]
-  const bar = bind('dismiss', 'TerminalCommandBar', 'escape')
+  const bar = [...close, ...bind('dismiss', 'TerminalCommandBar', 'escape')]
   const sequence = shortcutSequence<Action>()
   return {
     reset: sequence.reset,

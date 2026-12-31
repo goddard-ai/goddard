@@ -80,3 +80,26 @@ test('unbound and conflicting commands cannot send shell input or cross focus sc
   const collision = profile({ ...run, sequence: [['enter']] })
   expect(collision.match(key('Enter'), false)).toBe('prefix')
 })
+
+test('Close stays scoped to the floating command editor and cannot also run its text', () => {
+  const saved = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'app.close_window', operation: 'unbind' },
+        { command_id: 'terminal.close_docked', operation: 'replace', sequence: [['cmd', 'y']] },
+        { command_id: 'terminal.dismiss_docked', operation: 'add', sequence: [['cmd', 'enter']] },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const floating = terminalCommandShortcuts(saved, true)
+  expect(floating.match(key('y', true), false)).toBe('close')
+  expect(floating.match(key('Enter', true), false)).toBe('run')
+  expect(floating.match(key('Escape'), false)).toBe('dismiss')
+  expect(terminalCommandShortcuts(saved).match(key('y', true), false)).toBeNull()
+  const collision = profile({
+    command_id: 'app.close_window',
+    operation: 'replace',
+    sequence: [['cmd', 'enter']],
+  })
+  expect(collision.match(key('Enter', true), false)).toBe('prefix')
+})

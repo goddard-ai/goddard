@@ -672,7 +672,14 @@ export function TerminalView({
             }}
           />
         )}
-        {bar && <TerminalCommandBar bar={bar} focus={barFocus} />}
+        {bar && (
+          <TerminalCommandBar
+            bar={bar}
+            focus={barFocus}
+            floating={floating}
+            close={() => onShortcut(floating ? 'close-docked' : 'close')}
+          />
+        )}
       </div>
     </>
   ) : null

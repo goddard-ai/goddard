@@ -101,7 +101,10 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   }
   const grid = bindings.filter((row) => !row.switcherOnly)
   const standalone = scope(grid.filter((row) => !row.dockedOnly))
-  const dock = scope(grid)
+  // In a floating terminal the global close action also owns just the focused pane.
+  const dock = scope(
+    grid.map((row) => (row.action === 'close' ? { ...row, action: 'close-docked' as const } : row)),
+  )
   const side = scope(grid.filter((row) => !row.floatingOnly))
   const modal = bindings.filter((row) => isTerminalSwitch(row.action))
   const sequence = shortcutSequence<GridAction>(

@@ -8,7 +8,7 @@ import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
-import { shellControlKey, terminalWindowShortcut } from './control-keys'
+import { shellControlKey } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { commandMode, commandModeMonitor } from './command-mode'
 import { commandContext } from './command-context'
@@ -260,11 +260,6 @@ document.addEventListener(
       window.terminalSelectAll?.()
       return
     }
-    const shortcut = !floatingTerminal && terminalWindowShortcut(event)
-    if (!shortcut) return
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    if (!event.repeat) send({ type: 'shortcut', shortcut })
   },
   true,
 )

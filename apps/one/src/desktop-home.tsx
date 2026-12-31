@@ -7345,7 +7345,8 @@ function DesktopWorkspace() {
     else toggleTaskTerminal()
   })
 
-  useCommand('closeSurface', () => {
+  useCommand('closeSurface', closeSurface)
+  function closeSurface() {
     const remote = !!remoteSelected && !selectedTerminalId
     const pane = remote ? remoteTerminalFocused.current :
       focusedTerminalId && frames.has(focusedTerminalId) ? focusedTerminalId : null
@@ -7388,9 +7389,13 @@ function DesktopWorkspace() {
     else if (selectedTask) setComposerFocus(current => ({
       taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
     }))
-  })
+  }
 
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
+  // Never finish a Close chord on a different surface.
+  useLayoutEffect(() => terminalKeys.current?.reset(), [
+    pageScope, selectedTab?.id, taskPanel, surfaceId, focusedTerminalId, projectFile, commandPaletteOpen,
+  ])
   const shortcutWorktree = findTask?.workspace?.kind === 'worktree' ? findTask.workspace : null
   const shortcutDaemon = remoteSelected && remoteRow
     ? JSON.stringify(['remote', remoteRow.target.hostId, remoteRow.target.projectId])
@@ -7467,6 +7472,10 @@ function DesktopWorkspace() {
       if (overlay) {
         if (action === 'prefix') event.preventDefault()
         return
+      }
+      if (action === 'close') {
+        event.preventDefault()
+        return closeSurface()
       }
       if (isWorkspaceShortcut(action)) {
         event.preventDefault()

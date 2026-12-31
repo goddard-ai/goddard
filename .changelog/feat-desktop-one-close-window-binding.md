@@ -1,0 +1,1 @@
+- Close Window now honors saved keyboard shortcuts in the workspace, window menu, and terminal panes.

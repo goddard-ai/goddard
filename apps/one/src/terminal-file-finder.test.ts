@@ -46,7 +46,6 @@ test('do not resolve an invalid shell location against a hidden task checkout', 
 })
 
 test('terminal command-P reaches the finder without claiming shell control keys or composition', async () => {
-  const { terminalWindowShortcut } = await import('../terminal/control-keys')
   const { terminalShortcutMatcher, terminalShortcuts } = await import('./terminal-shortcuts')
   const matcher = terminalShortcutMatcher(terminalShortcuts())
   const key = {
@@ -70,7 +69,7 @@ test('terminal command-P reaches the finder without claiming shell control keys 
   ])
     expect(matcher.match({ ...key, ...change }, true)).toBeNull()
   expect(matcher.match({ ...key, key: 'k' }, true)).toBe('palette')
-  expect(terminalWindowShortcut({ ...key, key: 'w' })).toBe('close')
+  expect(matcher.match({ ...key, key: 'w' }, true)).toBe('close')
 })
 
 test('New Task from a terminal stays with the pane host and most specific project', () => {

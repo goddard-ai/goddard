@@ -10,20 +10,24 @@ import styles from './terminal-command-bar.style'
 export function TerminalCommandBar({
   bar,
   focus,
+  floating,
+  close,
 }: {
   bar: ReturnType<typeof createTerminalCommand>
   focus: number
+  floating: boolean
+  close: () => void
 }) {
   const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLTextAreaElement>(null)
   const { text, phase, error, bracketed, provider } = useSnapshot(bar.state)
   const [keys, setKeys] = useState<ReturnType<typeof terminalCommandShortcuts>>()
   useEffect(() => {
-    const shortcuts = terminalCommandShortcuts(desktopShortcutProfile())
+    const shortcuts = terminalCommandShortcuts(desktopShortcutProfile(), floating)
     setKeys(shortcuts)
     window.addEventListener('blur', shortcuts.reset)
     return () => window.removeEventListener('blur', shortcuts.reset)
-  }, [bar])
+  }, [bar, floating])
   // A partially typed Run shortcut must never apply to newly generated or edited text.
   useLayoutEffect(() => keys?.reset(), [keys, bar, focus, phase, text])
   const busy = phase === 'generating' || phase === 'sending'
@@ -62,7 +66,8 @@ export function TerminalCommandBar({
         )
         if (!action) return
         event.preventDefault()
-        if (action === 'dismiss') bar.dismiss()
+        if (action === 'close') close()
+        else if (action === 'dismiss') bar.dismiss()
         else if (action !== 'prefix') void bar.confirm(action === 'run')
       }}
     >

@@ -113,14 +113,3 @@ export function shellControlKey(event: {
   if (event.key === 'v') return '\x16'
   return null
 }
-
-export function terminalWindowShortcut(event: Parameters<typeof shellControlKey>[0]) {
-  if (!event.metaKey || event.shiftKey || event.ctrlKey || event.altKey || event.isComposing)
-    return null
-  switch (event.key.toLowerCase()) {
-    case 'w':
-      return 'close'
-    default:
-      return null
-  }
-}

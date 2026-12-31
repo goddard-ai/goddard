@@ -41,6 +41,7 @@ export function desktopMenuShortcuts(bytes?: ArrayBuffer): NSMenuDelegate {
     workspacePicker: workspaceKeys(bytes).shortcut,
     usagePanel: usageShortcuts(bytes).shortcut,
     fpsCounter: last('fps'),
+    closeSurface: last('close'),
   }
   // AppKit consumes registered equivalents before One receives keydown.
   // Install them only during menu tracking, so held-key cycling, terminal

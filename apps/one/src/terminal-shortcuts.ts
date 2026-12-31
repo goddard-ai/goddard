@@ -98,6 +98,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
 
 export type TerminalShortcut =
   | WorkspaceShortcut
+  | 'close'
   | 'finder'
   | 'palette'
   | 'new'
@@ -115,6 +116,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
       bindings.push({ action, keys: sequence })
   }
   // These commands must also work while a WebKit PTY owns keyboard focus.
+  add('close', 'app.close_window', ['secondary', 'w'])
   add('sync-branch', 'app.sync_branch', [])
   add('save', 'app.save_file', ['secondary', 's'])
   add('run-script', 'app.run_script', ['secondary', 'r'])
