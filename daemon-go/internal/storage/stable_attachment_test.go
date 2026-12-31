@@ -468,9 +468,14 @@ func testStableAttachmentInventoryAgainstRustFixture(t *testing.T, mode string) 
 	if err = first.Close(); err != nil {
 		t.Fatal(err)
 	}
-	second, reattached, err := manager.StartOrReattach(ctx, columns.ID, "10000000-0000-4000-8000-000000000059", root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir()}, 1)
+	// Upgrading the daemon while this host survives must not provision
+	// a new credential for a process that started without the helper.
+	second, reattached, err := manager.StartOrReattach(ctx, columns.ID, "10000000-0000-4000-8000-000000000059", root, identity.Controller, runtimeipc.CurrentHello(), StableAdmissionOptions{Provider: "devin", Mode: "ask", CWD: t.TempDir(), Agent: true, AgentLaunch: &StableAgentLaunch{AllowExistingWithoutAgent: true}}, 1)
 	if err != nil || !reattached || second.appliedOptions != nil {
 		t.Fatalf("unconfirmed reattachment seeded options: reattached=%v err=%v", reattached, err)
+	}
+	if second.AgentProvisioned() {
+		t.Fatal("a surviving launch gained an agent credential")
 	}
 	if err = first.Close(); err != nil {
 		t.Fatal(err)

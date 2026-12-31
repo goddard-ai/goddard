@@ -47,6 +47,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("goddard-daemon", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	enableBoss := flags.Bool("enable-boss-dispatch", false, "enable Go dispatch for an existing Boss roster")
+	agentHelper := flags.String("agent-helper", "", "absolute goddard-agent executable for local task ingress")
 	bossAgentHelper := flags.String("boss-agent-helper", "", "absolute goddard-agent executable for scoped Boss runtime ingress")
 	bind := flags.String("bind", "127.0.0.1:0", "daemon listen address")
 	allowRemote := flags.Bool("allow-non-loopback", false, "allow a non-loopback listen address")
@@ -403,6 +404,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 					fmt.Fprintf(stderr, "runtime event pump: %v\n", exit.Err)
 				}
 			},
+		}
+		if err := configureLocalAgents(runtimeCtx, state, runtime, home, executable, *agentHelper, stderr); err != nil {
+			return err
 		}
 	}
 	exposure := &exposureService{ctx: ctx}

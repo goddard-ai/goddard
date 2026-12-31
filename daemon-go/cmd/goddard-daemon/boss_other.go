@@ -14,3 +14,7 @@ import (
 func startBoss(context.Context, *startup.State, *backend.StableRuntimeBackend, *backend.FixtureProviderProbeBackend, string, string, func() ([]byte, error), io.Writer) (func(), error) {
 	return nil, errors.New("Boss dispatch is unavailable on this platform")
 }
+
+func configureLocalAgents(context.Context, *startup.State, *backend.StableRuntimeBackend, string, string, string, io.Writer) error {
+	return nil
+}

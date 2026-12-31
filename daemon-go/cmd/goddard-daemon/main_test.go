@@ -355,7 +355,23 @@ func testCandidate(t *testing.T, host string) {
 				"provider": "codex", "binary": provider, "cwd": projectDir, "mode": "ask", "computerUseEnabled": false, "model": "fixture",
 			},
 		}
+		if err := os.WriteFile(filepath.Join(projectDir, "probe.go"), []byte("package probe\nfunc checkProjectMap() {}\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		verifyMap := func(request string) {
+			t.Helper()
+			helper := os.Getenv("GODDARD_AGENT_CLI_BINARY")
+			if helper == "" {
+				return
+			}
+			cmd := exec.CommandContext(ctx, helper, "map", "--text", "checkProjectMap", "--path", "probe.go")
+			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_REQUEST_ID=" + request, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", task, "ingress.json")}
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), "probe.go:2") {
+				t.Fatalf("agent map: %s %v", out, err)
+			}
+		}
 		send("20000000-0000-4000-8000-000000000018", startCommand)
+		verifyMap("21000000-0000-4000-8000-000000000001")
 		send("20000000-0000-4000-8000-000000000019", map[string]any{
 			"type": "prompt", "prompt": "cancel", "runtimeMode": "ask",
 			"turnId": "20000000-0000-4000-8000-000000000020", "messageId": "20000000-0000-4000-8000-000000000021",
@@ -422,6 +438,7 @@ func testCandidate(t *testing.T, host string) {
 		checkStats(true)
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)
+		verifyMap("21000000-0000-4000-8000-000000000002")
 		send("20000000-0000-4000-8000-000000000027", map[string]any{"type": "cancel"})
 		send("20000000-0000-4000-8000-000000000024", map[string]any{
 			"type": "prompt", "prompt": "abandon", "runtimeMode": "ask",
@@ -1107,6 +1124,9 @@ func TestCandidateChild(t *testing.T) {
 		return
 	}
 	var args []string
+	if helper := os.Getenv("GODDARD_AGENT_CLI_BINARY"); helper != "" {
+		args = append(args, "--agent-helper", helper)
+	}
 	if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
 		args = append(args, "--boss-agent-helper", helper)
 	}

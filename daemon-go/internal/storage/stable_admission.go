@@ -57,6 +57,8 @@ type StableAgentLaunch struct {
 	// ReconcileClaims is supplied by the daemon that owns the resource broker.
 	// It must verify and reanchor reservations before returning their identities.
 	ReconcileClaims StableAgentClaims
+	// Preserve the original launch when upgrading a running pre-agent session.
+	AllowExistingWithoutAgent bool
 }
 
 type StableAgentClaims func(context.Context, *runtimeipc.Client, uint64, string, string, runtimeipc.SessionRef, runtimeipc.AgentProvisioning, bool) ([]string, error)

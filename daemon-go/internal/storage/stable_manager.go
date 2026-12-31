@@ -79,6 +79,19 @@ func (a *ManagedStableAttachment) SwitchRecoveryPending() bool {
 	return !a.closed && a.switchRecoveryVerified && a.switchStopConfirmed
 }
 
+// AgentProvisioned reports the actual host launch, including when a
+// pre-agent runtime was resumed by a daemon that now ships a helper.
+func (a *ManagedStableAttachment) AgentProvisioned() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.attachment == nil {
+		return false
+	}
+	a.attachment.mu.Lock()
+	defer a.attachment.mu.Unlock()
+	return a.attachment.agentPrepared != nil
+}
+
 // Reattach opens an already-recorded runtime under the shared controller
 // epoch. Duplicate local ownership is rejected. It never admits or replaces a
 // provider. It also refreshes uncertain submission receipts without resending.
@@ -182,6 +195,28 @@ func (m *StableRuntimeManager) reattachLocked(ctx context.Context, id, root, cre
 		if hasAgent, e := stableInventoryAgentLaunch(inventory, *row); e != nil || hasAgent {
 			_ = stream.Close()
 			return nil, errors.New("agent retirement evidence is unavailable")
+		}
+	}
+	if opts != nil && opts.AgentLaunch != nil && opts.AgentLaunch.AllowExistingWithoutAgent && agentStop == nil {
+		// A helper installed since admission cannot grant a running process a new
+		// credential. Consult the authenticated host before attempting recovery.
+		hasAgent := false
+		if !stopCompleted {
+			inventory, e := stream.Reconcile(ctx, owner.Grant().Epoch)
+			if e != nil {
+				_ = stream.Close()
+				return nil, e
+			}
+			hasAgent, e = stableInventoryAgentLaunch(inventory, *row)
+			if e != nil {
+				_ = stream.Close()
+				return nil, e
+			}
+		}
+		if !hasAgent {
+			copy := *opts
+			copy.Agent, copy.AgentLaunch = false, nil
+			opts = &copy
 		}
 	}
 	var prepared *runtimeipc.AgentProvisioning

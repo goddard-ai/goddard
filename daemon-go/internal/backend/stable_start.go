@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"time"
 
@@ -34,6 +35,9 @@ type StableStartConfig struct {
 	// AgentLaunch supplies daemon-owned provisioning, never client-controlled data.
 	// A nil result starts without an agent surface.
 	AgentLaunch func(context.Context, string) (*storage.StableAgentLaunch, error)
+	// LocalAgent supplies the ordinary task helper independently of Boss.
+	LocalAgent         func(string) *storage.StableAgentLaunch
+	BindAgentResources func(context.Context, *storage.ManagedStableAttachment, bool) error
 	// CertifyAgentRead asserts that agentReadSession has no durable effects.
 	// The ingress owner must leave this false for unverified handlers.
 	CertifyAgentRead bool
@@ -210,7 +214,10 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	if busy {
 		return nil, errors.New("daemon session already has a runtime")
 	}
-	if cfg.AgentLaunch != nil {
+	if cfg.LocalAgent != nil && opts.BossAuthorize == nil {
+		opts.AgentLaunch = cfg.LocalAgent(task)
+		opts.Agent = opts.AgentLaunch != nil
+	} else if cfg.AgentLaunch != nil {
 		launch, err := cfg.AgentLaunch(ctx, task)
 		if err != nil {
 			return nil, err
@@ -227,16 +234,24 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		now = b.Now()
 	}
 	var owner *storage.ManagedStableAttachment
+	var reattached bool
 	if reattachOnly {
 		owner, err = cfg.Manager.ReattachBossDispatchRuntime(ctx, task, cfg.Root, cfg.Credential, cfg.Hello, opts)
 	} else {
-		owner, _, err = cfg.Manager.StartOrReattach(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
+		owner, reattached, err = cfg.Manager.StartOrReattach(ctx, task, runtime, cfg.Root, cfg.Credential, cfg.Hello, opts, now)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if owner.SwitchRecoveryPending() {
 		return nil, b.recoverStoppedStart(ctx, task, runtime, owner)
+	}
+	provisioned := owner.AgentProvisioned()
+	if provisioned && opts.BossAuthorize == nil && cfg.BindAgentResources != nil {
+		if err := cfg.BindAgentResources(ctx, owner, reattached); err != nil {
+			_ = owner.Close()
+			return nil, fmt.Errorf("bind agent resources: %w", err)
+		}
 	}
 	if err := owner.PrepareDaemonRoute(ctx, runtime); err != nil {
 		_ = owner.Close()
@@ -249,7 +264,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
-	if b.Maps != nil && opts.Agent && !opts.BossCoordinator {
+	if b.Maps != nil && provisioned && !opts.BossCoordinator {
 		b.bindIndex(cfg.Context, route, opts.CWD)
 	}
 	if opts.BossAuthorize != nil && !opts.BossCoordinator {
