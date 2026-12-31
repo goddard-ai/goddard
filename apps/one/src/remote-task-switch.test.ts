@@ -3,6 +3,11 @@ import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { createDesktopWorkspaceCatalogs } from './desktop-workspace-catalogs'
 import { createRemoteDaemons } from './remote-daemons'
 import { remoteSwitchRows, currentSwitchTarget } from './remote-task-switch'
+import {
+  createDesktopNavigationHistory,
+  readDesktopTaskHistory,
+  writeDesktopTaskHistory,
+} from './desktop-navigation-history'
 import { taskCursor, recentTasks, saveRecentTasks } from './task-switch'
 
 test('switching across identical local and remote task IDs keeps original host and project ownership', async () => {
@@ -42,6 +47,49 @@ test('switching across identical local and remote task IDs keeps original host a
     ])
     expect(list.names.get(list.tasks.find((row) => row.id === b)!.project_id)).toBe('Repo b')
     const target = list.targets.get(a)!
+    const history = createDesktopNavigationHistory()
+    const visit = (key: string) => {
+      const row = list.targets.get(key)!
+      return {
+        kind: 'remote' as const,
+        id: row.sessionId,
+        hostId: row.hostId,
+        identity: row.identity,
+      }
+    }
+    const here = { kind: 'task' as const, id: 'same' }
+    history.bindRemoteTasks(list.history)
+    history.visit(visit(a))
+    history.visit(here)
+    history.visit(visit(b))
+    expect(history.begin(-1, () => true)).toEqual(here)
+    history.visit(here)
+    let raw = ''
+    const storage = {
+      getItem: () => raw,
+      setItem: (_: string, value: string) => {
+        raw = value
+      },
+    }
+    writeDesktopTaskHistory(
+      storage,
+      'window',
+      history.snapshot(() => true),
+    )
+    expect(raw).not.toContain('identity')
+    const restored = createDesktopNavigationHistory()
+    restored.restore(readDesktopTaskHistory(storage, 'window'), here)
+    restored.bindRemoteTasks(remoteSwitchRows([], undefined, scopes).history)
+    expect(restored.canMove(-1, () => true)).toBe(false)
+    expect(restored.snapshot(() => true)).toEqual(history.snapshot(() => true))
+    restored.bindRemoteTasks(list.history)
+    expect(restored.begin(1, () => true)).toEqual(visit(b))
+    restored.visit(visit(b))
+    expect(restored.begin(-1, () => true)).toEqual(here)
+    restored.visit(here)
+    expect(restored.begin(-1, () => true)).toEqual(visit(a))
+    restored.visit(visit(a))
+
     expect(currentSwitchTarget(target, list.targets.get(a), catalogs)?.sessionId).toBe('same')
     expect(currentSwitchTarget(target, list.targets.get(b), catalogs)).toBeNull()
     expect(currentSwitchTarget(target, { ...target, projectId: 'other' }, catalogs)).toBeNull()
@@ -54,6 +102,31 @@ test('switching across identical local and remote task IDs keeps original host a
     const changed = remoteSwitchRows(catalogs.remoteSidebarTasks(), catalogs, scopes)
     expect(changed.targets.has(a)).toBe(false)
     expect(changed.targets.size).toBe(2)
+    const repointed = createDesktopNavigationHistory()
+    repointed.restore(readDesktopTaskHistory(storage, 'window'), here)
+    repointed.bindRemoteTasks(changed.history)
+    expect(repointed.begin(-1, () => true)).toBeNull()
+    expect(repointed.begin(1, () => true)).toEqual(visit(b))
+
+    const privateHistory = createDesktopNavigationHistory()
+    const hidden = remoteSwitchRows(
+      rows.map((row) => ({
+        ...row,
+        task: { ...row.task, incognito: true },
+      })),
+      catalogs,
+      scopes,
+    )
+    privateHistory.restore(readDesktopTaskHistory(storage, 'window'), here)
+    privateHistory.bindRemoteTasks(hidden.history)
+    expect(privateHistory.canMove(1, () => true)).toBe(false)
+    privateHistory.visit(visit(b))
+    privateHistory.visit(here)
+    expect(privateHistory.snapshot(() => true).forward).toEqual([])
+    expect(privateHistory.snapshot(() => true).back).toEqual([
+      { kind: 'remoteTask', key: a },
+      'same',
+    ])
   } finally {
     catalogs.dispose()
     await remotes.stop()

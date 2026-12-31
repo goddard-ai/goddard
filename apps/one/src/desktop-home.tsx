@@ -8047,6 +8047,7 @@ function DesktopWorkspace() {
           browserProjects,
         ), entry)
       } else if (entry) taskHistory.visit(entry)
+      taskHistory.bindRemoteTasks(switchRemotes.history)
       if (taskState) {
         const eligible = new Set(taskState.sessions.filter(desktopTaskCanRestore).map((task) => task.id))
         writeDesktopTaskHistory(localStorage, selectionScope, taskHistory.snapshot((id) => eligible.has(id), entry, bookmarks.lookup))
@@ -8056,7 +8057,7 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not load or save task navigation history.')
     }
     refreshHistory((revision) => revision + 1)
-  }, [taskHistory, desktopSelectionReady, selectionScope, bookmarks, bookmarkRevision, browserProject?.key, browserProject?.path,
+  }, [taskHistory, switchRemotes.history, desktopSelectionReady, selectionScope, bookmarks, bookmarkRevision, browserProject?.key, browserProject?.path,
     browserProject?.remote?.identity, desktopPreferences.projectsPage, githubPage, desktopPreferences.githubInbox, desktopPreferences.automationsEnabled,
     selectedTerminalId, historyLocalTask, localInspection,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])

@@ -1,5 +1,6 @@
 import type { AgentSession } from '@waku/client'
 import type { ProjectBookmark, createProjectBookmarks } from './remote-project-bookmarks'
+import type { remoteSwitchRows } from './remote-task-switch'
 import type { GithubProject } from './github-project-owner'
 
 type Checkout = { kind: 'projects'; id: string; path: string; identity?: object }
@@ -69,7 +70,24 @@ export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocat
 type DesktopPage = Extract<DesktopLocation, { kind: 'drafts' | 'automations' | 'inbox' | 'projects' }>
 // Existing One histories store bare task IDs. Tagged pages cannot collide with
 // those IDs and older builds skip them when reading the same record.
-type Visit = string | DesktopPage
+type SavedRemote = { kind: 'remoteTask'; key: string }
+type RemoteVisits = ReturnType<typeof remoteSwitchRows>['history']
+type StackEntry = DesktopLocation | SavedRemote
+type Visit = string | DesktopPage | SavedRemote
+
+function savedRemote(entry: unknown): SavedRemote | undefined {
+  if (!entry || typeof entry !== 'object' || !('kind' in entry) || entry.kind !== 'remoteTask' ||
+      !('key' in entry) || typeof entry.key !== 'string') return
+  try {
+    const parts: unknown = JSON.parse(entry.key)
+    if (Array.isArray(parts) && parts.length === 2 && typeof parts[0] === 'string' &&
+        /^remote-terminal-v1:[a-f0-9]{64}$/.test(parts[0]) && typeof parts[1] === 'string' && parts[1])
+      return { kind: 'remoteTask', key: JSON.stringify(parts) }
+  } catch {
+    // An invalid entry should not discard the rest of either stack.
+  }
+}
+
 type PersistedTaskHistory = { back: Visit[]; forward: Visit[]; active?: DesktopPage }
 type PagePreferences = { automationsEnabled: boolean; githubInbox: boolean; projectsPage: boolean }
 
@@ -145,7 +163,7 @@ export function readDesktopTaskHistory(
         ? (entry && typeof entry === 'object' && 'task' in entry ? entry.task : null)
         : entry
       if (typeof id === 'string' && id) return [id]
-      const location = page(entry)
+      const location = page(entry) ?? (raw !== null ? savedRemote(entry) : undefined)
       return location ? [location] : []
     }).slice(-HISTORY_LIMIT)
   }
@@ -170,8 +188,9 @@ export function writeDesktopTaskHistory(storage: StorageAccess, scope: string, h
 }
 
 export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
-  let back: DesktopLocation[] = []
-  let forward: DesktopLocation[] = []
+  let back: StackEntry[] = []
+  let forward: StackEntry[] = []
+  let remotes: RemoteVisits | undefined
   let current: DesktopLocation | null = null
   let pending: { direction: -1 | 1; index: number; entry: DesktopLocation; original?: DesktopLocation } | null = null
 
@@ -179,14 +198,26 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     const stack = direction === -1 ? back : forward
     for (let index = stack.length - 1; index >= 0; index--) {
       const entry = stack[index]!
+      if (entry.kind === 'remoteTask') continue
       if ((!current || !sameDesktopLocation(entry, current)) && exists(entry))
         return { direction, index, entry }
     }
     return null
   }
-  function push(stack: DesktopLocation[], entry: DesktopLocation) {
+  function push(stack: StackEntry[], entry: DesktopLocation) {
     stack.push(entry)
     if (stack.length > limit) stack.shift()
+  }
+
+  function retain(keep: (entry: StackEntry) => boolean) {
+    if (pending) {
+      const stack = pending.direction === -1 ? back : forward
+      if (!keep(pending.entry)) pending = null
+      else pending.index = stack.slice(0, pending.index).filter(keep).length
+    }
+    back = back.filter(keep)
+    forward = forward.filter(keep)
+    if (current && !keep(current)) current = null
   }
 
   return {
@@ -194,19 +225,12 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     // A pending hop may point past one of the removed entries.
     removeTasks(ids: readonly string[], owner?: { hostId: string; identity: object }) {
       const removed = new Set(ids)
-      const keep = (entry: DesktopLocation) => {
+      const keep = (entry: StackEntry) => {
         if (entry.kind === 'task') return !!owner || !removed.has(entry.id)
         return entry.kind !== 'remote' || entry.identity !== owner?.identity ||
           entry.hostId !== owner.hostId || !removed.has(entry.id)
       }
-      if (pending) {
-        const stack = pending.direction === -1 ? back : forward
-        if (!keep(pending.entry)) pending = null
-        else pending.index = stack.slice(0, pending.index).filter(keep).length
-      }
-      back = back.filter(keep)
-      forward = forward.filter(keep)
-      if (current && !keep(current)) current = null
+      retain(keep)
     },
     // Rotation changes the address of a conversation, not its place in
     // history. Preserve both stacks, including an outstanding remote hop.
@@ -214,8 +238,9 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       if (from.kind === 'drafts' || from.kind === 'automations' || from.kind === 'inbox' || from.kind === 'terminal' || from.kind === 'projects' || from.id === to) return
       const replace = (entry: DesktopLocation) =>
         sameDesktopLocation(entry, from) ? { ...entry, id: to } : entry
-      back = back.map(replace)
-      forward = forward.map(replace)
+      const rotate = (entry: StackEntry) => entry.kind === 'remoteTask' ? entry : replace(entry)
+      back = back.map(rotate)
+      forward = forward.map(rotate)
       if (current) current = replace(current)
       if (pending && sameDesktopLocation(pending.entry, from)) {
         pending.original ??= pending.entry
@@ -223,11 +248,28 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       }
     },
     restore(history: PersistedTaskHistory, active: DesktopLocation | null) {
-      const fromVisit = (visit: Visit): DesktopLocation => typeof visit === 'string' ? { kind: 'task', id: visit } : visit
+      remotes = undefined
+      const fromVisit = (visit: Visit): StackEntry => typeof visit === 'string' ? { kind: 'task', id: visit } : visit
       back = history.back.slice(-limit).map(fromVisit)
       forward = history.forward.slice(-limit).map(fromVisit)
       current = active
       pending = null
+    },
+    // The local catalog frequently arrives first. Never guess the host from
+    // a session ID, or let a late catalog change a pending hop's stack index.
+    bindRemoteTasks(index: RemoteVisits) {
+      if (remotes === index) return
+      remotes = index
+      retain(entry => entry.kind !== 'remoteTask' || index.resolve(entry.key) !== null)
+      const bind = (entry: StackEntry): StackEntry => {
+        if (entry.kind !== 'remoteTask') return entry
+        const target = index.resolve(entry.key)
+        if (!target) return entry
+        const { hostId, identity, sessionId } = target
+        return { kind: 'remote', id: sessionId, hostId, identity }
+      }
+      back = back.map(bind)
+      forward = forward.map(bind)
     },
     pendingProjects(lookup: BookmarkLookup) {
       const ids = new Set<string>()
@@ -237,7 +279,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     },
     bindProjects(resolve: (saved: ProjectBookmark) => GithubProject | null | undefined, resume?: GithubProject | null) {
       let changed = false
-      const bind = (entry: DesktopLocation) => {
+      const bind = (entry: StackEntry) => {
         if (entry.kind !== 'projects' || !('bookmark' in entry)) return entry
         const project = resolve(entry)
         if (!project) return entry
@@ -254,9 +296,14 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       return changed
     },
     snapshot(includeTask: (id: string) => boolean, visible: DesktopLocation | null = current, lookup?: BookmarkLookup): PersistedTaskHistory {
-      const visits = (stack: DesktopLocation[]) =>
+      const visits = (stack: StackEntry[]) =>
         stack.flatMap((entry): Visit[] => {
           if (entry.kind === 'task' && !entry.inspection && includeTask(entry.id)) return [entry.id]
+          if (entry.kind === 'remoteTask') return [entry]
+          if (entry.kind === 'remote') {
+            const key = !entry.inspection && remotes?.keyFor(entry.hostId, entry.identity, entry.id)
+            return key ? [{ kind: 'remoteTask', key }] : []
+          }
           const page = durablePage(entry, lookup)
           return page ? [page] : []
         })

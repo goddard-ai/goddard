@@ -332,3 +332,34 @@ test('task-only One records win over Rust page state and malformed page objects 
   expect(readDesktopTaskHistory({ ...storage, getItem: () => invalid }, 'one'))
     .toEqual({ back: ['ok'], forward: [] })
 })
+
+test('malformed remote task visits cannot become local tasks or erase valid neighbors', () => {
+  const key = JSON.stringify(['remote-terminal-v1:' + 'a'.repeat(64), 'session'])
+  const valid = { kind: 'remoteTask', key }
+  const storage = {
+    ...historyStorage(),
+    getItem: () => JSON.stringify({
+      back: ['first', { kind: 'remoteTask', key: 'bad' }, { ...valid, identity: {} }, 'last'],
+      forward: [{ kind: 'remoteTask', key: JSON.stringify(['host', 'session']) }],
+    }),
+  }
+  expect(readDesktopTaskHistory(storage, 'window')).toEqual({
+    back: ['first', valid, 'last'], forward: [],
+  })
+})
+
+test('pruning a private remote task during Back preserves the pending hop and excludes inspections', () => {
+  const key = JSON.stringify(['remote-terminal-v1:' + 'b'.repeat(64), 'session'])
+  const history = createDesktopNavigationHistory()
+  history.restore({ back: ['first', { kind: 'remoteTask', key }, 'next'], forward: [] }, task('last'))
+  expect(history.begin(-1, available)).toEqual(task('next'))
+  history.bindRemoteTasks({ resolve: () => null, keyFor: () => key })
+  history.visit(task('next'))
+  expect(history.snapshot(available)).toEqual({ back: ['first'], forward: ['last'] })
+  history.visit({
+    kind: 'remote', id: 'session', hostId: 'host', identity: {},
+    inspection: { projectId: 'project', at: 1, revision: 2 },
+  })
+  history.visit(task('end'))
+  expect(history.snapshot(available)).toEqual({ back: ['first', 'next'], forward: [] })
+})

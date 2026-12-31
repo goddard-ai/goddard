@@ -1,0 +1,1 @@
+- Back and Forward now remember eligible remote tasks across restarts and wait for the matching host catalog.

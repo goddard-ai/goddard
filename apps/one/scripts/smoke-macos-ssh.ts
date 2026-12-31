@@ -13,7 +13,9 @@ import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platfor
 import { createSshRemoteFactory } from '../src/ssh-transport'
 import { TerminalSession } from '../src/terminal-session'
 import { createProjectBookmarks } from '../src/remote-project-bookmarks'
-import { createDesktopNavigationHistory, projectsLocation } from '../src/desktop-navigation-history'
+import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
+import { remoteSwitchRows } from '../src/remote-task-switch'
+import { createDesktopNavigationHistory, projectsLocation, readDesktopTaskHistory, writeDesktopTaskHistory } from '../src/desktop-navigation-history'
 import { stageSshAutomation } from './smoke-automations'
 import { stageLinkedDraft } from './smoke-drafts'
 import { checkReclaimSpace } from './smoke-reclaim-space'
@@ -438,6 +440,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       // Retire the actual OpenSSH master outside the registry. The closed
       // socket must trigger a silent retry without a manual connect call.
       const registry = createRemoteDaemons(open)
+      const catalogs = createDesktopWorkspaceCatalogs(registry, () => null)
       const initial = controls.length
       try {
         registry.setHosts([host])
@@ -454,7 +457,15 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         const source = { ...project, key: JSON.stringify([host.id, project.id]), remote: { hostId: host.id, identity } }
         await bookmarks.prepare(source, registry)
         const visits = createDesktopNavigationHistory()
+        const switchIndex = () => remoteSwitchRows(
+          catalogs.remoteSidebarTasks(), catalogs, new Map([[identity, scope]]),
+        ).history
+        visits.bindRemoteTasks(switchIndex())
+        visits.visit({ kind: 'remote', id: task.id, hostId: host.id, identity })
         visits.visit(projectsLocation(source))
+        let record = ''
+        const storage = { getItem: () => record, setItem: (_: string, data: string) => { record = data } }
+        writeDesktopTaskHistory(storage, 'ssh', visits.snapshot(() => false, projectsLocation(source), bookmarks.lookup))
         const saved = visits.snapshot(() => false, projectsLocation(source), bookmarks.lookup).active
         if (!saved || saved.kind !== 'projects' || !('bookmark' in saved) || 'path' in saved)
           throw new Error('Remote project navigation did not produce a scoped bookmark.')
@@ -488,14 +499,22 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         await fresh.prepare(current, registry)
         if (fresh.match(saved, [current], registry) !== current)
           throw new Error('Could not resolve the saved project after SSH reconnect.')
+        const restored = createDesktopNavigationHistory()
+        restored.restore(readDesktopTaskHistory(storage, 'ssh'), projectsLocation(current))
+        restored.bindRemoteTasks(switchIndex())
+        const back = restored.begin(-1, () => true)
+        const target = back?.kind === 'remote' && catalogs.remoteHistoryTarget(back)
+        if (!target || target.sessionId !== task.id || target.hostId !== host.id || target.identity !== identity)
+          throw new Error('The saved Back visit did not resolve to the reconnected SSH task.')
         await writeFile(join(directory, 'release-shell'), '')
         await resume(next)
         await resumeExited(next)
         await resumeAutomation(next, registry.identityFor(host.id)!)
       } finally {
+        catalogs.dispose()
         await registry.stop()
       }
-      console.log('One recovered the remote catalog, Projects bookmark and live terminal after losing its OpenSSH master.')
+      console.log('One recovered the remote task history, Projects bookmark and live terminal after losing its OpenSSH master.')
     }
     checkReleaseRequests()
     if (promptCount !== (interactive ? 3 + extraConnections : 0))
