@@ -54,7 +54,7 @@ func TestBossPlanEdits(t *testing.T) {
 		if err = json.Unmarshal([]byte(`{"plan":"demo.md",`+body+`}`), &op); err != nil {
 			t.Fatal(err)
 		}
-		result, err := gate.EditPlan(ctx, db, caller, op)
+		result, err := gate.EditPlanning(ctx, db, caller, op, nil)
 		if (err == nil) != success {
 			t.Fatal(body, err)
 		}
@@ -97,5 +97,80 @@ func TestBossPlanEdits(t *testing.T) {
 	p = edit("", `"type":"setPlanOutcome","outcome":"approved"`, true)
 	if p.Outcome != "approved" || len(p.History) != 2 || p.History[0].Outcome != "completed" || p.History[1].At == 0 {
 		t.Fatal(p)
+	}
+}
+
+func TestBossOutcomeEdits(t *testing.T) {
+	root, ctx := t.TempDir(), t.Context()
+	owner, err := storage.OpenDataDirectoryOwner(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	db, err := owner.OpenApplicationDatabase(ctx, os.DirFS("../../../db/migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	gate, err := NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const planID = "20000000-0000-4000-8000-000000000001"
+	fresh := func() (json.RawMessage, error) {
+		return json.RawMessage(`{"revision":1,"identity":{"id":"10000000-0000-4000-8000-000000000001"},"employees":[],"planning":[{"id":"` + planID + `","sessionId":"30000000-0000-4000-8000-000000000001","planFile":"plans/demo.md","finalizedAt":9},{"id":"20000000-0000-4000-8000-000000000002","sessionId":"30000000-0000-4000-8000-000000000002","planFile":"plans/draft.md"}]}`), nil
+	}
+	type outcome struct {
+		ID, Outcome, State, PlanID, SuccessCriteria string
+		Waiting                                     *struct {
+			Type, Note     string
+			RecordedAt, At uint64
+		}
+		SnoozedUntil   *uint64
+		LastActivityAt uint64
+	}
+	run := func(body string, ok bool) outcome {
+		t.Helper()
+		var op planFields
+		if err := json.Unmarshal([]byte(body), &op); err != nil {
+			t.Fatal(err)
+		}
+		result, err := gate.EditPlanning(ctx, db, "", op, fresh)
+		if (err == nil) != ok {
+			t.Fatal(body, err)
+		}
+		if !ok {
+			return outcome{}
+		}
+		var state struct{ Outcomes []outcome }
+		if json.Unmarshal(result, &state) != nil || len(state.Outcomes) != 1 {
+			t.Fatal(string(result))
+		}
+		return state.Outcomes[0]
+	}
+	run(`{"type":"createOutcome","outcome":" "}`, false)
+	row := run(`{"type":"createOutcome","outcome":" ship ","successCriteria":" tested "}`, true)
+	if row.State != "open" || row.Outcome != "ship" || row.SuccessCriteria != "tested" || row.ID == "" {
+		t.Fatal(row)
+	}
+	ref := `{"outcome":"` + row.ID + `","type":`
+	run(ref+`"attachPlan","plan":"draft.md"}`, false)
+	row = run(ref+`"attachPlan","plan":"demo.md"}`, true)
+	if row.PlanID != planID || row.State != "open" {
+		t.Fatal(row)
+	}
+	wait := ref + `"setOutcomeWaiting",`
+	row = run(wait+`"waiting":{"type":"dependency","note":"test","recordedAt":1},"snoozedUntil":23}`, true)
+	if row.Waiting == nil || row.Waiting.RecordedAt == 1 || row.Waiting.RecordedAt != row.LastActivityAt || row.Waiting.Note != "test" || row.SnoozedUntil == nil || *row.SnoozedUntil != 23 {
+		t.Fatal(row)
+	}
+	run(wait+`"waiting":{"type":"until","at":-1}}`, false)
+	row = run(wait+`"waiting":{"type":"until","at":99}}`, true)
+	if row.Waiting == nil || row.Waiting.At != 99 || row.SnoozedUntil != nil {
+		t.Fatal(row)
+	}
+	row = run(wait+`"waiting":null,"snoozedUntil":null}`, true)
+	if row.Waiting != nil || row.SnoozedUntil != nil || row.PlanID != planID || row.State != "open" {
+		t.Fatal(row)
 	}
 }

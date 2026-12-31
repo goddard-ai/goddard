@@ -206,7 +206,7 @@ func TestBossPlanEditProjectsCommittedState(t *testing.T) {
 		Enabled:      func(context.Context) bool { return true },
 		Activate:     func(context.Context) error { return nil },
 		ReadSettings: func() ([]byte, error) { return []byte("{}"), nil },
-		EditPlan: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
+		EditPlanning: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
 			calls++
 			if agent != caller || string(op["type"]) != `"updatePlanItems"` || string(op["items"]) != "[]" {
 				t.Fatal(agent, op)

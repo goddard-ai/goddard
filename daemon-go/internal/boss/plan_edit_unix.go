@@ -16,9 +16,9 @@ import (
 
 type planFields = map[string]json.RawMessage
 
-// EditPlan returns the committed snapshot so callers project precisely the
+// EditPlanning returns the committed snapshot so callers project precisely the
 // revision they changed, even if another edit arrives before the reply.
-func (g *PromptAuthorityGate) EditPlan(ctx context.Context, db *sql.DB, caller string, op planFields) (json.RawMessage, error) {
+func (g *PromptAuthorityGate) EditPlanning(ctx context.Context, db *sql.DB, caller string, op planFields, fresh func() (json.RawMessage, error)) (json.RawMessage, error) {
 	lease, err := g.TryObserve()
 	if err != nil {
 		return nil, err
@@ -42,11 +42,30 @@ func (g *PromptAuthorityGate) EditPlan(ctx context.Context, db *sql.DB, caller s
 		if err != nil {
 			return err
 		}
+		kind, err := continuityRequired[string](op, "type")
+		if err != nil {
+			return err
+		}
+		expected := &rev
+		if len(raw) == 0 && kind == "createOutcome" && caller == "" && fresh != nil {
+			raw, err = fresh()
+			if err != nil {
+				return err
+			}
+			expected = nil
+		}
 		state, err := continuityObject(raw)
 		if err != nil {
 			return err
 		}
-		if err = editPlan(state, op, actor, time.Now().Unix()); err != nil {
+		now := time.Now().Unix()
+		switch kind {
+		case "createOutcome", "setOutcomeWaiting", "attachPlan":
+			err = editOutcome(state, op, kind, uint64(now))
+		default:
+			err = editPlan(state, op, actor, now)
+		}
+		if err != nil {
 			return err
 		}
 		if _, err = incrementEnqueueCounter(state, "revision"); err != nil {
@@ -56,7 +75,7 @@ func (g *PromptAuthorityGate) EditPlan(ctx context.Context, db *sql.DB, caller s
 		if err != nil {
 			return err
 		}
-		_, err = lease.SaveSnapshotInTransaction(ctx, conn, &rev, next)
+		_, err = lease.SaveSnapshotInTransaction(ctx, conn, expected, next)
 		return err
 	})
 	if err != nil {

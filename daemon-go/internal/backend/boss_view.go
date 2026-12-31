@@ -15,7 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	EditPlan          func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
+	EditPlanning      func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
 	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
 	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 	HandoffSessions   *storage.LiveSessions
@@ -64,12 +64,18 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
-	case "updatePlanItems", "setPlanItemState", "setPlanOutcome":
-		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlan == nil {
+	case "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan":
+		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlanning == nil {
 			return nil, errors.New("Boss planning is unavailable")
 		}
 		keys := []string{"type", "plan"}
 		switch kind {
+		case "createOutcome":
+			keys = []string{"type", "outcome", "successCriteria"}
+		case "setOutcomeWaiting":
+			keys = []string{"type", "outcome", "waiting", "snoozedUntil"}
+		case "attachPlan":
+			keys = append(keys, "outcome")
 		case "updatePlanItems":
 			keys = append(keys, "items")
 		case "setPlanItemState":
@@ -84,7 +90,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if _, err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
-		state, err := b.EditPlan(ctx, agent, op)
+		state, err := b.EditPlanning(ctx, agent, op)
 		if err != nil {
 			return nil, err
 		}
