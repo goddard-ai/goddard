@@ -40,6 +40,14 @@ func TestCandidateResumeACP(t *testing.T) {
 	}
 }
 
+func TestCandidateResumeMCP(t *testing.T) {
+	for _, provider := range []string{"devin", "cursor"} {
+		t.Run(provider, func(t *testing.T) {
+			testACPWithCursor(t, provider, "ask", true, map[string]string{"provider": provider, "sessionId": "original"})
+		})
+	}
+}
+
 func TestCandidateDevinACP(t *testing.T) {
 	t.Run("manual", func(t *testing.T) { testACP(t, "devin", "ask", false) })
 	t.Run("readonly", func(t *testing.T) { testACP(t, "devin", "ask", true) })
@@ -275,6 +283,20 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 			}
 			if err := os.WriteFile(filepath.Join(repo, "mcp"), nil, 0600); err != nil {
 				t.Fatal(err)
+			}
+		}
+		if readonly {
+			switch provider {
+			case "devin", "cursor", "droid", "fx", "grok", "kimi":
+				doc["integrations_enabled"] = true
+				doc["mcp_servers"] = []map[string]any{
+					{"id": "probe", "providers": []string{provider}, "transport": "stdio", "command": "/fixture/mcp", "args": []string{"--serve"}, "env": map[string]string{"FIXTURE_TOOL": "stdio-only"}},
+					{"id": "empty", "providers": []string{provider}, "transport": "stdio", "command": "/fixture/empty"},
+					{"id": "other", "providers": []string{"codex"}, "transport": "stdio", "command": "/fixture/other"},
+				}
+				if err := os.WriteFile(filepath.Join(repo, "expect-stdio-mcp"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
 		settings, err := json.Marshal(doc)

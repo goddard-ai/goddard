@@ -743,6 +743,7 @@ impl RuntimeHost {
             AGENT_STEER_FENCE_CAPABILITY.into(),
             "agent-steer-ready-v1".into(),
             "subagent-choices-v1".into(),
+            "acp-stdio-mcp-v1".into(),
         ];
         // Earlier controllers check only the response capability. Make the
         // dispatch path available exclusively to controllers opting into

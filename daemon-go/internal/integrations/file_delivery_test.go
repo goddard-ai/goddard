@@ -76,3 +76,26 @@ func TestFileDeliveryDoesNotFollowLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestACPStdioAssignmentsRequireNegotiatedSupport(t *testing.T) {
+	empty := []byte(`{}`)
+	local := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"local","transport":"stdio","command":"/fixture/mcp","providers":["cursor","grok","kimi","devin","fx","droid","copilot"]}]}`)
+	d := &FileDelivery{Address: "127.0.0.1:12345", Token: "fixture"}
+	if d.Validate(empty, local, false) == nil {
+		t.Fatal("unsupported host accepted stdio assignments")
+	}
+	d.ACPStdio = true
+	if err := d.Validate(empty, local, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range acpProviders {
+		launch, err := StableRuntimeMCPServers(local, provider, d.SupportsStdio(provider), d.Address, d.Token)
+		if err != nil || len(launch.Stdio) != 1 || len(launch.HTTP) != 0 || launch.ProxyToken != "" {
+			t.Fatalf("invalid launch for %s", provider)
+		}
+	}
+	http := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"remote","transport":"http","url":"https://example.invalid","providers":["cursor"]}]}`)
+	if d.Validate(empty, http, false) == nil || d.Validate(http, empty, false) == nil {
+		t.Fatal("stdio capability allowed changing HTTP delivery")
+	}
+}

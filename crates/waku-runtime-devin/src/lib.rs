@@ -7,8 +7,8 @@
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
     CancelNotification, ClientCapabilities, ContentBlock, Implementation, InitializeRequest,
-    LoadSessionRequest, NewSessionRequest, NewSessionResponse, PromptRequest,
-    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    LoadSessionRequest, McpServer, McpServerStdio, NewSessionRequest, NewSessionResponse,
+    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SessionNotification,
     SetSessionConfigOptionRequest, SetSessionModeRequest, StopReason, TextContent,
@@ -231,6 +231,7 @@ struct Bridge {
     fast: bool,
 }
 struct Shared {
+    mcp_servers: Vec<McpServer>,
     resume_session: Option<String>,
     bridge: Option<Bridge>,
     access_mode: Option<String>,
@@ -576,6 +577,29 @@ impl AdapterFactory for AcpFactory {
         } else {
             None
         };
+        let mcp_servers = if matches!(
+            self.provider,
+            "cursor" | "devin" | "droid" | "fx" | "grok" | "kimi"
+        ) {
+            payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("stdioServers"))
+                .map(|value| {
+                    let specs: Vec<McpServerStdio> = serde_json::from_value(value)
+                        .map_err(|_| SpawnError("invalid ACP stdio servers".into()))?;
+                    if specs.iter().any(|s| {
+                        s.name.strip_prefix("goddard_").is_none_or(str::is_empty)
+                            || s.command.as_os_str().is_empty()
+                    }) {
+                        return Err(SpawnError("invalid ACP stdio server".into()));
+                    }
+                    Ok(specs.into_iter().map(McpServer::Stdio).collect())
+                })
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let launch: Launch = serde_json::from_value(payload)
             .map_err(|_| SpawnError("invalid ACP launch; expected absolute cwd only".into()))?;
         if !self.binary.is_absolute()
@@ -604,6 +628,7 @@ impl AdapterFactory for AcpFactory {
         let (commands, rx) = smol::channel::bounded(8);
         let (stop, stop_rx) = smol::channel::bounded(1);
         let shared = Arc::new(Shared {
+            mcp_servers,
             resume_session,
             bridge,
             access_mode,
@@ -1703,16 +1728,19 @@ async fn establish_session(
     existing: Option<&str>,
     can_resume: bool,
     can_load: bool,
+    servers: &[McpServer],
 ) -> agent_client_protocol::Result<NewSessionResponse> {
     let Some(id) = existing else {
         return connection
-            .send_request(NewSessionRequest::new(cwd))
+            .send_request(NewSessionRequest::new(cwd).mcp_servers(servers.to_vec()))
             .block_task()
             .await;
     };
     if can_resume {
         match connection
-            .send_request(ResumeSessionRequest::new(id.to_owned(), cwd.clone()))
+            .send_request(
+                ResumeSessionRequest::new(id.to_owned(), cwd.clone()).mcp_servers(servers.to_vec()),
+            )
             .block_task()
             .await
         {
@@ -1734,7 +1762,9 @@ async fn establish_session(
     let mut retries = 6;
     loop {
         match connection
-            .send_request(LoadSessionRequest::new(id.to_owned(), cwd.clone()))
+            .send_request(
+                LoadSessionRequest::new(id.to_owned(), cwd.clone()).mcp_servers(servers.to_vec()),
+            )
             .block_task()
             .await
         {
@@ -1915,7 +1945,7 @@ async fn connection(
             let initialized = connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let caps = initialized.agent_capabilities;
             let bridge_steer = caps.meta.as_ref().and_then(|m| m.get("goddardUserSteer")).and_then(Value::as_bool)==Some(true);
-            let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session).await?;
+            let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session, &shared.mcp_servers).await?;
             if shared.provider=="cursor" && let Some(modes)=session.modes.as_ref()
                 && modes.current_mode_id.to_string().eq_ignore_ascii_case("plan")
                 && let Some(mode)=modes.available_modes.iter().find(|m| matches!(m.id.to_string().to_ascii_lowercase().as_str(),"agent"|"default"))

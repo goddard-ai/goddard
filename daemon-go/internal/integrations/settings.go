@@ -59,15 +59,15 @@ func ValidateStableRuntimeLaunch(snapshot []byte, provider string) error {
 }
 
 // StableRuntimeMCPServers selects daemon-owned MCP configuration for the
-// Codex launch. Providers and transports that still need delivery fail closed.
-func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, proxyAddress, proxyToken string) (storage.CodexMCPLaunch, error) {
-	var selected storage.CodexMCPLaunch
+// provider launch. Providers and transports that still need delivery fail closed.
+func StableRuntimeMCPServers(snapshot []byte, provider string, stdio bool, proxyAddress, proxyToken string) (storage.MCPLaunch, error) {
+	var selected storage.MCPLaunch
 	var settings *enabledMCPSettings
 	if json.Unmarshal(snapshot, &settings) != nil || settings == nil {
-		return storage.CodexMCPLaunch{}, errors.New("invalid integration settings")
+		return storage.MCPLaunch{}, errors.New("invalid integration settings")
 	}
 	if !settings.Enabled {
-		return storage.CodexMCPLaunch{}, nil
+		return storage.MCPLaunch{}, nil
 	}
 	needsDelivery := func(providers []string) bool {
 		return slices.Contains(providers, provider) || (provider == "openCode" && slices.Contains(providers, "openCode2"))
@@ -91,7 +91,7 @@ func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, 
 	for _, item := range settings.Integrations {
 		if needsDelivery(item.Providers) {
 			if err := addHTTP(item.ID); err != nil {
-				return storage.CodexMCPLaunch{}, err
+				return storage.MCPLaunch{}, err
 			}
 		}
 	}
@@ -101,17 +101,17 @@ func StableRuntimeMCPServers(snapshot []byte, provider string, codexStdio bool, 
 		}
 		if server.Transport == "http" {
 			if err := addHTTP(server.ID); err != nil {
-				return storage.CodexMCPLaunch{}, err
+				return storage.MCPLaunch{}, err
 			}
 			continue
 		}
-		if provider != "codex" || !codexStdio || server.Transport != "stdio" {
-			return storage.CodexMCPLaunch{}, errors.New("stable runtime integration delivery is not yet supported")
+		if !stdio || (provider != "codex" && !slices.Contains(acpProviders, provider)) || server.Transport != "stdio" {
+			return storage.MCPLaunch{}, errors.New("stable runtime integration delivery is not yet supported")
 		}
 		if server.ID == "" || server.Command == nil || *server.Command == "" {
-			return storage.CodexMCPLaunch{}, errors.New("invalid stdio integration settings")
+			return storage.MCPLaunch{}, errors.New("invalid stdio integration settings")
 		}
-		selected.Stdio = append(selected.Stdio, storage.CodexStdioServer{ID: server.ID, Command: *server.Command, Args: server.Args, Env: server.Env})
+		selected.Stdio = append(selected.Stdio, storage.MCPStdioServer{ID: server.ID, Command: *server.Command, Args: server.Args, Env: server.Env})
 	}
 	return selected, nil
 }
@@ -154,7 +154,9 @@ func otherProviderMCPSettings(snapshot []byte, files *FileDelivery) (enabledMCPS
 		return configured, nil
 	}
 	for _, server := range settings.Servers {
-		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool { return id == "codex" || files.Handles(id) })
+		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool {
+			return id == "codex" || files.Handles(id) || (server.Transport == "stdio" && files.SupportsStdio(id))
+		})
 		if len(server.Providers) != 0 {
 			configured.Servers = append(configured.Servers, server)
 		}

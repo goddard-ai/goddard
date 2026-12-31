@@ -425,7 +425,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			defer listener.Close()
 			defer proxy.Close()
 			integrationAddress, integrationToken = listener.Addr().String(), token
-			files = &integrations.FileDelivery{Home: home, Address: integrationAddress, Token: token, Read: readSettings}
+			files = &integrations.FileDelivery{ACPStdio: slices.Contains(capabilities.Capabilities, "acp-stdio-mcp-v1"), Home: home, Address: integrationAddress, Token: token, Read: readSettings}
 			settings.RefreshIntegrations = func() {
 				files.Refresh(func(provider string) { fmt.Fprintf(stderr, "could not sync %s integration configuration\n", provider) })
 			}
@@ -475,11 +475,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				}
 				return storage.SubagentChoices(raw, provider)
 			},
-			LaunchMCP: func(provider string, managed bool) (storage.CodexMCPLaunch, error) {
+			LaunchMCP: func(provider string, managed bool) (storage.MCPLaunch, error) {
 				if files.Handles(provider) {
-					return storage.CodexMCPLaunch{}, files.Prepare(provider, managed)
+					return storage.MCPLaunch{}, files.Prepare(provider, managed)
 				}
-				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)
+				stdio := provider == "codex" && codexStdio || files.SupportsStdio(provider)
+				return providerLaunchMCP(home, state.Owner.Root(), provider, stdio, integrationAddress, integrationToken)
 			},
 			OnIngressExit: func(_, _ string, err error) {
 				if err != nil && runtimeCtx.Err() == nil {
@@ -630,12 +631,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 // Read the release settings first, following the Rust daemon's legacy
 // fallback. The candidate does not migrate settings or their credentials.
-func providerLaunchMCP(home, dataDir, provider string, codexStdio bool, proxyAddress, proxyToken string) (storage.CodexMCPLaunch, error) {
+func providerLaunchMCP(home, dataDir, provider string, stdio bool, proxyAddress, proxyToken string) (storage.MCPLaunch, error) {
 	raw, err := readDaemonSettings(home, dataDir)
 	if err != nil {
-		return storage.CodexMCPLaunch{}, err
+		return storage.MCPLaunch{}, err
 	}
-	return integrations.StableRuntimeMCPServers(raw, provider, codexStdio, proxyAddress, proxyToken)
+	return integrations.StableRuntimeMCPServers(raw, provider, stdio, proxyAddress, proxyToken)
 }
 
 func readDaemonSettings(home, dataDir string) ([]byte, error) {

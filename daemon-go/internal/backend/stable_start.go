@@ -29,7 +29,7 @@ type StableStartConfig struct {
 	OnExit                func(taskID, runtimeID string, exit RuntimePumpExit)
 	EnsureOpenCode        func(context.Context) error
 	ValidateLaunch        func(provider string) error
-	LaunchMCP             func(provider string, managed bool) (storage.CodexMCPLaunch, error)
+	LaunchMCP             func(provider string, managed bool) (storage.MCPLaunch, error)
 	PersistentCodex       bool
 	AuthorizeComposer     storage.ComposerAuthority
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
@@ -244,11 +244,11 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 	if cfg.LaunchMCP != nil {
-		opts.CodexMCP, err = cfg.LaunchMCP(opts.Provider, opts.BossAuthorize != nil || opts.BossCoordinator)
+		opts.MCP, err = cfg.LaunchMCP(opts.Provider, opts.BossAuthorize != nil || opts.BossCoordinator)
 		if err != nil {
 			return nil, err
 		}
-		if opts.BossAuthorize != nil && opts.CodexMCP.Configured() {
+		if opts.BossAuthorize != nil && opts.MCP.Configured() {
 			return nil, errors.New("stable runtime Boss integration delivery is not yet supported")
 		}
 	}

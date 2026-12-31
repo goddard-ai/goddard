@@ -15,9 +15,14 @@ import (
 var fileProviders = []string{"claude", "copilot", "amp", "antigravity", "ohMyPi", "muse"}
 
 type FileDelivery struct {
+	ACPStdio             bool
 	Home, Address, Token string
 	Read                 func() ([]byte, error)
 	mu                   sync.Mutex
+}
+
+func (d *FileDelivery) SupportsStdio(provider string) bool {
+	return d != nil && d.ACPStdio && slices.Contains(acpProviders, provider)
 }
 
 func (d *FileDelivery) Handles(provider string) bool {

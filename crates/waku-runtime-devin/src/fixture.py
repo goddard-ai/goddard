@@ -75,6 +75,12 @@ for raw in sys.stdin:
             caps["sessionCapabilities"] = {"resume": {}}
         reply(request, {"protocolVersion": 1, "agentCapabilities": caps, "authMethods": []})
     elif method in ("session/new", "session/resume", "session/load"):
+        if Path("expect-stdio-mcp").exists():
+            assert "FIXTURE_TOOL" not in os.environ
+            assert request["params"]["mcpServers"] == [
+                {"name":"goddard_probe","command":"/fixture/mcp","args":["--serve"],"env":[{"name":"FIXTURE_TOOL","value":"stdio-only"}]},
+                {"name":"goddard_empty","command":"/fixture/empty","args":[],"env":[]},
+            ]
         session = {"configOptions": config}
         if restore:
             assert request["params"]["sessionId"] == "original"

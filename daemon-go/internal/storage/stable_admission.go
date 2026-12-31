@@ -6,7 +6,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
@@ -19,16 +21,16 @@ import (
 // product features must be declared by the caller and are refused until their
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
-	Provider, Mode, CWD, Binary                                        string
-	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset    *string
-	EnsureOpenCode                                                     func(context.Context) error
-	ValidateConfiguration                                              bool
-	PersistentCodex                                                    bool
-	ResumeCursor                                                       json.RawMessage
-	CodexMCP                                                           CodexMCPLaunch
-	ProviderCursor, Sandbox, ComputerUse, MCPServers, Agent, Ephemeral bool
-	Subagents                                                          subagents.Choices
-	AgentLaunch                                                        *StableAgentLaunch
+	Provider, Mode, CWD, Binary                                     string
+	Model, ReasoningEffort, ContextWindow, ServiceTier, AgentPreset *string
+	EnsureOpenCode                                                  func(context.Context) error
+	ValidateConfiguration                                           bool
+	PersistentCodex                                                 bool
+	ResumeCursor                                                    json.RawMessage
+	MCP                                                             MCPLaunch
+	ProviderCursor, Sandbox, ComputerUse, Agent, Ephemeral          bool
+	Subagents                                                       subagents.Choices
+	AgentLaunch                                                     *StableAgentLaunch
 	// BossAuthorize verifies the admitted generation in the launch fence transaction.
 	BossAuthorize     func(context.Context, *sql.Conn) error
 	BossCoordinator   bool
@@ -36,19 +38,19 @@ type StableAdmissionOptions struct {
 	agentPrepared     *runtimeipc.AgentProvisioning
 }
 
-// CodexMCPLaunch is the authorized per-launch integration configuration.
-type CodexMCPLaunch struct {
-	Stdio      []CodexStdioServer
+// MCPLaunch is the authorized per-launch integration configuration.
+type MCPLaunch struct {
+	Stdio      []MCPStdioServer
 	HTTP       map[string]string
 	ProxyToken string
 }
 
-func (m CodexMCPLaunch) Configured() bool {
+func (m MCPLaunch) Configured() bool {
 	return len(m.Stdio) != 0 || len(m.HTTP) != 0
 }
 
-// CodexStdioServer is the controller-owned configuration sent to the host.
-type CodexStdioServer struct {
+// MCPStdioServer is the controller-owned configuration sent to the host.
+type MCPStdioServer struct {
 	ID      string            `json:"id"`
 	Command string            `json:"command"`
 	Args    []string          `json:"args,omitempty"`
@@ -80,7 +82,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if metadataBool(session, "quarantined") || metadataString(session, "environment") == "sandbox" {
 		return nil, errors.New("this task requires a sandbox runtime")
 	}
-	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || (opts.Subagents != nil && !subagents.Supported(opts.Provider)) || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
+	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || (opts.Subagents != nil && !subagents.Supported(opts.Provider)) || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}
 	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
@@ -199,10 +201,17 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	var launch map[string]any
 	switch {
 	case stableACPProvider(opts.Provider):
-		if opts.CodexMCP.Configured() {
-			return nil, errors.New("Codex stdio servers require the Codex adapter")
-		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if opts.MCP.Configured() {
+			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi") || len(opts.MCP.HTTP) > 0 {
+				return nil, errors.New("unsupported ACP integration delivery")
+			}
+			servers, err := opts.MCP.acpStdio()
+			if err != nil {
+				return nil, err
+			}
+			launch["stdioServers"] = servers
+		}
 		if preset != nil {
 			launch["agentPreset"] = *preset
 		}
@@ -249,15 +258,15 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, err
 		}
 		launch = map[string]any{"binary": opts.Binary, "cwd": opts.CWD, "approvalPolicy": approval, "sandbox": sandbox}
-		if len(opts.CodexMCP.Stdio) != 0 {
-			launch["stdioServers"] = opts.CodexMCP.Stdio
+		if len(opts.MCP.Stdio) != 0 {
+			launch["stdioServers"] = opts.MCP.Stdio
 		}
-		if len(opts.CodexMCP.HTTP) != 0 {
-			if opts.CodexMCP.ProxyToken == "" {
+		if len(opts.MCP.HTTP) != 0 {
+			if opts.MCP.ProxyToken == "" {
 				return nil, errors.New("Codex HTTP integrations require a proxy credential")
 			}
-			launch["httpServers"] = opts.CodexMCP.HTTP
-			launch["proxyToken"] = opts.CodexMCP.ProxyToken
+			launch["httpServers"] = opts.MCP.HTTP
+			launch["proxyToken"] = opts.MCP.ProxyToken
 		}
 		if opts.PersistentCodex {
 			launch["persistent"] = true
@@ -482,6 +491,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		return nil, err
 	}
+	if opts.Provider != "codex" && opts.MCP.Configured() && !stream.SupportsCapability("acp-stdio-mcp-v1") {
+		_ = stream.Close()
+		return nil, errors.New("ACP stdio integrations require a newer runtime host")
+	}
 	if opts.Subagents != nil && opts.Provider != "codex" && !stream.SupportsCapability("subagent-choices-v1") {
 		_ = stream.Close()
 		return nil, errors.New("named subagents require a newer runtime host")
@@ -697,4 +710,21 @@ func validateAdmissionInventory(raw json.RawMessage, epoch uint64, instance, att
 		}
 	}
 	return nil
+}
+
+// ACP requires arrays even when args and env are empty. Stable environment
+// order gives equivalent settings the same runtime admission identity.
+func (m MCPLaunch) acpStdio() ([]map[string]any, error) {
+	servers := make([]map[string]any, 0, len(m.Stdio))
+	for _, server := range m.Stdio {
+		if server.ID == "" || server.Command == "" {
+			return nil, errors.New("invalid ACP stdio server")
+		}
+		env := make([]map[string]string, 0, len(server.Env))
+		for _, name := range slices.Sorted(maps.Keys(server.Env)) {
+			env = append(env, map[string]string{"name": name, "value": server.Env[name]})
+		}
+		servers = append(servers, map[string]any{"name": "goddard_" + server.ID, "command": server.Command, "args": append([]string{}, server.Args...), "env": env})
+	}
+	return servers, nil
 }
