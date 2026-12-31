@@ -16,7 +16,12 @@ type PlaybackPorts<T extends Host> = Omit<ConsentPorts<T>, 'dispatch'> & {
   transport?(state: BossTransport<T> | null): void
   gateway(): SpeechEngine | null
   play(bytes: ArrayBuffer, done: () => void): Transport | null
-  resolve?: typeof synthesizeSpeech
+  resolve?(
+    host: T,
+    engine: SpeechEngine,
+    parts: readonly string[],
+    signal: AbortSignal,
+  ): Promise<ArrayBuffer[]>
 }
 
 export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {

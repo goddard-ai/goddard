@@ -9072,9 +9072,14 @@ function DesktopWorkspace() {
   const speechChat = bossChat && !daemonSettings && !introduction && !showWatch && !rushPage
     ? panelClient ?? undefined : undefined
   const speechHosts = remoteWorkspace ? chatHosts.filter(host => ownsChatHost(remoteWorkspace.remotes, host)) : []
+  const speechClients = new Map<WakuClient, (() => Promise<string | null>) | null>()
+  if (connectedClient) speechClients.set(connectedClient, daemonConfig.kind === 'external'
+    ? () => daemonTreeScope(daemonConfig) : null)
+  if (remoteWorkspace) for (const host of speechHosts)
+    speechClients.set(host.client, () => remoteWorkspace.remotes.terminalScopeFor(host.hostId, host.identity))
   const { player: bossVoice, transport: bossTransport, offer: voiceOffer, dismiss: dismissVoice } = useBossSpeech(
     desktopPreferences.voiceBriefing, desktopPreferencesOwner,
-    [...(connectedClient ? [connectedClient] : []), ...speechHosts.map(host => host.client)],
+    speechClients,
     speechChat, client => {
       if (client === connectedClient) void visitManagedChat('boss')
       else {

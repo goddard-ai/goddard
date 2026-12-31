@@ -1,0 +1,1 @@
+- One on macOS reuses saved Boss voice clips and keeps remote hosts’ speech libraries separate.

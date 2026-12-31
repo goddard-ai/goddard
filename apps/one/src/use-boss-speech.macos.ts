@@ -5,6 +5,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { bossSpeechPlayback, type BossTransport } from './boss-speech-playback'
 import { isPackagedPreview } from './desktop-directory.macos'
 import { phonon } from './phonon-native.macos'
+import { resolveBossSpeech } from './speech-library'
+import { speechStorage } from './speech-storage.macos'
 import { speechEngine } from './speech-gateway'
 import { playSpeechClip } from './speech-player.macos'
 import type { VoiceBriefingSettings } from './voice-briefing-settings'
@@ -47,16 +49,26 @@ function listen(callback: (event: 'heard' | 'ended') => void) {
 export function useBossSpeech(
   settings: VoiceBriefingSettings,
   owner: string,
-  clients: WakuClient[],
+  clients: Map<WakuClient, (() => Promise<string | null>) | null>,
   chat: WakuClient | undefined,
   open: (client: WakuClient) => void,
 ) {
   const [transport, setTransport] = useState<BossTransport<WakuClient> | null>(null)
   const [offer, setOffer] = useState<{ accept(): void } | null>(null)
-  const latest = useRef({ settings, open })
+  const latest = useRef({ settings, open, clients })
   const [player] = useState(() =>
     bossSpeechPlayback<WakuClient>({
       transport: setTransport,
+      async resolve(host, engine, parts, signal) {
+        const identify = latest.current.clients.get(host)
+        if (identify === undefined) return []
+        // A retired remote must never fall back to the local library.
+        const scope = identify && (await identify())
+        if ((identify && !scope) || signal.aborted) return []
+        const storage = await speechStorage(engine, scope).catch(() => null)
+        if (signal.aborted || !host.connected) return []
+        return resolveBossSpeech(storage, host, engine, parts, signal)
+      },
       gateway() {
         const config = latest.current.settings
         return config.voice_briefing_enabled ? speechEngine(config, phonon) : null
@@ -97,10 +109,10 @@ export function useBossSpeech(
     : ''
   useLayoutEffect(() => () => player.reset(), [player, owner, engine])
   useLayoutEffect(() => {
-    latest.current = { settings, open }
-    for (const client of previous.current) if (!clients.includes(client)) player.disconnect(client)
-    previous.current = clients
-    if (chat && clients.includes(chat)) player.enter(chat)
+    latest.current = { settings, open, clients }
+    for (const client of previous.current) if (!clients.has(client)) player.disconnect(client)
+    previous.current = Array.from(clients.keys())
+    if (chat && clients.has(chat)) player.enter(chat)
   }, [clients, chat, open, settings, player])
   return { player, transport, offer, dismiss: () => setOffer(null) }
 }
