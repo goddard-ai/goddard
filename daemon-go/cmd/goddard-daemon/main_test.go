@@ -1066,6 +1066,12 @@ func testCandidate(t *testing.T, host string) {
 		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND s.reasoning_effort='medium' AND m.role='user' AND m.content LIKE 'Your supervisor changed your model configuration to Codex CLI gpt-5.5. Verify%'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
 			t.Fatal("expired model continuation", restarts, err)
 		}
+		// The failed write must not duplicate the notice and changing effort
+		// on the same model must not append another one.
+		var notice string
+		if err = db.QueryRowContext(ctx, `SELECT count(*),coalesce(max(content),'') FROM messages WHERE session_id=? AND role='system' AND json_extract(notice,'$.kind')='modelSwitched'`, bossReply.Result.SessionID).Scan(&restarts, &notice); err != nil || restarts != 1 || notice != "Switched model: fixture → gpt-5.5" {
+			t.Fatal("model notice", restarts, notice, err)
+		}
 		send("20000000-0000-4000-8000-000000000890", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"}}})
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",

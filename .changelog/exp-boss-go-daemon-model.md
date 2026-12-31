@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, Boss can change the model for a queued, running, or stopped employee. The transcript records model changes after work begins.

@@ -11,6 +11,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type BossModelSelection struct {
@@ -56,6 +57,11 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selecti
 		return s.commitProviderSwitch(ctx, task, change, commit)
 	}
 	candidate := cloneSession(snapshot)
+	if restart && sessionStarted(snapshot) && metadataString(snapshot, "model") != model {
+		if err = appendBossModelNotice(candidate, selection); err != nil {
+			return err
+		}
+	}
 	if restart || columns.Provider != provider || columns.Model == nil || *columns.Model != model {
 		delete(candidate, "context_window")
 		delete(candidate, "service_tier")
@@ -105,4 +111,42 @@ func prepareBossHandoff(snapshot sessionFields, columns SessionColumns, selectio
 			return localization.Render("transcript.provider_switched", map[string]string{"from": providers.DisplayNames[from], "to": providers.DisplayNames[to]})
 		}}
 	return prepareProviderSwitch(snapshot, columns, request, true)
+}
+
+// A model switch is a transcript event. Effort-only edits have no notice.
+func appendBossModelNotice(session sessionFields, selection BossModelSelection) error {
+	var messages []json.RawMessage
+	if selection.NewID == nil || json.Unmarshal(session["messages"], &messages) != nil {
+		return errors.New("invalid employee transcript")
+	}
+	id, err := selection.NewID()
+	if err != nil {
+		return err
+	}
+	id, err = wireuuid.Normalize(id)
+	if err != nil {
+		return err
+	}
+	for _, entry := range messages {
+		var message struct{ ID string }
+		if json.Unmarshal(entry, &message) != nil || message.ID == id {
+			return errors.New("invalid or duplicate model switch notice identity")
+		}
+	}
+	text := localization.Render("transcript.model_switched", map[string]string{"from": metadataString(session, "model"), "to": selection.Model})
+	now := uint64(time.Now().Unix())
+	message, err := json.Marshal(map[string]any{"id": id, "role": "system", "content": text, "notice": map[string]string{"type": "status", "kind": "modelSwitched"}, "created_at": now, "streaming": false})
+	if err != nil {
+		return err
+	}
+	session["messages"], err = json.Marshal(append(messages, message))
+	if err != nil {
+		return err
+	}
+	updated, err := metadataUint(session, "updated_at")
+	if err != nil {
+		return err
+	}
+	session["updated_at"], _ = json.Marshal(max(updated, now))
+	return nil
 }
