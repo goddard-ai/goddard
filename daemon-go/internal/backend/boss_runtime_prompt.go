@@ -13,6 +13,12 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+func pendingBossReceipt(receipt runtimeipc.CommandReceipt, command string) bool {
+	var result struct{ State string }
+	return command != "" && receipt.CommandID == command && json.Unmarshal(receipt.Disposition, &result) == nil &&
+		(result.State == "uncertain" || result.State == "dispatchAttempted" || result.State == "recorded")
+}
+
 type bossDispatchPrompter interface {
 	SubmitBossDispatchPrompt(context.Context, storage.SubmittedPrompt, storage.StableSubmission, uint64, uint64, func(), func(context.Context, *sql.Conn) error) (runtimeipc.CommandReceipt, error)
 }

@@ -44,7 +44,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		var result backend.BossSummonResult
 		assistant := input.WorkGoal == "assistant"
 		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
-			(*input.Provider != "codex" && *input.Provider != "devin") || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
+			!storage.StableProviderSupported(*input.Provider) || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
 			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil || input.Plan != nil || input.Item != nil ||
 			!summonNull(input.Permissions) || !summonNull(input.Resources) {
 			return result, errors.New("Boss summon requires a local assignment and an explicit model")

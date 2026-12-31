@@ -182,6 +182,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	return json.Marshal(launch)
 }
 
+// StableProviderSupported reports which providers the daemon can admit.
+// The connected host may advertise a smaller set of adapters.
+func StableProviderSupported(provider string) bool {
+	return provider == "codex" || stableACPProvider(provider)
+}
+
 func stableACPProvider(provider string) bool { return oneOf(provider, "devin", "goose", "droid") }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before

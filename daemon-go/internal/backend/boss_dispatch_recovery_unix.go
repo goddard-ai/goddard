@@ -107,7 +107,9 @@ func (b *StableRuntimeBackend) RecoverAcceptedBossDispatch(
 	if !current {
 		return result, nil
 	}
-	if intent.Receipt == nil && intent.Phase == "attempting" {
+	// ACP may confirm the original command after dispatch returns. Refresh
+	// its receipt on the normal scheduler tick without resending the prompt.
+	if intent.Phase == "attempting" && (intent.Receipt == nil || pendingBossReceipt(*intent.Receipt, intent.Submission.SubmitCommandID)) {
 		reconciler, ok := route.owner.(interface {
 			ReconcileSubmission(context.Context, string) (*storage.StableSubmissionIntent, error)
 		})

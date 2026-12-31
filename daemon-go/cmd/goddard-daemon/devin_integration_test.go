@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 )
 
 // Exercise the shipping ACP adapter with the runtime crate's deterministic
@@ -53,9 +56,17 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	} else {
 		raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
 	}
+	if provider == "goose" && !readonly {
+		// Let the initial dispatch wait expire so the scheduler has to recover
+		// the recorded uncertain receipt while the turn is still open.
+		raw = bytes.Replace(raw, []byte("prompt_count += 1"), []byte(`if "Delayed review" in str(request["params"]["prompt"]):
+            import time
+            time.sleep(1)
+        prompt_count += 1`), 1)
+	}
 	helper := ""
-	if readonly {
-		settings, err := json.Marshal(map[string]any{"provider_binary_overrides": map[string]string{provider: binary}})
+	if mode == "ask" {
+		settings, err := json.Marshal(map[string]any{"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -65,6 +76,8 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if readonly {
 		helper = os.Getenv("GODDARD_AGENT_CLI_BINARY")
 		if helper != "" {
 			// Runtime credentials are published after host admission. Check the
@@ -248,6 +261,48 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
 	if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
+	}
+	if mode == "ask" && !readonly {
+		send(map[string]any{"type": "boss", "operation": map[string]any{
+			"type": "open", "provider": "codex", "model": "fixture", "mode": "ask",
+		}})
+		send(map[string]any{"type": "boss", "operation": map[string]any{
+			"type": "summon", "jobTitle": "ACP review", "project": repo,
+			"provider": provider, "model": "model-a", "workGoal": "actor", "purpose": "building", "prompt": "Delayed review",
+			"newOutcome": map[string]string{"outcome": "Verify ACP dispatch"},
+		}})
+		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=500")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			data, _, err := boss.ReadSnapshot(ctx, db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var roster struct {
+				Employees []struct{ State, SessionID string }
+			}
+			if err := json.Unmarshal(data, &roster); err != nil {
+				t.Fatal(err)
+			}
+			if len(roster.Employees) == 1 && roster.Employees[0].State == "working" {
+				count, err := os.ReadFile(filepath.Join(repo, "prompts"))
+				if err != nil || string(count) != "1\n" {
+					t.Fatalf("employee prompt count: %q, %v", count, err)
+				}
+				send(map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": roster.Employees[0].SessionID, "action": map[string]string{"type": "stop"}}})
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("employee dispatch not confirmed: %+v", roster.Employees)
+			case <-ticker.C:
+			}
+		}
 	}
 	if readonly {
 		send(map[string]any{"type": "upsertAutomation", "input": map[string]any{

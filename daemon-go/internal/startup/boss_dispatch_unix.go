@@ -193,7 +193,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if err := json.Unmarshal(raw, &record); err != nil {
 			return nil, err
 		}
-		if record.Ticket == nil || (record.Ticket.Provider != "codex" && record.Ticket.Provider != "devin") {
+		if record.Ticket == nil || !storage.StableProviderSupported(record.Ticket.Provider) {
 			return nil, errors.New("Boss ticket provider is unavailable")
 		}
 		if _, err := cfg.ValidatePath(record.Ticket.Project); err != nil {

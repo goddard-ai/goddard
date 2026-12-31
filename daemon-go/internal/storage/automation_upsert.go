@@ -29,7 +29,7 @@ func UpsertStoredAutomation(path string, raw json.RawMessage, now time.Time, new
 	if strings.TrimSpace(fields.Name) == "" || strings.TrimSpace(fields.Prompt) == "" || !filepath.IsAbs(fields.ProjectPath) {
 		return nil, errors.New("an automation requires a name, prompt, and absolute project path")
 	}
-	if fields.Provider != "codex" && !stableACPProvider(fields.Provider) {
+	if !StableProviderSupported(fields.Provider) {
 		return nil, errors.New("automation provider is unavailable in the Go daemon")
 	}
 	if fields.SessionID != "" {
