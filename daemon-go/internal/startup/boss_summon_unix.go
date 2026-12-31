@@ -75,12 +75,20 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if supervisor == "" {
 			return result, errors.New("open the boss before summoning employees")
 		}
+		personaID := state.EmployeePersonaID
+		if input.PersonaID != nil {
+			personaID = *input.PersonaID
+		}
+		var delegation *boss.Delegation
 		if supervisor != state.SessionID {
-			if state.PlanFile(supervisor) == "" {
-				return result, errors.New("only the active Boss chat or a planning session can summon through agent ingress")
-			}
 			if assistant {
 				return result, errors.New("only Boss can summon an Assistant")
+			}
+			if state.PlanFile(supervisor) == "" {
+				delegation, err = boss.EmployeeDelegation(ctx, raw, supervisor, personaID, input.BossAuthority)
+				if err != nil {
+					return result, err
+				}
 			}
 		}
 		fingerprint, legacyFingerprint, err := backend.BossSummonFingerprints(input)
@@ -158,10 +166,6 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if !validOutcome || (input.FinishesOutcome && input.AfterSuccess != nil) {
 			return result, errors.New("Boss summon outcome is unavailable for this assignment")
 		}
-		personaID := state.EmployeePersonaID
-		if input.PersonaID != nil {
-			personaID = *input.PersonaID
-		}
 		var permissions json.RawMessage
 		var pinned []string
 		purpose := input.Purpose
@@ -185,6 +189,12 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		permissions, err = gate.SummonPermissions(permissions, input.Permissions, assistant)
 		if err != nil {
 			return result, err
+		}
+		if delegation != nil {
+			permissions, pinned, err = delegation.Restrict(permissions, pinned)
+			if err != nil {
+				return result, err
+			}
 		}
 		if purpose == nil && input.AssignmentKind != nil {
 			if *input.AssignmentKind == "implementation" {
@@ -294,7 +304,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		}
 		_, err = runtime.EnqueueBossEmployee(ctx, db, gate, wake, caller, employeeJSON, ticketJSON, newOutcome, columns, shell, func(ctx context.Context, conn *sql.Conn, current, _ json.RawMessage) error {
 			if !bytes.Equal(current, raw) {
-				return errors.New("fixture Boss state changed before summon")
+				return errors.New("Boss state changed before summon")
 			}
 			var path string
 			if err := conn.QueryRowContext(ctx, `SELECT path FROM projects WHERE id=? AND friend_peer_id IS NULL`, projectID).Scan(&path); err != nil {

@@ -19,7 +19,7 @@ import (
 // live publication needs reconciliation.
 func (b *StableRuntimeBackend) EnqueueBossEmployee(
 	ctx context.Context, db *sql.DB, gate *boss.PromptAuthorityGate, wake func(),
-	coordinator string, employee, ticket json.RawMessage, newOutcome *boss.NewSummonOutcome, columns storage.SessionColumns, shell map[string]json.RawMessage,
+	caller string, employee, ticket json.RawMessage, newOutcome *boss.NewSummonOutcome, columns storage.SessionColumns, shell map[string]json.RawMessage,
 	validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error,
 ) (json.RawMessage, error) {
 	if b == nil || b.Sessions == nil || ctx == nil || db == nil || gate == nil || wake == nil || !columns.BossManaged || validate == nil {
@@ -58,8 +58,8 @@ func (b *StableRuntimeBackend) EnqueueBossEmployee(
 		return nil, err
 	}
 	accepted, err := lease.EnqueueEmployee(ctx, conn, employee, ticket, newOutcome, prepared.Write, func(ctx context.Context, conn *sql.Conn, state, record json.RawMessage) error {
-		if coordinator != "" {
-			if err := lease.EnsureCoordinatorInTransaction(ctx, conn, coordinator); err != nil {
+		if caller != "" {
+			if err := lease.AuthorizeSummon(ctx, conn, state, record, caller); err != nil {
 				return err
 			}
 		}

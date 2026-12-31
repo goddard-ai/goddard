@@ -742,7 +742,7 @@ func testCandidate(t *testing.T, host string) {
 			"type": "boss", "operation": map[string]any{
 				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
 				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
-				"permissions": map[string]any{"integrationIds": []string{"fixture-only"}},
+				"permissions": map[string]any{"integrationIds": []string{"fixture-only"}, "summonEmployees": true},
 				"newOutcome":  map[string]string{"outcome": "Verify candidate dispatch"},
 			},
 		})
@@ -831,6 +831,43 @@ func testCandidate(t *testing.T, host string) {
 
 		if helper != "" {
 			reportBlocker("fixture-blocker", "blocker received", 2)
+			args := []string{"boss", "act", "--title", "Delegated fixture", "--text", "Delegated review", "--purpose", "helping", "--project", projectDir, "--provider", "codex", "--model", "fixture", "--new-outcome-json", `{"outcome":"Review delegated task"}`, "--permissions-json", `{"integrationIds":["other","fixture-only"],"computerUse":true}`, "--output", "json"}
+			if _, err := employeeCommand(append(args, "--boss-authority")...); err == nil {
+				t.Fatal("employee minted Boss authority")
+			}
+			out, err := employeeCommand(args...)
+			if err != nil {
+				t.Fatalf("delegated summon: %v %s", err, out)
+			}
+			var child struct{ ID string }
+			if json.Unmarshal(out, &child) != nil || child.ID == "" {
+				t.Fatal("missing delegated employee ID")
+			}
+			waitOutput(child.ID, "before")
+			raw, _, err := boss.ReadSnapshot(ctx, db)
+			var roster struct {
+				Employees []struct {
+					SessionID, SupervisorID string
+					Permissions             struct {
+						ComputerUse    bool
+						IntegrationIDs []string
+					}
+				}
+			}
+			if err != nil || json.Unmarshal(raw, &roster) != nil {
+				t.Fatal("missing delegated roster", err)
+			}
+			verified := false
+			for _, e := range roster.Employees {
+				if e.SessionID == child.ID {
+					verified = e.SupervisorID == bossReply.Result.SessionID && !e.Permissions.ComputerUse && len(e.Permissions.IntegrationIDs) == 1 && e.Permissions.IntegrationIDs[0] == "fixture-only"
+				}
+			}
+			if !verified {
+				t.Fatal("delegation exceeded supervisor grants")
+			}
+			send("20000000-0000-4000-8000-000000000885", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": child.ID, "action": map[string]string{"type": "stop"}}})
+
 		}
 		send("20000000-0000-4000-8000-000000000884", map[string]any{"type": "boss", "operation": map[string]any{
 			"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]any{"type": "setPermissions", "permissions": map[string]any{"integrationIds": []string{}}},
@@ -897,8 +934,12 @@ func testCandidate(t *testing.T, host string) {
 					t.Fatal("provider input is missing the Boss persona or the human prompt")
 				}
 				input := call.Params.Input[0].Text
+				open := 1
+				if helper != "" {
+					open++
+				} // The delegated Actor created its own outcome.
 				if !strings.HasPrefix(input, "<goddard-boss-context>\nWork overview") ||
-					!strings.Contains(input, "tasks: 1 open (0 handoffs awaiting a decision)") {
+					!strings.Contains(input, fmt.Sprintf("tasks: %d open (0 handoffs awaiting a decision)", open)) {
 					t.Fatal("provider input is missing the current Boss work overview")
 				}
 			}
