@@ -78,7 +78,8 @@ export function closeMessage(locale: DesktopLocale, { intent, sessions, terminal
 
 // One waits for a boolean per native request. A new gesture supersedes the
 // previous request, and an old dialog callback must never answer the new one.
-export function closeRequests() {
+export function closeRequests(quitWaitMs = 2000) {
+  let generation = 0
   let pending: { warning: CloseWarning; resolve: (allowed: boolean) => void } | undefined
   function answer(warning: CloseWarning | null, allowed: boolean) {
     if (!pending || pending.warning !== warning) return false
@@ -87,15 +88,32 @@ export function closeRequests() {
     return true
   }
   return {
-    ask(warning: CloseWarning | null) {
+    async ask(warning: CloseWarning | null, beforeQuit?: () => Promise<void>) {
+      const request = ++generation
       pending?.resolve(false)
       pending = undefined
-      if (!warning) return Promise.resolve(true)
-      return new Promise<boolean>((resolve) => {
-        pending = { warning, resolve }
-      })
+      if (warning) {
+        const allowed = await new Promise<boolean>((resolve) => {
+          pending = { warning, resolve }
+        })
+        if (!allowed || request !== generation) return false
+      }
+      if (beforeQuit) {
+        // A stalled daemon must not prevent a confirmed quit indefinitely.
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            beforeQuit(),
+            new Promise<void>((resolve) => { timer = setTimeout(resolve, quitWaitMs) }),
+          ])
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      }
+      return request === generation
     },
     cancel() {
+      generation++
       if (pending) answer(pending.warning, false)
     },
     answer,

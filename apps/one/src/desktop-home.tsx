@@ -220,7 +220,7 @@ import type { InputDraft } from './input-draft'
 import { useImageViewerOpen } from './image-viewer'
 import { bindAttention } from './live-runtime-store'
 import { createDaemonServiceRegistry } from './daemon-services'
-import { bindRemoteDrafts } from './remote-service-bindings'
+import { bindRemoteDrafts, flushRemoteDrafts } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { TranscriptTop, PermissionCard, UserInputCard } from './attention-card'
@@ -9815,6 +9815,9 @@ function DesktopWorkspace() {
         </DesktopSidePanel>
       )}
       <AppCloseDialog
+        flushDrafts={async () => {
+          await Promise.allSettled([drafts$.flushDirty(), flushRemoteDrafts(remoteWorkspace?.remotes)])
+        }}
         managed={daemonConfig.kind === 'unconfigured'}
         tasks={taskState?.sessions ?? []}
         panes={terminals}

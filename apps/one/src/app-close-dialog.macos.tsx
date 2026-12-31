@@ -25,6 +25,7 @@ import type { DesktopTerminal } from './terminal-layout'
 
 export function AppCloseDialog(props: {
   managed: boolean
+  flushDrafts: () => Promise<void>
   tasks: readonly AgentSession[]
   panes: readonly DesktopTerminal[]
 }) {
@@ -48,7 +49,7 @@ export function AppCloseDialog(props: {
       const next = closeWarning(intent, managed, tasks, panes)
       if (next) setDialog({ warning: next, open: true })
       else dismiss()
-      return requests.ask(next)
+      return requests.ask(next, intent === 'quit' ? () => current.current.props.flushDrafts() : undefined)
     },
     [requests, dismiss],
   )

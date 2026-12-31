@@ -37,3 +37,14 @@ export function bindRemoteDrafts(remotes: ReturnType<typeof createRemoteDaemons>
     bindings.clear()
   }
 }
+
+export async function flushRemoteDrafts(remotes?: ReturnType<typeof createRemoteDaemons>) {
+  if (!remotes) return
+  const saves: Promise<void>[] = []
+  for (const id of Object.keys(remotes.state.hosts)) {
+    const identity = remotes.identityFor(id)
+    if (identity && remotes.clientFor(id)?.connected)
+      saves.push(remoteDraftStore(identity).flushDirty())
+  }
+  await Promise.allSettled(saves)
+}

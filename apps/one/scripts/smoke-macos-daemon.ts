@@ -42,6 +42,7 @@ import { removeCatalogProject } from '../src/project-removal'
 import { addProject, pickProjectFolder } from '../src/projects'
 import { composerDraftTarget, loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
+import { closeRequests } from '../src/app-close'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
@@ -3220,7 +3221,11 @@ async function checkInterruptedUpgrade(
   await checkLegacyTask(client, legacy)
   await checkUpgradeSettings(client, legacy.task, legacyTaskDraft)
   await checkQueue(client, 'append')
-  await saveTaskDraft(client, legacy.task, { text: interruptedDraft })
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  drafts.edit(legacy.task, interruptedDraft)
+  if (!await closeRequests().ask(null, drafts.flushDirty) || drafts.drafts[legacy.task.id]?.dirty)
+    throw new Error('Quit did not finish the last task draft save.')
   if (!child || !children.has(child)) throw new Error('The preview exited before interruption.')
   child.kill('SIGKILL')
   await child.exited

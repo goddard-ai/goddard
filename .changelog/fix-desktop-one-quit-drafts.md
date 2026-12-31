@@ -1,0 +1,1 @@
+- Quitting now waits briefly for unsaved local and remote composer drafts, including edits made just before pressing Command-Q.

@@ -50,6 +50,7 @@ type DraftState = {
   recoverEmployee(client: WakuClient, task: Task, draft: ComposerDraft): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
+  flushDirty(): Promise<void>
   beginSend(taskId: string, kind?: 'prompt' | 'rewind'): boolean
   endSend(taskId: string): void
   markUncertain(
@@ -119,6 +120,7 @@ export function createComposerDraftStore(
       return true
     },
     save,
+    flushDirty,
     beginSend,
     endSend,
     markUncertain,
@@ -322,18 +324,27 @@ export function createComposerDraftStore(
       }
       state$.drafts = next
       state$.status = 'ready'
-      for (const [id, slot] of Object.entries(state$.drafts)) {
-        if (slot.dirty && !slot.incognito)
-          void save({
-            id,
-            ...(id.startsWith('new:') ? { draftProjectId: id.slice(4) } : {}),
-          }).catch(() => {})
-      }
+      void flushDirty()
     } catch (cause) {
       if (generation !== loadGeneration) return
       state$.status = 'error'
       state$.error = cause instanceof Error ? cause.message : 'Could not load drafts.'
     }
+  }
+
+  // Join in-flight saves so the existing per-slot loop can drain newer edits.
+  // Each failure stays on its own slot and must not short-circuit other writes.
+  async function flushDirty() {
+    if (state$.status !== 'ready') return
+    const writes: Promise<void>[] = []
+    for (const [id, slot] of Object.entries(state$.drafts)) {
+      if (!slot.dirty || slot.incognito) continue
+      writes.push(save({
+        id,
+        ...(id.startsWith('new:') ? { draftProjectId: id.slice(4) } : {}),
+      }))
+    }
+    await Promise.allSettled(writes)
   }
 
   function edit(task: Task, text: string) {

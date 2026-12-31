@@ -178,3 +178,37 @@ test('closing a workspace during a native call cancels the remaining restoration
     expect(events).toEqual(cancelAt === 'lookup' ? [] : ['unhide'])
   }
 })
+
+test('quit waits for draft saves only after approval and a newer request vetoes it', async () => {
+  const gate = closeRequests()
+  let release!: () => void
+  let saves = 0
+  const flush = () => new Promise<void>((resolve) => {
+    saves++
+    release = resolve
+  })
+  const dismissed = gate.ask(quit, flush)
+  gate.answer(quit, false)
+  expect(await dismissed).toBeFalse()
+  expect(saves).toBe(0)
+
+  const approved = gate.ask(quit, flush)
+  expect(saves).toBe(0)
+  gate.answer(quit, true)
+  await Promise.resolve()
+  expect(saves).toBe(1)
+  const newer = gate.ask(hide)
+  release()
+  expect(await approved).toBeFalse()
+  gate.answer(hide, true)
+  expect(await newer).toBeTrue()
+
+  const idle = gate.ask(null, flush)
+  expect(saves).toBe(2)
+  release()
+  expect(await idle).toBeTrue()
+})
+
+test('a stalled draft save cannot hold quit indefinitely', async () => {
+  expect(await closeRequests(1).ask(null, () => new Promise<void>(() => {}))).toBeTrue()
+})

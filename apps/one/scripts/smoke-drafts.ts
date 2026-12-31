@@ -4,7 +4,8 @@ import { composerDraftTarget, saveTaskDraft } from '../src/composer-drafts'
 import { daemonSwitch } from '../src/daemon-settings'
 import { desktopDeepLink } from '../src/desktop-deep-link'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
-import { bindRemoteDrafts } from '../src/remote-service-bindings'
+import { closeRequests } from '../src/app-close'
+import { bindRemoteDrafts, flushRemoteDrafts } from '../src/remote-service-bindings'
 import { remoteDraftStore } from '../src/remote-composer'
 import { createRemoteDaemons, type RemoteLinkFactory } from '../src/remote-daemons'
 
@@ -81,7 +82,9 @@ export async function stageLinkedDraft(
             linkedPrompt: command.prompt,
           })) throw new Error('Could not append the SSH project prompt.')
     }
-    await store.save(target)
+    store.edit(target, store.drafts[target.id]!.draft.text + ' before quit')
+    if (!await closeRequests().ask(null, () => flushRemoteDrafts(remotes)))
+      throw new Error('The SSH draft quit request was rejected.')
     if (store.drafts[privateTarget.id]?.draft.text !== 'Private text')
       throw new Error('The SSH prompt changed a private draft.')
   } finally {
@@ -92,7 +95,7 @@ export async function stageLinkedDraft(
 
   return async (reconnected: WakuClient) => {
     const drafts = await loadComposerDrafts(reconnected)
-    if (drafts.new_sessions?.[projectId]?.text !== 'Existing draft\n\nReview changes\n\nCheck tests' ||
+    if (drafts.new_sessions?.[projectId]?.text !== 'Existing draft\n\nReview changes\n\nCheck tests before quit' ||
         JSON.stringify(drafts).includes('Private text'))
       throw new Error('SSH project prompts or private draft isolation failed across reconnect.')
   }

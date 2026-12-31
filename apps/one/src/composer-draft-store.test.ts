@@ -468,3 +468,52 @@ test('rotation respects newer edits, disabled persistence, clear and delivery ow
   expect(store.drafts.another!.draft.text).toBe('keep')
   expect(writes).toEqual([])
 })
+
+test('quit drains the newest pending task and project drafts without persisting private edits', async () => {
+  let release!: () => void
+  const pending = new Promise<void>((resolve) => { release = resolve })
+  const writes: unknown[] = []
+  let enabled = true
+  const client = {
+    async request(command: { type: string; changes: unknown[] }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: enabled } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      writes.push(...command.changes)
+      if (writes.length === 1) await pending
+      else if (writes.length === 2) throw new Error('project save failed')
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'task' }
+  const project = composerDraftTarget({ id: 'draft' }, 'project')
+  store.edit(task, 'initial')
+  const saving = store.save(task)
+  store.edit(task, 'final')
+  store.edit(project, 'project draft')
+  store.edit({ id: 'secret', incognito: true }, 'private')
+  let done = false
+  const flushing = store.flushDirty().then(() => { done = true })
+  await Bun.sleep(0)
+  expect(done).toBeFalse()
+  release()
+  await Promise.all([saving, flushing])
+  expect(store.drafts[project.id]?.error).toBe('project save failed')
+  await store.flushDirty()
+  enabled = false
+  await store.load()
+  store.edit(task, 'disabled')
+  await store.flushDirty()
+  store.setClient(null)
+  await store.flushDirty()
+  const session = { type: 'session', sessionId: task.id }
+  const draft = { target: { type: 'newSession', projectId: 'project' }, draft: { text: 'project draft' } }
+  expect(writes).toEqual([
+    { target: session, draft: { text: 'initial' } },
+    draft,
+    { target: session, draft: { text: 'final' } },
+    draft,
+  ])
+})
