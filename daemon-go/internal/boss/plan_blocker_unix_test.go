@@ -76,11 +76,30 @@ func TestPlanBlockerRuntimeReport(t *testing.T) {
 	if _, err = SaveSnapshot(ctx, db, nil, state); err != nil {
 		t.Fatal(err)
 	}
+	d.root = root
+	d.record.Withheld = []json.RawMessage{}
+	d.record.Receipt.Delivered = true
+	d.record.Receipt.Phase = "delivered"
+	if err = d.save(true); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := bossDirectory(root, "plan-delivery/"+task, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	if err = publishBossFile(int(dir.Fd()), "current-attempt", attempt, false); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		blockers.pending.Store(attempt, report)
 		if err = blockers.Flush(ctx, db, gate); err != nil {
 			t.Fatal(err)
 		}
+	}
+	saved, err := loadPlanRecord(dir, root, task)
+	if err != nil || !saved.Receipt.Delivered || saved.Receipt.Phase != "blocked" || saved.Receipt.Failure == nil || !strings.Contains(*saved.Receipt.Failure, "integrity") {
+		t.Fatal("missing controller blocker receipt", err)
 	}
 	raw, _, err := ReadSnapshot(ctx, db)
 	if err != nil {

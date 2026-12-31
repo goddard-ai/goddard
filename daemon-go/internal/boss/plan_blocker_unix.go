@@ -107,6 +107,7 @@ func (p planBlocker) persist(ctx context.Context, db *sql.DB, gate *PromptAuthor
 	}
 	defer conn.Close()
 	done := true
+	mirror := false
 	err = queueAttemptTransaction(ctx, conn, func() error {
 		raw, revision, err := ReadSnapshotInTransaction(ctx, conn)
 		if err != nil || len(raw) == 0 {
@@ -138,8 +139,13 @@ func (p planBlocker) persist(ctx context.Context, db *sql.DB, gate *PromptAuthor
 				return nil
 			}
 			changed, err := p.apply(employee, time.Now().Unix())
-			if err != nil || !changed {
+			if err != nil {
 				return err
+			}
+			var ready deliveryReadiness
+			mirror = json.Unmarshal(employee["planReadiness"], &ready) == nil && ready.Attempt == p.ready.Attempt && ready.Runtime == p.ready.Runtime && ready.Phase == "blocked" && ready.Failure != nil && *ready.Failure == p.failure
+			if !changed {
+				return nil
 			}
 			employees[i], err = json.Marshal(employee)
 			if err != nil {
@@ -153,7 +159,42 @@ func (p planBlocker) persist(ctx context.Context, db *sql.DB, gate *PromptAuthor
 		}
 		return nil
 	})
+	if err == nil && mirror {
+		err = p.markReceiptBlocked(lease.owner.Root())
+	}
 	return done, err
+}
+
+// The roster is authoritative. Keep the controller receipt readable by Rust
+// even when the approved artifact itself has become inaccessible. Never
+// rewrite a replacement attempt or discard pending briefs.
+func (p planBlocker) markReceiptBlocked(root string) error {
+	dir, err := bossDirectory(root, "plan-delivery/"+p.task, false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	record, err := loadPlanRecord(dir, root, p.task)
+	if err != nil {
+		return err
+	}
+	r := &record.Receipt
+	if r.Attempt != p.ready.Attempt || r.Runtime != p.ready.Runtime || r.Phase == "blocked" {
+		return nil
+	}
+	if r.Phase != "delivered" || !r.Delivered || len(record.Withheld) != 0 {
+		return errors.New("unexpected plan receipt while recording blocker")
+	}
+	cause := map[string]string{
+		"runtimeAuthentication": "plan runtime authentication failed: employee report",
+		"runtimeUnavailable":    "plan runtime unavailable: employee report",
+		"artifactInaccessible":  "plan artifact inaccessible: employee report",
+		"integrity":             "plan integrity failure: employee report",
+		"accessDenied":          "plan access denied: employee report",
+	}[p.failure.Kind]
+	r.Phase, r.Failure = "blocked", &cause
+	d := PlanDelivery{root: root, record: record}
+	return d.save(false)
 }
 
 func (p planBlocker) apply(employee planFields, now int64) (bool, error) {

@@ -84,7 +84,7 @@ func boundDelivery(root string, state, employee planFields) (*PlanDelivery, erro
 	if err != nil {
 		return nil, err
 	}
-	if kind == "research" || !continuityPresent(employee["planBinding"]) {
+	if kind == "research" {
 		return nil, nil
 	}
 	if kind != "implementation" {
@@ -100,6 +100,9 @@ func boundDelivery(root string, state, employee planFields) (*PlanDelivery, erro
 	}
 	if err = ValidateEmployeePlanBinding(raw, entry, true); err != nil {
 		return nil, err
+	}
+	if !continuityPresent(employee["planBinding"]) {
+		return nil, nil
 	}
 	var d PlanDelivery
 	if err = json.Unmarshal(employee["planBinding"], &d.binding); err != nil {
@@ -247,7 +250,7 @@ func (d *PlanDelivery) prepare(project, runtime, workspace, brief string) error 
 	defer dir.Close()
 	prior, err := loadPlanRecord(dir, d.root, r.Assignment)
 	if err == nil {
-		if !prior.Receipt.Delivered || len(prior.Withheld) > 0 || prior.Receipt.Phase != "delivered" || prior.Receipt.Runtime == r.Runtime {
+		if !prior.Receipt.Delivered || len(prior.Withheld) > 0 || (prior.Receipt.Phase != "delivered" && prior.Receipt.Phase != "blocked") || prior.Receipt.Runtime == r.Runtime {
 			return errors.New("previous plan delivery requires reconciliation")
 		}
 	} else if !errors.Is(err, unix.ENOENT) {
@@ -434,6 +437,10 @@ func ImplementationFollowup(root string, raw json.RawMessage, task string) (stri
 	if err != nil || d == nil {
 		return "", nil, err
 	}
+	var ready deliveryReadiness
+	if json.Unmarshal(d.readiness, &ready) != nil || ready.Phase != "delivered" || !ready.Delivered {
+		return "", nil, storage.ErrAgentQueueRetry
+	}
 	if err = d.restore(); err != nil {
 		return "", nil, err
 	}
@@ -441,8 +448,7 @@ func ImplementationFollowup(root string, raw json.RawMessage, task string) (stri
 	if r.Phase != "delivered" || !r.Delivered || len(d.record.Withheld) != 0 {
 		return "", nil, storage.ErrAgentQueueRetry
 	}
-	var ready deliveryReadiness
-	if json.Unmarshal(d.readiness, &ready) != nil || ready != d.deliveredReadiness() {
+	if ready != d.deliveredReadiness() {
 		return "", nil, storage.ErrAgentQueueRetry
 	}
 	return d.prefix(true), d, nil

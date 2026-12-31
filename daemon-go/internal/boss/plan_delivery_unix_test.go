@@ -123,4 +123,22 @@ func TestApprovedPlanDelivery(t *testing.T) {
 	if _, err = follow(); err == nil {
 		t.Fatal("changed artifact accepted")
 	}
+	original := employee["planBinding"]
+	delete(employee, "planBinding")
+	if _, err = follow(); err == nil {
+		t.Fatal("required plan silently dropped after binding loss")
+	}
+	employee["planBinding"] = original
+	reason := "plan integrity failure: employee report"
+	r.Phase, r.Failure = "blocked", &reason
+	save()
+	if _, _, err = prepare("codex"); err == nil {
+		t.Fatal("blocked runtime reused")
+	}
+	launch.Runtime = "33333333-3333-4333-8333-333333333333"
+	fresh, retry, err := prepare("codex")
+	if err != nil || retry.record.Receipt.Attempt == r.Attempt || !strings.Contains(fresh, d.content) || retry.Verify() != nil {
+		t.Fatal("fresh runtime failed to redeliver approved revision", err)
+	}
+
 }
