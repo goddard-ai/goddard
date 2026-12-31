@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -193,5 +194,25 @@ func recordClaudeCheckpoint(session, turn map[string]json.RawMessage, raw json.R
 	cursor["resumeAt"] = id
 	session["provider_cursor"], _ = json.Marshal(cursor)
 	turn["provider_resume_at"], _ = json.Marshal(id)
+	return nil
+}
+
+func recordAmpThread(session map[string]json.RawMessage, raw json.RawMessage) error {
+	var meta struct{ AmpThreadID string }
+	if json.Unmarshal(raw, &meta) != nil || !providers.ValidAmpThread(meta.AmpThreadID) {
+		return errors.New("invalid Amp thread identity")
+	}
+	saved, err := LaunchCursor("amp", session["provider_cursor"])
+	if err != nil {
+		return err
+	}
+	if saved != nil {
+		cursor, _ := decodeProviderCursor(saved)
+		if cursor["threadId"] != meta.AmpThreadID {
+			return errors.New("Amp thread identity changed")
+		}
+		return nil
+	}
+	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "amp", "threadId": meta.AmpThreadID})
 	return nil
 }

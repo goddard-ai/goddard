@@ -657,6 +657,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				candidate["updated_at"], _ = json.Marshal(nowSeconds)
 				continue
 			case "session_info_update":
+				if columns.Provider == "amp" && turnID != "" && fields["_meta"] != nil && projection != nil && projection.RuntimeTurnProducts[turn] == turnID {
+					if err := recordAmpThread(candidate, fields["_meta"]); err != nil {
+						return columns, nil, err
+					}
+				}
 				if columns.Provider == "claude" && turnID != "" && projection != nil && projection.RuntimeTurnProducts[turn] == turnID && fields["_meta"] != nil {
 					if err := recordClaudeCheckpoint(candidate, turns[len(turns)-1], fields["_meta"]); err != nil {
 						return columns, nil, err
@@ -1241,7 +1246,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					hasSummary = true
 				case map[string]any:
 					success = result["status"] == "done" || result["stopReason"] == "end_turn"
-					if oneOf(columns.Provider, "kimi", "grok", "claude") && result["status"] == "failed" {
+					if oneOf(columns.Provider, "kimi", "grok", "claude", "amp") && result["status"] == "failed" {
 						detail, ok := result["nativeFailure"].(string)
 						if !ok || detail == "" {
 							return columns, nil, errors.New("missing native turn failure")

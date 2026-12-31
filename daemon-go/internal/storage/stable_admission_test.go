@@ -166,3 +166,31 @@ func TestStableLaunchClaudeResumeOwnership(t *testing.T) {
 		t.Fatal("rebound to a different native session")
 	}
 }
+
+func TestStableLaunchAmpRequiresFullAccessAndSavedThread(t *testing.T) {
+	session := map[string]json.RawMessage{}
+	opts := StableAdmissionOptions{Provider: "amp", Binary: "/tmp/amp", CWD: "/tmp/project"}
+	columns := SessionColumns{Provider: "amp"}
+	for _, mode := range []string{"ask", "auto", "autoAcceptEdits", "fullAccess"} {
+		opts.Mode = mode
+		session["runtime_mode"], _ = json.Marshal(mode)
+		launch, err := stableLaunchPayload(opts, session, columns)
+		if (err == nil) != (mode == "fullAccess") || strings.Contains(string(launch), "resumeThreadId") {
+			t.Fatalf("Amp %s: %s %v", mode, launch, err)
+		}
+	}
+	opts.ResumeCursor = json.RawMessage(`{"provider":"amp","threadId":"T-one"}`)
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("accepted thread from client alone")
+	}
+	if err := recordAmpThread(session, json.RawMessage(`{"ampThreadId":"T-one"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := recordAmpThread(session, json.RawMessage(`{"ampThreadId":"T-other"}`)); err == nil {
+		t.Fatal("rebound thread")
+	}
+	launch, err := stableLaunchPayload(opts, session, columns)
+	if err != nil || !strings.Contains(string(launch), `"resumeThreadId":"T-one"`) {
+		t.Fatalf("resume: %s %v", launch, err)
+	}
+}

@@ -14,7 +14,7 @@ func TestClaudeTranscript(t *testing.T) {
 		{"", "", "fallback", "fallback"},
 	} {
 		var out bytes.Buffer
-		c := claude{prompt: "turn", out: json.NewEncoder(&out)}
+		c := streamSession{prompt: "turn", out: json.NewEncoder(&out)}
 		for _, m := range []object{
 			{"type": "assistant", "parent_tool_use_id": "sub", "message": object{"content": []any{object{"type": "text", "text": "private"}}}},
 			{"type": "stream_event", "event": object{"type": "content_block_delta", "delta": object{"type": "text_delta", "text": tc.delta}}},
@@ -47,7 +47,7 @@ func TestClaudeTranscript(t *testing.T) {
 
 func TestClaudeModelAcknowledgement(t *testing.T) {
 	var out bytes.Buffer
-	c := claude{model: "old", change: &modelChange{id: "host", nativeID: "expected", model: "new"}, out: json.NewEncoder(&out)}
+	c := streamSession{model: "old", change: &modelChange{id: "host", nativeID: "expected", model: "new"}, out: json.NewEncoder(&out)}
 	for _, id := range []string{"stale", "expected"} {
 		subtype := "success"
 		if id == "expected" {
@@ -62,7 +62,7 @@ func TestClaudeModelAcknowledgement(t *testing.T) {
 
 func TestClaudeCancellationRejectsLatePermission(t *testing.T) {
 	var child bytes.Buffer
-	c := claude{session: "s", prompt: "p", child: json.NewEncoder(&child), pending: map[string]control{"tool": {request: "native"}}}
+	c := streamSession{session: "s", prompt: "p", child: json.NewEncoder(&child), pending: map[string]control{"tool": {request: "native"}}}
 	if err := c.host(object{"method": "session/cancel", "params": object{"sessionId": "s"}}); err != nil {
 		t.Fatal(err)
 	}

@@ -57,7 +57,13 @@ func TestCandidateGooseACP(t *testing.T) {
 
 func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
 func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
-func TestCandidateFxACP(t *testing.T)          { testNativeACP(t, "fx") }
+func TestCandidateAmpACP(t *testing.T) {
+	t.Run("fresh", func(t *testing.T) { testACP(t, "amp", "fullAccess", false) })
+	t.Run("resume", func(t *testing.T) {
+		testACPWithCursor(t, "amp", "fullAccess", false, map[string]string{"provider": "amp", "threadId": "T-fixture"})
+	})
+}
+func TestCandidateFxACP(t *testing.T) { testNativeACP(t, "fx") }
 
 func testNativeACP(t *testing.T, provider string) {
 	for _, mode := range []string{"autoAcceptEdits", "auto", "fullAccess"} {
@@ -68,6 +74,10 @@ func testNativeACP(t *testing.T, provider string) {
 }
 
 func testACP(t *testing.T, provider, mode string, readonly bool) {
+	testACPWithCursor(t, provider, mode, readonly, nil)
+}
+
+func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, savedCursor map[string]string) {
 	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
@@ -85,17 +95,22 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" {
+	if provider == "claude" || provider == "amp" {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("WAKU_RUNTIME_GO_BRIDGE", bridge)
-		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
-		raw, err = os.ReadFile("testdata/claude.py")
+		raw, err = os.ReadFile("testdata/" + provider + ".py")
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if provider == "amp" && savedCursor != nil {
+		raw = bytes.Replace(raw, []byte(`["--execute"`), []byte(`["threads","continue","T-fixture","--execute"`), 1)
+	}
+	if provider == "claude" {
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 		native := map[string]string{"ask": "default", "autoAcceptEdits": "acceptEdits", "auto": "auto", "fullAccess": "bypassPermissions"}[mode]
 		raw = bytes.Replace(raw, []byte("EXPECTED_MODE"), []byte(native), 1)
 		if mode == "auto" {
@@ -311,7 +326,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for read() != id {
 		}
 	}
-	var windowChoice, savedCursor any
+	var windowChoice any
 	if provider == "claude" && mode == "auto" {
 		windowChoice = "1m"
 		savedCursor = map[string]string{"provider": "claude", "sessionId": "41111111-0000-4000-8000-000000000001"}
@@ -327,6 +342,22 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	// Effective runtime configuration changes leave the saved user selection intact.
 	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "providerCursor": savedCursor, "contextWindow": windowChoice}}
 	send(start)
+	if provider == "amp" {
+		for i, prompt := range []string{"first", "second", "failure"} {
+			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
+			for finished <= i {
+				read()
+			}
+			if i < 2 && (!settlement.Success || tokens != 42 || !failedRead) {
+				t.Fatalf("Amp stopped before end_turn: %+v %d %v %s", settlement, tokens, failedRead, providerError)
+			}
+			tokens, failedRead, startedRead = 0, false, false
+		}
+		if settlement.Success || providerError != "fixture quota exhausted" {
+			t.Fatalf("missing Amp failure: %+v %q", settlement, providerError)
+		}
+		return
+	}
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
 		cmd := map[string]any{"prompt": text, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)}

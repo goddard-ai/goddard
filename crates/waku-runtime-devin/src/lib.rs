@@ -51,6 +51,13 @@ impl AcpFactory {
             bridge: None,
         }
     }
+    pub fn amp(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "amp",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
     pub fn claude(binary: PathBuf, bridge: PathBuf) -> Self {
         Self {
             provider: "claude",
@@ -161,7 +168,7 @@ struct State {
 struct Bridge {
     executable: PathBuf,
     mode: String,
-    resume: Option<Uuid>,
+    resume: Option<String>,
 }
 struct Shared {
     bridge: Option<Bridge>,
@@ -309,15 +316,32 @@ impl AdapterFactory for AcpFactory {
             else {
                 return Err(SpawnError("missing bridge permission mode".into()));
             };
+            if self.provider == "amp" && mode != "fullAccess" {
+                return Err(SpawnError("Amp requires Full Access".into()));
+            }
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
-            let resume = payload
-                .as_object_mut()
-                .and_then(|obj| obj.remove("resumeSessionId"))
-                .map(serde_json::from_value::<Uuid>)
-                .transpose()
-                .map_err(|_| SpawnError("invalid Claude resume session".into()))?;
+            let resume = if self.provider == "claude" {
+                payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("resumeSessionId"))
+                    .map(serde_json::from_value::<Uuid>)
+                    .transpose()
+                    .map_err(|_| SpawnError("invalid Claude resume session".into()))?
+                    .map(|id| id.to_string())
+            } else {
+                payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("resumeThreadId"))
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|id| id.starts_with("T-") && !id.contains(char::is_whitespace))
+                            .map(str::to_owned)
+                            .ok_or_else(|| SpawnError("invalid Amp thread".into()))
+                    })
+                    .transpose()?
+            };
             Some(Bridge {
                 executable: executable.clone(),
                 mode: mode.to_owned(),
@@ -782,17 +806,17 @@ async fn run_owned(
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
-        "claude" => {
+        "claude" | "amp" => {
             let Some(bridge) = &shared.bridge else {
-                return Err(config_error("missing Claude bridge"));
+                return Err(config_error("missing Go provider bridge"));
             };
             provider_args.extend([
                 bridge.mode.clone(),
                 requested.model.clone().unwrap_or_default(),
                 requested.effort.clone().unwrap_or_default(),
             ]);
-            if let Some(id) = bridge.resume {
-                provider_args.push(id.to_string());
+            if let Some(id) = &bridge.resume {
+                provider_args.push(id.clone());
             }
         }
         "droid" => provider_args.extend(["exec".into(), "--output-format".into(), "acp".into()]),
@@ -1546,7 +1570,7 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let failure = if callback.provider == "claude" {
+                                    let failure = if matches!(callback.provider, "claude" | "amp") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"path/filepath"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -98,7 +99,13 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		return nil, err
 	}
 	var resume string
-	if opts.Provider == "claude" && (saved != nil || requested != nil) {
+	if opts.Provider == "amp" && (saved != nil || requested != nil) {
+		cursor, ok := decodeProviderCursor(saved)
+		resume, _ = cursor["threadId"].(string)
+		if !ok || !providers.ValidAmpThread(resume) || cursor["forkContext"] != nil || (requested != nil && !bytes.Equal(requested, saved)) {
+			return nil, errors.New("invalid or mismatched durable Amp thread")
+		}
+	} else if opts.Provider == "claude" && (saved != nil || requested != nil) {
 		var cursor struct {
 			SessionID string `json:"sessionId"`
 		}
@@ -143,6 +150,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if opts.Provider == "amp" && resume != "" {
+			launch["resumeThreadId"] = resume
+		}
 		if opts.Provider == "claude" && resume != "" {
 			launch["resumeSessionId"] = resume
 		}
@@ -154,7 +164,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -215,7 +225,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -225,6 +235,11 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
+	case "amp":
+		if mode != "fullAccess" {
+			return errors.New("Amp requires Full Access")
+		}
+		return nil
 	case "fx", "antigravity", "claude":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
