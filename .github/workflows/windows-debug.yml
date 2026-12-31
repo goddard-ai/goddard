@@ -1,0 +1,62 @@
+name: Windows debug build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [build/windows-debug-dcc8bbebb]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-debug:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      RUSTFLAGS: "-C linker=rust-lld"
+      _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: dcc8bbebb72aa18c0f21cb9384ddbea14933972f
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: windows-latest-rust-1.96.0-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            windows-latest-rust-1.96.0-cargo-
+
+      - name: Build debug executables
+        shell: bash
+        run: |
+          cargo build --locked --config 'profile.dev.opt-level=0' --config 'profile.dev.package."*".opt-level=0' \
+            -p waku --bin goddard --bin goddard_js_repl \
+            -p waku-daemon --bin goddard-daemon \
+            -p waku-agent --bin goddard-agent \
+            -p waku-computer-use --bin goddard_computer_use
+
+      - name: Stage portable app
+        run: |
+          bun scripts/cua-driver.ts bundle dist dist/resources debug
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target/debug/goddard.exe, target/debug/goddard-daemon.exe, target/debug/goddard-agent.exe, LICENSE dist/
+          "revision=$(git rev-parse --short=9 HEAD)" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Goddard-debug-windows-x64-${{ env.revision }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 1
