@@ -128,6 +128,36 @@ test('standalone palette exposes only recovery after a stopped pull and leaves t
   expect(paletteGitEntries(JSON.stringify(record))).toEqual([])
 })
 
+test('task palette translates pull progress, confirmation and conflict notices', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const { client } = fixture()
+  const records = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => records.get(key) ?? null,
+    setItem: (key: string, value: string) => records.set(key, value),
+    removeItem: (key: string) => records.delete(key),
+  }
+  const notices: string[] = []
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    const palette = paletteGit(
+      {
+        id: 'task', status: 'idle', detail_loaded: false,
+        workspace: { kind: 'worktree', path: '/remote/task', baseBranch: 'main' },
+      } as AgentSession,
+      client, 'east', '/remote', () => true, message => notices.push(message),
+      () => {}, () => {}, undefined, undefined, undefined, undefined, 'ja',
+    )!
+    await palette.run('pull')
+    expect(notices).toEqual(['変更を取得中…', '変更を取得しました'])
+    await palette.run('pull-rebase')
+    expect(notices.at(-1)).toBe('競合のためリベースが停止しました')
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
 test('task pull recovery reopens the same conflict without replaying Git or clearing a replacement', async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
   const { client, calls } = fixture()

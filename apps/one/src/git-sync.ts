@@ -1,4 +1,4 @@
-import type { DesktopLocale } from './desktop-language'
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { conflictPrompt } from './git-conflict-text'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { readCommitHead } from './git-commit-journal'
@@ -325,7 +325,10 @@ export async function runGitSync(
   storage: Storage,
   key: string,
   current: () => boolean,
-  canInspectConflict: () => boolean = current,
+  { canInspectConflict = current, locale = 'en' }: {
+    canInspectConflict?: () => boolean
+    locale?: DesktopLocale
+  } = {},
 ) {
   let raw = 'record' in action ? action.record : null
   function requireCurrent() {
@@ -427,9 +430,7 @@ export async function runGitSync(
     if (status.type !== 'workspace' || status.result.type !== 'checkoutStatus')
       throw new Error('Could not check worktree status.')
     if (status.result.status?.uncommitted_changes)
-      throw new Error(
-        'This worktree has uncommitted changes. Commit or discard them before rebasing.',
-      )
+      throw new Error(desktopText(locale, 'git_panel.rebase_worktree_dirty'))
   }
   const attempt = crypto.randomUUID()
   update(JSON.stringify({ attempt, target }))
@@ -475,7 +476,7 @@ export async function runGitSync(
       throw new Error('Unexpected rebase result.')
     if (rebaseCurrent) {
       update(null)
-      return 'Rebased onto ' + change.destination
+      return desktopText(locale, 'git_panel.rebased_onto', { base: change.destination })
     }
     // Once Git confirms the change, even an interrupted metadata save must never offer abort.
     update(JSON.stringify({ attempt, target: change, completedHead: null }))
@@ -493,7 +494,7 @@ export async function runGitSync(
       )
     }
     update(null)
-    return 'Rebased onto ' + change.destination
+    return desktopText(locale, 'git_panel.rebased_onto', { base: change.destination })
   }
   if (outcome !== 'clean' && !(typeof outcome === 'object' && 'upToDate' in outcome &&
       'upstream' in target && outcome.upToDate.upstream === target.upstream))

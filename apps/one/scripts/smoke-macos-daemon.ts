@@ -1402,7 +1402,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     } as WakuClient
     const result = await runGitSync(
       panelClient, worktree, 'main', { kind: 'sync', reviewed: beforeConflict.reviewed },
-      storage, syncKey, () => visible && context.current(), context.current,
+      storage, syncKey, () => visible && context.current(), { canInspectConflict: context.current },
     )
     if (closePanel && visible) throw new Error('The fixture did not close during the pull.')
     const record = storage.getItem(syncKey)

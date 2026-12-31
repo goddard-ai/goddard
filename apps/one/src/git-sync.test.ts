@@ -70,7 +70,7 @@ function fixture() {
       storage,
       'key',
       () => state.active,
-      canInspectConflict,
+      { canInspectConflict },
     )
   return { state, calls, run, storage }
 }

@@ -97,7 +97,7 @@ function fixture(destination = 'dev') {
       }
     },
   } as unknown as WakuClient
-  const run = (retry = false) =>
+  const run = (retry = false, locale: 'en' | 'ja' | 'zh-CN' = 'en') =>
     runGitSync(
       client,
       '/wt',
@@ -106,6 +106,7 @@ function fixture(destination = 'dev') {
       storage,
       'key',
       () => state.active,
+      { locale },
     )
   const recover = (kind: 'save' | 'abort') =>
     runGitSync(client, '/wt', 'main', { kind, record: raw! }, storage, 'key', () => true)
@@ -113,6 +114,16 @@ function fixture(destination = 'dev') {
     resolveSyncInChat(client, '/wt', storage, 'key', raw!, () => state.active, prepare)
   return { run, recover, resolve, client, operations, edits, state, task, record: () => raw }
 }
+
+test('rebase notices use the selected language and preserve branch names', async () => {
+  const f = fixture('main')
+  f.state.dirty = true
+  await expect(f.run(false, 'ja')).rejects.toThrow('このワークツリーには未コミットの変更があります')
+  expect(f.operations).toHaveLength(0)
+  f.state.dirty = false
+  expect(await f.run(false, 'ja')).toBe('main にリベースしました')
+  expect(await fixture().run(false, 'zh-CN')).toBe('已变基到 dev')
+})
 
 test('picker pins the recorded base, excludes checkout and ranks by commit time', async () => {
   expect(await baseChoices(fixture().client, '/wt', 'main')).toEqual({

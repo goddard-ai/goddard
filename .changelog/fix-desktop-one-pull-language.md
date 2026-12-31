@@ -1,0 +1,1 @@
+- In One, Git pull and worktree rebase notices now follow the desktop language.

@@ -6264,6 +6264,16 @@
     "ja": "変更を同期",
     "zh-CN": "同步更改"
   },
+  "git_panel.pulling": {
+    "en": "Pulling changes…",
+    "ja": "変更を取得中…",
+    "zh-CN": "正在拉取更改…"
+  },
+  "git_panel.pulled": {
+    "en": "Changes pulled",
+    "ja": "変更を取得しました",
+    "zh-CN": "已拉取更改"
+  },
   "git_panel.syncing_rebase": {
     "en": "Rebasing…",
     "ja": "リベース中…",
@@ -6528,6 +6538,21 @@
     "en": "Landing onto %{base} stopped on conflicts — resolving in the task's chat",
     "ja": "%{base} への取り込みが競合で停止しました — タスクのチャットで解決します",
     "zh-CN": "合入 %{base} 因冲突而停止——正在该任务的聊天中解决"
+  },
+  "git_panel.rebasing_onto": {
+    "en": "Rebasing onto %{base}…",
+    "ja": "%{base} にリベース中…",
+    "zh-CN": "正在变基到 %{base}…"
+  },
+  "git_panel.rebased_onto": {
+    "en": "Rebased onto %{base}",
+    "ja": "%{base} にリベースしました",
+    "zh-CN": "已变基到 %{base}"
+  },
+  "git_panel.rebase_worktree_dirty": {
+    "en": "This worktree has uncommitted changes. Commit or discard them before rebasing.",
+    "ja": "このワークツリーには未コミットの変更があります。リベースする前にコミットするか破棄してください。",
+    "zh-CN": "此工作树有未提交的更改。请先提交或丢弃这些更改，再进行变基。"
   },
   "git_panel.rebase_onto_conflict_description": {
     "en": "Rebasing onto %{base} stopped midway — the conflicts are still in the working tree.",

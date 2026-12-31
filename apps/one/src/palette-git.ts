@@ -189,8 +189,9 @@ export function paletteGit(
     )
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
-    if (typeof action !== 'string') notify('Rebasing onto ' + action.destination + '…')
-    if (action === 'pull') notify('Pulling changes…')
+    if (typeof action !== 'string')
+      notify(desktopText(locale, 'git_panel.rebasing_onto', { base: action.destination }))
+    if (action === 'pull') notify(desktopText(locale, 'git_panel.pulling'))
     try {
       if (action === 'push-base') {
         if (!task) return
@@ -255,12 +256,13 @@ export function paletteGit(
               localStorage,
               key,
               visit.current,
+              { locale },
             )
           }
         } else {
           if (recovery) return
           result = await runPaletteGit(client, cwd, base, action, localStorage, key,
-            visit.current, autoResolve ? cwd : undefined, expectedBranch)
+            visit.current, autoResolve ? cwd : undefined, expectedBranch, locale)
           recordOperation(client, task, action === 'push' ? 'push' : 'sync')
           if (result === null && autoResolve && visit.current()) {
             stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner }, cwd, localStorage)
@@ -271,7 +273,7 @@ export function paletteGit(
           notify(
             result ??
               (task
-                ? 'Conflict during rebase'
+                ? desktopText(locale, action === 'merge' ? 'git_panel.merge_conflict' : 'git_panel.rebase_conflict')
                 : 'Git conflict. Reopen the command palette for recovery options.'),
           )
           refresh(!result, 'sync')
@@ -302,6 +304,7 @@ export function paletteGit(
         localStorage,
         key,
         visit.current,
+        { locale },
       )
       recordOperation(client, task, 'rebase')
       if (result === null && (autoWorktree || autoResolve) && visit.current()) {
@@ -320,7 +323,7 @@ export function paletteGit(
       }
       if (current()) {
         if (result) notify(result)
-        else notify('Conflict rebasing onto ' + destination)
+        else notify(desktopText(locale, 'git_panel.rebase_onto_conflict_description', { base: destination }))
         refresh(!result, 'sync')
       }
     } catch (error) {
@@ -415,6 +418,7 @@ export async function runPaletteGit(
   current: () => boolean,
   picker?: string,
   expectedBranch?: string,
+  locale: DesktopLocale = 'en',
 ) {
   const active = () => client.connected && current() && storage.getItem(key) === null
   if (!active()) throw new Error('The selected checkout or pending sync changed.')
@@ -435,7 +439,7 @@ export async function runPaletteGit(
       response.result.outcome !== 'clean'
     )
       throw new Error('Could not confirm the fast-forward pull. Check the checkout.')
-    return 'Changes pulled'
+    return desktopText(locale, 'git_panel.pulled')
   }
   const response = await client.request({
     type: 'workspace',
