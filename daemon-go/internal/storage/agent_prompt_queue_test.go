@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
 func TestAgentPromptQueueCommitsOnlyWithAuthority(t *testing.T) {
@@ -126,5 +128,26 @@ func TestAgentPromptQueueCommitsOnlyWithAuthority(t *testing.T) {
 	reloaded, _, err = LoadSessionForUpdate(ctx, conn, fields)
 	if err != nil || strings.Count(string(reloaded["queued_messages"]), concurrentID) != 1 {
 		t.Fatalf("concurrent queue: %s %v", reloaded["queued_messages"], err)
+	}
+
+	const clientID = "00000000-0000-4000-8000-000000000007"
+	raw = json.RawMessage(`{"type":"agentPrompt","taskId":"` + liveTestID + `","prompt":"client"}`)
+	scoped := runtimeipc.WithIngressAuthority(ctx, runtimeipc.IngressAuthority{})
+	if _, err := live.ResolveClientPrompt(scoped, raw, clientID, ""); !errors.Is(err, ErrAgentPromptDenied) {
+		t.Fatal("host ingress used the desktop queue")
+	}
+	prompt, err := live.ResolveClientPrompt(ctx, raw, clientID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = live.EnqueueClientPrompt(ctx, prompt, nil, 7, reject); err == nil {
+		t.Fatal("stale desktop authority accepted")
+	}
+	if _, err = live.EnqueueClientPrompt(ctx, prompt, nil, 7, func(context.Context, *sql.Conn) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, _, err = LoadSessionForUpdate(ctx, conn, fields)
+	if err != nil || !HasLocalPrompt(reloaded, "", clientID) || HasLocalPrompt(reloaded, sender, clientID) || HasLocalPrompt(reloaded, "", concurrentID) {
+		t.Fatalf("desktop and agent wakes must not cross: %v", err)
 	}
 }

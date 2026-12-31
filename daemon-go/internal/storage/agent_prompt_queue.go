@@ -145,7 +145,7 @@ func (s *LiveSessions) LocalPromptIdle(task string) bool {
 // canceled prompt or an unrelated queued message.
 func HasLocalPrompt(row map[string]json.RawMessage, source, id string) bool {
 	items, err := savedQueue(row)
-	if err != nil || source == "" {
+	if err != nil {
 		return false
 	}
 	for _, item := range items {
@@ -158,7 +158,7 @@ func HasLocalPrompt(row map[string]json.RawMessage, source, id string) bool {
 		}
 		origin, _ := value["source"].(map[string]any)
 		agent, _ := origin["agent"].(map[string]any)
-		return agent["sentBy"] == source
+		return agent != nil && ((source == "" && agent["sentBy"] == nil) || agent["sentBy"] == source)
 	}
 	return false
 }

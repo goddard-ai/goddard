@@ -262,7 +262,7 @@ func testCandidate(t *testing.T, host string) {
 	if host != "" {
 		runtime := "20000000-0000-4000-8000-000000000017"
 		var automationEvent json.RawMessage
-		send := func(id string, command map[string]any, target ...string) json.RawMessage {
+		sendChecking := func(expectedError, id string, command map[string]any, target ...string) json.RawMessage {
 			t.Helper()
 			session := task
 			if len(target) != 0 {
@@ -290,6 +290,12 @@ func testCandidate(t *testing.T, host string) {
 					automationEvent = reply.State
 				}
 				if reply.Type == "response" && reply.RequestID == id {
+					if expectedError != "" {
+						if reply.Outcome.Status != "error" || reply.Outcome.Error.Message != expectedError {
+							t.Fatalf("%s: expected %q, got %+v", command["type"], expectedError, reply.Outcome)
+						}
+						return nil
+					}
 					if reply.Outcome.Status != "ok" {
 						t.Fatalf("%s: %+v", command["type"], reply.Outcome)
 					}
@@ -297,11 +303,20 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
+		send := func(id string, command map[string]any, target ...string) json.RawMessage {
+			t.Helper()
+			return sendChecking("", id, command, target...)
+		}
 		const recipient = "21000000-0000-4000-8000-000000000003"
+		const clientRecipient = "21000000-0000-4000-8000-000000000015"
 		if os.Getenv("GODDARD_AGENT_CLI_BINARY") != "" {
 			save["sessions"] = append(save["sessions"].([]map[string]any), map[string]any{
 				"id": recipient, "project_id": project, "title": "Prompt recipient", "provider": "codex", "model": "fixture", "runtime_mode": "ask", "status": "idle",
 				"created_at": 1, "updated_at": 2, "messages": []map[string]any{{"id": "21000000-0000-4000-8000-000000000004", "role": "user", "content": "prior message", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
+			})
+			save["sessions"] = append(save["sessions"].([]map[string]any), map[string]any{
+				"id": clientRecipient, "project_id": project, "title": "Desktop recipient", "provider": "codex", "model": "fixture", "runtime_mode": "ask", "status": "idle",
+				"created_at": 1, "updated_at": 2, "messages": []map[string]any{{"id": "21000000-0000-4000-8000-000000000017", "role": "user", "content": "saved desktop prompt", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 			})
 			send("21000000-0000-4000-8000-000000000005", save)
 		}
@@ -540,12 +555,14 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatalf("nested provider worktree: %v", err)
 			}
 			runtime = previous
+			send("21000000-0000-4000-8000-000000000016", map[string]any{"type": "agentPrompt", "taskId": clientRecipient, "prompt": "assistant-answer"}, "00000000-0000-0000-0000-000000000000")
+			waitOutput(clientRecipient, "assistant done")
 		}
 		for _, tc := range []struct {
-			requestID, sender, mode string
+			requestID, promptID, sender, mode string
 		}{
-			{"21000000-0000-4000-8000-000000000013", task, "ask"},
-			{"21000000-0000-4000-8000-000000000014", "00000000-0000-0000-0000-000000000000", "autoAcceptEdits"},
+			{"21000000-0000-4000-8000-000000000013", "21000000-0000-4000-8000-000000000113", task, "ask"},
+			{"21000000-0000-4000-8000-000000000014", "21000000-0000-4000-8000-000000000114", "00000000-0000-0000-0000-000000000000", "autoAcceptEdits"},
 		} {
 			command := map[string]any{"type": "agentCreateSession", "project": projectDir, "workspace": "local", "prompt": "assistant-answer"}
 			var expected any
@@ -564,6 +581,25 @@ func testCandidate(t *testing.T, host string) {
 			var count int
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN messages m ON s.id=m.session_id WHERE s.id=? AND s.spawn_group_root IS ? AND s.provider='codex' AND s.model='fixture' AND json_extract(s.task_configuration,'$.configuration.options.mode')=? AND m.sent_by_task IS ? AND m.content='assistant-answer'`, reply.SessionID, expected, tc.mode, expected).Scan(&count); err != nil || count != 1 {
 				t.Fatalf("desktop agent creation mode %s: count %d, %v", tc.mode, count, err)
+			}
+			if os.Getenv("GODDARD_AGENT_CLI_BINARY") != "" {
+				send(tc.promptID, map[string]any{"type": "agentPrompt", "taskId": reply.SessionID, "prompt": "abandon", "delivery": "queue"}, tc.sender)
+				output := "abandoned"
+				if expected != nil {
+					output = "before"
+				}
+				waitOutput(reply.SessionID, output)
+				if expected != nil {
+					sendChecking("the task's provider does not support steering", "21000000-0000-4000-8000-000000000115", map[string]any{"type": "agentPrompt", "taskId": reply.SessionID, "prompt": "must not queue", "delivery": "steer"}, tc.sender)
+					send("21000000-0000-4000-8000-000000000116", map[string]any{"type": "agentPrompt", "taskId": reply.SessionID, "prompt": "after turn"}, tc.sender)
+					var queued string
+					if err := db.QueryRowContext(ctx, `SELECT json_extract(data,'$.queued_messages') FROM session_details WHERE session_id=?`, reply.SessionID).Scan(&queued); err != nil || !strings.Contains(queued, "after turn") || strings.Contains(queued, "must not queue") {
+						t.Fatalf("stable interrupt fallback: %q %v", queued, err)
+					}
+				}
+				if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND sent_by_task IS ? AND content='abandon' AND role='user'`, reply.SessionID, expected).Scan(&count); err != nil || count != 1 {
+					t.Fatalf("desktop prompt: count %d: %v", count, err)
+				}
 			}
 		}
 		openCommand := map[string]any{

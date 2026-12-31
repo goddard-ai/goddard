@@ -135,16 +135,9 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 			return ErrAgentPromptDenied
 		}
 		return config.Settings.withAgentPromptTools(func() error {
-			conn, err := m.live.db.Conn(ctx)
-			if err != nil {
-				return err
-			}
-			defer conn.Close()
-			if _, err = conn.ExecContext(ctx, "BEGIN"); err != nil {
-				return err
-			}
-			defer conn.ExecContext(context.Background(), "ROLLBACK")
-			return authorize(ctx, conn, source, "", request)
+			return m.live.CheckPromptSender(ctx, source, func(ctx context.Context, conn *sql.Conn, sender string) error {
+				return authorize(ctx, conn, sender, "", request)
+			})
 		})
 	})
 	if err != nil {

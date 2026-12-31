@@ -3,12 +3,14 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 type localPromptWake struct{ target, source, message string }
@@ -149,4 +151,84 @@ func (b *StableRuntimeBackend) startLocalPrompt(ctx context.Context, wake localP
 		return err
 	}
 	return b.startSavedRuntime(ctx, task, row, columns, binary, false)
+}
+
+// clientPrompt is the regular authenticated socket path. Scoped requests
+// must go through the host receipt and controller checks instead.
+func (b *StableRuntimeBackend) clientPrompt(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+	if agent != "" || request.StableIngress || request.DeferredIngress || b.createAgentTask == nil || b.AgentAskEnabled == nil || !b.AgentAskEnabled() {
+		return nil, storage.ErrAgentPromptDenied
+	}
+	leave, err := b.IdleGate.Enter()
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	sender := ""
+	if request.SessionID != nilTask && b.Sessions.HasSession(request.SessionID) {
+		sender = request.SessionID
+		err = b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
+			return b.Sessions.CheckPromptSender(ctx, sender, lease.AuthorizeLocalParent)
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	id, err := runtimeUUID()
+	if err != nil {
+		return nil, err
+	}
+	prompt, err := b.Sessions.ResolveClientPrompt(ctx, request.Command, id, sender)
+	if err != nil {
+		return nil, err
+	}
+	task := prompt.Target
+	release, err := b.LockBossTaskLifecycles(ctx, task)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	var owner *storage.ManagedStableAttachment
+	if route != nil {
+		route.mu.Lock()
+		defer route.mu.Unlock()
+		b.mu.Lock()
+		pump := route.queuePump
+		current := b.routes[task] == route && pump != nil && pump.wake != nil && pump.ctx != nil && pump.ctx.Err() == nil && !pump.stopped.Load()
+		b.mu.Unlock()
+		owner, _ = route.owner.(*storage.ManagedStableAttachment)
+		if owner == nil || !current || !route.queueReady || !route.localQueue || route.composer != nil {
+			return nil, storage.ErrAgentPromptScheduleUnavailable
+		}
+	} else if b.localPromptWake == nil || !b.Sessions.LocalPromptIdle(task) {
+		return nil, storage.ErrAgentPromptDenied
+	}
+	var queue []json.RawMessage
+	err = b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
+		var writeErr error
+		queue, writeErr = b.Sessions.EnqueueClientPrompt(ctx, prompt, owner, uint64(time.Now().Unix()), func(ctx context.Context, conn *sql.Conn) error {
+			if sender != "" && sender != task {
+				return lease.AuthorizeLocalPrompt(ctx, conn, sender, task)
+			}
+			return lease.AuthorizeLocalParent(ctx, conn, task)
+		})
+		return writeErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if route != nil {
+		if err = b.publishQueueLocked(task, route, queue); err != nil {
+			return nil, err
+		}
+	} else {
+		release()
+		if err = b.startLocalPrompt(ctx, localPromptWake{task, sender, id}); err != nil {
+			return nil, err
+		}
+	}
+	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 }

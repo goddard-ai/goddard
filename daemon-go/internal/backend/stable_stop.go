@@ -236,6 +236,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		return b.forkSessionResponse(ctx, request)
 	}
+	if kind == "agentPrompt" {
+		return b.clientPrompt(ctx, request, agent)
+	}
 	if kind == "agentCreateSession" {
 		return b.createChild(ctx, request, agent)
 	}

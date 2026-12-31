@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -15,6 +16,10 @@ import (
 // sender-less daemon queue entry together under the current runtime fence.
 // The caller holds the employee lifecycle, route and Boss authority lease.
 func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+	return a.enqueueAttachedPrompt(ctx, id, content, now, receipt, nil)
+}
+
+func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error, client *ClientPrompt) ([]json.RawMessage, error) {
 	id, err := wireuuid.Normalize(id)
 	if err != nil || strings.TrimSpace(content) == "" || receipt == nil {
 		return nil, errors.New("invalid employee submission")
@@ -33,6 +38,7 @@ func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id,
 	attachment := a.attachment
 	attachment.mu.Lock()
 	row := attachment.row
+	active := attachment.gate.active != ""
 	stopped := attachment.stopped || attachment.gate.terminated
 	attachment.mu.Unlock()
 	if stopped {
@@ -43,10 +49,25 @@ func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id,
 	if err != nil {
 		return nil, err
 	}
-	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || !columns.BossManaged || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
+	if !sessionDetailLoaded(snapshot) || columns.ArchivedAt != nil || columns.BossManaged != (client == nil) || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
 		return nil, errors.New("employee prompt target is unavailable")
 	}
-	candidate, agent, err := appendAgentMessage(snapshot, id, nil, content, now)
+	var sender *string
+	if client != nil {
+		if columns.FriendPeerID != nil || !client.matches(snapshot) {
+			return nil, ErrAgentPromptDenied
+		}
+		// The stable driver reports supports_steer=false. Interrupt falls
+		// back to the queue even while the provider is executing a turn.
+		if client.delivery == "steer" {
+			if !active {
+				return nil, fmt.Errorf("task %s has no running turn to steer", a.taskID)
+			}
+			return nil, errors.New("the task's provider does not support steering")
+		}
+		sender = client.sender
+	}
+	candidate, agent, err := appendAgentMessage(snapshot, id, sender, content, now)
 	if err != nil {
 		return nil, err
 	}
