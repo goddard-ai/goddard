@@ -10,9 +10,9 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// BossControlBackend handles explicit queue priority changes through the
-// daemon's lifecycle owner.
+// BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
+	SetPersona func(context.Context, string, string, *string) error
 	SetPlan    func(context.Context, string, string, map[string]json.RawMessage) error
 	SetPurpose func(context.Context, string, string, string) error
 	Enabled    func(context.Context) bool
@@ -100,15 +100,17 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	if err = json.Unmarshal(action["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "startNow" && kind != "stop" && kind != "setPurpose" && kind != "setPlan" {
-		return b.forward(ctx, request, agent)
-	}
 	keys := []string{"type"}
-	if kind == "setPlan" {
+	switch kind {
+	case "stop", "startNow":
+	case "setPersona":
+		keys = append(keys, "personaId")
+	case "setPlan":
 		keys = append(keys, "plan", "item")
-	}
-	if kind == "setPurpose" {
+	case "setPurpose":
 		keys = append(keys, "purpose")
+	default:
+		return b.forward(ctx, request, agent)
 	}
 	if action, err = bossOperationFields(operation["action"], keys...); err != nil {
 		return nil, err
@@ -123,6 +125,24 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "setPersona" {
+		if b.SetPersona == nil {
+			return nil, errors.New("Boss persona control is unavailable")
+		}
+		var persona *string
+		if value, ok := action["personaId"]; ok {
+			if err = json.Unmarshal(value, &persona); err != nil {
+				return nil, err
+			}
+			if persona != nil {
+				*persona, err = wireuuid.Normalize(*persona)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.SetPersona(ctx, agent, id, persona))
 	}
 	if kind == "setPlan" {
 		if b.SetPlan == nil {

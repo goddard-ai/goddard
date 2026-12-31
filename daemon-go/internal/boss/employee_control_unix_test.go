@@ -167,3 +167,65 @@ func TestEmployeePlanRetirementFencesPreviousAttempt(t *testing.T) {
 		t.Fatal("missing controller receipt update")
 	}
 }
+
+func TestEmployeePersonaReplacementPreservesGrants(t *testing.T) {
+	gate, db, owner, worker, unknown := reportRoster(t)
+	ctx := t.Context()
+	const base = "40000000-0000-4000-8000-000000000001"
+	custom := "40000000-0000-4000-8000-000000000002"
+	if err := gate.SetEmployeePersona(ctx, db, owner, worker, &custom); err == nil || !strings.Contains(err.Error(), "base persona is unresolved") {
+		t.Fatal("unresolved base", err)
+	}
+	raw, rev, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := continuityObject(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state["employeePersonaId"], _ = json.Marshal(base)
+	state["personaId"], _ = json.Marshal(owner)
+	state["personas"], _ = json.Marshal([]map[string]any{
+		{"id": base, "name": "Default", "markdown": "ordinary instructions"},
+		{"id": custom, "name": "Reviewer", "markdown": "review narrowly", "pinnedFiles": []string{"private"}, "permissions": map[string]bool{"computerUse": true}},
+		{"id": owner, "name": "Boss", "markdown": "privileged instructions"},
+	})
+	e, err := lookupAssignmentEmployee(state, worker, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e["pinnedFiles"] = json.RawMessage(`["assigned"]`)
+	e["permissions"] = json.RawMessage(`{"computerUse":false}`)
+	state["employees"], _ = json.Marshal([]planFields{e})
+	raw, _ = json.Marshal(state)
+	if _, err = SaveSnapshot(ctx, db, &rev, raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{owner, unknown} {
+		if err = gate.SetEmployeePersona(ctx, db, owner, worker, &invalid); err == nil {
+			t.Fatal("invalid employee role accepted")
+		}
+	}
+	for _, id := range []*string{&custom, nil} {
+		if err = gate.SetEmployeePersona(ctx, db, owner, worker, id); err != nil {
+			t.Fatal(err)
+		}
+		raw, _, err = ReadSnapshot(ctx, db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prefix, err := QueuedEmployeePersonaPrefix(raw, worker)
+		if err != nil || strings.Contains(prefix, "review narrowly") != (id != nil) || !strings.Contains(prefix, "ordinary instructions") || strings.Contains(prefix, "privileged instructions") || !strings.Contains(prefix, "assigned") || strings.Contains(prefix, `"computerUse":true`) {
+			t.Fatal("incorrect next prompt", err)
+		}
+		state, err = continuityObject(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current, err := lookupAssignmentEmployee(state, worker, false)
+		if err != nil || string(current["permissions"]) != string(e["permissions"]) || string(current["pinnedFiles"]) != string(e["pinnedFiles"]) {
+			t.Fatal("replacement changed grants", err)
+		}
+	}
+}

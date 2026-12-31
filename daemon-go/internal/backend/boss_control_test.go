@@ -31,3 +31,24 @@ func TestEmployeeComposerRequiresHumanAndViewedSession(t *testing.T) {
 		t.Fatal("invalid receipt", err)
 	}
 }
+
+func TestBossControlPersona(t *testing.T) {
+	calls := 0
+	b := BossControlBackend{Enabled: func(context.Context) bool { return true }, SetPersona: func(_ context.Context, caller, task string, id *string) error {
+		if caller != "supervisor" || task != fixtureID || (calls == 0 && (id == nil || *id != fixtureID)) || (calls > 0 && id != nil) {
+			t.Fatal("incorrect persona request")
+		}
+		calls++
+		return nil
+	}}
+	for _, field := range []string{`,"personaId":"` + fixtureID + `"`, `,"personaId":null`, "", `,"personaId":"bad"`, `,"permissions":{}`} {
+		req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + fixtureID + `","action":{"type":"setPersona"` + field + `}}}`)}
+		_, err := b.Handle(t.Context(), req, "supervisor")
+		if (field == `,"personaId":"bad"` || field == `,"permissions":{}`) != (err != nil) {
+			t.Fatal(field, err)
+		}
+	}
+	if calls != 3 {
+		t.Fatal(calls)
+	}
+}

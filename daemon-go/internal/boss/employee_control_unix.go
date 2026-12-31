@@ -283,3 +283,56 @@ func retagEmployeePlan(state, employee, action planFields) (bool, error) {
 	}
 	return kind == "implementation" && binding != nil && (previous == nil || *previous != *binding || itemID != previousItem), nil
 }
+
+// Each subsequent employee prompt reads its persona from the current roster.
+// Keep the assignment's original grants, pins and icon.
+func (g *PromptAuthorityGate) SetEmployeePersona(ctx context.Context, db *sql.DB, caller, task string, persona *string) error {
+	return g.editEmployee(ctx, db, caller, task, func(state, employee planFields) error {
+		lifecycle, err := planStringDefault(employee, "state", "working")
+		if err != nil {
+			return err
+		}
+		switch lifecycle {
+		case "dispatching":
+			return errors.New("employee is dispatching — retry once it is working")
+		case "finishing":
+			return errors.New("employee is finishing; summon a fresh employee")
+		}
+		id, err := optionalPlanUUID(state, "employeePersonaId")
+		if err != nil {
+			return err
+		}
+		if id == "" {
+			return errors.New("the Employee base persona is unresolved — several saved personas could be the default, so employees cannot dispatch until the human chooses the base in Settings → Boss → Personas")
+		}
+		if persona != nil {
+			id = *persona
+		}
+		owner, err := optionalPlanUUID(state, "personaId")
+		if err != nil {
+			return err
+		}
+		if id == owner {
+			return errors.New("the Boss persona cannot be assigned to an employee")
+		}
+		personas, err := continuityArray(state, "personas")
+		if err != nil {
+			return err
+		}
+		for _, raw := range personas {
+			row, err := continuityObject(raw)
+			if err != nil {
+				return err
+			}
+			candidate, err := continuityUUID(row, "id")
+			if err != nil {
+				return err
+			}
+			if id == candidate {
+				employee["personaId"], _ = json.Marshal(id)
+				return nil
+			}
+		}
+		return errors.New("unknown persona")
+	})
+}
