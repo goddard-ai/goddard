@@ -1,0 +1,1 @@
+- In One, Land, Rebase and Change Base follow the selected task’s worktree when a standalone terminal is docked. Commit and Sync keep using the terminal checkout.

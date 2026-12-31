@@ -76,6 +76,7 @@ export function CommandPalette({
   compact,
   rush,
   git,
+  worktreeGit,
   tasks,
   remoteTasks,
   onSelectRemote,
@@ -139,6 +140,7 @@ export function CommandPalette({
   compact: CompactTarget | null
   rush?: { enabled: boolean; toggle: () => void }
   git?: PaletteGit | null
+  worktreeGit: PaletteGit | null
   projects: readonly Project[]
   allProjects: readonly Project[]
   projectName: ProjectName
@@ -236,7 +238,7 @@ export function CommandPalette({
   useEffect(() => {
     if (mode !== 'base' || !picker) return
     const command = picker.command
-    if (!git?.canChange || command.id !== git.id || command.client !== git.client) {
+    if (!worktreeGit?.canChange || command.id !== worktreeGit.id || command.client !== worktreeGit.client) {
       setMode('main')
       setQuery('')
       return
@@ -257,7 +259,7 @@ export function CommandPalette({
     return () => {
       active = false
     }
-  }, [mode, picker?.command, git?.canChange, git?.id, git?.client])
+  }, [mode, picker?.command, worktreeGit?.canChange, worktreeGit?.id, worktreeGit?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [issueTarget, setIssueTarget] = useState<IssueTarget>()
@@ -471,9 +473,9 @@ export function CommandPalette({
     }
     if (mode === 'base') {
       const choices = picker?.choices
-      if (choices && picker.command.id === git?.id && picker.command.client === git.client)
+      if (choices && picker.command.id === worktreeGit?.id && picker.command.client === worktreeGit.client)
         choices.names.forEach((name, index) =>
-          add('base:' + name, name, name === git.base ? 'current base' : undefined, -index, () => {
+          add('base:' + name, name, name === worktreeGit.base ? desktopText(locale, 'command_palette.current_base') : undefined, -index, () => {
             onClose()
             void picker.command.choose(choices.branch, name)
           }),
@@ -586,56 +588,56 @@ export function CommandPalette({
             keywords,
           )
         }
-      if (git?.land)
+      if (worktreeGit?.land)
         add(
           'land-changes',
-          git.acknowledgeLanding ? 'Review landing conflict…' : 'Land changes',
-          git.base ? '→ ' + git.base : undefined,
+          worktreeGit.acknowledgeLanding ? 'Review landing conflict…' : desktopText(locale, 'command_palette.land_changes'),
+          worktreeGit.base ? '→ ' + worktreeGit.base : undefined,
           0,
           () => {
             onClose()
-            void git.land?.run()
+            void worktreeGit.land?.run()
           },
-          'land changes commits onto base branch rebase merge integrate fast-forward worktree git',
+          'land changes commits onto base branch rebase merge integrate fast-forward worktree git', undefined, 'git_merge',
         )
-      if (git?.acknowledgeLanding)
+      if (worktreeGit?.acknowledgeLanding)
         add(
           'landing-resolved',
           'I resolved the landing',
-          git.cwd,
+          worktreeGit.cwd,
           0,
           () => {
             onClose()
-            void git.acknowledgeLanding?.()
+            void worktreeGit.acknowledgeLanding?.()
           },
           'git landing conflict resolved dismiss',
         )
-      if (git?.base)
+      if (worktreeGit?.base)
         add(
           'rebase-worktree',
-          'Rebase worktree',
-          'based on ' + git.base,
+          desktopText(locale, 'command_palette.rebase_worktree'),
+          desktopText(locale, 'command_palette.based_on', { base: worktreeGit.base }),
           0,
           () => {
             onClose()
-            void git.rebaseCurrent()
+            void worktreeGit.rebaseCurrent()
           },
-          'rebase worktree onto base branch replay commits git',
+          'rebase worktree onto base branch replay commits git', undefined, 'git_branch',
         )
-      if (git?.canChange)
+      if (worktreeGit?.canChange)
         add(
           'change-base',
-          'Change base branch…',
-          git.base ? 'based on ' + git.base : undefined,
+          desktopText(locale, 'command_palette.change_base_branch'),
+          worktreeGit.base ? desktopText(locale, 'command_palette.based_on', { base: worktreeGit.base }) : undefined,
           0,
           () => {
             setMode('base')
-            setPicker({ command: git })
+            setPicker({ command: worktreeGit })
             setQuery('')
             setSelected(0)
             setSelectedId(null)
           },
-          'change base branch rebase onto worktree git history',
+          'change base branch rebase onto worktree git history', undefined, 'git_branch',
         )
       add('new-task', desktopText(locale, 'command_palette.new_task'), undefined, 0, () => {
         onClose()
@@ -1014,6 +1016,7 @@ export function CommandPalette({
     fileHints,
     taskCommands,
     git,
+    worktreeGit,
     sync,
     picker,
     mode,
@@ -1081,8 +1084,8 @@ export function CommandPalette({
     onChooseModel,
   ])
   const prompt = mode === 'base'
-    ? git?.base
-      ? desktopText(locale, 'command_palette.rebase_base_placeholder', { base: git.base })
+    ? worktreeGit?.base
+      ? desktopText(locale, 'command_palette.rebase_base_placeholder', { base: worktreeGit.base })
       : desktopText(locale, 'command_palette.rebase_base_placeholder_unknown')
     : desktopText(locale, ({
         main: 'command_palette.placeholder',

@@ -362,7 +362,7 @@ import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
-import { ambientGitCheckout, captureTaskCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { ambientGitCheckout, captureTaskCheckout, paletteGit, paletteGitTargets, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
@@ -10670,7 +10670,11 @@ function DesktopWorkspace() {
             refresh: () => refreshWorkspace.current?.(),
           }}
           compact={compactTarget()}
-          git={paletteGitCommands()}
+          {...paletteGitTargets(
+            !selectedTerminalId && !!(remoteSelected ? remoteRow && !remoteRow.status : viewedTask),
+            !!standaloneDock,
+            paletteGitCommands,
+          )}
           rightPanel={taskPanelAvailable || bossChat ? {
             open: rightVisible,
             toggle: () => toggleTaskPanel('right'),

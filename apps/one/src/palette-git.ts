@@ -1,5 +1,5 @@
 import { recordOperation } from './action-journal'
-import type { DesktopLocale } from './desktop-language'
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { inspectBranches } from './branch-choice'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { LandingFollowUp } from './landing-follow-up'
@@ -20,6 +20,18 @@ import { beginGitOperation, pendingGitOperation, gitPanelFor, watchGitCheckout }
 import { runGitSync, syncDetails, replaceSyncRecord } from './git-sync'
 
 export type PaletteGit = NonNullable<ReturnType<typeof paletteGit>>
+
+// Commit and sync follow the focused terminal checkout. Landing and
+// rewriting a task base must always use the composer's worktree owner.
+export function paletteGitTargets(
+  hasTask: boolean,
+  dockedShell: boolean,
+  commands: (fromComposer: boolean) => PaletteGit | null,
+) {
+  const git = commands(false)
+  const worktreeGit = hasTask ? (dockedShell ? commands(true) : git) : null
+  return { git, worktreeGit }
+}
 
 /** A dialog must not persist a commit message under an obsolete privacy state. */
 export function sameGitTaskPrivacy(
@@ -378,7 +390,7 @@ export function paletteGit(
     rebaseCurrent: () => (base ? execute({ destination: base }) : undefined),
     choose(branch: string, destination: string) {
       if (!current() || !canChange) return
-      if (destination === base) return notify('Already based on ' + base)
+      if (destination === base) return notify(desktopText(locale, 'command_palette.rebase_base_unchanged', { base }))
       return execute({ destination, reviewedBranch: branch })
     },
   }

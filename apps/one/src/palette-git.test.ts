@@ -1,7 +1,7 @@
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { ambientGitCheckout, paletteGit, paletteGitEntries, runPaletteGit } from './palette-git'
+import { ambientGitCheckout, paletteGit, paletteGitEntries, paletteGitTargets, runPaletteGit } from './palette-git'
 import { pendingGitOperation } from './git-operation'
 import { resolveSyncInChat, syncDetails } from './git-sync'
 
@@ -302,6 +302,56 @@ test('palette rechecks commit recovery before pushing and refreshes the original
     await palette().run('push')
     expect(calls.filter(op => op.type === 'push')).toHaveLength(1)
     expect(refreshed).toEqual(['task'])
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('a docked shell keeps commit and sync while task actions use the original worktree', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const shell = fixture()
+  const task = fixture()
+  const records = new Map<string, string>()
+  const notices: string[] = []
+  const owner = {
+    id: 'a', status: 'idle', detail_loaded: false,
+    workspace: { kind: 'worktree', path: '/project/task', baseBranch: 'main' },
+  } as AgentSession
+  const commands = (composer: boolean) => paletteGit(
+    composer ? owner : null,
+    composer ? task.client : shell.client,
+    composer ? 'local' : 'ssh',
+    composer ? '/project' : '/shell',
+    () => composer ? task.state.current : shell.state.current,
+    message => notices.push(message), () => {}, () => {}, undefined, undefined, undefined, undefined, 'ja',
+  )
+  try {
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: { getItem: (key: string) => records.get(key) ?? null }, configurable: true,
+    })
+    const { git, worktreeGit } = paletteGitTargets(true, true, commands)
+    expect(git?.commit?.cwd).toBe('/shell')
+    expect(git?.syncScope.client).toBe(shell.client)
+    expect(worktreeGit?.land?.client).toBe(task.client)
+    expect(worktreeGit?.land?.cwd).toBe('/project/task')
+    expect(worktreeGit?.canChange).toBe(true)
+    await worktreeGit?.choose('feature', 'main')
+    expect(notices).toEqual(['すでに main をベースにしています'])
+    task.state.current = false
+    await worktreeGit?.land?.run()
+    await worktreeGit?.choose('feature', 'other')
+    await worktreeGit?.rebaseCurrent()
+    expect(task.calls).toEqual([])
+    expect(shell.calls).toEqual([])
+    records.set('goddard.one.pending-commit:["local","/project/task"]', 'pending')
+    const recovering = paletteGitTargets(true, true, commands)
+    expect(recovering.worktreeGit?.land).toBeNull()
+    expect(recovering.worktreeGit?.canChange).toBe(false)
+    expect(recovering.git?.commit?.cwd).toBe('/shell')
+    expect(paletteGitTargets(false, true, commands).worktreeGit).toBeNull()
+    const normal = paletteGitTargets(true, false, () => commands(true))
+    expect(normal.git).toBe(normal.worktreeGit)
   } finally {
     if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else Reflect.deleteProperty(globalThis, 'localStorage')

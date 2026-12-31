@@ -449,6 +449,31 @@
     "ja": "Issue テンプレートがありません",
     "zh-CN": "没有 Issue 模板"
   },
+  "command_palette.land_changes": {
+    "en": "Land changes",
+    "ja": "変更を取り込む",
+    "zh-CN": "合入更改"
+  },
+  "command_palette.change_base_branch": {
+    "en": "Change base branch…",
+    "ja": "ベースブランチを変更…",
+    "zh-CN": "更改基准分支…"
+  },
+  "command_palette.rebase_worktree": {
+    "en": "Rebase worktree",
+    "ja": "ワークツリーをリベース",
+    "zh-CN": "变基工作树"
+  },
+  "command_palette.based_on": {
+    "en": "based on %{base}",
+    "ja": "%{base} をベース",
+    "zh-CN": "基于 %{base}"
+  },
+  "command_palette.current_base": {
+    "en": "current base",
+    "ja": "現在のベース",
+    "zh-CN": "当前基准分支"
+  },
   "command_palette.rebase_base_placeholder": {
     "en": "Rebase off %{base} onto…",
     "ja": "%{base} からのリベース先…",
@@ -458,6 +483,11 @@
     "en": "Rebase onto…",
     "ja": "リベース先…",
     "zh-CN": "变基到…"
+  },
+  "command_palette.rebase_base_unchanged": {
+    "en": "Already based on %{base}",
+    "ja": "すでに %{base} をベースにしています",
+    "zh-CN": "已基于 %{base}"
   },
   "command_palette.loading_branches": {
     "en": "Loading branches…",
