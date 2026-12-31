@@ -1335,8 +1335,45 @@ func testCandidate(t *testing.T, host string) {
 		if err = db.QueryRowContext(ctx, `SELECT json_extract(r.data,'$.ticket.generation') FROM sessions s JOIN boss_records r ON s.id=json_extract(r.data,'$.sessionId') WHERE s.id=? AND r.collection='employees' AND r.lifecycle='working' AND s.status='idle' AND s.reasoning_effort='high' AND json_extract(r.data,'$.ticket.reasoningEffort')='high' AND json_extract(r.data,'$.modelTransition') IS NULL`, bossReply.Result.SessionID).Scan(&idleGeneration); err != nil || idleGeneration != generation+3 {
 			t.Fatal("idle effort change moved the assignment", idleGeneration, err)
 		}
+		var turns int
+		if err = db.QueryRowContext(ctx, `SELECT json_array_length(data,'$.turns') FROM session_details WHERE session_id=?`, bossReply.Result.SessionID).Scan(&turns); err != nil {
+			t.Fatal(err)
+		}
+		// Interrupt publication after the idle runtime has been bound. Recovery
+		// must verify that route without looking for a provider turn receipt.
+		if _, err = db.ExecContext(ctx, `CREATE TRIGGER reject_idle BEFORE INSERT ON boss_records WHEN NEW.collection='employees' AND NEW.lifecycle='working' AND json_extract(NEW.data,'$.ticket.model')='gpt-5.4' BEGIN SELECT RAISE(ABORT,'idle launch interrupted'); END`); err != nil {
+			t.Fatal(err)
+		}
+		employeeControl("950", map[string]any{"type": "setModel", "provider": "codex", "model": "gpt-5.4", "reasoningEffort": "medium"})
+		for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(root, "idle-launch-interrupted")); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("idle launch did not reach the injected write failure")
+			}
+		}
+		if _, err = db.ExecContext(ctx, "DROP TRIGGER reject_idle"); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(12 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var current int
+			err = db.QueryRowContext(ctx, `SELECT json_array_length(d.data,'$.turns') FROM sessions s JOIN session_details d ON d.session_id=s.id JOIN boss_records r ON s.id=json_extract(r.data,'$.sessionId') WHERE s.id=? AND r.collection='employees' AND r.lifecycle='working' AND s.status='idle' AND s.model='gpt-5.4' AND json_extract(r.data,'$.ticket.model')=s.model AND json_extract(r.data,'$.ticket.generation')=?`, bossReply.Result.SessionID, idleGeneration+1).Scan(&current)
+			if err == nil {
+				if current != turns {
+					t.Fatal("idle model change started a turn", current, turns)
+				}
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("idle model change not admitted", err)
+			}
+		}
+		// Retuning just effort drops the idle runtime. The next prompt
+		// must cold-start without replaying the earlier brief.
+		employeeControl("951", map[string]any{"type": "setModel", "provider": "codex", "model": "gpt-5.4", "reasoningEffort": "high"})
 		employeeControl("893", map[string]any{"type": "prompt", "prompt": "cancel"})
-		if next := waitGeneration(generation + 3); next != generation+4 {
+		if next := waitGeneration(idleGeneration + 1); next != idleGeneration+2 {
 			t.Fatal("unexpected cold prompt generation", next)
 		}
 		employeeControl("894", map[string]any{"type": "stop"})
@@ -2149,6 +2186,19 @@ func testCandidate(t *testing.T, host string) {
 	shutdown()
 }
 
+// Wait for the actual failed confirmation before removing the trigger.
+// A visible runtime route alone can precede the first confirmation attempt.
+type candidateStderr struct{ io.Writer }
+
+func (w candidateStderr) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("idle launch interrupted")) {
+		if err := os.WriteFile(filepath.Join(os.Getenv("GODDARD_DEV_DATA_DIR"), "idle-launch-interrupted"), nil, 0600); err != nil {
+			return 0, err
+		}
+	}
+	return w.Writer.Write(p)
+}
+
 // TestCandidateChild is the process entry point for the crash test.
 func TestCandidateChild(t *testing.T) {
 	if os.Getenv("GODDARD_CANDIDATE_TEST_CHILD") != "1" {
@@ -2161,7 +2211,7 @@ func TestCandidateChild(t *testing.T) {
 	if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
 		args = append(args, "--boss-agent-helper", helper)
 	}
-	if err := run(context.Background(), args, os.Stdout, os.Stderr); err != nil {
+	if err := run(context.Background(), args, os.Stdout, candidateStderr{os.Stderr}); err != nil {
 		t.Fatal(err)
 	}
 }

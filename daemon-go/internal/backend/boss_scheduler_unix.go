@@ -171,7 +171,7 @@ func (b *StableRuntimeBackend) reconcileBossDispatch(ctx context.Context, cfg Bo
 		}
 		return cfg.Validate(ctx, conn, state, employee)
 	}
-	result, err := b.RecoverAcceptedBossDispatch(ctx, cfg.DB, cfg.Gate, candidate.SessionID, evidence, opts, validate)
+	result, err := b.RecoverAcceptedBossDispatch(ctx, cfg.DB, cfg.Gate, cfg.Broker, candidate, evidence, opts, validate)
 	if err == nil && (result.NeedsReconciliation || result.TeardownRequired) {
 		return errors.New("Boss dispatch still requires runtime reconciliation")
 	}

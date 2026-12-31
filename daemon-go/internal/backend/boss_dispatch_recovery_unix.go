@@ -9,6 +9,7 @@ import (
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
@@ -21,14 +22,14 @@ import (
 // outcomes leave the dispatch pending.
 func (b *StableRuntimeBackend) RecoverAcceptedBossDispatch(
 	ctx context.Context, db *sql.DB, gate *boss.PromptAuthorityGate,
-	task string, evidence *boss.ChainWorkspaceEvidence, launchOptions *storage.StableAdmissionOptions,
+	broker *resourcebroker.Broker, candidate boss.QueuedEmployeeCandidate, evidence *boss.ChainWorkspaceEvidence, launchOptions *storage.StableAdmissionOptions,
 	validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error,
 ) (boss.QueueLaunchConfirmation, error) {
 	var result boss.QueueLaunchConfirmation
 	if b == nil || ctx == nil || db == nil || gate == nil || validate == nil {
 		return result, errors.New("Boss dispatch recovery authority is unavailable")
 	}
-	task, err := wireuuid.Normalize(task)
+	task, err := wireuuid.Normalize(candidate.SessionID)
 	if err != nil {
 		return result, err
 	}
@@ -56,8 +57,28 @@ func (b *StableRuntimeBackend) RecoverAcceptedBossDispatch(
 		return result, err
 	}
 	intent, runtime, err := readBossDispatchSubmission(ctx, db, task, *identity)
-	if err != nil || intent == nil {
+	if err != nil {
 		return result, err
+	}
+	// A promptless re-admission has no submission receipt. Only restore
+	// a matching generation whose prior conversation already started.
+	if intent == nil {
+		if chain != nil || boss.VerifyDispatchRecoveryTicket(candidate.Record, *identity) != nil {
+			return result, nil
+		}
+		prompt, _, err := boss.BuildQueuedLaunchPrompt(candidate.Record, true, nil)
+		if err != nil || prompt != "" {
+			return result, err
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return result, err
+		}
+		resume, err := storage.ReadComposerResume(ctx, conn, task)
+		conn.Close()
+		if err != nil || !resume.Started {
+			return result, err
+		}
 	}
 	b.mu.Lock()
 	route := b.routes[task]
@@ -98,6 +119,25 @@ func (b *StableRuntimeBackend) RecoverAcceptedBossDispatch(
 	}
 	if route == nil {
 		return result, nil
+	}
+	if intent == nil {
+		if err = b.anchorBossDispatchReservation(ctx, broker, task, runtime, identity.Reservation); err != nil {
+			return result, err
+		}
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return result, err
+		}
+		defer conn.Close()
+		return lease.ConfirmQueuedLaunch(ctx, conn, task, identity.Generation, nil, nil, func(ctx context.Context, conn *sql.Conn, state, employee json.RawMessage) error {
+			if err := boss.VerifyDispatchRecoveryTicket(employee, *identity); err != nil {
+				return err
+			}
+			if err := verifyIdleAdmission(ctx, conn, task, runtime, employee); err != nil {
+				return err
+			}
+			return validate(ctx, conn, state, employee)
+		})
 	}
 	route.mu.Lock()
 	defer route.mu.Unlock()
@@ -152,7 +192,7 @@ func readBossDispatchSubmission(ctx context.Context, db *sql.DB, task string, id
 	}
 	defer conn.ExecContext(context.Background(), `ROLLBACK`)
 	intent, err := storage.FindBossDispatchSubmission(ctx, conn, task, identity)
-	if err != nil || intent == nil {
+	if err != nil {
 		return nil, "", err
 	}
 	runtime, err := storage.LoadActiveDaemonRouteInTransaction(ctx, conn, task)

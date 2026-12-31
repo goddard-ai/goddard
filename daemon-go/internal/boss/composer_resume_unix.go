@@ -354,7 +354,10 @@ func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt st
 		}
 		pending = append(pending, prior...)
 		ticket["prompt"] = json.RawMessage(`""`)
-		ticket["pendingPrompts"], _ = json.Marshal(append(pending, text))
+		if prompt != "" {
+			pending = append(pending, text)
+		}
+		ticket["pendingPrompts"], _ = json.Marshal(pending)
 	} else {
 		ticket["prompt"] = text
 		delete(ticket, "pendingPrompts")

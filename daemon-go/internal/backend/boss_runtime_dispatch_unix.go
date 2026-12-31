@@ -29,6 +29,7 @@ func (b *StableRuntimeBackend) BindBossDispatchRuntime(
 		return nil, errors.New("Boss runtime dispatch binding is unavailable")
 	}
 	var accepted BossPromptAcceptance
+	var idleRuntime string
 	session.Accept = func(ctx context.Context, prompt, supervisor string, identity storage.BossDispatchIdentity, authorize func(context.Context, *sql.Conn) error) (*boss.ChainWorkspaceEvidence, error) {
 		runtime, evidence, err := resolve(ctx, authorize)
 		if err != nil {
@@ -39,16 +40,44 @@ func (b *StableRuntimeBackend) BindBossDispatchRuntime(
 			accepted = BossPromptAcceptance{Task: task, Runtime: runtime, Dispatch: identity}
 			return nil, fmt.Errorf("anchor Boss dispatch reservation: %w", err)
 		}
+		// Re-admission after an idle model change can have no parked work.
+		// Bind the reservation to the new runtime without submitting a turn.
+		if session.Revival && prompt == "" {
+			idleRuntime = runtime
+			accepted = BossPromptAcceptance{Task: task, Runtime: runtime, Dispatch: identity}
+			return evidence, nil
+		}
 		accepted, err = b.SubmitBossDispatchPrompt(ctx, task, runtime, prompt, supervisor, identity, authorize)
 		if err != nil {
 			return nil, fmt.Errorf("submit Boss prompt: %w", err)
 		}
 		return evidence, nil
 	}
-	session.VerifyAcceptance = func(ctx context.Context, conn *sql.Conn, _, _ json.RawMessage) error {
+	session.VerifyAcceptance = func(ctx context.Context, conn *sql.Conn, _, employee json.RawMessage) error {
+		if idleRuntime != "" {
+			return verifyIdleAdmission(ctx, conn, task, idleRuntime, employee)
+		}
 		return accepted.VerifyInTransaction(ctx, conn)
 	}
 	return &accepted, nil
+}
+
+func verifyIdleAdmission(ctx context.Context, conn *sql.Conn, task, runtime string, employee json.RawMessage) error {
+	prompt, _, err := boss.BuildQueuedLaunchPrompt(employee, true, nil)
+	if err != nil {
+		return err
+	}
+	if prompt != "" {
+		return errors.New("idle employee gained a prompt during admission")
+	}
+	current, err := storage.LoadActiveDaemonRouteInTransaction(ctx, conn, task)
+	if err != nil {
+		return err
+	}
+	if runtime == "" || current != runtime {
+		return errors.New("idle employee runtime changed during admission")
+	}
+	return nil
 }
 
 // BindSavedBossDispatchRuntime starts a runtime for an employee whose project
