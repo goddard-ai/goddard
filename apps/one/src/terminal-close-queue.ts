@@ -1,5 +1,11 @@
 import type { WakuClient } from '@waku/client'
 
+const closePrefix = (scope: string) => `goddard.one.terminal-close.v1:${encodeURIComponent(scope)}:`
+
+export function savedTerminalClose(storage: Storage, scope: string, id: string) {
+  return storage.getItem(closePrefix(scope) + id) === '1'
+}
+
 /** Retries explicit terminal closes after a connection returns. */
 export function createTerminalCloseQueue() {
   const pending = new Set<string>()
@@ -53,7 +59,7 @@ export function createTerminalCloseQueue() {
       if (disposed || restored) return
       restored = true
       storage = source
-      prefix = `goddard.one.terminal-close.v1:${encodeURIComponent(scope)}:`
+      prefix = closePrefix(scope)
       if (!storage) return
       try {
         for (let index = 0; index < storage.length; index++) {

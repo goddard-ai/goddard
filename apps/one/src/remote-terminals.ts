@@ -321,18 +321,7 @@ export function remoteSavedTerminalUses(
     if (rows.some(row => row.remote?.transport === transport && !row.exited &&
         (insideWorkspace(row.cwd, path) || insideWorkspace(row.shell.workingDirectory, path)))) return true
   }
-  const prefix = 'goddard.one.terminal-layout.v1:'
-  for (let index = 0; index < storage.length; index++) {
-    const key = storage.key(index)
-    if (!key?.startsWith(prefix)) continue
-    let scope: string
-    let parts: unknown
-    try {
-      scope = decodeURIComponent(key.slice(prefix.length))
-      parts = JSON.parse(scope)
-    } catch {
-      continue
-    }
+  for (const { scope, parts } of savedTerminalScopes(storage)) {
     if (Array.isArray(parts) && (parts[0] === 'local' || parts[0] === 'external')) {
       if (savedTerminalLayoutUses(storage, scope, ids, path, { transport })) return true
       continue
@@ -346,4 +335,25 @@ export function remoteSavedTerminalUses(
     if (savedTerminalLayoutUses(storage, scope, ids, path, { owner, cwd })) return true
   }
   return false
+}
+
+export function* savedTerminalScopes(storage: Storage) {
+  const prefix = 'goddard.one.terminal-layout.v1:'
+  for (let index = 0; index < storage.length; index++) {
+    const key = storage.key(index)
+    if (!key?.startsWith(prefix)) continue
+    let scope: string
+    let parts: unknown
+    try {
+      scope = decodeURIComponent(key.slice(prefix.length))
+      parts = JSON.parse(scope)
+    } catch {
+      continue
+    }
+    yield { scope, parts }
+  }
+}
+
+export function hasRemoteDock(identity: object, task: string, cwd: string) {
+  return hosts.get(identity)?.has(JSON.stringify([task, cwd])) ?? false
 }

@@ -5,7 +5,9 @@ import {
   persistRemoteTerminalMove,
   rememberRemoteDock,
   remoteDockMoveOnVisit,
+  savedRemoteTerminalMoves,
 } from './remote-terminal-move'
+import { createTerminalCloseQueue } from './terminal-close-queue'
 import { remoteDock } from './remote-terminals'
 import { readTerminalLayout, type Layout } from './terminal-layout'
 import { paneIds } from './terminal-panes'
@@ -38,6 +40,8 @@ function fixture() {
   const values = new Map<string, string>()
   const scope = JSON.stringify([host.transport, 'task', '/old'])
   const storage = {
+    get length() { return values.size },
+    key: (index: number) => [...values.keys()][index] ?? null,
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
   } as unknown as Storage
@@ -192,4 +196,73 @@ test('remembered SSH docks cannot transfer across clients, edited hosts or a pri
   expect(remoteDockMoveOnVisit(to)?.retire).toHaveLength(2)
   forgetRemoteDock(from.identity, from.task)
   expect(remoteDockMoveOnVisit(to)).toBeUndefined()
+})
+
+function restarted(f: ReturnType<typeof fixture>) {
+  const to = { ...f.to, identity: {}, client: { connected: true } as WakuClient }
+  const remotes = {
+    clientFor: () => to.client,
+    identityFor: () => to.identity,
+    knownTerminalScope: () => to.host.transport,
+  }
+  const moves = () => [...savedRemoteTerminalMoves(f.storage, to, remotes)]
+  return { to, remotes, moves }
+}
+
+test('cold SSH recovery preserves splits across old checkouts and skips closed panes', () => {
+  const f = fixture()
+  const { to, moves } = restarted(f)
+  const queue = createTerminalCloseQueue()
+  queue.restore(f.storage, f.scope)
+  expect(queue.stage(f.a)).toBe(true)
+  queue.dispose()
+  const other = remoteDock({}, to.task, '/earlier')
+  other.open()
+  const pane = other.state.panes[0]!
+  pane.started = true
+  pane.commandTerminal = true
+  pane.customTitle = 'Build'
+  other.saveLayout(f.storage, JSON.stringify([to.host.transport, to.task, '/earlier']))
+  const recovered = moves()
+  expect(recovered).toHaveLength(2)
+  expect(recovered[0]!.detached.map((item) => item.id)).toEqual([f.b, f.c, f.d])
+  expect(recovered[0]!.groups.flatMap(paneIds)).toEqual(
+    f.source.state.groups.flatMap(paneIds).filter((id) => id !== f.a),
+  )
+  expect(recovered[1]!.detached[0]).toMatchObject({
+    id: pane.id, commandTerminal: true, title: 'Build', resume: true, remote: to.host,
+  })
+  const desktop: Layout = { ...empty, terminals: [], groups: [] }
+  for (const move of recovered) {
+    expect(move.retire).toEqual([])
+    persistRemoteTerminalMove(f.storage, 'desktop', desktop, [], move)
+    desktop.terminals.push(...move.detached)
+    desktop.groups.push(...move.groups)
+  }
+  expect(moves()).toEqual([])
+  const restored = readTerminalLayout(f.storage, 'desktop', [], () => false, undefined, () => false)
+  expect(restored.terminals.map((item) => item.id)).toEqual([f.b, f.c, f.d, pane.id])
+  expect(restored.terminals.every((item) => !item.owner && item.resume)).toBe(true)
+  expect(readTerminalLayout(f.storage, f.scope, { owner: to.task, cwd: '/old' }, () => false)
+    .terminals.map((item) => item.id)).toEqual([f.a])
+})
+
+test('cold SSH recovery excludes live docks, current checkout, other hosts and other tasks', () => {
+  const f = fixture()
+  const { to, remotes, moves } = restarted(f)
+  for (const change of [{ task: 'other' }, { cwd: '/old' }, { client: f.from.client },
+    { host: { ...to.host, transport: 'elsewhere' } }]) {
+    expect([...savedRemoteTerminalMoves(f.storage, { ...to, ...change }, remotes)]).toEqual([])
+  }
+  remoteDock(to.identity, to.task, '/old')
+  expect(moves()).toEqual([])
+})
+
+test('a duplicate pane in the active SSH dock prevents cold recovery without changing storage', () => {
+  const f = fixture()
+  const { to, moves } = restarted(f)
+  const before = [...f.values]
+  remoteDock(to.identity, to.task, to.cwd).state.panes.push(f.source.state.panes[0]!)
+  expect(moves).toThrow('Duplicate saved remote terminal')
+  expect([...f.values]).toEqual(before)
 })

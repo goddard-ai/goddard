@@ -33,7 +33,7 @@ import {
   RemoteTerminalToggle,
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
-import { forgetRemoteDock, remoteDockMoveOnVisit, type RemoteTerminalMove } from './remote-terminal-move'
+import { forgetRemoteDock, remoteDockMoveOnVisit, type RemoteTerminalMove, type RemoteTerminalLocation } from './remote-terminal-move'
 import { remoteDock } from './remote-terminals'
 import { FpsCounter } from './fps-counter'
 import { TaskPanelToggles } from './git-panel-toggle'
@@ -128,8 +128,10 @@ export function RemoteTranscript({
   capturePasteAdvance,
   openPastedTextPanel,
   onTerminalMove,
+  recoverSavedTerminals,
   ...terminal
 }: RemoteTerminalProps & {
+  recoverSavedTerminals?: (location: RemoteTerminalLocation) => void
   onTerminalMove: (move: RemoteTerminalMove) => void
   enterSteers: boolean
   counsel?: boolean
@@ -507,6 +509,7 @@ export function RemoteTranscript({
       </header>
       {git && dock && (
         <PersistedRemoteTerminalDock
+          recoverSavedTerminals={recoverSavedTerminals}
           workspace={workspace}
           identity={identity}
           hostId={hostId}

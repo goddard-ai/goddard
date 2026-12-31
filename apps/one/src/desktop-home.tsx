@@ -410,7 +410,7 @@ import { AvailableShortcuts, useWorkspaceShortcutHint, desktopComposerShortcuts,
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
 import { commandLabel, commandResult, launchSavedCommand } from './custom-commands'
-import { persistRemoteTerminalMove, type RemoteTerminalMove } from './remote-terminal-move'
+import { persistRemoteTerminalMove, savedRemoteTerminalMoves, type RemoteTerminalLocation, type RemoteTerminalMove } from './remote-terminal-move'
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
@@ -6683,7 +6683,22 @@ function DesktopWorkspace() {
     }
   }
 
-  function moveRemoteTerminals(move: RemoteTerminalMove) {
+  function recoverSavedTerminals(location: RemoteTerminalLocation) {
+    if (!terminalStorage || !remoteWorkspace) return
+    try {
+      const moves = [...savedRemoteTerminalMoves(terminalStorage, location, remoteWorkspace.remotes)]
+      const layout = { terminals: [...terminals], groups: [...paneGroups] }
+      for (const move of moves) {
+        if (!moveRemoteTerminals(move, layout)) break
+        layout.terminals.push(...move.detached)
+        layout.groups.push(...move.groups)
+      }
+    } catch {
+      setWorkspaceError('Could not restore terminals from earlier remote checkouts.')
+    }
+  }
+
+  function moveRemoteTerminals(move: RemoteTerminalMove, layout = { terminals, groups: paneGroups }) {
     const { host, client } = move
     if (!client.connected || terminalHosts.client(host) !== client) return
     const queue = terminalHosts.queue(host)
@@ -6694,7 +6709,7 @@ function DesktopWorkspace() {
     }
     try {
       retainedTerminals.current = persistRemoteTerminalMove(terminalStorage, terminalCloseScope, {
-        terminals, groups: paneGroups, selected: selectedTerminalId, expanded: terminalsExpanded,
+        ...layout, selected: selectedTerminalId, expanded: terminalsExpanded,
       }, taskState.sessions, move)
     } catch {
       setWorkspaceError('Could not save the moved remote terminals. Their original checkout still owns them.')
@@ -6717,6 +6732,7 @@ function DesktopWorkspace() {
         setWorkspaceError('Could not save the pending terminal close; keep the app open until it reconnects.')
       queue.release(id)
     }
+    return true
   }
 
   function restoreMissingTerminal(terminal: DesktopTerminal) {
@@ -9489,6 +9505,7 @@ function DesktopWorkspace() {
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             onTerminalMove={moveRemoteTerminals}
+            recoverSavedTerminals={terminalStorage && taskState ? recoverSavedTerminals : undefined}
             enterSteers={desktopPreferences.enterSteers}
             counselCards={selectedChatHost && remoteCounsel?.sessionId === remoteRow?.task.id
               ? {

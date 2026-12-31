@@ -2,6 +2,7 @@ import type { WakuClient } from '@waku/client'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import {
   forgetClosedLayoutPanes,
+  readTerminalLayout,
   writeTerminalLayout,
   type DesktopTerminal,
   type Layout,
@@ -9,7 +10,8 @@ import {
 } from './terminal-layout'
 import { movedTerminal, movePaneGroups } from './terminal-ownership'
 import { paneIds } from './terminal-panes'
-import { remoteDock } from './remote-terminals'
+import { hasRemoteDock, remoteDock, savedTerminalScopes } from './remote-terminals'
+import { savedTerminalClose } from './terminal-close-queue'
 
 export type RemoteTerminalLocation = {
   identity: object
@@ -149,6 +151,52 @@ function planMove(
 }
 
 export type RemoteTerminalMove = NonNullable<ReturnType<typeof remoteDockMoveOnVisit>>
+
+// On cold start no bridge can vouch for an idle shell. Recover saved panes
+// strictly by ID, leaving live docks and the current checkout to normal restore.
+export function* savedRemoteTerminalMoves(
+  storage: Storage,
+  to: RemoteTerminalLocation,
+  remotes: Pick<RemoteWorkspace['remotes'], 'clientFor' | 'identityFor' | 'knownTerminalScope'>,
+): Generator<RemoteTerminalMove> {
+  const { identity, client, host, task } = to
+  if (
+    !client.connected ||
+    remotes.clientFor(host.hostId) !== client ||
+    remotes.identityFor(host.hostId) !== identity ||
+    remotes.knownTerminalScope(host.hostId, identity) !== host.transport
+  )
+    return
+  const current = remoteDock(identity, task, to.cwd)
+  const seen = new Set(current.state.panes.map((pane) => pane.id))
+  for (const { scope, parts } of savedTerminalScopes(storage)) {
+    if (!Array.isArray(parts) || parts.length !== 3 || parts[0] !== host.transport || parts[1] !== task)
+      continue
+    const cwd = parts[2]
+    if (typeof cwd !== 'string' || cwd === to.cwd || hasRemoteDock(identity, task, cwd)) continue
+    const layout = readTerminalLayout(storage, scope, { owner: task, cwd }, (id) =>
+      savedTerminalClose(storage, scope, id),
+    )
+    if (!layout.terminals.length) continue
+    const ids = new Set<string>()
+    const detached = layout.terminals.map(({ owner, ...pane }) => {
+      if (seen.has(pane.id)) throw new Error('Duplicate saved remote terminal.')
+      seen.add(pane.id)
+      ids.add(pane.id)
+      return {
+        ...pane,
+        remote: host,
+        title: pane.customTitle || pane.title,
+        launchDirectory: pane.shell.workingDirectory,
+        detached: 'workspace-changed' as const,
+      }
+    })
+    yield {
+      host, client, scope, ids, detached, groups: layout.groups, retire: [],
+      commit() {}, // No mounted source dock to update.
+    }
+  }
+}
 
 // Make the standalone PTYs recoverable before forgetting their old task tabs.
 // A failed layout write leaves both live docks untouched.

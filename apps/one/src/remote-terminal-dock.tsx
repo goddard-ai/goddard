@@ -7,8 +7,8 @@ import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-pane
 import dockStyles from './remote-terminal-dock.style'
 import { TerminalCloseDialog } from './terminal-close-dialog'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useContext, useEffect, useLayoutEffect, useState } from 'react'
-import { forgetRemoteDock, rememberRemoteDock } from './remote-terminal-move'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { forgetRemoteDock, rememberRemoteDock, type RemoteTerminalLocation } from './remote-terminal-move'
 import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
@@ -60,12 +60,14 @@ export function PersistedRemoteTerminalDock({
   hostId,
   dock,
   git,
+  recoverSavedTerminals,
   ...props
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
   identity: object
   hostId: string
   dock: RemoteDock
+  recoverSavedTerminals?: (location: RemoteTerminalLocation) => void
   git: NonNullable<ReturnType<typeof useRemoteGit>>
   focusComposer: () => void
 }) {
@@ -169,6 +171,22 @@ export function PersistedRemoteTerminalDock({
     git.target.linked,
     git.target.base,
   ])
+  const recovered = useRef<RemoteDock | undefined>(undefined)
+  useEffect(() => {
+    if (!ready || !closeState || !recoverSavedTerminals || recovered.current === dock ||
+        privateDocks.has(dock) || git.task.incognito || git.task.boss_managed || !git.current()) return
+    const transport = workspace.remotes.knownTerminalScope(hostId, identity)
+    if (!transport || closeState.scope !== JSON.stringify([transport, git.task.id, git.target.cwd])) return
+    // Let the desktop finish saving its current layout before appending old tabs.
+    const timer = setTimeout(() => {
+      if (!git.current()) return
+      recovered.current = dock
+      recoverSavedTerminals({
+        identity, client: git.client, host: { hostId, transport }, task: git.task.id, cwd: git.target.cwd,
+      })
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [ready, closeState, recoverSavedTerminals, dock, git, workspace, hostId, identity])
   return ready ? (
     <RemoteTerminalDock dock={dock} git={git} closeState={closeState} {...props} />
   ) : null

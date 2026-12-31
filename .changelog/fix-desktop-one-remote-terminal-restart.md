@@ -1,0 +1,1 @@
+- After an app restart, reopening an SSH task that moved checkouts restores its previous terminal splits in Terminals.
