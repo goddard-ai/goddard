@@ -504,6 +504,16 @@
     "ja": "他のブランチはありません",
     "zh-CN": "没有其他分支"
   },
+  "command_palette.create_draft": {
+    "en": "Create draft",
+    "ja": "下書きを作成",
+    "zh-CN": "创建草稿"
+  },
+  "command_palette.view_drafts": {
+    "en": "View drafts",
+    "ja": "下書きを表示",
+    "zh-CN": "查看草稿"
+  },
   "command_palette.sync_branch": {
     "en": "Sync branch…",
     "ja": "ブランチを同期…",
@@ -688,6 +698,111 @@
     "en": "No matching tasks or commands",
     "ja": "一致するタスクやコマンドはありません",
     "zh-CN": "未找到匹配的任务或命令"
+  },
+  "drafts.title": {
+    "en": "Drafts",
+    "ja": "下書き",
+    "zh-CN": "草稿"
+  },
+  "drafts.search": {
+    "en": "Search drafts",
+    "ja": "下書きを検索",
+    "zh-CN": "搜索草稿"
+  },
+  "drafts.view_drafts": {
+    "en": "Drafts",
+    "ja": "下書き",
+    "zh-CN": "草稿"
+  },
+  "drafts.view_hidden": {
+    "en": "Hidden",
+    "ja": "非表示",
+    "zh-CN": "已隐藏"
+  },
+  "drafts.view_tooltip": {
+    "en": "View drafts",
+    "ja": "下書きを表示",
+    "zh-CN": "查看草稿"
+  },
+  "drafts.new_task_in": {
+    "en": "New task in %{project}",
+    "ja": "%{project} で新しいタスク",
+    "zh-CN": "在 %{project} 中新建任务"
+  },
+  "drafts.attachments": {
+    "en": "%{count} attachments",
+    "ja": "添付ファイル %{count} 件",
+    "zh-CN": "%{count} 个附件"
+  },
+  "drafts.edit_placeholder": {
+    "en": "Edit draft",
+    "ja": "下書きを編集",
+    "zh-CN": "编辑草稿"
+  },
+  "drafts.edit_cancel": {
+    "en": "Cancel",
+    "ja": "キャンセル",
+    "zh-CN": "取消"
+  },
+  "drafts.edit_save": {
+    "en": "Save",
+    "ja": "保存",
+    "zh-CN": "保存"
+  },
+  "drafts.menu.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "drafts.menu.hide": {
+    "en": "Hide",
+    "ja": "隠す",
+    "zh-CN": "隐藏"
+  },
+  "drafts.menu.unhide": {
+    "en": "Unhide",
+    "ja": "再表示",
+    "zh-CN": "取消隐藏"
+  },
+  "drafts.menu.use": {
+    "en": "Use",
+    "ja": "使う",
+    "zh-CN": "使用"
+  },
+  "drafts.menu.delete": {
+    "en": "Delete",
+    "ja": "削除",
+    "zh-CN": "删除"
+  },
+  "drafts.empty_title": {
+    "en": "No drafts",
+    "ja": "下書きはありません",
+    "zh-CN": "没有草稿"
+  },
+  "drafts.empty_hint": {
+    "en": "Use “Create draft” to park the composer’s contents here",
+    "ja": "「下書きを作成」で入力欄の内容をここに保存できます",
+    "zh-CN": "使用“创建草稿”把输入框的内容暂存在这里"
+  },
+  "drafts.empty_hidden": {
+    "en": "No hidden drafts",
+    "ja": "非表示の下書きはありません",
+    "zh-CN": "没有隐藏的草稿"
+  },
+  "drafts.empty_hidden_hint": {
+    "en": "Hidden drafts stay parked here until you unhide or delete them",
+    "ja": "非表示の下書きは、再表示または削除するまでここに保持されます",
+    "zh-CN": "隐藏的草稿会保留在这里，直到你取消隐藏或删除它们"
+  },
+  "drafts.no_match": {
+    "en": "No matching drafts",
+    "ja": "一致する下書きはありません",
+    "zh-CN": "没有匹配的草稿"
+  },
+  "drafts.no_match_hint": {
+    "en": "Try a different search",
+    "ja": "別の検索語を試してください",
+    "zh-CN": "试试其他搜索"
   },
   "recent_prompts.menu_header": {
     "en": "Recently sent prompts",

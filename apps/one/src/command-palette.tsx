@@ -529,7 +529,7 @@ export function CommandPalette({
       if (drafts) {
         add(
           'create-draft',
-          'Create draft',
+          desktopText(locale, 'command_palette.create_draft'),
           undefined,
           0,
           () => {
@@ -540,7 +540,7 @@ export function CommandPalette({
         )
         add(
           'view-drafts',
-          'View drafts',
+          desktopText(locale, 'command_palette.view_drafts'),
           undefined,
           0,
           () => {

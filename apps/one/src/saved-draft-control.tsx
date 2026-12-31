@@ -1,7 +1,10 @@
-import { useState, useRef, useEffect, type RefObject } from 'react'
+import { useContext, useState, useRef, useEffect, type RefObject } from 'react'
 import menu from './desktop-home.style'
-import pane from './terminal-pane-menu.style'
-import { AlertDialog, Menu, Input, TextArea } from 'one/ui'
+import { appearanceIcons } from './appearance-icons'
+import { GitRowMenu } from './git-row-menu'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { sidebarAge } from './sidebar-age'
+import { AlertDialog, Menu, Input, TextArea, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
 import { draftCommands, registerSaveComposer } from './palette-save'
@@ -9,6 +12,7 @@ import {
   changeSaved,
   undoSavedDraft,
   forgetSavedDraft,
+  draftPreview,
   matchesSaved,
   type DraftChange,
   populated,
@@ -20,9 +24,10 @@ import {
   type ProjectEntry,
   parkDraft,
 } from './saved-drafts'
+import transcript from './transcript-view.style'
 import styles from './saved-draft-control.style'
 
-const Badge = createButton(() => styles.badge)
+const Card = createButton(() => styles.draft)
 const Row = createButton(() => styles.row)
 
 export function SavedDraftControl({
@@ -44,6 +49,8 @@ export function SavedDraftControl({
   blocked: boolean
   report: (error: string | null) => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const state = useSnapshot(store)
   const [rows, setRows] = useState<ProjectEntry[]>([])
   const [open, setOpen] = useState(false)
@@ -52,7 +59,14 @@ export function SavedDraftControl({
   const [editing, setEditing] = useState<ProjectEntry | null>(null)
   const [text, setText] = useState('')
   const [error, setError] = useState('')
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!open) return
+    const timer = setInterval(() => setNow(Date.now()), 30000)
+    return () => clearInterval(timer)
+  }, [open])
   function show() {
+    setNow(Date.now())
     reload()
     setEditing(null)
     setQuery('')
@@ -70,6 +84,20 @@ export function SavedDraftControl({
       setError(cause instanceof Error ? cause.message : 'Could not update draft.')
     }
   }
+  const editor = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open || !editing) return
+    function commitOutside(event: Event) {
+      if (!editing || !editor.current || editor.current.contains(event.target as Node)) return
+      const modal = (event.target as Element | null)?.closest?.(
+        'dialog, [role="dialog"], [role="alertdialog"]',
+      )
+      if (modal && !modal.contains(editor.current)) return
+      apply(editing, { type: 'edit', text })
+    }
+    document.addEventListener('pointerdown', commitOutside, true)
+    return () => document.removeEventListener('pointerdown', commitOutside, true)
+  }, [open, editing, text, store])
   const mounted = useRef(false)
   useEffect(() => {
     mounted.current = true
@@ -170,7 +198,7 @@ export function SavedDraftControl({
     document.addEventListener('keydown', undo)
     return () => document.removeEventListener('keydown', undo)
   }, [blocked, open, store, storageKey, target.id, target.incognito])
-  const resolve = open ? draftDestinations(directory, project) : null
+  const resolve = open ? draftDestinations(directory, project, locale) : null
   function destination(entry: ProjectEntry) {
     return resolve?.(entry.slot)
   }
@@ -218,14 +246,33 @@ export function SavedDraftControl({
   return (
     <>
       {empty && count > 0 && (
-        <Badge type="button" aria-label="View drafts" onClick={show}>
-          {count}
-        </Badge>
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            className={styles.badge}
+            aria-label={t('drafts.view_tooltip')}
+            onClick={show}
+          >
+            {count}
+          </Tooltip.Trigger>
+          <Tooltip.Popup className={transcript.tooltip} side="top">
+            {t('drafts.view_tooltip')}
+          </Tooltip.Popup>
+        </Tooltip.Root>
       )}
       {open && (
-        <AlertDialog.Root open onOpenChange={setOpen}>
+        <AlertDialog.Root
+          open
+          onOpenChange={(next) => {
+            if (!editing) setOpen(next)
+          }}
+        >
           <AlertDialog.Viewport>
-            <AlertDialog.Backdrop className={styles.scrim} onClick={() => setOpen(false)} />
+            <AlertDialog.Backdrop
+              className={styles.scrim}
+              onClick={() => {
+                if (!editing) setOpen(false)
+              }}
+            />
             <AlertDialog.Popup
               className={styles.card}
               onKeyDown={(e) => {
@@ -241,130 +288,161 @@ export function SavedDraftControl({
                 }
               }}
             >
-              <AlertDialog.Title className={styles.header}>Drafts</AlertDialog.Title>
-
-              <div className={styles.line}>
+              <div className={styles.toolbar}>
+                <AlertDialog.Title className={styles.heading}>
+                  {t('drafts.title')}
+                </AlertDialog.Title>
+                <Menu.Root>
+                  <Menu.Trigger className={styles.chip} disabled={!!editing}>
+                    {hidden ? appearanceIcons.hide(13) : appearanceIcons.compose(13)}
+                    {t(hidden ? 'drafts.view_hidden' : 'drafts.view_drafts')}
+                  </Menu.Trigger>
+                  <Menu.Popup className={menu.taskMenu}>
+                    <Menu.Item className={menu.taskMenuItem} onClick={() => setHidden(false)}>
+                      {appearanceIcons.compose(13)}
+                      {t('drafts.view_drafts')}
+                    </Menu.Item>
+                    <Menu.Item className={menu.taskMenuItem} onClick={() => setHidden(true)}>
+                      {appearanceIcons.hide(13)}
+                      {t('drafts.view_hidden')}
+                      {rows.length > count && ' · ' + (rows.length - count)}
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Root>
                 <Input
-                  className={styles.field}
+                  className={styles.search}
                   autoFocus
-                  aria-label="Search drafts"
-                  placeholder="Search drafts"
+                  aria-label={t('drafts.search')}
+                  placeholder={t('drafts.search')}
                   value={query}
                   onValueChange={setQuery}
                   disabled={!!editing}
                 />
-                <Menu.Root>
-                  <Menu.Trigger
-                    className={menu.taskMenuItem}
-                    aria-label="Draft visibility"
-                    disabled={!!editing}
-                  >
-                    {hidden ? 'Hidden' : 'Drafts'}
-                  </Menu.Trigger>
-                  <Menu.Popup className={menu.taskMenu}>
-                    <Menu.Item className={menu.taskMenuItem} onClick={() => setHidden(false)}>
-                      Drafts
-                    </Menu.Item>
-                    <Menu.Item className={menu.taskMenuItem} onClick={() => setHidden(true)}>
-                      Hidden ({rows.length - count})
-                    </Menu.Item>
-                  </Menu.Popup>
-                </Menu.Root>
               </div>
               {error && <div role="alert">{error}</div>}
               {!filtered.length && (
-                <div role="status">
-                  {query.trim() ? 'No matching drafts' : hidden ? 'No hidden drafts' : 'No drafts'}
+                <div role="status" className={styles.status}>
+                  {appearanceIcons.compose(16)}
+                  <span>
+                    {t(
+                      query.trim()
+                        ? 'drafts.no_match'
+                        : hidden
+                          ? 'drafts.empty_hidden'
+                          : 'drafts.empty_title',
+                    )}
+                  </span>
+                  <span className={styles.hint}>
+                    {t(
+                      query.trim()
+                        ? 'drafts.no_match_hint'
+                        : hidden
+                          ? 'drafts.empty_hidden_hint'
+                          : 'drafts.empty_hint',
+                    )}
+                  </span>
                 </div>
               )}
-              {filtered.map((entry) => {
-                const row = entry.saved
-                return editing?.saved.id === row.id ? (
-                  <div key={row.id} className={styles.editor}>
-                    <TextArea
-                      autoFocus
-                      aria-label="Edit draft"
-                      className={styles.field}
-                      value={text}
-                      onValueChange={setText}
-                    />
-                    <div className={styles.line}>
-                      <Row type="button" onClick={() => setEditing(null)}>
-                        Cancel
-                      </Row>
-                      <Row type="button" onClick={() => apply(editing, { type: 'edit', text })}>
-                        Save
-                      </Row>
-                    </div>
-                  </div>
-                ) : (
-                  <div key={row.id} className={styles.line}>
-                    <Row
-                      type="button"
-                      disabled={unavailable(entry)}
-                      onClick={() => void restore(entry)}
-                    >
-                      <span className={styles.context}>
-                        {destination(entry)?.label ?? directory.name}
-                      </span>
-                      {row.draft.text ||
-                        row.draft.attachments?.map((a) => a.name).join(', ') ||
-                        'Annotations'}
-                    </Row>
-                    <Menu.Root>
-                      <Menu.Trigger
-                        aria-label="Draft actions"
-                        className={pane.trigger}
-                        disabled={!!editing}
-                      >
-                        <svg
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="currentColor"
-                          aria-hidden="true"
-                        >
-                          <circle cx="12" cy="5" r="2" />
-                          <circle cx="12" cy="12" r="2" />
-                          <circle cx="12" cy="19" r="2" />
-                        </svg>
-                      </Menu.Trigger>
-                      <Menu.Popup className={menu.taskMenu}>
-                        <Menu.Item
-                          className={menu.taskMenuItem}
-                          onClick={() => {
+              <div className={styles.list}>
+                {filtered.map((entry) => {
+                  const row = entry.saved
+                  const key = JSON.stringify([entry.key, row.id])
+                  const label = destination(entry)?.label ?? directory.name
+                  const header = (
+                    <span className={styles.meta}>
+                      <span className={styles.context}>{label}</span>
+                      <span>{sidebarAge(row.created_at * 1000, now, locale)}</span>
+                    </span>
+                  )
+                  if (editing?.key === entry.key && editing.saved.id === row.id)
+                    return (
+                      <div ref={editor} key={key} className={styles.editor}>
+                        {header}
+                        <TextArea
+                          autoFocus
+                          aria-label={t('drafts.edit_placeholder')}
+                          className={styles.field}
+                          value={text}
+                          onValueChange={setText}
+                        />
+                        <div className={styles.line}>
+                          <Row type="button" onClick={() => setEditing(null)}>
+                            {t('drafts.edit_cancel')}
+                          </Row>
+                          <Row
+                            type="button"
+                            className={styles.save}
+                            onClick={() => apply(editing, { type: 'edit', text })}
+                          >
+                            {t('drafts.edit_save')}
+                          </Row>
+                        </div>
+                      </div>
+                    )
+                  const preview = draftPreview(row.draft.text ?? '')
+                  const attachments = row.draft.attachments?.length ?? 0
+                  const disabled = unavailable(entry)
+                  return (
+                    <GitRowMenu
+                      key={key}
+                      label={label}
+                      actions={[
+                        {
+                          label: t('drafts.menu.edit'),
+                          icon: appearanceIcons.edit(14),
+                          disabled: !!editing,
+                          run: () => {
                             setEditing(entry)
                             setText(row.draft.text ?? '')
-                          }}
-                        >
-                          Edit
-                        </Menu.Item>
-                        <Menu.Item
-                          className={menu.taskMenuItem}
-                          onClick={() => apply(entry, { type: 'visibility', hidden: !hidden })}
-                        >
-                          {hidden ? 'Unhide' : 'Hide'}
-                        </Menu.Item>
-                        <Menu.Item
-                          className={menu.taskMenuItem}
-                          disabled={unavailable(entry)}
-                          onClick={() => void restore(entry)}
-                        >
-                          Use draft
-                        </Menu.Item>
-                        <Menu.Item
-                          className={menu.taskMenuItem}
-                          onClick={() => apply(entry, { type: 'delete' })}
-                        >
-                          Delete
-                        </Menu.Item>
-                      </Menu.Popup>
-                    </Menu.Root>
-                  </div>
-                )
-              })}
-              <Row type="button" onClick={() => setOpen(false)}>
-                Cancel
+                          },
+                        },
+                        {
+                          label: t(hidden ? 'drafts.menu.unhide' : 'drafts.menu.hide'),
+                          icon: hidden
+                            ? appearanceIcons.reviewRequired(14)
+                            : appearanceIcons.hide(14),
+                          disabled: !!editing,
+                          run: () => apply(entry, { type: 'visibility', hidden: !hidden }),
+                        },
+                        {
+                          label: t('drafts.menu.use'),
+                          icon: appearanceIcons.compose(14),
+                          disabled,
+                          run: () => void restore(entry),
+                        },
+                        {
+                          label: t('drafts.menu.delete'),
+                          icon: appearanceIcons.trash(14),
+                          separatorBefore: true,
+                          disabled: !!editing,
+                          run: () => apply(entry, { type: 'delete' }),
+                        },
+                      ]}
+                    >
+                      <Card
+                        type="button"
+                        aria-disabled={disabled}
+                        onClick={() => {
+                          if (!disabled) void restore(entry)
+                        }}
+                      >
+                        {header}
+                        <span className={styles.body}>
+                          {preview && <span>{preview}</span>}
+                          {attachments > 0 && (
+                            <span className={styles.attachments}>
+                              {appearanceIcons.paperclip(11)}
+                              {desktopText(locale, 'drafts.attachments', { count: attachments })}
+                            </span>
+                          )}
+                        </span>
+                      </Card>
+                    </GitRowMenu>
+                  )
+                })}
+              </div>
+              <Row type="button" disabled={!!editing} onClick={() => setOpen(false)}>
+                {t('drafts.edit_cancel')}
               </Row>
             </AlertDialog.Popup>
           </AlertDialog.Viewport>

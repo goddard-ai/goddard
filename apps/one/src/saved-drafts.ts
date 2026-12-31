@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import type { AgentSession, ComposerDraft } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 
@@ -46,7 +47,11 @@ export function projectDrafts(storage: Storage, activeKey: string, onUnreadable?
   return result.sort((a, b) => b.saved.created_at - a.saved.created_at)
 }
 
-export function draftDestinations(directory: DraftDirectory, project: string) {
+export function draftDestinations(
+  directory: DraftDirectory,
+  project: string,
+  locale: DesktopLocale = 'en',
+) {
   const sessions = new Map(directory.sessions.map((task) => [task.id, task]))
   return (slot: string) => {
     const session = sessions.get(slot)
@@ -62,7 +67,10 @@ export function draftDestinations(directory: DraftDirectory, project: string) {
     return {
       target: { id: 'new:' + project, draftProjectId: project } as Target,
       sessionId: null,
-      label: slot === 'new:' + project ? 'New task in ' + directory.name : directory.name,
+      label:
+        slot === 'new:' + project
+          ? desktopText(locale, 'drafts.new_task_in', { project: directory.name })
+          : directory.name,
     }
   }
 }
@@ -369,6 +377,31 @@ export function changeSaved(
   }
   write(storage, key, rows)
   return rows
+}
+
+// Rust caps only the flattened preview at 240 UTF-8 bytes. Keep the full
+// original for editing, searching and restoring into the composer.
+export function draftPreview(text: string) {
+  let preview = ''
+  let bytes = 0
+  let space = false
+  for (const char of text) {
+    if (/\p{White_Space}/u.test(char)) {
+      space = !!preview
+      continue
+    }
+    if (space) {
+      if (bytes === 240) return preview + '…'
+      preview += ' '
+      bytes++
+      space = false
+    }
+    const code = char.codePointAt(0)!
+    bytes += code < 128 ? 1 : code < 2048 ? 2 : code < 65536 ? 3 : 4
+    if (bytes > 240) return preview + '…'
+    preview += char
+  }
+  return preview
 }
 
 export function matchesSaved(row: SavedDraft, hidden: boolean, needle: string, context = '') {

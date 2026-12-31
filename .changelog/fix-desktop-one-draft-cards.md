@@ -1,0 +1,1 @@
+- Saved draft cards now show the task, age, text preview and attachment count together. Right-click a card or press Shift+F10 to edit, hide, use or delete it.

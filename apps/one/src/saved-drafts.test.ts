@@ -9,6 +9,7 @@ import {
   restoreProjectDraft,
   restoreRecentPrompt,
   draftDestinations,
+  draftPreview,
   type DraftDirectory,
   changeSaved,
   undoSavedDraft,
@@ -417,4 +418,30 @@ test('Rush restores its own draft in place and switches an orphan to the project
     expect(dismissals).toBe(same ? 0 : 1)
     expect(store.drafts[same ? 'task' : 'new:project']?.draft.text).toBe('first')
   }
+})
+
+test('draft previews flatten whitespace and never split a UTF-8 character at 240 bytes', () => {
+  expect(draftPreview('  one\t two\n\nthree\u3000four ')).toBe('one two three four')
+  expect(draftPreview('界'.repeat(80) + '   ')).toBe('界'.repeat(80))
+  expect(draftPreview('x'.repeat(239) + '界')).toBe('x'.repeat(239) + '…')
+  expect(draftPreview('𐐀'.repeat(61))).toBe('𐐀'.repeat(60) + '…')
+})
+
+test('preview truncation leaves the original text searchable and editable', async () => {
+  const { storage, store } = await fixture()
+  const text = 'x'.repeat(241) + '\noriginal ending'
+  store.edit(target, text)
+  await parkDraft(storage, key, store, target)
+  const [row] = readSaved(storage, key)
+  expect(draftPreview(row.draft.text!)).toBe('x'.repeat(240) + '…')
+  expect(filterSaved([row], false, 'ENDING')[0].draft.text).toBe(text)
+  changeSaved(storage, key, row, { type: 'edit', text: row.draft.text + '!' })
+  expect(readSaved(storage, key)[0].draft.text).toBe(text + '!')
+})
+
+test('new task draft labels follow the desktop language without changing the destination', () => {
+  const ja = draftDestinations(directory, 'project', 'ja')('new:project')
+  expect(ja?.label).toBe('Example で新しいタスク')
+  expect(ja?.target.id).toBe('new:project')
+  expect(draftDestinations(directory, 'project', 'zh-CN')('task')?.label).toBe('Previous task')
 })
