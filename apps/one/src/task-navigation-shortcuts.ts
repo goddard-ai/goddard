@@ -1,6 +1,6 @@
 import type { TurnDirection } from './transcript-turn-navigation'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
-import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
+import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
 export type TaskMovement = 'forward' | 'backward' | 'first' | 'last'
 export type TaskAction = TurnDirection | 'latest-unseen' | 'park' | 'unread' | 'pin' | 'archive'
@@ -95,6 +95,11 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
       ({ action }) => action !== 'previous-turn' && action !== 'next-turn' && action !== 'pin',
     ),
   }
+}
+
+export function nextUnreadShortcut(profile: ReturnType<typeof taskNavigationProfile>) {
+  const keys = profile.workspace.findLast(binding => binding.action === 'latest-unseen')?.keys
+  return keys && shortcutLabel(keys)
 }
 
 export function taskNavigationMatcher(profile: ReturnType<typeof taskNavigationProfile>) {

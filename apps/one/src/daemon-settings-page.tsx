@@ -6,7 +6,7 @@ import { SettingNavigation, SettingTitle } from './setting-title'
 import { providerHeaders, settingJump, cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
 import { HistoryButtons } from './history-buttons'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
-import { taskNavigationMatcher } from './task-navigation-shortcuts'
+import { nextUnreadShortcut, taskNavigationMatcher } from './task-navigation-shortcuts'
 import { type SettingsHistory, moveSettings, removeSettingsPage, startSettings, visitSettings } from './settings-history'
 import type { SettingsVisit, SettingsPage } from './palette-settings'
 import { InferenceSettingsCard } from './inference-settings-card'
@@ -247,6 +247,27 @@ function SettingsSwitch({ switches, field }: {
   )
 }
 
+function PasteTriggers({ label, value, change }: {
+  label: string
+  value: string
+  change(value: string): void
+}) {
+  // Keep trailing spaces while typing a phrase. The saved marker is trimmed.
+  const [draft, setDraft] = useState<string | null>(null)
+  return (
+    <Input
+      aria-label={label}
+      className={styles.pasteTriggers}
+      value={draft ?? value}
+      onValueChange={text => {
+        setDraft(text)
+        change(text.trim())
+      }}
+      onBlur={() => setDraft(null)}
+    />
+  )
+}
+
 function SwitchCard({
   label,
   description,
@@ -422,9 +443,12 @@ export function DaemonSettingsPage({
   useEffect(() => rememberPage(page), [page, rememberPage])
   const content = useRef<HTMLDivElement>(null)
   const beforeSearch = useRef(0)
+  const [nextUnreadHint, setNextUnreadHint] = useState<string>()
   const keys = useRef<ReturnType<typeof taskNavigationMatcher> | null>(null)
   useEffect(() => {
-    keys.current = taskNavigationMatcher(desktopTaskNavigation())
+    const profile = desktopTaskNavigation()
+    keys.current = taskNavigationMatcher(profile)
+    setNextUnreadHint(nextUnreadShortcut(profile))
   }, [])
   const jump = useRef<ReturnType<typeof settingJump> | null>(null)
   function visit(next: SettingsPage, destination?: string) {
@@ -568,7 +592,7 @@ export function DaemonSettingsPage({
   const markdown = useSnapshot(markdownPreview)
   const { terminalFontSize } = fonts
   const { saved: theme } = useSnapshot(desktopTheme)
-  const sidebarRows = sidebarSettings(locale, query)
+  const sidebarRows = sidebarSettings(locale, query, nextUnreadHint)
   const appearance = appearanceRows(locale, query, fonts, displayPreferences.sidebarComposerDrafts)
   const guided = useSnapshot(guidedReading)
   type SettingField = Dial | AppearanceField | keyof DisplayPreferences
@@ -786,13 +810,18 @@ export function DaemonSettingsPage({
                     description={description}
                     icon={field === 'sidebarDayStartHour' ? appearanceIcons.hourglass(16)
                       : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
-                      : field === 'sidebarComposerDrafts' ? commandIcons.compose(16) : commandIcons.fork(16)}
+                      : field === 'sidebarComposerDrafts' ? commandIcons.compose(16)
+                      : field === 'sidebarGroupRelatedTasks' ? commandIcons.fork(16)
+                      : 'M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12'}
                     retry={failed ? () => changeAppearance(field, failed.value) : undefined}
                     error={desktopText(locale, 'common.retry')}
                     enabled={!!displayPreferences[field]}
                     toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
                     control={field === 'sidebarDayStartHour' ? (
                       <AppearanceMenu row={row} value={String(displayPreferences[field])}
+                        change={value => changeAppearance(field, value)} />
+                    ) : field === 'pasteSubmitWords' ? (
+                      <PasteTriggers label={label} value={failed?.value ?? displayPreferences[field]}
                         change={value => changeAppearance(field, value)} />
                     ) : undefined}
                   />

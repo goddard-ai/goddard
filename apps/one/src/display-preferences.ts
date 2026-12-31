@@ -5,6 +5,9 @@ export type Language = (typeof languages)[number]
 export const draftColors = ['subtle', 'accent', 'loud'] as const
 export type DisplayPreferences = {
   language: Language
+  enterSteers: boolean
+  pasteSubmitEnabled: boolean
+  pasteSubmitWords: string
   compactOnSend: boolean
   keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
@@ -42,6 +45,8 @@ function edit(field: keyof DisplayPreferences, value: string): Partial<DisplayPr
       if (color) return { sidebarDraftPreviewColor: color }
       break
     }
+    case 'pasteSubmitWords':
+      return { pasteSubmitWords: value.trim() }
     case 'sidebarDayStartHour':
       if (/^[0-6]$/.test(value)) return { sidebarDayStartHour: Number(value) }
       break
@@ -57,6 +62,9 @@ export function restoreDisplayPreferences(
 ) {
   const next = {
     language: base.language,
+    enterSteers: base.enterSteers,
+    pasteSubmitEnabled: base.pasteSubmitEnabled,
+    pasteSubmitWords: base.pasteSubmitWords,
     compactOnSend: base.compactOnSend,
     keepScrollOnSend: base.keepScrollOnSend,
     showResponseTokenSpeed: base.showResponseTokenSpeed,
@@ -93,10 +101,14 @@ export const sidebarTitles = {
   sidebarDayStartHour: 'settings.sidebar_day_start',
   sidebarGroupRelatedTasks: 'settings.sidebar_group_related_tasks',
   sidebarComposerDrafts: 'settings.sidebar_composer_drafts',
+  enterSteers: 'settings.composer_enter_steers',
+  pasteSubmitEnabled: 'settings.composer_paste_submit',
+  pasteSubmitWords: 'settings.composer_paste_submit_word',
   keepScrollOnSend: 'settings.transcript_keep_scroll_on_send',
 } as const
-export function sidebarSettings(locale: DesktopLocale, query: string) {
+export function sidebarSettings(locale: DesktopLocale, query: string, nextUnreadHint?: string) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
+  const unread = t('command_palette.go_to_next_unread_completion')
   const terms = query.trim().toLowerCase().split(/\s+/)
   const options = Array.from({ length: 7 }, (_, hour) => ({
     value: String(hour),
@@ -111,7 +123,10 @@ export function sidebarSettings(locale: DesktopLocale, query: string) {
       return {
         field,
         label: t(title),
-        description: t(`${title}_description`),
+        description: desktopText(locale, `${title}_description`, {
+          modifier: '⌘',
+          action: nextUnreadHint ? `${unread} (${nextUnreadHint})` : unread,
+        }),
         options: field === 'sidebarDayStartHour' ? options : [],
       }
     })

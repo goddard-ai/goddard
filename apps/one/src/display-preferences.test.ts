@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test'
+import { composerPasteEdit } from './composer-paste'
+import { composerSubmitAction } from './composer-list'
+import { nextUnreadShortcut, taskNavigationProfile } from './task-navigation-shortcuts'
 import { appearanceRows } from './appearance-settings'
 import { defaultFonts } from './desktop-font'
 import {
@@ -11,6 +14,9 @@ import { paletteSettings } from './palette-settings'
 
 const base: DisplayPreferences = {
   language: 'system',
+  enterSteers: false,
+  pasteSubmitEnabled: false,
+  pasteSubmitWords: 'bo',
   compactOnSend: false,
   keepScrollOnSend: false,
   showResponseTokenSpeed: false,
@@ -110,7 +116,7 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(4)
+      expect(rows).toHaveLength(7)
       expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
@@ -154,4 +160,41 @@ test('send positioning and keep-scroll preferences can be changed independently'
   save('compactOnSend', 'false')
   expect(read()).toMatchObject({ compactOnSend: false, keepScrollOnSend: true })
   expect(read('b')).toMatchObject({ compactOnSend: false, keepScrollOnSend: false })
+})
+
+test('composer shortcuts survive reload and pausing paste keeps the configured phrases', () => {
+  const { save, read } = fixture()
+  const enter = { metaKey: false, ctrlKey: false }
+  const draft = { text: 'keep going' }
+  save('enterSteers', 'true')
+  expect(composerSubmitAction(enter, read().enterSteers, draft)).toBe('steer')
+  expect(composerSubmitAction({ ...enter, metaKey: true }, read().enterSteers, draft)).toBe('send')
+  save('pasteSubmitWords', '  bo, send now  ')
+  save('pasteSubmitEnabled', 'true')
+  const field = { value: '', selectionStart: 0, selectionEnd: 0 }
+  expect(composerPasteEdit('Go send now', read().pasteSubmitWords, field)).toMatchObject({
+    kind: 'insert', value: 'Go', submit: true,
+  })
+  save('pasteSubmitEnabled', 'false')
+  expect(read()).toMatchObject({ pasteSubmitWords: 'bo, send now', pasteSubmitEnabled: false })
+  save('pasteSubmitEnabled', 'true')
+  save('pasteSubmitWords', '  ')
+  expect(composerPasteEdit('Go bo', read().pasteSubmitWords, field)).toEqual({ kind: 'native' })
+  expect(read('b')).toEqual({ ...base, locale: 'zh-CN' })
+})
+
+test('session settings show the resolved unread shortcut and omit it when unbound', () => {
+  expect(nextUnreadShortcut(taskNavigationProfile())).toBe('⌘D')
+  function hint(operation: string) {
+    const override = { command_id: 'workspace.latest_unseen', context: 'Workspace', operation,
+      ...(operation === 'replace' ? { sequence: [['ctrl', 'j']] } : {}) }
+    const bytes = new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides: [override] }))
+    return nextUnreadShortcut(taskNavigationProfile(bytes.buffer))
+  }
+  expect(hint('replace')).toBe('⌃J')
+  expect(hint('unbind')).toBeUndefined()
+  expect(sidebarSettings('en', '⌃J', hint('replace'))[0]?.field).toBe('pasteSubmitEnabled')
+  expect(sidebarSettings('en', 'send and navigate', hint('unbind'))[0]?.description)
+    .toEndWith('Go to next unread completion')
+  expect(sidebarSettings('en', '⌘Enter')[0]?.field).toBe('enterSteers')
 })

@@ -48,7 +48,6 @@ import { useCommandPicker } from './composer-command-picker'
 import { useFileMentionPicker, type FileMentionTarget } from './composer-file-picker'
 import { composerWorkItemRevision } from './composer-work-items'
 import { useWorkItemMentionPicker } from './composer-work-item-picker'
-import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
@@ -166,6 +165,7 @@ function EditableComposer({
   disableEscapeStop = false,
   panelCheckout,
   onSetIncognito,
+  pasteSubmitWords = null,
   capturePasteAdvance,
   openPastedText,
   revealLocalAttachments = false,
@@ -226,6 +226,7 @@ function EditableComposer({
   disableEscapeStop?: boolean
   panelCheckout?: EmployeeCheckout
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
+  pasteSubmitWords?: string | null
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
   revealLocalAttachments?: boolean
@@ -237,11 +238,6 @@ function EditableComposer({
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
   const choices = useSnapshot(suggestions.state)
   const suggestLand = actionEnabled(choices, 'land')
-  const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
-  useEffect(() => {
-    const preferences = readMacDesktopPreferences()
-    setPasteSubmitWords(preferences.pasteSubmitWords)
-  }, [])
   const escapeBlocked = overlayBlocked || terminalFocused
   const accessCommand = useRef<AccessCommand | null>(null)
   const toggleUsage = useRef<((restore?: () => void) => void) | null>(null)

@@ -592,6 +592,8 @@ function DesktopWorkspace() {
     autoResolveInChat: false,
     syncWithMerge: false,
     enterSteers: false,
+    pasteSubmitEnabled: false,
+    pasteSubmitWords: 'bo',
     taskReadDelaySeconds: 4,
     themeMode: 'system' as 'system' | 'light' | 'dark',
     lightPalette: 'light',
@@ -5226,6 +5228,7 @@ function DesktopWorkspace() {
   }
   const nextUnreadRef = useRef(goToNextUnread)
   nextUnreadRef.current = goToNextUnread
+  const pasteSubmitWords = desktopPreferences.pasteSubmitEnabled ? desktopPreferences.pasteSubmitWords : null
   function capturePasteAdvance() {
     const version = navigationVersion.current
     return () => {
@@ -9755,6 +9758,7 @@ function DesktopWorkspace() {
             composerKeys={composerKeys}
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
+            pasteSubmitWords={pasteSubmitWords}
             capturePasteAdvance={capturePasteAdvance}
             openRemoteTask={openRemoteTask}
             onWorkspaceFileLink={openTranscriptFile}
@@ -10663,6 +10667,7 @@ function DesktopWorkspace() {
                 !!selectedTaskRef.current?.incognito === !!selectedTask.incognito,
               restoreFocus,
             ) : undefined}
+            pasteSubmitWords={draftTask?.id === selectedTask.id ? null : pasteSubmitWords}
             capturePasteAdvance={draftTask?.id === selectedTask.id ? undefined : capturePasteAdvance}
             sendBlocked={movingDraft.current === selectedTask.id}
             onSetIncognito={draftTask?.id === selectedTask.id ? (id, previous, next) => {

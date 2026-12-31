@@ -27,7 +27,8 @@ export function readMacDesktopPreferences(): {
   autoResolveInChat: boolean
   syncWithMerge: boolean
   enterSteers: boolean
-  pasteSubmitWords: string | null
+  pasteSubmitEnabled: boolean
+  pasteSubmitWords: string
   taskReadDelaySeconds: number
   language: Language
   locale: DesktopLocale
@@ -90,7 +91,8 @@ export function readMacDesktopPreferences(): {
     autoResolveInChat: false,
     syncWithMerge: false,
     enterSteers: false,
-    pasteSubmitWords: null,
+    pasteSubmitEnabled: false,
+    pasteSubmitWords: 'bo',
     taskReadDelaySeconds: 4,
     themeMode: 'system' as const,
     lightPalette: 'light',
@@ -241,9 +243,8 @@ export function readMacDesktopPreferences(): {
       autoResolveInChat: value.auto_resolve_in_chat === true,
       syncWithMerge: value.sync_with_merge === true,
       enterSteers: value.composer_enter_steers === true,
-      pasteSubmitWords: value.composer_paste_submit_enabled === true
-        ? typeof value.composer_paste_submit_word === 'string' ? value.composer_paste_submit_word : 'bo'
-        : null,
+      pasteSubmitEnabled: value.composer_paste_submit_enabled === true,
+      pasteSubmitWords: typeof value.composer_paste_submit_word === 'string' ? value.composer_paste_submit_word : 'bo',
       language: languagePreference(value.language),
       locale: desktopLocale(value.language, preferred),
       themeMode,

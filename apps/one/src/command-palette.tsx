@@ -979,8 +979,8 @@ export function CommandPalette({
       if (onNextUnread)
         add(
           'next-unread',
-          'Go to next unread completion',
-          undefined,
+          desktopText(locale, 'command_palette.go_to_next_unread_completion'),
+          fileHints.nextUnread,
           0,
           () => {
             onClose()

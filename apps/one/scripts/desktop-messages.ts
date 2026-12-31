@@ -788,6 +788,13 @@ const keys = [
   'settings.sidebar_group_related_tasks_description',
   'settings.sidebar_composer_drafts',
   'settings.sidebar_composer_drafts_description',
+  'settings.composer_enter_steers',
+  'settings.composer_enter_steers_description',
+  'settings.composer_paste_submit',
+  'settings.composer_paste_submit_description',
+  'settings.composer_paste_submit_word',
+  'settings.composer_paste_submit_word_description',
+  'command_palette.go_to_next_unread_completion',
   'settings.sidebar_draft_preview_color',
   'settings.sidebar_draft_preview_color_description',
   'settings.sidebar_draft_preview_color_subtle',
@@ -1521,7 +1528,7 @@ export async function desktopMessages() {
       continue
     const en = (app[key] as { en: string }).en
     // Match the Rust English fallback for panel and palette strings missing from a locale.
-    const fallback = key.startsWith('resources.') || key === 'right_panel.resources' ||
+    const fallback = key.startsWith('settings.composer_paste_submit') || key.startsWith('resources.') || key === 'right_panel.resources' ||
       key === 'boss.employee_needs_attention' || /^boss\.(commits|goals_|handoff_)/.test(key) || key === 'right_panel.goals' || key === 'boss.history_all_projects' ||
       key === 'command_palette.configure_backup' || key.startsWith('command_palette.backup_') ||
       key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined

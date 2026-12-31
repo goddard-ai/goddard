@@ -1,7 +1,7 @@
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import { shortcutLabel } from './shortcut-sequence'
 import { createContext, useEffect, useState } from 'react'
-import { taskNavigationProfile } from './task-navigation-shortcuts'
+import { nextUnreadShortcut, taskNavigationProfile } from './task-navigation-shortcuts'
 import {
   terminalShortcuts,
   workspaceGitBindings,
@@ -97,7 +97,7 @@ export function desktopTaskNavigation() {
 
 export function useFileShortcutHints() {
   const [hints, setHints] = useState<
-    Partial<Record<'newTask' | 'newTaskIn' | 'newProject' | 'usage', string>>
+    Partial<Record<'newTask' | 'newTaskIn' | 'newProject' | 'usage' | 'nextUnread', string>>
   >({})
   useEffect(() => {
     const bytes = desktopShortcutProfile()
@@ -112,6 +112,7 @@ export function useFileShortcutHints() {
       newTaskIn: label('newTaskIn'),
       newProject: label('newProject'),
       usage: usage && shortcutLabel(usage),
+      nextUnread: nextUnreadShortcut(desktopTaskNavigation()),
     })
   }, [])
   return hints

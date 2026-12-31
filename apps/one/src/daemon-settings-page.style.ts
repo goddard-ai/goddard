@@ -15,6 +15,17 @@ export default {
   terminalFont: css({ ...focus, width: '116px', flexShrink: 0 }),
   workspaceMode: css({ ...focus, width: '220px', flexShrink: 0 }),
   workspaceBase: css({ ...focus, width: '160px', flexShrink: 0 }),
+  pasteTriggers: css({
+    ...focus,
+    width: '160px',
+    flexShrink: 0,
+    height: '30px',
+    paddingInline: '9px',
+    borderRadius: '9px',
+    background: 'var(--selected)',
+    color: 'var(--text)',
+    fontSize: '13px',
+  }),
   syncBranches: css({
     ...focus,
     display: 'flex',

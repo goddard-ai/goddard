@@ -1,0 +1,1 @@
+- In One, choose whether Enter steers a running turn and set paste triggers to send a draft and jump to the next unread completion.

@@ -704,6 +704,11 @@
     "ja": "エージェント CLI スレッド ID をコピーしました",
     "zh-CN": "已复制智能体 CLI 线程 ID"
   },
+  "command_palette.go_to_next_unread_completion": {
+    "en": "Go to next unread completion",
+    "ja": "次の未読の完了タスクへ移動",
+    "zh-CN": "前往下一个未读完成的任务"
+  },
   "command_palette.undo_archive": {
     "en": "Undo last archive",
     "ja": "直前のアーカイブを元に戻す",
@@ -2883,6 +2888,36 @@
     "en": "Show a task's unsent composer draft under its title in the sidebar",
     "ja": "タスクの未送信の下書きをサイドバーのタイトルの下に表示します",
     "zh-CN": "在侧边栏的任务标题下显示未发送的输入框草稿"
+  },
+  "settings.composer_enter_steers": {
+    "en": "Enter steers the running turn",
+    "ja": "Enter で実行中のターンに送信",
+    "zh-CN": "回车操控当前回合"
+  },
+  "settings.composer_enter_steers_description": {
+    "en": "In the composer, Enter steers the draft into the running turn and %{modifier}Enter queues it. Shift+Enter still inserts a line break",
+    "ja": "コンポーザーで Enter を押すと下書きが実行中のターンに送られ、%{modifier}Enter でキューに追加されます。Shift+Enter は従来どおり改行を挿入します",
+    "zh-CN": "在编辑器中，回车将草稿注入正在运行的回合，%{modifier}Enter 则将其排队。Shift+Enter 仍然插入换行"
+  },
+  "settings.composer_paste_submit": {
+    "en": "Send and navigate on paste",
+    "ja": "Send and navigate on paste",
+    "zh-CN": "Send and navigate on paste"
+  },
+  "settings.composer_paste_submit_description": {
+    "en": "When pasted text ends with a trigger, send the draft without the trigger and run %{action}",
+    "ja": "When pasted text ends with a trigger, send the draft without the trigger and run %{action}",
+    "zh-CN": "When pasted text ends with a trigger, send the draft without the trigger and run %{action}"
+  },
+  "settings.composer_paste_submit_word": {
+    "en": "Paste trigger words",
+    "ja": "Paste trigger words",
+    "zh-CN": "Paste trigger words"
+  },
+  "settings.composer_paste_submit_word_description": {
+    "en": "Enter words or phrases separated by commas. Leave blank to pause the shortcut",
+    "ja": "Enter words or phrases separated by commas. Leave blank to pause the shortcut",
+    "zh-CN": "Enter words or phrases separated by commas. Leave blank to pause the shortcut"
   },
   "settings.transcript_prompt_position": {
     "en": "Sent prompt position",

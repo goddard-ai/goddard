@@ -126,6 +126,7 @@ export function RemoteTranscript({
   onWork,
   onReview,
   positionNamespace,
+  pasteSubmitWords = null,
   capturePasteAdvance,
   openPastedTextPanel,
   onTerminalMove,
@@ -175,6 +176,7 @@ export function RemoteTranscript({
   onEnvironmentCommit(checkout: string, taskId: string): void
   onReview: (request: TaskReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
+  pasteSubmitWords?: string | null
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
 }) {
@@ -838,6 +840,7 @@ export function RemoteTranscript({
           dictationRemote={{ identity, current }}
           composerKeys={composerKeys}
           onSubmittedPrompt={onSubmittedPrompt}
+          pasteSubmitWords={pasteSubmitWords}
           capturePasteAdvance={capturePasteAdvance}
           openPastedText={client && openPastedTextPanel
             ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)
