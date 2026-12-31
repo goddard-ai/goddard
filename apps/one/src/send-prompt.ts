@@ -1,7 +1,7 @@
 import { promptSubmitted } from './prompt-landing'
 import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
-import { checkContinuation, continuePrompt } from './continue-turn'
+import { checkContinuation, continuePrompt, userStopped } from './continue-turn'
 import { moveNotice } from './project-switch'
 import { createDraftWorktree, type MaterializedWorktree, type MaterializedDraftWorktree } from './draft-workspace'
 import { startTaskRuntime } from './start-task-runtime'
@@ -259,7 +259,10 @@ async function submitPrompt(
     const turn = latest.turns.at(-1)
     const saved = latest.queued_messages?.find(item => item.id === followUp?.id)
     const employee = explicitDispatch === 'employee'
-    if (!followUp || !!followUp.durable === employee || followUp.hidden || (followUp.source && followUp.source !== 'user') ||
+    // Older desktop versions stored ordinary prompts on the session. Only an
+    // explicit send after Stop can resume these without a durable queue receipt.
+    if (!followUp || (employee ? followUp.durable : !followUp.durable && !userStopped(latest)) ||
+      followUp.hidden || (followUp.source && followUp.source !== 'user') ||
       !!latest.boss_managed !== employee || latest.incognito || latest.quarantined || latest.planning ||
       !['idle', 'failed'].includes(latest.status) || turn?.id !== selected.turns.at(-1)?.id ||
       (turn?.status !== 'completed' && !canResumeCleanup(latest)) ||

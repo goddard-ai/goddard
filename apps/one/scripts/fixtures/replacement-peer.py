@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Complete replacement prompts and keep an independent record of provider input."""
+"""Record provider input for replacement and queued prompt recovery."""
 import json
 import sys
 
@@ -23,5 +23,14 @@ for line in sys.stdin:
         emit({"id": message["id"], "result": {"turn": turn}})
         params = {"threadId": thread, "turn": turn}
         emit({"method": "turn/started", "params": params})
+        if message["params"]["input"][0]["text"] == "Wait for legacy steer":
+            continue
+        turn["status"] = "completed"
+        emit({"method": "turn/completed", "params": params})
+    elif method == "turn/steer":
+        with open("received.jsonl", "a") as log:
+            log.write(json.dumps(message) + "\n")
+        assert message["params"]["expectedTurnId"] == turn["id"]
+        emit({"id": message["id"], "result": {"turnId": turn["id"]}})
         turn["status"] = "completed"
         emit({"method": "turn/completed", "params": params})

@@ -18,7 +18,7 @@ import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
-import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt } from './smoke-first-prompt'
+import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt, checkStoppedQueue } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkIntegrations } from './smoke-integrations'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
@@ -3345,7 +3345,7 @@ async function runSmoke() {
   }
   // The synthetic provider returns a fixed thread ID. Give each task a
   // separate daemon so two live runtimes never claim the same thread.
-  for (const workspace of ['local', 'newWorktree', 'replacement'] as const) {
+  for (const workspace of ['local', 'newWorktree', 'replacement', 'stopped'] as const) {
     const promptData = join(data, 'first-prompt-' + workspace)
     await mkdir(promptData)
     const promptRepository = join(promptData, 'project')
@@ -3354,7 +3354,9 @@ async function runSmoke() {
     const promptClient = await connect(promptDaemon)
     const verifyPrompt = workspace === 'replacement'
       ? await checkRewindPrompt(promptClient, promptData, promptRepository, fixtureStorage(), git)
-      : await checkFirstPrompt(promptClient, promptData, promptRepository, fixtureStorage(), workspace)
+      : workspace === 'stopped'
+        ? await checkStoppedQueue(promptClient, promptData, promptRepository, fixtureStorage())
+        : await checkFirstPrompt(promptClient, promptData, promptRepository, fixtureStorage(), workspace)
     promptClient.disconnect()
     await promptDaemon.stop()
     const recoveredDaemon = makeDaemon(promptData)
@@ -3364,7 +3366,9 @@ async function runSmoke() {
     await recoveredDaemon.stop()
     console.log(workspace === 'replacement'
       ? 'Bundled daemon recovered one accepted rewind replacement after reply loss and restart.'
-      : `Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`)
+      : workspace === 'stopped'
+        ? 'Bundled daemon sent a selected legacy follow-up after Stop, steered that turn and kept the first prompt parked across restart.'
+        : `Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`)
   }
   if (promptOnly) return
   const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP

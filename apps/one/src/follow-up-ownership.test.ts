@@ -56,6 +56,8 @@ test('attaching a runtime cannot retarget a saved steer or send a removed prompt
     [{ workspace: { ...task.workspace, path: '/other' } }, 'workspace changed'],
     [{ history_generation: 1 }, 'history changed'],
     [{ queued_messages: [] }, 'follow-up changed'],
+    [{ queued_messages: [{ ...message, durable: false }] }, 'follow-up changed'],
+    [{ queued_messages: [{ ...message, source: { agent: { sentBy: 'another' } } }] }, 'follow-up changed'],
     [{ queued_messages: [{ ...message, hidden: true }] }, 'follow-up changed'],
     [{ queued_messages: [{ ...message, content: 'edited' }] }, 'follow-up changed'],
     [{ messages: [{ role: 'assistant', streaming: true }] }, 'cannot accept a steer'],

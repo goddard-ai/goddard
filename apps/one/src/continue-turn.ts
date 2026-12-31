@@ -11,7 +11,7 @@ type Verdict = {
 
 // The catalog can omit all turns and messages. Use only a tail belonging to
 // this visit, retaining the catalog's workspace and provider for send checks.
-export function continuationTarget(
+function continuationHistory(
   task: AgentSession,
   live?: AgentSession,
   saved?: SavedTranscript | null,
@@ -29,11 +29,27 @@ export function continuationTarget(
       ['connecting', 'working', 'waiting', 'background'].includes(detail.status))
   )
     return
-  if (!detail && !window) return task
-  const turns = window?.turns ?? detail!.turns
+  const turns = window?.turns ?? detail?.turns ?? task.turns
   const tip = task.turns.at(-1)
   if (tip && tip.turn_count >= (turns.at(-1)?.turn_count ?? 0) && tip.id !== turns.at(-1)?.id)
     return
+  return { turns, window, detail }
+}
+
+export function userStopped(task: AgentSession, live?: AgentSession, saved?: SavedTranscript | null) {
+  const turn = continuationHistory(task, live, saved)?.turns.at(-1)
+  return turn?.status === 'interrupted' && turn.interruption === 'you'
+}
+
+export function continuationTarget(
+  task: AgentSession,
+  live?: AgentSession,
+  saved?: SavedTranscript | null,
+) {
+  const history = continuationHistory(task, live, saved)
+  if (!history) return
+  const { turns, window, detail } = history
+  if (!detail && !window) return task
   return {
     ...task,
     turns,

@@ -2,7 +2,7 @@ import { watchPromptSubmissions, type SentPrompt } from './prompt-landing'
 import { promptConfigurationForSession } from '@waku/client'
 import { transcriptRows } from './transcript-rows'
 import type { SavedTranscript } from './transcript-data'
-import { continuePrompt, continueState, continuationTarget } from './continue-turn'
+import { continuePrompt, continueState, continuationTarget, userStopped } from './continue-turn'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
@@ -698,4 +698,21 @@ test('a late provider start or a replaced prompt cancels resend before recording
       expect(receipts).toEqual([])
     }
   }
+})
+
+test('legacy send controls require a user stop in this task’s current tail', () => {
+  const { selected } = parkedTask()
+  const task = { ...selected, turns: [], messages: [] }
+  const saved = {
+    kind: 'window',
+    window: { sessionId: task.id, turns: selected.turns, sessionHeader: task, hasMoreAfter: false },
+  } as unknown as Extract<SavedTranscript, { kind: 'window' }>
+  expect(userStopped(task)).toBe(false)
+  expect(userStopped(task, undefined, saved)).toBe(true)
+  expect(userStopped(task, { ...selected, id: 'other' }, saved)).toBe(false)
+  saved.window.hasMoreAfter = true
+  expect(userStopped(task, undefined, saved)).toBe(false)
+  expect(userStopped(task, selected)).toBe(true)
+  selected.turns.at(-1)!.interruption = 'provider'
+  expect(userStopped(task, selected)).toBe(false)
 })

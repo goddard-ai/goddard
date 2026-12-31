@@ -4,6 +4,7 @@ import type { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
+import { userStopped } from './continue-turn'
 import { needsFollowUpQueue } from './send-prompt'
 import type { SavedTranscript } from './transcript-data'
 
@@ -43,6 +44,7 @@ export function TaskFollowUps({
       boss={boss}
       employee={employee}
       busy={needsFollowUpQueue(task)}
+      stopped={!task.boss_managed && !task.incognito && userStopped(task, live, saved)}
       pendingWrites={state.pendingWrites[id] as readonly QueuedMessage[] | undefined}
       messages={(state.queues[id] ?? []) as readonly QueuedMessage[]}
       transcriptMessageIds={transcriptMessageIds}

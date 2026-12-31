@@ -78,9 +78,11 @@ test('preview preserves typed headings and malformed atoms and chips only paired
     { chip: false, text: 'Keep text' },
   ])
 })
-test('sending a selected durable follow-up after Stop rechecks its identity after attachment', async () => {
-  for (const changed of [false, true]) {
-    const queued = { ...user, id: 'next', content: 'send this' }
+test('sending after Stop rechecks durable and legacy prompts after attachment', async () => {
+  for (const [durable, change] of [
+    [true, null], [true, 'removed'], [false, null], [false, 'removed'], [false, 'provider'],
+  ] as const) {
+    const queued = { ...user, durable, id: 'next', content: 'send this' }
     const session = {
       ...newTask('project'),
       queued_messages: [user, queued],
@@ -101,7 +103,8 @@ test('sending a selected durable follow-up after Stop rechecks its identity afte
               sessions: [session],
             }
           case 'attachSession':
-            if (changed) session.queued_messages = [user]
+            if (change === 'removed') session.queued_messages = [user]
+            if (change === 'provider') session.turns[0]!.interruption = 'provider'
             return { type: 'sessionRuntime', runtimeId: 'runtime' }
           case 'workspace':
             return { type: 'ack' }
@@ -122,14 +125,14 @@ test('sending a selected durable follow-up after Stop rechecks its identity afte
     store.setClient(client)
     await store.refresh(session.id)
     const send = store.steer(session.id, queued.id, queued)
-    if (changed) await expect(send).rejects.toThrow('changed')
+    if (change) await expect(send).rejects.toThrow('changed')
     else await send
     expect(sent).toMatchObject(
-      changed
+      change
         ? []
-        : [{ messageId: 'next', prompt: 'send this', presentation: { fromDurableQueue: true } }],
+        : [{ messageId: 'next', prompt: 'send this', presentation: { fromDurableQueue: durable } }],
     )
-    expect(session.queued_messages).toEqual([user])
+    expect(session.queued_messages).toEqual(change === 'provider' ? [user, queued] : [user])
     store.setClient(null)
   }
 })

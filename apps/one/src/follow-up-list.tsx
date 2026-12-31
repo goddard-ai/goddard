@@ -22,6 +22,7 @@ export function FollowUpList({
   boss,
   employee,
   busy,
+  stopped,
   messages,
   pendingWrites,
   error,
@@ -39,6 +40,7 @@ export function FollowUpList({
   live?: AgentSession
   saved: SavedTranscript | null
   busy: boolean
+  stopped: boolean
   boss: boolean
   employee: boolean
   messages: readonly QueuedMessage[]
@@ -80,7 +82,7 @@ export function FollowUpList({
               !continuation &&
               (canEditQueuedFollowUp(message) || canEditAnnotations(message))
             const steerable =
-              !daemon && !continuation && (busy ? canSteer : message.durable || employee)
+              !daemon && !continuation && (busy ? canSteer : message.durable || employee || stopped)
             const run = (action: () => Promise<void>, removing = false) => {
               if (disabled) return
               setPending(message.id)

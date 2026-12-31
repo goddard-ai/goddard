@@ -1,0 +1,1 @@
+- You can steer a running task with a queued follow-up saved by an older desktop version, or send it after pressing Stop.

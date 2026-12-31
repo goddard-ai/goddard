@@ -97,7 +97,7 @@ test('steers use references learned by another task in the same workspace and ke
         if (command.type === 'steer') {
           if (command.queuedMessage.content !== command.prompt)
             throw new Error('a steer must carry a visible user submission')
-          if (!saved?.durable || command.queuedMessage.id !== saved.id)
+          if (!saved || command.queuedMessage.id !== saved.id || (!saved.durable && command.prompt !== saved.content))
             throw new Error('the saved follow-up no longer exists')
           sent = command
           return { type: 'ack' }
@@ -125,6 +125,13 @@ test('steers use references learned by another task in the same workspace and ke
     expect(sent).toMatchObject({
       prompt: 'Fix #42',
       queuedMessage: { id: 'legacy', content: 'Fix #42', display_content: null },
+    })
+    saved = { ...saved!, id: 'gpui', display_content: 'Fix #42', durable: false }
+    sent = undefined
+    await store.steer(task.id, 'gpui')
+    expect(sent).toMatchObject({
+      prompt: 'Fix #42',
+      queuedMessage: { id: 'gpui', content: 'Fix #42', display_content: 'Fix #42', durable: false },
     })
     store.setClient(null)
   } finally {

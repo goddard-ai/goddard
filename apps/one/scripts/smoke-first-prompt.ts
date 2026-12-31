@@ -1,7 +1,8 @@
 import { equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { AgentSession, WakuClient } from '@waku/client'
+import { sessionAcceptsImmediateSteer, type AgentSession, type WakuClient } from '@waku/client'
+import { createFollowUpStore } from '../src/follow-up-store'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
 import { activateLocalDraft, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
@@ -43,6 +44,66 @@ async function verifySinglePrompt(cwd: string, text: string) {
   )
   equal(starts.length, 1)
   equal(starts[0].params.input[0].text, text)
+}
+
+export async function checkStoppedQueue(client: WakuClient, directory: string, repository: string, storage: Storage) {
+  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
+  const project = await addProject(client, repository)
+  const { task } = prepareNewTask(newTask(project.id), 'Stopped question')
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'interrupted', interruption: 'you' }))
+  const first = { id: crypto.randomUUID(), content: 'Keep parked', created_at: task.created_at }
+  const selected = { ...first, id: crypto.randomUUID(), content: 'Wait for legacy steer' }
+  const steer = { ...first, id: crypto.randomUUID(), content: 'Steer this turn' }
+  task.queued_messages = [first, selected, steer]
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  equal(saved.type, 'taskStateSaved')
+  const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+  const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
+  queue.setClient(client)
+  try {
+    await queue.refresh(task.id)
+    const message = queue.queues[task.id]?.find(row => row.id === selected.id)
+    ok(message && !message.durable)
+    await queue.steer(task.id, message.id, message)
+    let steered = false
+    const deadline = Date.now() + 10000
+    while (true) {
+      const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
+      ok(reply.type === 'session' && reply.session)
+      if (!steered && sessionAcceptsImmediateSteer(reply.session)) {
+        await queue.steer(task.id, steer.id)
+        steered = true
+      }
+      if (reply.session.turns.at(-1)?.status === 'completed') {
+        ok(steered)
+        break
+      }
+      if (Date.now() > deadline) throw new Error('The selected legacy follow-up did not finish.')
+      await Bun.sleep(50)
+    }
+  } finally {
+    queue.setClient(null)
+    if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+  return async (reader: WakuClient) => {
+    const reply = await reader.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(reply.type === 'session' && reply.session)
+    equal(reply.session.turns.length, 2)
+    equal(reply.session.messages.filter(row => row.id === selected.id && row.content === selected.content).length, 1)
+    equal(reply.session.messages.filter(row => row.id === steer.id && row.content === steer.content).length, 1)
+    equal(reply.session.queued_messages?.length, 1)
+    equal(reply.session.queued_messages[0]?.id, first.id)
+    await verifySinglePrompt(repository, selected.content)
+    const log = await readFile(join(repository, 'received.jsonl'), 'utf8')
+    const steers = log.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'turn/steer')
+    equal(steers.length, 1)
+    equal(steers[0].params.input[0].text, steer.content)
+  }
 }
 
 export async function checkFirstPrompt(

@@ -1,6 +1,6 @@
 import { isQueueContinuation } from './follow-up-card'
 import { checkManagedQueue } from './managed-chats'
-import { nextContinuation } from './continue-turn'
+import { nextContinuation, userStopped } from './continue-turn'
 import { pauseNativeGoalForDecision } from './goal-command'
 import { forgetStatus, witnessStatus } from './status-store'
 import { forgetPredictions, witnessTurn } from './next-action'
@@ -1075,12 +1075,15 @@ export function createFollowUpStore(
       if (result.type !== 'session' || result.session?.id !== taskId)
         throw new Error('The queued task is unavailable.')
       const task = result.session
-      if (!message.durable) await checkManagedQueue(owner, task, 'employee')
+      const employee = !message.durable && task.boss_managed
+      if (employee) await checkManagedQueue(owner, task, 'employee')
+      else if (!message.durable && (!userStopped(task) || task.incognito || task.planning || task.quarantined))
+        throw new Error('The queued prompt or task changed. Check the queue before sending.')
       check()
       await beforeDispatch(taskId)
       check()
       await sendPrompt(owner, task, message.content, () => observe(task, owner), message,
-        undefined, [], false, undefined, undefined, check, undefined, false, message.durable ? 'manual' : 'employee')
+        undefined, [], false, undefined, undefined, check, undefined, false, employee ? 'employee' : 'manual')
       if (binding !== generation) return
       paused.delete(id)
       state$.errors[taskId] = undefined
@@ -1126,17 +1129,18 @@ export function createFollowUpStore(
         if (request !== generation) throw new Error('The daemon connection changed.')
       }
       const isSavedSteer = (item: QueuedMessage) =>
-        item.id === id && (item.durable || task.boss_managed) && !item.hidden &&
+        item.id === id && !task.incognito && !item.hidden &&
         (item.source === undefined || item.source === 'user')
       const message = temporary ?? task.queued_messages?.find(isSavedSteer)
       if (!message) throw new Error('The follow-up is no longer queued.')
-      // Boss steers must match the exact saved payload. Unlike durable
-      // entries, the daemon validates their text as well as their ID.
-      // Older queue entries may not have a separate display representation.
-      // The daemon cannot amend a durable entry, so keep their original prompt
-      // until delivery rather than exposing an expanded reference in the chat.
+      const listed = state$.queues[taskId]?.find(item => item.id === id)
+      if (!temporary && listed && (!!listed.durable !== !!message.durable || fingerprint(listed) !== fingerprint(message)))
+        throw new Error('The follow-up changed. Review the queue before steering.')
+      // The daemon matches client-owned prompts by payload and durable ones
+      // by ID. Preserve legacy text even when a work item could expand.
+      // Preserve the original prompt if there is no separate display text.
       const providerPrompt =
-        task.boss_managed || message.display_content == null
+        task.boss_managed || (!temporary && !message.durable) || message.display_content == null
           ? message.content
           : await expandKnownTaskWorkItems(current, task, message.content)
       if (client !== current || request !== generation) throw new Error('The daemon connection changed.')
@@ -1157,12 +1161,12 @@ export function createFollowUpStore(
       const latest = await loadComposerTarget(current, task, true)
       if (request !== generation || !current.connected) throw new Error('The daemon connection changed.')
       checkMutation(taskId)
-      if (!!latest.boss_managed !== !!task.boss_managed || (latest.boss_managed && (latest.planning || latest.quarantined)))
+      if (!!latest.boss_managed !== !!task.boss_managed || latest.quarantined || (latest.boss_managed && latest.planning))
         throw new Error('This task no longer accepts follow-ups.')
       const saved = temporary
         ? temporaryQueues.get(taskId)?.find((item) => item.id === id)
         : latest.queued_messages?.find(isSavedSteer)
-      if (!saved || fingerprint(saved) !== fingerprint(message))
+      if (!saved || !!saved.durable !== !!message.durable || fingerprint(saved) !== fingerprint(message))
         throw new Error('The follow-up changed. Review the queue before steering.')
       if (!sessionAcceptsImmediateSteer(latest))
         throw new SteerNotReadyError('The task cannot accept a steer yet. The follow-up remains queued.')
