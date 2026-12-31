@@ -33,6 +33,11 @@ func (b *CandidateSettingsBackend) ComputerUseExperiment() (bool, error) {
 	return cfg.Experiment, err
 }
 
+func (b *CandidateSettingsBackend) SavedComputerUse() (bool, error) {
+	cfg, _, err := b.computerSettings()
+	return cfg.Enabled && cfg.Experiment, err
+}
+
 func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, request transport.Request, agent, kind string) (json.RawMessage, error) {
 	fields, err := exactObject(request.Command, "type", "code", "title", "timeoutMs", "request")
 	if err != nil {

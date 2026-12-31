@@ -145,6 +145,14 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 		Provider: columns.Provider, Model: columns.Model, ReasoningEffort: columns.ReasoningEffort,
 		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true, AutomationNewTask: newTask,
 	}
+	// Cold launches have no desktop start envelope. Rust resolves their
+	// computer setting from the current daemon document.
+	if b.Start != nil && b.Start.SavedComputerUse != nil {
+		opts.ComputerUse, err = b.Start.SavedComputerUse()
+		if err != nil {
+			return err
+		}
+	}
 	if err := restoreSavedLaunchOptions(&opts, row); err != nil {
 		return err
 	}

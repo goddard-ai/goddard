@@ -23,6 +23,7 @@ type StableStartConfig struct {
 	launchComputer        func(context.Context, string) (*computerKernel, string, error)
 	LaunchSubagents       func(string) (subagents.Choices, error)
 	ComputerUseExperiment func() (bool, error)
+	SavedComputerUse      func() (bool, error)
 	Manager               *storage.StableRuntimeManager
 	Root, Credential      string
 	Hello                 runtimeipc.ClientHello

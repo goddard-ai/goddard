@@ -467,7 +467,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
-			Context: runtimeCtx, IngressBackend: runtime, ComputerUseExperiment: settings.ComputerUseExperiment, PersistentCodex: persistentCodex,
+			Context: runtimeCtx, IngressBackend: runtime, ComputerUseExperiment: settings.ComputerUseExperiment, SavedComputerUse: settings.SavedComputerUse, PersistentCodex: persistentCodex,
 			EnsureOpenCode: func(ctx context.Context) error {
 				if !probe.EnsureOpenCodeService(ctx, executables.OpenCode) {
 					return errors.New("OpenCode service unavailable")
