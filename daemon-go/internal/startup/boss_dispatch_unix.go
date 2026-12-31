@@ -94,15 +94,22 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			var roster struct {
-				SessionID string
-				Identity  struct{ ID string }
+				boss.CoordinatorRoster
+				Identity struct{ ID string }
 			}
-			if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task {
+			if err := json.Unmarshal(raw, &roster); err != nil {
 				return errors.New("desktop runtime access requires the active Boss chat")
 			}
 			var project string
-			if err := conn.QueryRowContext(ctx, `SELECT project_id FROM sessions WHERE id=? AND boss_managed=1`, task).Scan(&project); err != nil {
+			var planning sql.NullString
+			if err := conn.QueryRowContext(ctx, `SELECT project_id, planning FROM sessions WHERE id=? AND boss_managed=1`, task).Scan(&project, &planning); err != nil {
 				return err
+			}
+			if roster.SessionID != task {
+				var marker struct{ PlanFile string }
+				if json.Unmarshal([]byte(planning.String), &marker) != nil || marker.PlanFile == "" || marker.PlanFile != roster.PlanFile(task) {
+					return errors.New("desktop runtime access requires the active Boss chat or a registered planning session")
+				}
 			}
 			if project != roster.Identity.ID {
 				return errors.New("Boss chat project changed")
@@ -135,6 +142,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if err != nil {
 			return "", err
 		}
+		var roster struct{ SessionID string }
+		if err := json.Unmarshal(raw, &roster); err != nil {
+			return "", err
+		}
+		if task != roster.SessionID {
+			return prefix, nil
+		}
 		projects, sessions := runtime.Sessions.CatalogSnapshot()
 		names := make(map[string]string, len(projects))
 		for _, project := range projects {
@@ -156,12 +170,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		if err != nil {
 			return "", nil, err
 		}
-		var roster struct{ SessionID string }
+		var roster boss.CoordinatorRoster
 		if err = json.Unmarshal(raw, &roster); err != nil {
 			return "", nil, err
 		}
 		var prefix string
-		if roster.SessionID == task {
+		if roster.SessionID == task || roster.PlanFile(task) != "" {
 			prefix, err = coordinatorContext(raw, task)
 		} else {
 			prefix, err = boss.QueuedEmployeePersonaPrefix(raw, task)
@@ -254,14 +268,14 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err != nil {
 				return nil, err
 			}
-			var roster struct{ SessionID string }
+			var roster boss.CoordinatorRoster
 			if len(raw) == 0 {
 				return nil, nil
 			}
 			if err := json.Unmarshal(raw, &roster); err != nil {
 				return nil, err
 			}
-			if roster.SessionID != task {
+			if roster.SessionID != task && roster.PlanFile(task) == "" {
 				return nil, nil
 			}
 			row, err := runtime.Sessions.Get(task)

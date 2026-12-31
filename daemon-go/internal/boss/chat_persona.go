@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -12,10 +13,33 @@ type promptPersona struct {
 	ID, Name, Markdown string
 	PinnedFiles        []string
 }
+type CoordinatorRoster struct {
+	SessionID string
+	Planning  []struct {
+		SessionID, PlanFile, Idea string
+		FinalizedAt               *uint64
+	}
+}
+
+func (r CoordinatorRoster) PlanFile(task string) string {
+	for _, plan := range r.Planning {
+		if plan.SessionID == task {
+			return plan.PlanFile
+		}
+	}
+	return ""
+}
+
+func PlanStorageContext(files, name string) string {
+	absolute := filepath.Join(files, name)
+	return fmt.Sprintf(planStorage, name, absolute, name, absolute)
+}
+
 type promptRoster struct {
-	SessionID, PersonaID, EmployeePersonaID string
-	Identity                                struct{ Name string }
-	Personas                                []promptPersona
+	CoordinatorRoster
+	PersonaID, EmployeePersonaID string
+	Identity                     struct{ Name string }
+	Personas                     []promptPersona
 }
 
 func (r promptRoster) persona(id string) *promptPersona {
@@ -42,15 +66,30 @@ func CoordinatorPersonaPrefix(raw json.RawMessage, task, files string) (string, 
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return "", err
 	}
-	if r.SessionID != task || task == "" {
+	if task == "" || (r.SessionID != task && r.PlanFile(task) == "") {
 		return "", errors.New("desktop runtime access requires the active Boss chat")
 	}
 	p := r.persona(r.PersonaID)
 	if p == nil {
 		return "", errors.New("active Boss persona is unavailable")
 	}
-	role := fmt.Sprintf(coordinatorRole, r.Identity.Name, r.PersonaID, files) + instructionGuidance
-	return personaBlock(p.Markdown, role, p.PinnedFiles, ""), nil
+	role := fmt.Sprintf(coordinatorRole, r.Identity.Name, r.PersonaID, files)
+	if r.SessionID == task {
+		return personaBlock(p.Markdown, role+instructionGuidance, p.PinnedFiles, ""), nil
+	}
+	for _, plan := range r.Planning {
+		if plan.SessionID != task {
+			continue
+		}
+		if plan.FinalizedAt != nil {
+			role += fmt.Sprintf(frozenRole, plan.PlanFile)
+		} else {
+			role += fmt.Sprintf(draftRole, plan.Idea, plan.PlanFile)
+		}
+		role += "\n" + PlanStorageContext(files, plan.PlanFile)
+		return personaBlock(p.Markdown, role, p.PinnedFiles, filepath.Join(filepath.Dir(files), "workspace")), nil
+	}
+	return "", errors.New("planning session is unavailable")
 }
 
 func (r promptRoster) employeeInstructions(id string) string {

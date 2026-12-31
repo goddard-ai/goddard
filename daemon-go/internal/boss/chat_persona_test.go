@@ -40,3 +40,19 @@ func TestEmployeePersonaPrefix(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPlanningPersonaPrefix(t *testing.T) {
+	raw := json.RawMessage(`{"sessionId":"chat","personaId":"owner","personas":[{"id":"owner","markdown":"Boss instructions"}],"planning":[{"sessionId":"draft","idea":"Design","planFile":"plans/new.md"},{"sessionId":"approved","planFile":"plans/old.md","finalizedAt":1}]}`)
+	for task, want := range map[string]string{"draft": "your role is product designer", "approved": "finalized and frozen", "chat": "Temporary user obligations"} {
+		prefix, err := CoordinatorPersonaPrefix(raw, task, "/boss/files")
+		if err != nil || !strings.Contains(prefix, want) || !strings.Contains(prefix, "Boss instructions") {
+			t.Fatalf("%s: %v %s", task, err, prefix)
+		}
+		if task != "chat" && (!strings.Contains(prefix, "/boss/files/plans/") || !strings.Contains(prefix, "Project context: /boss/workspace") || strings.Contains(prefix, instructionGuidance)) {
+			t.Fatalf("wrong planner context: %s", prefix)
+		}
+	}
+	if _, err := CoordinatorPersonaPrefix(raw, "employee", "/boss/files"); err == nil {
+		t.Fatal("employee received coordinator authority")
+	}
+}
