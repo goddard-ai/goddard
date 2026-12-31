@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -119,7 +120,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	}
 	var launch map[string]any
 	switch opts.Provider {
-	case "devin":
+	case "devin", "goose":
 		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
@@ -127,6 +128,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			return nil, err
 		}
 		launch = map[string]any{"cwd": opts.CWD}
+		if opts.Provider == "goose" {
+			if !filepath.IsAbs(opts.Binary) {
+				return nil, errors.New("stable Goose requires an absolute executable path")
+			}
+			launch["binary"] = opts.Binary
+		}
 	case "codex":
 		if opts.Binary == "" {
 			return nil, errors.New("stable Codex binary is required")
@@ -170,6 +177,8 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	return json.Marshal(launch)
 }
 
+func stableACPProvider(provider string) bool { return provider == "devin" || provider == "goose" }
+
 // ValidateStableProviderMode checks an agent's inherited permissions before
 // creating its task or checkout. Admission still checks the saved selection.
 func ValidateStableProviderMode(provider, mode string) error {
@@ -177,8 +186,11 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
-	case "devin":
+	case "devin", "goose":
 		if mode != "ask" {
+			if provider == "goose" {
+				return errors.New("stable Goose requires supervised mode")
+			}
 			return errors.New("stable Devin requires supervised mode")
 		}
 		return nil

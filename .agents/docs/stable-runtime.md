@@ -312,8 +312,17 @@ projection and watcher build/run lane integration remain independent
 qualification gates.
 
 
-The production executable now registers Codex and the landed Devin factory
-(using an explicit trusted binary or startup PATH). Hello includes the protocol
+The production host registers Codex and discovers ACP executables at startup.
+Devin uses its explicit binary or the startup PATH. The Go daemon can also
+launch supervised Goose sessions through the shared ACP adapter. Set
+`WAKU_RUNTIME_GOOSE_BINARY` to an absolute path or put `goose` on the host's
+PATH. The selected executable must resolve to the same path as the host's
+registered binary. Goose runs with the `acp` subcommand. The host keeps
+the provider identity fixed through configuration changes and reconnects.
+A daemon restart can reattach to that live session. Importing an earlier
+Goose session by cursor remains unsupported.
+
+Hello includes the protocol
 range, runtime package version plus immutable executable SHA256, and declared
 adapter ABI versions. A compatible existing instance missing a required provider
 adapter is preserved and requires explicit drain, never automatic replacement.

@@ -279,7 +279,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		}
 		turn := jsonString(body["turnId"])
 		sessionScopedACP := false
-		if columns.Provider == "devin" && jsonString(body["kind"]) == "turnDelta" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
+		if stableACPProvider(columns.Provider) && jsonString(body["kind"]) == "turnDelta" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
 			update, err := strictFields(body["delta"], "sessionUpdate")
 			if err != nil {
 				return columns, nil, err
@@ -618,7 +618,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				body["delta"], _ = json.Marshal(codex.text)
 			}
 		}
-		if jsonString(body["kind"]) == "turnDelta" && columns.Provider == "devin" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
+		if jsonString(body["kind"]) == "turnDelta" && stableACPProvider(columns.Provider) && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
 			fields, err := strictFields(body["delta"], "sessionUpdate", "used", "max", "limit", "size", "contextWindow", "context_window", "availableCommands", "title", "currentModeId", "configOptions")
 			if err != nil {
 				return columns, nil, err
@@ -768,7 +768,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				continue
 			}
 		}
-		if jsonString(body["kind"]) == "turnDelta" && columns.Provider == "devin" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
+		if jsonString(body["kind"]) == "turnDelta" && stableACPProvider(columns.Provider) && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
 			if projection == nil {
 				return columns, nil, errors.New("stable activity requires attachment state")
 			}
@@ -1372,7 +1372,7 @@ func stableSetBlockActivities(block map[string]json.RawMessage, activities []map
 	block["content"], _ = json.Marshal(map[string]any{"kind": "activities", "data": activities})
 }
 
-// stableTextDelta implements the ACP agent-message chunk path used by Devin.
+// stableTextDelta implements the ACP agent-message chunk path used by the stable host.
 // Other native updates include tools, reasoning and metadata and must not be
 // silently consumed until their effects are ported.
 func stableTextDelta(provider string, raw json.RawMessage) (string, bool, error) {
@@ -1387,7 +1387,7 @@ func stableTextDelta(provider string, raw json.RawMessage) (string, bool, error)
 		}
 		return text, true, nil
 	}
-	if provider != "devin" {
+	if !stableACPProvider(provider) {
 		return "", false, errors.New("native runtime delta is not yet supported")
 	}
 	fields, err := strictFields(trimmed, "sessionUpdate", "content")
@@ -1466,7 +1466,7 @@ func stableTextRejoins(previous, delta string) bool {
 
 func stableACPThought(provider string, raw json.RawMessage) (string, bool, error) {
 	trimmed := bytes.TrimSpace(raw)
-	if provider != "devin" || len(trimmed) == 0 || trimmed[0] != '{' {
+	if !stableACPProvider(provider) || len(trimmed) == 0 || trimmed[0] != '{' {
 		return "", false, nil
 	}
 	fields, err := strictFields(trimmed, "sessionUpdate", "content")

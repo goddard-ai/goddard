@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -16,21 +17,27 @@ import (
 // Exercise the shipping ACP adapter with the runtime crate's deterministic
 // peer. No installed CLI, user profile, or service credentials are needed.
 func TestCandidateDevinACP(t *testing.T) {
-	t.Run("manual", func(t *testing.T) { testDevinACP(t, false) })
-	t.Run("readonly", func(t *testing.T) { testDevinACP(t, true) })
+	t.Run("manual", func(t *testing.T) { testSupervisedACP(t, "devin", false) })
+	t.Run("readonly", func(t *testing.T) { testSupervisedACP(t, "devin", true) })
 }
 
-func testDevinACP(t *testing.T, readonly bool) {
+func TestCandidateGooseACP(t *testing.T) {
+	t.Run("manual", func(t *testing.T) { testSupervisedACP(t, "goose", false) })
+	t.Run("readonly", func(t *testing.T) { testSupervisedACP(t, "goose", true) })
+}
+
+func testSupervisedACP(t *testing.T, provider string, readonly bool) {
 	host := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
 	}
 	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
-	binary := filepath.Join(home, "devin")
+	binary := filepath.Join(home, provider)
 	raw, err := os.ReadFile("../../../crates/waku-runtime-devin/src/fixture.py")
 	if err != nil {
 		t.Fatal(err)
 	}
+	raw = bytes.Replace(raw, []byte("pending = None"), []byte("assert sys.argv[1:] == ['acp']\npending = None"), 1)
 	if readonly {
 		raw = bytes.Replace(raw, []byte(`"title": "controlled tool"`), []byte(`"title": "controlled tool", "kind":"execute", "rawInput":{"command":"goddard-agent read task"}`), 1)
 	}
@@ -39,10 +46,17 @@ func testDevinACP(t *testing.T, readonly bool) {
 	}
 	runtimeRoot := filepath.Join(root, "host")
 	for key, value := range map[string]string{
-		"HOME": home, "SHELL": "/bin/sh", "GODDARD_DEV_DATA_DIR": root, "GODDARD_DAEMON_TOKEN": "isolated-devin", "WAKU_RUNTIME_HOST_BIN": host,
-		"WAKU_STABLE_RUNTIME_ROOT": runtimeRoot, "WAKU_RUNTIME_DEVIN_BINARY": binary, "GODDARD_AGENT_CLI_BINARY": "", "GODDARD_TEST_BOSS_AGENT_HELPER": "",
+		"HOME": home, "SHELL": "/bin/sh", "GODDARD_DEV_DATA_DIR": root, "GODDARD_DAEMON_TOKEN": "isolated-acp", "WAKU_RUNTIME_HOST_BIN": host,
+		"WAKU_STABLE_RUNTIME_ROOT": runtimeRoot, "WAKU_RUNTIME_" + strings.ToUpper(provider) + "_BINARY": binary, "GODDARD_AGENT_CLI_BINARY": "", "GODDARD_TEST_BOSS_AGENT_HELPER": "",
 	} {
 		t.Setenv(key, value)
+	}
+	if provider == "goose" && readonly {
+		// Exercise normal PATH discovery as well as the explicit host override.
+		if err := os.Unsetenv("WAKU_RUNTIME_GOOSE_BINARY"); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -108,11 +122,11 @@ func testDevinACP(t *testing.T, readonly bool) {
 		}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider": "devin", "model": "model-a", "runtime_mode": "ask", "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "provider": provider, "model": "model-a", "runtime_mode": "ask", "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": "devin", "binary": binary, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "model-a"}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": "ask", "computerUseEnabled": false, "model": "model-a"}}
 	send(start)
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
@@ -123,7 +137,7 @@ func testDevinACP(t *testing.T, readonly bool) {
 			opts := map[string]any{"mode": "ask", "model": "model-b", "reasoningEffort": "high"}
 			send(map[string]any{"type": "applyOptions", "options": opts})
 			cmd["type"] = "promptWithConfiguration"
-			cmd["configuration"] = map[string]any{"provider": "devin", "options": opts}
+			cmd["configuration"] = map[string]any{"provider": provider, "options": opts}
 		}
 		send(cmd)
 		if i == 0 && readonly {
@@ -155,7 +169,7 @@ func testDevinACP(t *testing.T, readonly bool) {
 				read()
 			}
 			if permission != original {
-				t.Fatal("Devin input request changed after daemon restart")
+				t.Fatal("ACP input request changed after daemon restart")
 			}
 			send(map[string]any{"type": "cancelUserInput", "requestId": permission})
 		} else {

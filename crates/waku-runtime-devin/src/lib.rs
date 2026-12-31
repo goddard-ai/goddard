@@ -1,4 +1,4 @@
-//! Devin's original ACP connection, owned by the stable host rather than a controller.
+//! Supervised ACP sessions for Devin and Goose, owned by the stable host.
 //!
 //! Admission creates a fresh session. Reattachment never calls session/new or
 //! resume: controllers attach to the host's journal, not to this transport.
@@ -35,12 +35,25 @@ use waku_runtime::contract::{
 
 /// Trusted executable selection belongs to the pinned runtime, not admission data.
 #[derive(Clone)]
-pub struct DevinFactory {
+pub struct AcpFactory {
+    provider: &'static str,
     binary: PathBuf,
 }
-impl DevinFactory {
+/// Existing callers construct the Devin adapter with DevinFactory::new.
+pub type DevinFactory = AcpFactory;
+
+impl AcpFactory {
     pub fn new(binary: PathBuf) -> Self {
-        Self { binary }
+        Self {
+            provider: "devin",
+            binary,
+        }
+    }
+    pub fn goose(binary: PathBuf) -> Self {
+        Self {
+            provider: "goose",
+            binary,
+        }
     }
 }
 
@@ -92,6 +105,7 @@ struct State {
     configuring: bool,
 }
 struct Shared {
+    provider: &'static str,
     state: Mutex<State>,
     sink: Mutex<Option<SyncSender<ProviderEvent>>>,
     stop: smol::channel::Sender<()>,
@@ -133,13 +147,30 @@ impl Shared {
     }
 }
 
-impl AdapterFactory for DevinFactory {
+impl AdapterFactory for AcpFactory {
     fn spawn(&self, ctx: SessionContext) -> Result<Box<dyn AdapterHandle>, SpawnError> {
-        if ctx.adapter != "devin" {
-            return Err(SpawnError("not a Devin admission".into()));
+        if ctx.adapter != self.provider {
+            return Err(SpawnError("ACP adapter does not match admission".into()));
         }
-        let launch: Launch = serde_json::from_value(ctx.launch)
-            .map_err(|_| SpawnError("invalid Devin launch; expected absolute cwd only".into()))?;
+        let mut payload = ctx.launch;
+        if self.provider == "goose" {
+            // The controller asserts its selection. It must never cause the
+            // pinned host to run a different executable from its registry.
+            let selected = payload.as_object_mut().and_then(|obj| obj.remove("binary"));
+            let canonical = selected
+                .as_ref()
+                .and_then(Value::as_str)
+                .map(std::path::Path::new)
+                .filter(|path| path.is_absolute())
+                .and_then(|path| path.canonicalize().ok());
+            if canonical.as_ref() != Some(&self.binary) {
+                return Err(SpawnError(
+                    "Goose binary does not match the runtime host".into(),
+                ));
+            }
+        }
+        let launch: Launch = serde_json::from_value(payload)
+            .map_err(|_| SpawnError("invalid ACP launch; expected absolute cwd only".into()))?;
         if !self.binary.is_absolute()
             || self.binary.to_str().is_none()
             || !launch.cwd.is_absolute()
@@ -147,25 +178,26 @@ impl AdapterFactory for DevinFactory {
             || !launch.cwd.is_dir()
         {
             return Err(SpawnError(
-                "Devin executable and existing cwd must be absolute".into(),
+                "ACP executable and existing cwd must be absolute".into(),
             ));
         }
-        // Model/effort mapping must use Devin's advertised option values; do not
+        // Model/effort mapping must use the provider's advertised option values; do not
         // claim the provider activated a requested configuration by echoing it.
         if ctx
             .requested
             .provider
             .as_deref()
-            .is_some_and(|p| p != "devin")
+            .is_some_and(|p| p != self.provider)
             || !ctx.requested.options.is_null()
         {
             return Err(SpawnError(
-                "Devin configuration requires provider devin and null options".into(),
+                "ACP configuration requires matching provider and null options".into(),
             ));
         }
         let (commands, rx) = smol::channel::bounded(8);
         let (stop, stop_rx) = smol::channel::bounded(1);
         let shared = Arc::new(Shared {
+            provider: self.provider,
             state: Mutex::new(State {
                 turn: None,
                 permissions: HashMap::new(),
@@ -187,7 +219,7 @@ impl AdapterFactory for DevinFactory {
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
         let worker = shared.clone();
         let binary = self.binary.clone();
-        std::thread::Builder::new().name("runtime-devin-acp".into()).spawn(move || {
+        std::thread::Builder::new().name(format!("runtime-{}-acp",self.provider)).spawn(move || {
             let result = smol::block_on(run_owned(binary, launch, ctx.requested, rx, stop_rx, worker.clone(), ready_tx));
             worker.live.store(false, Ordering::Release);
             let mut state = worker.state.lock().unwrap();
@@ -197,7 +229,7 @@ impl AdapterFactory for DevinFactory {
             if let Err(_error) = result {
                 // SDK errors may include captured stderr/credentials. Keep raw
                 // provider diagnostics out of the public journal.
-                worker.emit(ProviderEvent::ProviderFailed { detail: "Devin ACP connection failed; pending delivery/outcome remains uncertain".into() });
+                worker.emit(ProviderEvent::ProviderFailed { detail: "ACP connection failed; pending delivery/outcome remains uncertain".into() });
             }
             drop(state);
             // An unobserved child exit must stay Stopping, including in the
@@ -213,43 +245,44 @@ impl AdapterFactory for DevinFactory {
                 } else if worker.stopping.load(Ordering::Acquire) && worker.ended.load(Ordering::Acquire) {
                     TerminateReason::Requested
                 } else {
-                    TerminateReason::Interrupted { detail: "Devin connection lost; unresolved delivery and external work remain uncertain".into() }
+                    TerminateReason::Interrupted { detail: "ACP connection lost; unresolved delivery and external work remain uncertain".into() }
                 };
                 let _ = sink.send(ProviderEvent::Terminated { reason });
             }
-        }).map_err(|e| SpawnError(format!("cannot start Devin worker: {e}")))?;
+        }).map_err(|e| SpawnError(format!("cannot start ACP worker: {e}")))?;
         match ready_rx.recv_timeout(Duration::from_secs(30)) {
             Ok(()) if shared.live.load(Ordering::Acquire) => {
-                Ok(Box::new(DevinHandle { commands, shared }))
+                Ok(Box::new(AcpHandle { commands, shared }))
             }
             _ => {
                 shared.commands.close();
                 let _ = shared.stop.try_send(());
-                Err(SpawnError("Devin ACP initialization failed or timed out; no recovery session was substituted".into()))
+                Err(SpawnError(
+                    "ACP initialization failed or timed out; no recovery session was substituted"
+                        .into(),
+                ))
             }
         }
     }
 }
 
-struct DevinHandle {
+struct AcpHandle {
     commands: smol::channel::Sender<Command>,
     shared: Arc<Shared>,
-}
-fn refused(detail: &str) -> DispatchOutcome {
-    DispatchOutcome::Rejected {
-        code: "devinUnavailable".into(),
-        detail: detail.into(),
-    }
 }
 fn uncertain(detail: &str) -> DispatchOutcome {
     DispatchOutcome::Unknown {
         detail: detail.into(),
     }
 }
-impl AdapterHandle for DevinHandle {
+impl AdapterHandle for AcpHandle {
     fn dispatch(&mut self, action: &CanonicalAction) -> DispatchOutcome {
+        let refused = |detail: &str| DispatchOutcome::Rejected {
+            code: format!("{}Unavailable", self.shared.provider),
+            detail: detail.into(),
+        };
         if !self.alive() {
-            return refused("Devin transport is not live");
+            return refused("ACP transport is not live");
         }
         let mut state = self.shared.state.lock().unwrap();
         match action {
@@ -259,13 +292,13 @@ impl AdapterHandle for DevinHandle {
                 input,
             } => {
                 let Some(text) = input.as_str() else {
-                    return refused("Devin input must be a text string");
+                    return refused("ACP input must be a text string");
                 };
                 if text.len() > 256 * 1024 {
-                    return refused("Devin text input exceeds bounded command intake");
+                    return refused("ACP text input exceeds bounded command intake");
                 }
                 if state.turn.is_some() || state.configuring {
-                    return refused("Devin already has an unresolved turn");
+                    return refused("ACP already has an unresolved turn");
                 }
                 state.turn = Some(Turn {
                     id: *turn_id,
@@ -283,7 +316,7 @@ impl AdapterHandle for DevinHandle {
                     .is_err()
                 {
                     state.turn = None;
-                    return refused("Devin command intake closed or full before dispatch");
+                    return refused("ACP command intake closed or full before dispatch");
                 }
                 uncertain(
                     "queued on original ACP connection; provider acceptance requires turn evidence",
@@ -294,12 +327,12 @@ impl AdapterHandle for DevinHandle {
                 resolution,
             } => {
                 if resolution.to_string().len() > 256 * 1024 {
-                    return refused("Devin response exceeds bounded command intake");
+                    return refused("ACP response exceeds bounded command intake");
                 }
                 if let Some((_, schema)) = state.inputs.get(request_id) {
                     if !valid_input_response(schema, resolution) {
                         return refused(
-                            "Devin input response requires original primitive field types and offered enum values",
+                            "ACP input response requires original primitive field types and offered enum values",
                         );
                     }
                     if self
@@ -310,7 +343,7 @@ impl AdapterHandle for DevinHandle {
                         })
                         .is_err()
                     {
-                        return refused("Devin input answer intake closed or full");
+                        return refused("ACP input answer intake closed or full");
                     }
                     return uncertain(
                         "ACP input responder delivery has no consumption acknowledgement; never resend",
@@ -320,7 +353,7 @@ impl AdapterHandle for DevinHandle {
                     return refused("permission resolution requires optionId");
                 };
                 let Some((_, options)) = state.permissions.get(request_id) else {
-                    return refused("no original Devin responder remains");
+                    return refused("no original ACP responder remains");
                 };
                 if !options.iter().any(|id| id == option) {
                     return refused("optionId was not offered by this request");
@@ -333,7 +366,7 @@ impl AdapterHandle for DevinHandle {
                     })
                     .is_err()
                 {
-                    return refused("Devin answer intake closed or full");
+                    return refused("ACP answer intake closed or full");
                 }
                 uncertain(
                     "ACP responder delivery has no provider-consumption acknowledgement; never resend",
@@ -342,12 +375,12 @@ impl AdapterHandle for DevinHandle {
             CanonicalAction::Reconfigure { revision, target } => {
                 if state.turn.is_some() || state.configuring || *revision <= state.revision {
                     return refused(
-                        "Devin configuration requires an idle session and newer revision",
+                        "ACP configuration requires an idle session and newer revision",
                     );
                 }
-                if config_writes(&state.config, target).is_err() {
+                if config_writes(self.shared.provider, &state.config, target).is_err() {
                     return refused(
-                        "Devin configuration must use advertised model/effort values and null options",
+                        "ACP configuration must use advertised model/effort values and null options",
                     );
                 }
                 if self
@@ -358,12 +391,12 @@ impl AdapterHandle for DevinHandle {
                     })
                     .is_err()
                 {
-                    return refused("Devin configuration intake closed or full");
+                    return refused("ACP configuration intake closed or full");
                 }
                 state.configuring = true;
                 uncertain("configuration queued; activation requires original provider response")
             }
-            _ => refused("action not supported by Devin adapter"),
+            _ => refused("action not supported by ACP adapter"),
         }
     }
     fn cancel(&mut self, turn_id: Uuid) -> CancelOutcome {
@@ -373,7 +406,7 @@ impl AdapterHandle for DevinHandle {
         }
         if self.commands.try_send(Command::Cancel(turn_id)).is_err() {
             return CancelOutcome::Failed {
-                detail: "Devin cancel intake closed or full".into(),
+                detail: "ACP cancel intake closed or full".into(),
             };
         }
         CancelOutcome::Unknown {
@@ -390,7 +423,7 @@ impl AdapterHandle for DevinHandle {
             Termination::Confirmed
         } else {
             Termination::Unconfirmed {
-                detail: "Devin cancellation/teardown requested; child exit not yet observed".into(),
+                detail: "ACP cancellation/teardown requested; child exit not yet observed".into(),
             }
         }
     }
@@ -402,7 +435,7 @@ impl AdapterHandle for DevinHandle {
     fn offline_matrix(&self) -> OfflineMatrix {
         OfflineMatrix {
             native_ops: vec![
-                "Devin-native tools under provider defaults; grant mapping unqualified".into(),
+                "ACP-native tools under provider defaults; grant mapping unqualified".into(),
             ],
             revocation: Enforcement::Unavailable,
             callback_deadline: DeadlineBound::Unmeasured,
@@ -411,7 +444,7 @@ impl AdapterHandle for DevinHandle {
         }
     }
 }
-impl Drop for DevinHandle {
+impl Drop for AcpHandle {
     fn drop(&mut self) {
         let _ = self.terminate();
     }
@@ -548,7 +581,7 @@ async fn run_owned(
         [
             "-c".into(),
             GUARDIAN.into(),
-            "goddard-runtime-devin".into(),
+            format!("goddard-runtime-{}", shared.provider),
             std::process::id().to_string(),
             "/usr/bin/env".into(),
         ]
@@ -700,11 +733,12 @@ fn config_option<'a>(
 }
 
 fn config_writes(
+    provider: &str,
     options: &[SessionConfigOption],
     target: &RequestedConfig,
 ) -> Result<Vec<(String, String)>, &'static str> {
-    if target.provider.as_deref().is_some_and(|p| p != "devin") || !target.options.is_null() {
-        return Err("unsupported Devin configuration");
+    if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
+        return Err("unsupported ACP configuration");
     }
     let mut writes = Vec::new();
     for (model, value) in [(true, &target.model), (false, &target.effort)] {
@@ -733,12 +767,13 @@ fn config_writes(
 }
 
 async fn configure(
+    provider: &str,
     connection: &ConnectionTo<Agent>,
     session: &agent_client_protocol::schema::v1::SessionId,
     mut options: Vec<SessionConfigOption>,
     target: &RequestedConfig,
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
-    config_writes(&options, target).map_err(config_error)?;
+    config_writes(provider, &options, target).map_err(config_error)?;
     // Model writes may replace the effort catalog. Revalidate against every
     // returned catalog and verify actual current values before publishing.
     for model in [true, false] {
@@ -749,7 +784,7 @@ async fn configure(
             effort: (!model).then(|| value.clone()),
             ..Default::default()
         };
-        for (id, value) in config_writes(&options, &partial).map_err(config_error)? {
+        for (id, value) in config_writes(provider, &options, &partial).map_err(config_error)? {
             let response = smol::future::race(
                 connection
                     .send_request(SetSessionConfigOptionRequest::new(
@@ -760,25 +795,24 @@ async fn configure(
                     .block_task(),
                 async {
                     smol::Timer::after(Duration::from_secs(10)).await;
-                    Err(config_error("Devin configuration response deadline"))
+                    Err(config_error("ACP configuration response deadline"))
                 },
             )
             .await?;
             options = response.config_options;
         }
     }
-    if !config_writes(&options, target)
+    if !config_writes(provider, &options, target)
         .map_err(config_error)?
         .is_empty()
     {
-        return Err(config_error(
-            "Devin did not activate requested configuration",
-        ));
+        return Err(config_error("ACP did not activate requested configuration"));
     }
     Ok(options)
 }
 
 fn initial_config(
+    provider: &str,
     native_session: &str,
     options: &[agent_client_protocol::schema::v1::SessionConfigOption],
     owned_pid: u32,
@@ -804,7 +838,7 @@ fn initial_config(
             })
     };
     RequestedConfig {
-        provider: Some("devin".into()),
+        provider: Some(provider.into()),
         model: current(SessionConfigOptionCategory::Model, &["model", "models"]),
         effort: current(
             SessionConfigOptionCategory::ThoughtLevel,
@@ -822,7 +856,7 @@ async fn connection(
     shared: Arc<Shared>,
     ready: SyncSender<()>,
 ) -> agent_client_protocol::Result<()> {
-    Client.builder().name("goddard-stable-devin")
+    Client.builder().name(format!("goddard-stable-{}", shared.provider))
         .on_receive_notification({
             let shared = shared.clone();
             async move |update: SessionNotification, _connection| {
@@ -847,7 +881,7 @@ async fn connection(
                 shared.started(&mut state);
                 if state.permissions.len() + state.inputs.len() >= 64 {
                     responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled))?;
-                    shared.emit(ProviderEvent::ProviderFailed { detail: "Devin pending permission capacity exhausted; interrupting transport".into() });
+                    shared.emit(ProviderEvent::ProviderFailed { detail: "ACP pending permission capacity exhausted; interrupting transport".into() });
                     shared.commands.close();
                     let _ = shared.stop.try_send(());
                     return Ok(());
@@ -889,11 +923,11 @@ async fn connection(
         .on_receive_notification({
             let shared = shared.clone();
             async move |notice: UntypedMessage, _connection| {
-                if notice.method().trim_start_matches('_') == "cognition.ai/agent_stopped" {
+                if shared.provider == "devin" && notice.method().trim_start_matches('_') == "cognition.ai/agent_stopped" {
                     let cause = notice.params().get("cause").and_then(Value::as_str);
                     let state = shared.state.lock().unwrap();
                     if cause.is_some_and(|c| c != "complete" && !(c == "cancelled" && state.turn.as_ref().is_some_and(|t| t.cancel_requested))) {
-                        shared.emit(ProviderEvent::ProviderFailed { detail: "Devin reported an external stop; turn outcome uncertain".into() });
+                        shared.emit(ProviderEvent::ProviderFailed { detail: "ACP reported an external stop; turn outcome uncertain".into() });
                         shared.commands.close();
                         let _ = shared.stop.try_send(());
                     }
@@ -904,8 +938,8 @@ async fn connection(
         .connect_with(agent, async move |connection: ConnectionTo<Agent>| {
             connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(ClientCapabilities::new().terminal(false)).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let session = connection.send_request(NewSessionRequest::new(cwd)).block_task().await?;
-            let config = configure(&connection, &session.session_id, session.config_options.unwrap_or_default(), &requested).await?;
-            let effective = initial_config(&session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
+            let config = configure(shared.provider, &connection, &session.session_id, session.config_options.unwrap_or_default(), &requested).await?;
+            let effective = initial_config(shared.provider, &session.session_id.to_string(), &config, shared.owned_pid.load(Ordering::Acquire));
             let session_id = session.session_id;
             {
                 let mut state = shared.state.lock().unwrap();
@@ -933,13 +967,13 @@ async fn connection(
                                 other => {
                                     let detail = match other {
                                         Ok(response) => match response.stop_reason {
-                                            StopReason::MaxTokens => "Devin exhausted its context budget",
-                                            StopReason::Refusal => "Devin refused the turn",
-                                            StopReason::MaxTurnRequests => "Devin exhausted its turn request budget",
-                                            StopReason::Cancelled => "Devin cancelled without this runtime requesting cancellation",
-                                            _ => "Devin reported an unsupported stop reason",
+                                            StopReason::MaxTokens => "ACP exhausted its context budget",
+                                            StopReason::Refusal => "ACP refused the turn",
+                                            StopReason::MaxTurnRequests => "ACP exhausted its turn request budget",
+                                            StopReason::Cancelled => "ACP cancelled without this runtime requesting cancellation",
+                                            _ => "ACP reported an unsupported stop reason",
                                         },
-                                        Err(_) => "Devin prompt response failed; delivery/outcome uncertain",
+                                        Err(_) => "ACP prompt response failed; delivery/outcome uncertain",
                                     };
                                     callback.emit(ProviderEvent::ProviderFailed { detail: detail.into() });
                                     callback.commands.close();
@@ -959,9 +993,9 @@ async fn connection(
                         let options = shared.state.lock().unwrap().config.clone();
                         // A failed/ambiguous multi-write cannot claim the old or new
                         // configuration. End transport rather than silently dispatch.
-                        let options = configure(&connection, &session_id, options, &target).await?;
+                        let options = configure(shared.provider, &connection, &session_id, options, &target).await?;
                         let mut state = shared.state.lock().unwrap();
-                        let effective = initial_config(&session_id.to_string(), &options, shared.owned_pid.load(Ordering::Acquire));
+                        let effective = initial_config(shared.provider, &session_id.to_string(), &options, shared.owned_pid.load(Ordering::Acquire));
                         state.config = options;
                         state.revision = revision;
                         state.configuring = false;

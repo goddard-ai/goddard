@@ -9,7 +9,7 @@ import (
 )
 
 // StableRequestEvent is the client driver-event payload for a retained
-// provider request. InputSchema is retained for constructing a Devin answer;
+// provider request. InputSchema is retained for constructing an ACP answer;
 // it must not be substituted with the displayed questions.
 type StableRequestEvent struct {
 	Kind        string
@@ -91,7 +91,7 @@ func ProjectStableRequest(provider string, opening json.RawMessage) (StableReque
 			return projected, err
 		}
 	}
-	if provider == "devin" {
+	if stableACPProvider(provider) {
 		if _, exists := subject["toolCall"]; exists {
 			var tool map[string]json.RawMessage
 			_ = json.Unmarshal(subject["toolCall"], &tool)

@@ -135,6 +135,25 @@ mod unix {
                         Arc::new(waku_runtime_devin::DevinFactory::new(binary)),
                     );
                 }
+                // Resolve only from the host's startup environment. A controller
+                // cannot choose a different binary in an admission payload.
+                if let Some(binary) = std::env::var_os("WAKU_RUNTIME_GOOSE_BINARY")
+                    .map(PathBuf::from)
+                    .or_else(|| {
+                        std::env::split_paths(&std::env::var_os("PATH")?)
+                            .filter(|dir| dir.is_absolute())
+                            .map(|dir| dir.join("goose"))
+                            .find(|path| path.is_file())
+                    })
+                    .filter(|path| path.is_absolute() && path.is_file())
+                    .and_then(|path| fs::canonicalize(path).ok())
+                {
+                    registry.register_versioned(
+                        "goose",
+                        "0.1.0",
+                        Arc::new(waku_runtime_devin::AcpFactory::goose(binary)),
+                    );
+                }
                 let host = RuntimeHost::open(
                     &root,
                     HostOptions::new(namespace),

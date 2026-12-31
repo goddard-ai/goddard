@@ -165,7 +165,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if opts.ServiceTier != nil || opts.ContextWindow != nil {
 		return false, nil
 	}
-	if provider == "devin" && opts.Mode != "ask" {
+	if stableACPProvider(provider) && opts.Mode != "ask" {
 		return false, nil
 	}
 	inventory, err := a.stream.Reconcile(ctx, attachment.epoch)
@@ -348,7 +348,7 @@ func stableNextConfiguration(provider string, opts StableSessionOptions, details
 		}
 		effectiveRevision = *r
 	}
-	if provider == "devin" && requestedRevision > effectiveRevision && requested.Provider != nil && *requested.Provider == provider && (opts.Model == nil || (requested.Model != nil && *requested.Model == *opts.Model)) && (opts.ReasoningEffort == nil || (requested.Effort != nil && *requested.Effort == *opts.ReasoningEffort)) {
+	if stableACPProvider(provider) && requestedRevision > effectiveRevision && requested.Provider != nil && *requested.Provider == provider && (opts.Model == nil || (requested.Model != nil && *requested.Model == *opts.Model)) && (opts.ReasoningEffort == nil || (requested.Effort != nil && *requested.Effort == *opts.ReasoningEffort)) {
 		return 0, false, true, nil
 	}
 	if effectiveRevision > requestedRevision {

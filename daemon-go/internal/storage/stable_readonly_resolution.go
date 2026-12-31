@@ -37,7 +37,7 @@ func stableReadonlyResolution(provider string, opening json.RawMessage) (string,
 			return "", nil, false
 		}
 		return *id, json.RawMessage(`{"decision":"accept"}`), true
-	case "devin":
+	case "devin", "goose":
 		var tool map[string]json.RawMessage
 		if json.Unmarshal(subject["toolCall"], &tool) != nil || jsonString(tool["kind"]) != "execute" || json.Unmarshal(tool["rawInput"], &input) != nil || !stableReadonlyAgentInput(input) {
 			return "", nil, false

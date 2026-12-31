@@ -82,6 +82,41 @@ fn permission(rx: &Receiver<ProviderEvent>) -> String {
 }
 
 #[test]
+fn goose_rejects_wrong_executable_and_provider_before_spawn() {
+    let fixture = Fixture::new();
+    let factory = AcpFactory::goose(fixture.binary.canonicalize().unwrap());
+    for (binary, provider) in [
+        (std::env::current_exe().unwrap(), "goose"),
+        (fixture.binary.clone(), "devin"),
+    ] {
+        let (sink, _rx) = sync_channel(8);
+        let result = factory.spawn(SessionContext {
+            session_id: Uuid::new_v4(),
+            generation: 1,
+            namespace: "goose-test".into(),
+            adapter: "goose".into(),
+            launch: json!({"cwd":fixture.root,"binary":binary}),
+            requested: RequestedConfig {
+                provider: Some(provider.into()),
+                ..Default::default()
+            },
+            sink,
+        });
+        let Err(SpawnError(message)) = result else {
+            panic!("admitted mismatched provider")
+        };
+        assert!(
+            message.contains(if provider == "goose" {
+                "binary does not match"
+            } else {
+                "matching provider"
+            }),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn turn_scoped_plan_and_echo_confirm_acceptance_but_usage_does_not() {
     for (prompt, kind) in [("plan-first", "plan"), ("echo-first", "user_message_chunk")] {
         let fixture = Fixture::new();

@@ -25,7 +25,7 @@ func StableApprovalResolution(provider, optionID string) (json.RawMessage, error
 	switch provider {
 	case "codex":
 		value = map[string]any{"decision": optionID}
-	case "devin":
+	case "devin", "goose":
 		value = map[string]any{"optionId": optionID}
 	default:
 		return nil, errors.New("unsupported stable approval provider")
@@ -46,7 +46,7 @@ func StableInputResolution(provider string, schema json.RawMessage, answers []St
 			values[answer.QuestionID] = map[string]any{"answers": append([]string{}, answer.Answers...)}
 		}
 		return json.Marshal(map[string]any{"answers": values})
-	case "devin":
+	case "devin", "goose":
 		var schemaObject struct {
 			Properties map[string]struct {
 				Type string `json:"type"`
@@ -99,9 +99,9 @@ func StableInputResolution(provider string, schema json.RawMessage, answers []St
 	}
 }
 
-// StableCancelInputResolution returns the Devin ACP cancellation response.
+// StableCancelInputResolution returns the ACP cancellation response.
 func StableCancelInputResolution(provider string) (json.RawMessage, error) {
-	if provider != "devin" {
+	if !stableACPProvider(provider) {
 		return nil, errors.New("unsupported stable input cancellation")
 	}
 	return json.RawMessage(`{"action":"cancel"}`), nil
