@@ -181,18 +181,24 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	if err != nil {
 		return nil, err
 	}
+	var authorize func(context.Context, *sql.Conn) error
 	notified := false
 	notify := func() {
 		notified = true
 		if delivery.Compact {
 			return
 		}
-		b.Hub.Emit(task, runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
+		event := transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}
+		if authorize != nil && !parsed.prompt.Hidden && !stopped {
+			b.Hub.EmitBossPrompt(task, runtime, event, transport.SubscriptionFromContext(ctx))
+		} else {
+			b.Hub.Emit(task, runtime, event, true)
+		}
 	}
 	var receipt runtimeipc.CommandReceipt
 	var submitErr error
 	var prefix string
-	var authorize func(context.Context, *sql.Conn) error
+
 	if b.Start != nil && b.Start.AuthorizeBossPrompt != nil {
 		var release func()
 		prefix, authorize, release, err = b.Start.AuthorizeBossPrompt(ctx, task)

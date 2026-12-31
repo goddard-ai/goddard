@@ -78,6 +78,23 @@ func TestBossLiveDesktopRequests(t *testing.T) {
 			t.Fatal(msg)
 		}
 	}
+	b.ReadSettings = func() ([]byte, error) { return []byte("{}"), nil }
+	hub.BeginRuntime(session, session)
+	send(a, "20000000-0000-4000-8000-000000000004", map[string]any{"type": "terminal", "title": " Logs ", "cwd": " /tmp "})
+	events = map[any]map[string]any{}
+	for range 2 {
+		msg := read(a, "")
+		events[msg["type"]] = msg
+	}
+	event := events["event"]["event"].(map[string]any)
+	payload := event["payload"].(map[string]any)
+	if events["response"]["outcome"].(map[string]any)["status"] != "ok" || event["kind"] != "bossTerminalIntent" || payload["command"] != nil || payload["cwd"] != "/tmp" || payload["title"] != "Logs" {
+		t.Fatal(events)
+	}
+	// Speech shares the ordered event queue, so any leaked intent would arrive first.
+	send(a, "20000000-0000-4000-8000-000000000005", map[string]any{"type": "speak", "parts": []string{"done"}})
+	read(other, "bossSpeechRequested")
+	read(a, "response")
 	for kind, op := range map[string]string{
 		"speak":  `{"type":"speak","parts":["hello"]}`,
 		"browse": `{"type":"browse","url":"https://example.invalid"}`,
@@ -99,4 +116,81 @@ func TestBossLiveDesktopRequests(t *testing.T) {
 			t.Fatal("oversize speech accepted")
 		}
 	}
+}
+
+func TestBossTerminalRouting(t *testing.T) {
+	h, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const session = "20000000-0000-4000-8000-000000000001"
+	b := &BossViewBackend{Hub: h, Enabled: func(context.Context) bool { return true }, ReadSettings: func() ([]byte, error) { return []byte("{}"), nil }, Activate: func(context.Context) error { return nil }, WithBossState: func(ctx context.Context, agent, denied string, use func(json.RawMessage) error) error {
+		if agent != "" && agent != session {
+			return errors.New(denied)
+		}
+		return use(json.RawMessage(`{"sessionId":"` + session + `"}`))
+	}}
+	request := func(caller, fields string) (json.RawMessage, error) {
+		return b.Handle(context.Background(), transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"terminal",` + fields + `}}`)}, caller)
+	}
+	const valid = `"title":" Build ","cwd":" /tmp ","command":"fixture"`
+	if _, err := request("", valid); err == nil || err.Error() != "the boss session is not running" {
+		t.Fatal(err)
+	}
+	h.BeginRuntime(session, "r")
+	subscribe := func() *transport.Subscription {
+		sub, err := h.Subscribe(transport.Admission{}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	a, other := subscribe(), subscribe()
+	check := func(sub *transport.Subscription, kind string) {
+		t.Helper()
+		select {
+		case msg := <-sub.Messages:
+			if msg.Event.Kind != kind || msg.RuntimeID != "r" || msg.SessionID != session {
+				t.Fatal(msg)
+			}
+			if kind == "bossTerminalIntent" && string(msg.Event.Payload) != `{"command":"fixture","cwd":"/tmp","title":"Build"}` {
+				t.Fatal(string(msg.Event.Payload))
+			}
+		default:
+			if kind != "" {
+				t.Fatal("missing", kind)
+			}
+		}
+	}
+	if _, err := request("employee", valid); err == nil || err.Error() != "only the boss can create a user terminal" {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{`"title":" ","cwd":"/tmp"`, `"title":"a","cwd":" "`, `"title":"a","cwd":"/tmp","command":1`} {
+		if _, err := request("", invalid); err == nil {
+			t.Fatal(invalid)
+		}
+	}
+	h.EmitBossPrompt(session, "r", transport.DriverEvent{Kind: "promptSubmitted", Payload: json.RawMessage("{}")}, a)
+	check(a, "promptSubmitted")
+	check(other, "promptSubmitted")
+	result, err := request(session, valid)
+	if err != nil || !strings.Contains(string(result), `"type":"terminalRequested"`) {
+		t.Fatal(string(result), err)
+	}
+	check(a, "bossTerminalIntent")
+	check(other, "")
+	replay := subscribe()
+	check(replay, "promptSubmitted")
+	check(replay, "")
+	if !h.RequestBossTerminal(session, json.RawMessage(`{"command":"fixture","cwd":"/tmp","title":"Build"}`), other, false) {
+		t.Fatal("human request failed")
+	}
+	check(other, "bossTerminalIntent")
+	check(a, "")
+	h.Unsubscribe(a)
+	if _, err := request(session, valid); err != nil {
+		t.Fatal(err)
+	}
+	check(other, "bossTerminalIntent")
+	check(replay, "bossTerminalIntent")
 }

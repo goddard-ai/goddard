@@ -99,3 +99,53 @@ func (b *BossViewBackend) liveRequest(ctx context.Context, caller, kind string, 
 	}
 	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": result}})
 }
+
+func (b *BossViewBackend) requestTerminal(ctx context.Context, caller string, raw json.RawMessage) (json.RawMessage, error) {
+	if b.Enabled == nil || !b.Enabled(ctx) || b.WithBossState == nil || b.Hub == nil {
+		return nil, errors.New("Boss service is unavailable")
+	}
+	if _, err := b.activateEnabled(ctx); err != nil {
+		return nil, err
+	}
+	var title, cwd string
+	err := b.WithBossState(ctx, caller, "only the boss can create a user terminal", func(state json.RawMessage) error {
+		fields, err := bossOperationFields(raw, "type", "title", "cwd", "command")
+		if err != nil {
+			return err
+		}
+		var command *string
+		if json.Unmarshal(fields["title"], &title) != nil || strings.TrimSpace(title) == "" {
+			return errors.New("a terminal needs a title")
+		}
+		if json.Unmarshal(fields["cwd"], &cwd) != nil || strings.TrimSpace(cwd) == "" {
+			return errors.New("a terminal needs a working directory")
+		}
+		if fields["command"] != nil && json.Unmarshal(fields["command"], &command) != nil {
+			return errors.New("invalid terminal command")
+		}
+		title, cwd = strings.TrimSpace(title), strings.TrimSpace(cwd)
+		session := caller
+		if session == "" {
+			var roster struct{ SessionID string }
+			if len(state) > 0 && json.Unmarshal(state, &roster) != nil {
+				return errors.New("invalid Boss state")
+			}
+			session, err = wireuuid.Normalize(roster.SessionID)
+			if err != nil {
+				return errors.New("open the boss before creating a terminal")
+			}
+		}
+		payload, err := json.Marshal(map[string]any{"title": title, "cwd": cwd, "command": command})
+		if err != nil {
+			return err
+		}
+		if !b.Hub.RequestBossTerminal(session, payload, transport.SubscriptionFromContext(ctx), caller != "") {
+			return errors.New("the boss session is not running")
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "terminalRequested", "title": title, "cwd": cwd}}})
+}

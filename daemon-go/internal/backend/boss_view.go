@@ -154,6 +154,9 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		return b.History.search(ctx, fields["operation"], agent, "", true)
 	}
+	if kind == "terminal" {
+		return b.requestTerminal(ctx, agent, fields["operation"])
+	}
 	if kind == "speak" || kind == "browse" {
 		return b.liveRequest(ctx, agent, kind, fields["operation"])
 	}

@@ -152,6 +152,7 @@ type Hub struct {
 	journals          map[eventKey]*replayJournal
 	agentSteers       map[eventKey]map[string]agentSteerPublication
 	subscribers       map[uint64]*hubSubscriber
+	bossPrompters     map[string]uint64
 	terminalOwners    map[string]uint64
 	attention         map[string]*taskAttention
 	taskOutput        map[string]*taskOutput
@@ -169,7 +170,7 @@ func NewHub() (*Hub, error) {
 	b[8] = (b[8] & 0x3f) | 0x80
 	v := hex.EncodeToString(b[:])
 	epoch := v[:8] + "-" + v[8:12] + "-" + v[12:16] + "-" + v[16:20] + "-" + v[20:]
-	return &Hub{epoch: epoch, catalogProjects: make(map[string]catalogProject), catalogSessions: make(map[string]catalogSession), active: make(map[string]string), working: make(map[string]bool), workingEpoch: make(map[string]*agentTurnEpoch), agentAsks: make(map[string]*parkedAgentAsk), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), agentSteers: make(map[eventKey]map[string]agentSteerPublication), subscribers: make(map[uint64]*hubSubscriber), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool), externalEpoch: make(map[string]string), externalUncertain: make(map[string]bool)}, nil
+	return &Hub{epoch: epoch, catalogProjects: make(map[string]catalogProject), catalogSessions: make(map[string]catalogSession), active: make(map[string]string), working: make(map[string]bool), workingEpoch: make(map[string]*agentTurnEpoch), agentAsks: make(map[string]*parkedAgentAsk), sequences: make(map[eventKey]uint64), journals: make(map[eventKey]*replayJournal), agentSteers: make(map[eventKey]map[string]agentSteerPublication), subscribers: make(map[uint64]*hubSubscriber), bossPrompters: make(map[string]uint64), terminalOwners: make(map[string]uint64), attention: make(map[string]*taskAttention), taskOutput: make(map[string]*taskOutput), external: make(map[string]bool), externalEpoch: make(map[string]string), externalUncertain: make(map[string]bool)}, nil
 }
 
 func (h *Hub) BeginRuntime(session, runtime string) {
@@ -183,6 +184,7 @@ func (h *Hub) BeginRuntime(session, runtime string) {
 			h.emitLocked(session, previous, DriverEvent{Kind: "processExited", Payload: json.RawMessage("null")}, false)
 		}
 	}
+	delete(h.bossPrompters, session)
 	h.active[session] = runtime
 	delete(h.external, session)
 	delete(h.externalEpoch, session)
@@ -358,6 +360,7 @@ func (h *Hub) endRuntimeLocked(session string, runtime *string) {
 			return
 		}
 	}
+	delete(h.bossPrompters, session)
 	delete(h.active, session)
 	delete(h.external, session)
 	delete(h.externalEpoch, session)
@@ -952,4 +955,37 @@ func (h *Hub) BroadcastWireframePreview(session, path string) {
 func (h *Hub) BroadcastWireframeComments(session, document string) {
 	const kind = "wireframeCommentsChanged"
 	h.broadcastDesktop(HubMessage{Type: kind, liveRequest: map[string]string{"type": kind, "sessionId": session, "document": document}})
+}
+
+// EmitBossPrompt remembers only the connection ID, never its message queue.
+func (h *Hub) EmitBossPrompt(session, runtime string, event DriverEvent, source *Subscription) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if source != nil && source.owner == h && h.active[session] == runtime {
+		h.bossPrompters[session] = source.id
+	}
+	h.emitLocked(session, runtime, event, true)
+}
+
+// RequestBossTerminal resolves the current runtime and delivers the intent
+// under one lock so a replacement runtime cannot receive a stale request.
+func (h *Hub) RequestBossTerminal(session string, payload json.RawMessage, source *Subscription, fromAgent bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	runtime, ok := h.active[session]
+	if !ok {
+		return false
+	}
+	if fromAgent {
+		source = nil
+		if id, found := h.bossPrompters[session]; found {
+			source = &Subscription{owner: h, id: id}
+		}
+	}
+	event := DriverEvent{Kind: "bossTerminalIntent", Payload: payload}
+	if !h.emitToLocked(session, runtime, event, source) {
+		// As in the Rust event sink, only the broadcast fallback is replayable.
+		h.emitLocked(session, runtime, event, true)
+	}
+	return true
 }
