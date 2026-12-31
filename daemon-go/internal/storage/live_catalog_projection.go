@@ -59,11 +59,14 @@ func sessionListProjection(session map[string]json.RawMessage) map[string]json.R
 // SessionListEntry retains the started flag before transcript fields are
 // stripped from the list projection.
 type SessionListEntry struct {
-	Started    bool
-	Projection map[string]json.RawMessage
+	Started           bool
+	HasQueuedMessages bool `json:"-"`
+	Projection        map[string]json.RawMessage
 }
 
 // ProjectLiveSession copies only list fields from validated live state.
 func ProjectLiveSession(session map[string]json.RawMessage) SessionListEntry {
-	return SessionListEntry{Started: sessionStarted(session), Projection: sessionListProjection(session)}
+	queue := bytes.TrimSpace(session["queued_messages"])
+	queued := len(queue) > 1 && queue[0] == '[' && !bytes.HasPrefix(bytes.TrimSpace(queue[1:]), []byte("]"))
+	return SessionListEntry{Started: sessionStarted(session), HasQueuedMessages: queued, Projection: sessionListProjection(session)}
 }

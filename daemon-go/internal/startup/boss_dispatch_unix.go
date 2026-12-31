@@ -409,7 +409,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err = lease.EnsureBossAuthorityInTransaction(ctx, conn, caller, denied); err != nil {
 				return err
 			}
-			return use(nil)
+			raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
+			if err != nil {
+				return err
+			}
+			return use(raw)
 		}
 		if err = lease.EnsureCoordinatorInTransaction(ctx, conn, caller); err != nil {
 			return err
@@ -517,6 +521,16 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return backend.AutomationDocument{}, err
 			}
 			return automations.Read()
+		},
+		Roster: func(ctx context.Context, caller string) (string, error) {
+			var result string
+			err := withBossState(ctx, caller, "only the boss or a human can read the employee roster", func(raw json.RawMessage) error {
+				projects, sessions := runtime.Sessions.CatalogSnapshot()
+				var err error
+				result, err = boss.EmployeeRoster(raw, projects, sessions, uint64(time.Now().Unix()))
+				return err
+			})
+			return result, err
 		},
 		Context: func(ctx context.Context, caller string) (string, error) {
 			raw, err := readCoordinatorState(ctx, caller)

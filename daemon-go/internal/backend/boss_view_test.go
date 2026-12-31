@@ -121,3 +121,23 @@ func TestBossHumanResources(t *testing.T) {
 		t.Fatalf("status: %v", err)
 	}
 }
+
+func TestBossRosterPreservesCallerAuthority(t *testing.T) {
+	const caller = "10000000-0000-4000-8000-000000000001"
+	activated := false
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		ReadSettings: func() ([]byte, error) { return []byte(`{"boss_experiment_enabled":true}`), nil },
+		Activate:     func(context.Context) error { activated = true; return nil },
+		Roster: func(_ context.Context, agent string) (string, error) {
+			if !activated || agent != caller {
+				t.Fatal("missing activation or caller authority")
+			}
+			return "fixture", nil
+		},
+	}
+	reply, err := b.Handle(t.Context(), transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"roster"}}`)}, caller)
+	if err != nil || !strings.Contains(string(reply), `"roster":"fixture"`) || !strings.Contains(string(reply), `"type":"roster"`) {
+		t.Fatalf("roster: %s %v", reply, err)
+	}
+}

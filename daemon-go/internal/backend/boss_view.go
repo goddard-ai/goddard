@@ -14,6 +14,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	Roster func(context.Context, string) (string, error)
 	// Resources reads status unless given a validated reservation to clear.
 	Resources                  func(clearID string) (any, error)
 	Hub                        *transport.Hub
@@ -82,17 +83,10 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if agent != "" {
 			return nil, errors.New("only a human can manage host resources")
 		}
-		if b.Resources == nil || b.Activate == nil || b.ReadSettings == nil {
+		if b.Resources == nil {
 			return nil, errors.New("Boss resource service is unavailable")
 		}
-		raw, err := b.ReadSettings()
-		settings := struct {
-			Enabled bool `json:"boss_experiment_enabled"`
-		}{Enabled: true}
-		if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Enabled {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
-		if err = b.Activate(ctx); err != nil {
+		if err = b.activateEnabled(ctx); err != nil {
 			return nil, err
 		}
 		status, err := b.Resources(clearID)
@@ -229,19 +223,26 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			"type": "boss", "result": map[string]any{"type": "automations", "state": state},
 		}})
 	}
-	if kind == "context" && b.Context != nil {
+	if kind == "context" && b.Context != nil || kind == "roster" && b.Roster != nil {
 		if b.Enabled == nil || !b.Enabled(ctx) {
 			return nil, errors.New("Boss is disabled by the experiment setting")
 		}
 		if _, err := bossOperationFields(fields["operation"], "type"); err != nil {
 			return nil, err
 		}
-		digest, err := b.Context(ctx, agent)
+		render := b.Context
+		if kind == "roster" {
+			if err = b.activateEnabled(ctx); err != nil {
+				return nil, err
+			}
+			render = b.Roster
+		}
+		digest, err := render(ctx, agent)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
-			"type": "boss", "result": map[string]any{"type": "context", "context": digest},
+			"type": "boss", "result": map[string]any{"type": kind, kind: digest},
 		}})
 	}
 	if (kind == "setProjectSubmissions" || kind == "setProjectQaBranch") && b.ConfigureProjectSubmission != nil {
@@ -337,4 +338,19 @@ func (b *BossViewBackend) forward(ctx context.Context, request transport.Request
 		return nil, errors.New("command is not implemented")
 	}
 	return b.Fallback.Handle(ctx, request, agent)
+}
+
+func (b *BossViewBackend) activateEnabled(ctx context.Context) error {
+	if b.ReadSettings == nil || b.Activate == nil {
+		return errors.New("Boss service is unavailable")
+	}
+	raw, err := b.ReadSettings()
+	var settings struct {
+		Enabled bool `json:"boss_experiment_enabled"`
+	}
+	settings.Enabled = true
+	if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Enabled {
+		return errors.New("Boss is disabled by the experiment setting")
+	}
+	return b.Activate(ctx)
 }
