@@ -13,11 +13,12 @@ import (
 // BossControlBackend handles explicit queue priority changes through the
 // daemon's lifecycle owner.
 type BossControlBackend struct {
-	Enabled  func(context.Context) bool
-	Composer func(ctx context.Context, task, submission, prompt, delivery string) error
-	StartNow func(context.Context, string, string) (BossSummonResult, error)
-	Stop     func(context.Context, string, string) error
-	Fallback transport.RequestBackend
+	SetPurpose func(context.Context, string, string, string) error
+	Enabled    func(context.Context) bool
+	Composer   func(ctx context.Context, task, submission, prompt, delivery string) error
+	StartNow   func(context.Context, string, string) (BossSummonResult, error)
+	Stop       func(context.Context, string, string) error
+	Fallback   transport.RequestBackend
 }
 
 func (b *BossControlBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -98,10 +99,14 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	if err = json.Unmarshal(action["type"], &kind); err != nil {
 		return nil, err
 	}
-	if kind != "startNow" && kind != "stop" {
+	if kind != "startNow" && kind != "stop" && kind != "setPurpose" {
 		return b.forward(ctx, request, agent)
 	}
-	if _, err = bossOperationFields(operation["action"], "type"); err != nil {
+	keys := []string{"type"}
+	if kind == "setPurpose" {
+		keys = append(keys, "purpose")
+	}
+	if action, err = bossOperationFields(operation["action"], keys...); err != nil {
 		return nil, err
 	}
 	if b.Enabled == nil || !b.Enabled(ctx) {
@@ -114,6 +119,19 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	id, err = wireuuid.Normalize(id)
 	if err != nil {
 		return nil, err
+	}
+	if kind == "setPurpose" {
+		var purpose string
+		if json.Unmarshal(action["purpose"], &purpose) != nil || (purpose != "building" && purpose != "helping") {
+			return nil, errors.New("unknown employee purpose")
+		}
+		if b.SetPurpose == nil {
+			return nil, errors.New("Boss purpose control is unavailable")
+		}
+		if err = b.SetPurpose(ctx, agent, id, purpose); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
 	}
 	if kind == "stop" {
 		if b.Stop == nil {

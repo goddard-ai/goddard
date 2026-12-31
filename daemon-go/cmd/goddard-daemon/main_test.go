@@ -840,6 +840,13 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || !strings.Contains(string(snapshot), `"state":"expired"`) {
 			t.Fatalf("Boss employee was not settled: %s, %v", snapshot, err)
 		}
+		send("20000000-0000-4000-8000-000000000882", map[string]any{
+			"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "setPurpose", "purpose": "helping"}},
+		})
+		snapshot, _, err = boss.ReadSnapshot(ctx, db)
+		if err != nil || !strings.Contains(string(snapshot), `"purpose":"helping"`) || !strings.Contains(string(snapshot), `"state":"expired"`) {
+			t.Fatal("purpose edit lost or employee revived", err)
+		}
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},

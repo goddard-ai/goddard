@@ -14,18 +14,19 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
-func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
+func reportRoster(t *testing.T) (*PromptAuthorityGate, *sql.DB, string, string, string) {
+	t.Helper()
 	root, ctx := t.TempDir(), t.Context()
 	owner, err := storage.OpenDataDirectoryOwner(root, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer owner.Close()
+	t.Cleanup(func() { owner.Close() })
 	db, err := owner.OpenApplicationDatabase(ctx, os.DirFS("../../../db/migrations"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { db.Close() })
 	gate, err := NewPromptAuthorityGate(owner)
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +63,12 @@ func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
 		}
 	}
 	conn.Close()
+	return gate, db, coordinator, employee, project
+}
+
+func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
+	ctx := t.Context()
+	gate, db, coordinator, employee, project := reportRoster(t)
 	live, err := storage.LoadLiveSessions(ctx, db)
 	if err != nil {
 		t.Fatal(err)
