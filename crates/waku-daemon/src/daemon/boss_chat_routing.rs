@@ -733,13 +733,22 @@ impl WakuBackend {
     }
 
     pub(super) fn live_chat_messages(&self) -> Vec<Event> {
-        let inputs = self.boss.live_chat_inputs();
+        Self::sample_chat_messages(&self.boss, &self.task_state, None)
+    }
+
+    pub(super) fn sample_chat_messages(
+        boss: &crate::boss::BossService,
+        tasks: &parking_lot::Mutex<crate::persistence::PersistedState>,
+        coordinator: Option<Uuid>,
+    ) -> Vec<Event> {
+        let inputs = boss.live_chat_inputs();
         if inputs.is_empty() {
             return Vec::new();
         }
-        let state = self.task_state.lock();
+        let state = tasks.lock();
         let mut events = Vec::new();
         for session in &state.sessions {
+            if coordinator.is_some_and(|id| id != session.id) { continue; }
             let Some(turn) = session.turns.last() else { continue };
             if turn.status != crate::model::TurnStatus::Running
                 || !inputs.iter().any(|input| input.coordinator == session.id)
@@ -2360,6 +2369,7 @@ mod tests {
         assert!(matches!(&preview.content, EventContent::Answer { text, .. } if text == "Checking the branch."));
         assert_eq!(preview.parent_id, Some(id));
         assert!(!page.chat_events.iter().any(|event| event.id == preview.id));
+        assert_eq!(page.chat_appearances.iter().filter(|row| row.id == preview.id).count(), 1);
 
         let files = vec![prompt_attachment(&root)];
         let mut replies = Vec::new();
@@ -2415,6 +2425,7 @@ mod tests {
         let (_, live, page) = read_page(BossOperation::GetChatChanges { cursor });
         assert!(live.is_empty());
         assert_eq!(page.chat_events.iter().filter(|event| event.id == preview.id).count(), 1);
+        assert!(!page.chat_appearances.iter().any(|row| row.id == preview.id));
         let state = backend.boss.document();
         let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
         assert_eq!(request.coordinator_turns[&id], Some(true));

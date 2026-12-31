@@ -388,6 +388,8 @@ pub struct ChatReadPosition {
 pub struct ChatViewport {
     pub first: Uuid,
     pub last: Uuid,
+    #[serde(default)]
+    pub at_tail: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub read_position: Option<ChatReadPosition>,

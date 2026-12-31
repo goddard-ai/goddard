@@ -1771,6 +1771,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
             Some(ChatViewport {
                 first: artifact_event,
                 last: artifact_event,
+                at_tail: false,
                 read_position: Some(ChatReadPosition { first_unread: None }),
             }),
             None,

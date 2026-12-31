@@ -1,0 +1,1 @@
+- Boss Chat answers stay in place as they finish streaming, and new replies appear below the messages you’re reading.

@@ -1741,7 +1741,15 @@ fn insert_event(
         "Boss Chat event ID already used"
     );
     state.chat_timeline.events.insert(event.id);
-    let priority = place_event(state, &event, viewport);
+    // The first streamed text already reserved the row, including any quotes.
+    // Settlement publishes its contents without consulting a newer viewport.
+    let priority = match original_appearance_index(&state.chat_appearances, event.id) {
+        Some(index) => {
+            let row = &state.chat_appearances[index];
+            row.priority_after.is_some() || row.priority_before.is_some()
+        }
+        None => place_event(state, &event, viewport),
+    };
     if !priority
         && viewport.is_none()
         && let Some(position) = &mut state.chat_read_position
@@ -1798,7 +1806,7 @@ fn priority_group_end(rows: &[Appearance], prompts: &[Prompt], index: usize) -> 
     }
 }
 
-fn place_event(
+pub(crate) fn place_event(
     state: &mut waku_protocol::boss::BossState,
     event: &Event,
     viewport: Option<ChatViewport>,
@@ -1807,7 +1815,12 @@ fn place_event(
     let rows = &mut state.chat_appearances;
     let visible = viewport.and_then(|viewport| {
         let first = rows.iter().position(|row| row.id == viewport.first)?;
-        let last = rows.iter().position(|row| row.id == viewport.last)?;
+        // A following reader can be a frame behind a burst of arrivals.
+        let last = if viewport.at_tail {
+            rows.len() - 1
+        } else {
+            rows.iter().position(|row| row.id == viewport.last)?
+        };
         (first <= last).then_some((first, last))
     });
     let question = if matches!(event.content, EventContent::Answer { .. } | EventContent::Planning { .. }) {
@@ -1844,7 +1857,10 @@ fn place_event(
     let urgent = matches!(event.content, EventContent::Blocker { urgent: true, .. });
     let mut appearance = original_appearance(event.id);
 
-    let priority = if late || urgent {
+    // Keep a visible question's answer below the entire reading window.
+    // Questions further down can still collect answers in their own group.
+    let in_view = matches!((question_row, visible), (Some(q), Some((first, last))) if (first..=last).contains(&q));
+    let priority = if late || urgent || in_view {
         if let Some((_, last)) = visible {
             let boundary = priority_group_end(rows, &state.chat_prompts, last);
             let tail = &rows[boundary - 1];
@@ -1872,7 +1888,11 @@ fn place_event(
             appearance.priority_after = Some(rows[position - 1].id);
         }
         let mut group = Vec::new();
-        if let Some(question) = question {
+        let separated = viewport.is_some_and(|v| v.at_tail)
+            && question_row.is_some_and(|q| rows[q + 1..position].iter().any(|row| {
+                !row.repeated_context && state.chat_timeline.messages.contains_key(&row.id)
+            }));
+        if let Some(question) = question.filter(|_| late || separated) {
             for event_id in question.reply_to.into_iter().chain([question.id]) {
                 group.push(Appearance {
                     id: Uuid::new_v4(),
@@ -1887,7 +1907,8 @@ fn place_event(
         group.push(appearance);
         rows.splice(position..position, group);
     } else if let Some(anchor) = proposal_anchor {
-        rows.insert(group_end(rows, anchor), appearance);
+        let floor = visible.map_or(0, |(_, last)| priority_group_end(rows, &state.chat_prompts, last));
+        rows.insert(group_end(rows, anchor).max(floor), appearance);
     } else if let Some(question) = question_row {
         // Keep earlier answers to this question together.
         let position = group_end(rows, question);
@@ -2559,6 +2580,7 @@ mod tests {
                     viewport: Some(ChatViewport {
                         first: visible,
                         last: visible,
+                        at_tail: false,
                         read_position: None,
                     }),
                 },
@@ -2838,6 +2860,7 @@ mod tests {
         let viewport = ChatViewport {
             first: request_id,
             last: request_id,
+            at_tail: false,
             read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
                 first_unread: Some(backlog.id),
             }),
@@ -2927,6 +2950,61 @@ mod tests {
     }
 
     #[test]
+    fn boss_chat_stream_reserves_once_across_follow_up_scroll_and_reload() {
+        let request = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-live-{request}"));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let coordinator = Uuid::new_v4();
+        service.set_session_id(coordinator).unwrap();
+        let submit = |id| {
+            service.seed_chat_request(Prompt {
+                id, text: "Investigate".into(), submitted_at: 1, project_id: None,
+                reply_to: None, reply_appearance: None, reply_excerpt: None,
+                routing: Routing::Pending,
+            }, coordinator).unwrap();
+        };
+        submit(request);
+        service.prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request).unwrap();
+        service.set_chat_viewport(None, Some(ChatViewport {
+            first: request, last: request, at_tail: true, read_position: None,
+        }), None).unwrap();
+        let follow_up = Uuid::new_v4();
+        submit(follow_up);
+        let draft = Event {
+            id: Uuid::new_v4(), request_id: request, parent_id: Some(request),
+            created_at: 2, task_id: Some(coordinator), outcome_id: None, project_id: None,
+            content: EventContent::Answer { text: "Starting".into(), intent: None },
+        };
+        service.reserve_chat_answers(std::slice::from_ref(&draft)).unwrap();
+        let reserved = service.document();
+        assert!(reserved.chat_events.is_empty());
+        assert_eq!(reserved.chat_appearances[1].id, follow_up);
+        assert!(reserved.chat_appearances[2].repeated_context);
+        assert_eq!(reserved.chat_appearances[2].event_id, request);
+        assert_eq!(reserved.chat_appearances.last().unwrap().id, draft.id);
+        service.reserve_chat_answers(std::slice::from_ref(&draft)).unwrap();
+        assert_eq!(service.document().revision, reserved.revision);
+        let later = Uuid::new_v4();
+        submit(later);
+        service.set_chat_viewport(None, Some(ChatViewport {
+            first: later, last: later, at_tail: false, read_position: None,
+        }), None).unwrap();
+        let before = service.document().chat_appearances;
+        service.settle_chat_coordinator_inputs(coordinator, Uuid::new_v4(), &[request], 4,
+            true, vec![(draft.id, "## Proposal\nFinish".into())]).unwrap();
+        assert_eq!(service.document().chat_appearances, before);
+        drop(service);
+        let reopened = BossService::open_database(root.clone(), database).unwrap();
+        let state = reopened.document();
+        assert_eq!(state.chat_appearances, before);
+        assert_eq!(state.chat_events.len(), 1);
+        assert!(state.chat_events[0].content.is_proposal());
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn boss_chat_places_late_answers_ahead_without_duplicate_events() {
         let root = std::env::temp_dir().join(format!("boss-chat-placement-{}", Uuid::new_v4()));
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
@@ -2951,7 +3029,7 @@ mod tests {
         let first = submit(None);
         let last = submit(None);
         let next = submit(None);
-        let viewport = Some(ChatViewport { first, last, read_position: None });
+        let viewport = Some(ChatViewport { first, last, at_tail: false, read_position: None });
         let event = |parent_id, content| Event {
             id: Uuid::new_v4(),
             request_id: parent,
@@ -3000,6 +3078,7 @@ mod tests {
         service.set_chat_viewport(None, Some(ChatViewport {
             first: repeated_parent,
             last: answer.id,
+            at_tail: false,
             read_position: None,
         }), None).unwrap();
         let reply = submit(Some((parent, repeated_parent)));
@@ -3012,6 +3091,7 @@ mod tests {
         let overlapping_view = Some(ChatViewport {
             first,
             last: reply,
+            at_tail: false,
             read_position: None,
         });
         let later_blocker = event(None, EventContent::Blocker {
@@ -3035,7 +3115,7 @@ mod tests {
         assert_eq!(
             order,
             [
-                parent, question, first, early_answer.id, last, parent, question,
+                parent, question, first, last, early_answer.id, parent, question,
                 answer.id, blocker.id, next, reply, later_blocker.id, newest_blocker.id
             ]
         );

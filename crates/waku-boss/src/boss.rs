@@ -673,6 +673,37 @@ impl BossService {
         }).map(|row| row.status)
     }
 
+    /// Save only the placement of newly visible coordinator items. Text stays
+    /// in the running session until settlement. Retries can leave an unused
+    /// placement, which has no published event and renders no transcript row.
+    pub fn reserve_chat_answers(&self, answers: &[waku_protocol::boss_chat::Event]) -> anyhow::Result<()> {
+        use waku_protocol::boss_chat::CoordinatorTurn;
+        if answers.is_empty() {
+            return Ok(());
+        }
+        let viewport = self.live_chat_viewport();
+        let state = self.state.lock();
+        let mut next = None;
+        for answer in answers {
+            let current = next.as_ref().unwrap_or(&*state);
+            let Some(parent) = answer.parent_id else { continue };
+            if current.chat_appearances.iter().rev().any(|row| row.id == answer.id)
+                || !current.chat_timeline.messages.contains_key(&parent)
+                || !current.chat_requests.iter().any(|request| {
+                    request.id == answer.request_id && request.coordinator_session == answer.task_id
+                        && request.coordinator_turn(parent) == Some(CoordinatorTurn::Pending)
+                })
+            {
+                continue;
+            }
+            crate::boss_chat::place_event(next.get_or_insert_with(|| state.clone()), answer, viewport);
+        }
+        if let Some(next) = next {
+            self.commit(state, next, false)?;
+        }
+        Ok(())
+    }
+
     /// Only the coordinator's pending user inputs may produce live rows.
     /// Snapshot routing before reading task state to avoid nesting the two locks.
     pub fn live_chat_inputs(&self) -> Vec<LiveChatInput> {

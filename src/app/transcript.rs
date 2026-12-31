@@ -1311,13 +1311,14 @@ impl Waku {
             };
             let mut appearances = range.filter_map(|index| {
                 let id = self.boss_transcript_event_id(session, *rows.get(index)?)?;
-                (reader.appearances.contains_key(&id) && !state.chat_timeline.live.contains(&id)).then_some(id)
+                reader.appearances.contains_key(&id).then_some(id)
             });
             appearances.next().map(|first| {
                 let last = appearances.next_back().unwrap_or(first);
                 waku_protocol::boss_chat::ChatViewport {
                     first,
                     last,
+                    at_tail: false,
                     read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
                         first_unread: reader.desired,
                     }),
@@ -1350,6 +1351,20 @@ impl Waku {
                 && (moved || reader.desired.is_none())))
             && !self.transcript_views.get(&session_id).is_some_and(|view| view.has_more_after)
             && reader.opening_landing.is_none();
+        // At the bottom GPUI may report an offset one past the last row.
+        // Keep reporting a live viewport even when there's no wheel range.
+        let visible = if at_tail && let Some(tail) = state.chat_appearances.last() {
+            Some(waku_protocol::boss_chat::ChatViewport {
+                first: visible.map_or(tail.id, |v| v.first),
+                last: tail.id,
+                at_tail: true,
+                read_position: Some(waku_protocol::boss_chat::ChatReadPosition {
+                    first_unread: reader.desired,
+                }),
+            })
+        } else {
+            visible
+        };
         if !reading_changed && !(at_tail && !reader.unread.is_empty()) {
             self.boss_ui.chat_reading.top = top;
             self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;

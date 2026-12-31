@@ -830,23 +830,27 @@ impl DaemonClient {
                 .is_some_and(|id| !state.chat_appearances.iter().any(|row| row.id == id));
             *cache = Some((cursor, state));
             if !unread_outside {
-                // Live rows must never shift the insertion indices of the next delta.
+                // Keep all placements in the cursor cache, even when a retry
+                // abandons a draft. Only project live text into its reserved
+                // slot on this page. A later delta publishes the same ID.
                 let mut view = cache.as_ref().unwrap().1.clone();
                 for event in live {
-                    if !view.chat_timeline.events.insert(event.id) {
-                        continue;
+                    if view.chat_appearances.iter().rev().any(|row| row.id == event.id)
+                        && view.chat_timeline.events.insert(event.id)
+                    {
+                        view.chat_timeline.live.insert(event.id);
+                        view.chat_events.push(event);
                     }
-                    view.chat_timeline.live.insert(event.id);
-                    view.chat_appearances.push(waku_protocol::boss_chat::Appearance {
-                        id: event.id,
-                        event_id: event.id,
-                        group_id: event.id,
-                        repeated_context: false,
-                        priority_after: None,
-                        priority_before: None,
-                    });
-                    view.chat_events.push(event);
                 }
+                // Prompts and deliverables can have appearances without a
+                // timeline message. Drop only slots with no backing record.
+                let represented: std::collections::HashSet<_> = view.chat_prompts.iter().map(|p| p.id)
+                    .chain(view.chat_events.iter().map(|e| e.id))
+                    .chain(view.chat_timeline.messages.keys().copied())
+                    .collect();
+                view.chat_appearances.retain(|row| {
+                    represented.contains(&if row.repeated_context { row.group_id } else { row.event_id })
+                });
                 return Ok(view);
             }
             extend = true;

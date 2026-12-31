@@ -1391,7 +1391,13 @@ impl Waku {
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
                 // A retry can remove preview rows at the same saved revision.
                 let saved = |page: &waku_protocol::boss::BossState| {
-                    page.chat_appearances.len().saturating_sub(page.chat_timeline.live.len())
+                    let live = &page.chat_timeline.live;
+                    let quotes = if live.is_empty() { 0 } else {
+                        page.chat_appearances.iter().filter(|row| {
+                            row.repeated_context && live.contains(&row.group_id)
+                        }).count()
+                    };
+                    page.chat_appearances.len().saturating_sub(live.len() + quotes)
                 };
                 previous.identity.id == state.identity.id && (previous.revision > state.revision
                     || (previous.revision == state.revision && saved(previous) > saved(&state)))
