@@ -119,6 +119,8 @@ func (a *computerApprovals) watch(ctx context.Context, dir string) (func(), erro
 	if err != nil {
 		return nil, err
 	}
+	revisions := map[string]computerPreviewRevision{}
+	a.previews(dir, entries, revisions, true)
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		seen[entry.Name()] = true
@@ -127,6 +129,8 @@ func (a *computerApprovals) watch(ctx context.Context, dir string) (func(), erro
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		// Fast tools may publish and return before the first tick.
+		defer func() { entries, _ := os.ReadDir(dir); a.previews(dir, entries, revisions, false) }()
 		ticker := time.NewTicker(50 * time.Millisecond)
 		defer ticker.Stop()
 		for {
@@ -138,6 +142,7 @@ func (a *computerApprovals) watch(ctx context.Context, dir string) (func(), erro
 				if err != nil {
 					return
 				}
+				a.previews(dir, entries, revisions, false)
 				for _, entry := range entries {
 					name := entry.Name()
 					if seen[name] || !strings.HasPrefix(name, "approval-request-") || !strings.HasSuffix(name, ".json") {
