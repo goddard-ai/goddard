@@ -55,6 +55,16 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 	}
 	helper := ""
 	if readonly {
+		settings, err := json.Marshal(map[string]any{"provider_binary_overrides": map[string]string{provider: binary}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
+			t.Fatal(err)
+		}
 		helper = os.Getenv("GODDARD_AGENT_CLI_BINARY")
 		if helper != "" {
 			// Runtime credentials are published after host admission. Check the
@@ -238,5 +248,53 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	raw, err = os.ReadFile(filepath.Join(repo, "input-answer"))
 	if err != nil || json.Unmarshal(raw, &answer) != nil || (readonly && answer.Action != "cancel") || (!readonly && (answer.Action != "accept" || answer.Content["label"] != "fixture")) {
 		t.Fatalf("ACP answer: %s %v", raw, err)
+	}
+	if readonly {
+		send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
+			"name": "Local review", "projectPath": repo, "provider": provider, "model": "model-a",
+			"workspace": "local", "enabled": true, "webhook": true, "prompt": "approval",
+		}})
+		path := filepath.Join(root, "automations.json")
+		var doc struct {
+			Automations []struct{ ID, Name string }
+			Runs        []struct{ Status, Error, SessionID string }
+		}
+		refresh := func() {
+			t.Helper()
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				t.Fatal(err)
+			}
+		}
+		refresh()
+		var id string
+		for _, a := range doc.Automations {
+			if a.Name == "Local review" {
+				id = a.ID
+			}
+		}
+		send(map[string]any{"type": "runAutomationNow", "automationId": id})
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			refresh()
+			if len(doc.Runs) == 1 {
+				run := doc.Runs[0]
+				if run.Status == "completed" && run.SessionID != "" && run.SessionID != task {
+					break
+				}
+				if run.Error != "" {
+					t.Fatalf("automation failed: %s", run.Error)
+				}
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("automation did not finish: %+v", doc.Runs)
+			case <-ticker.C:
+			}
+		}
 	}
 }
