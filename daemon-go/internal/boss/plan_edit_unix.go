@@ -47,7 +47,7 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 			return err
 		}
 		expected := &rev
-		if len(raw) == 0 && (kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
+		if len(raw) == 0 && (kind == "upsertPersona" || kind == "createOutcome" || kind == "rename" || kind == "regenerateAvatar" || kind == "setAvatarStyle") && caller == "" && fresh != nil {
 			raw, err = fresh()
 			if err != nil {
 				return err
@@ -59,7 +59,10 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 			return err
 		}
 		now := time.Now().Unix()
+		var publish func() error
 		switch kind {
+		case "upsertPersona":
+			publish, err = upsertPersona(g.owner.Root(), state, op)
 		case "deletePersona":
 			err = deletePersona(state, op)
 		case "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle":
@@ -80,6 +83,9 @@ func (g *PromptAuthorityGate) EditRoster(ctx context.Context, db *sql.DB, caller
 			return err
 		}
 		_, err = lease.SaveSnapshotInTransaction(ctx, conn, expected, next)
+		if err == nil && publish != nil {
+			return publish()
+		}
 		return err
 	})
 	if err != nil {

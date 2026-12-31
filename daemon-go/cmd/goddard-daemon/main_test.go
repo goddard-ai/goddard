@@ -694,6 +694,21 @@ func testCandidate(t *testing.T, host string) {
 			return reply.Result.Session.ID
 		}
 		firstChat := openChat("20000000-0000-4000-8000-000000000034")
+		const customPersona = "20000000-0000-4000-8000-000000000849"
+		added := send("20000000-0000-4000-8000-000000000846", map[string]any{"type": "boss", "operation": map[string]any{
+			"type": "upsertPersona", "persona": map[string]any{"id": customPersona, "name": "Fixture Reviewer", "permissions": map[string]any{}, "markdown": "review fixture only"},
+		}})
+		if !strings.Contains(string(added), customPersona) {
+			t.Fatal("custom persona missing from roster")
+		}
+		doc := send("20000000-0000-4000-8000-000000000847", map[string]any{"type": "boss", "operation": map[string]any{"type": "readFile", "path": "personas/" + customPersona + "/PERSONA.md"}})
+		if !strings.Contains(string(doc), "review fixture only") {
+			t.Fatal("missing persona file")
+		}
+		removed := send("20000000-0000-4000-8000-000000000848", map[string]any{"type": "boss", "operation": map[string]any{"type": "deletePersona", "personaId": customPersona}})
+		if strings.Contains(string(removed), customPersona) {
+			t.Fatal("custom persona remained in roster")
+		}
 		bossHistory := send("20000000-0000-4000-8000-000000000821", map[string]any{"type": "boss", "operation": map[string]any{"type": "historySearch", "query": "first prompt"}})
 		if !strings.Contains(string(bossHistory), `"taskId":"`+task+`"`) || !strings.Contains(string(bossHistory), `"type":"historySearch"`) {
 			t.Fatal("Boss history missed ordinary task")
