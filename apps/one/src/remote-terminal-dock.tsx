@@ -401,6 +401,7 @@ export function RemoteTerminalDock({
                 <TerminalView
                   client={git.client}
                   id={id}
+                  commandReviews={dock.commandReviews}
                   owner={git.task.id}
                   remote
                   commandTask={() => git.task}

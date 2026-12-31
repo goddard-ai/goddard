@@ -15,6 +15,7 @@ import {
   type PaneTree,
 } from './terminal-panes'
 import { initialTerminalShell, type TerminalShellState } from './terminal-shell-state'
+import type { TerminalCommandReviews } from './terminal-command'
 
 type Pane = {
   id: string
@@ -37,6 +38,7 @@ function createDock(owner: string, cwd: string) {
   // Output tails change several times per second. Keep them outside the
   // layout subscription so they never trigger session storage writes.
   const previews = new Map<string, NonNullable<DesktopTerminal['commandPreview']>>()
+  const commandReviews: TerminalCommandReviews = new Map()
   const state = proxy({
     panes: [] as Pane[],
     groups: [] as PaneTree[],
@@ -167,6 +169,7 @@ function createDock(owner: string, cwd: string) {
       state.panes.some((item) => item.id === member && available(item)),
     )
     previews.delete(id)
+    commandReviews.delete(id)
     state.groups = removePane(state.groups, id)
     state.panes = state.panes.filter((item) => item.id !== id)
     if (state.selected === id || state.zoom === id)
@@ -193,6 +196,7 @@ function createDock(owner: string, cwd: string) {
       projects,
     )
     if (!replacement) return false
+    commandReviews.delete(id)
     const next = replacement.id
     state.panes[index] = {
       ...pane,
@@ -249,6 +253,7 @@ function createDock(owner: string, cwd: string) {
     runSavedCommand: (command: CustomCommand) => spawn(cwd, undefined, command, true),
     finishCommand,
     commandPreview: (id: string) => previews.get(id),
+    commandReviews,
     runCommand: (command: CustomCommand) => spawn(cwd, undefined, command),
     select,
     close,

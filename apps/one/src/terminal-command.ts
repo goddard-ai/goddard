@@ -19,7 +19,12 @@ export function terminalCommandKey(
   return null
 }
 
+// Owned by a live dock, never serialized with the terminal layout. A new
+// renderer can recover text but cannot use the original shell or provider.
+export type TerminalCommandReviews = Map<string, { text: string }>
+
 type CommandHost = {
+  recovery?: { reviews: TerminalCommandReviews; id: string }
   client: WakuClient
   task: () => AgentSession | null
   cwd: string
@@ -31,15 +36,47 @@ type CommandHost = {
   close: () => void
 }
 
-export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) {
-  const { client } = host
-  const state = proxy({
+function commandState() {
+  return proxy({
     phase: 'describe' as 'describe' | 'generating' | 'review' | 'sending' | 'unconfirmed',
     text: '',
     provider: '',
     error: '',
     bracketed: false,
   })
+}
+
+export function recoverTerminalCommand(
+  reviews: TerminalCommandReviews,
+  id: string,
+  locale: DesktopLocale,
+  close: () => void,
+): ReturnType<typeof createTerminalCommand> | null {
+  const review = reviews.get(id)
+  if (!review) return null
+  const state = commandState()
+  state.text = review.text
+  state.phase = 'unconfirmed'
+  state.error = desktopText(locale, 'terminal_command.unconfirmed')
+  let disposed = false
+  return {
+    state,
+    async confirm() {},
+    updateHint() {},
+    dismiss() {
+      if (disposed || (reviews.has(id) && reviews.get(id) !== review)) return
+      disposed = true
+      reviews.delete(id)
+      close()
+    },
+    dispose() { disposed = true },
+  }
+}
+
+export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) {
+  const { client, recovery } = host
+  const state = commandState()
+  let pending: { text: string } | undefined
   let closed = false
   let inserting = false
   let reviewDirectory: string | undefined
@@ -48,8 +85,14 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
     if (!current() || (directory !== undefined && host.cwd !== directory))
       throw new Error('The terminal changed. Reopen the command bar.')
   }
+  function forget() {
+    if (pending && recovery && recovery.reviews.get(recovery.id) === pending)
+      recovery.reviews.delete(recovery.id)
+  }
   function dismiss() {
+    if (closed) return
     closed = true
+    forget()
     host.close()
   }
   async function generate(request: string) {
@@ -144,9 +187,16 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
         throw new Error(desktopText(locale, 'terminal_command.multiline_blocked'))
       const pasted = bracketed ? '\x1b[200~' + text + '\x1b[201~' : text
       const delivery = host.insert(pasted + (run ? '\r' : ''))
+      if (recovery) {
+        pending = { text: state.text }
+        recovery.reviews.set(recovery.id, pending)
+      }
       state.phase = 'sending'
       const confirmed = await delivery
-      if (closed) return
+      if (closed) {
+        if (confirmed) forget()
+        return
+      }
       if (confirmed) return dismiss()
       unconfirmed()
     } catch (error) {

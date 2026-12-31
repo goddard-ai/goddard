@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { createTerminalCommand, terminalCommandKey } from './terminal-command'
+import { createTerminalCommand, recoverTerminalCommand, terminalCommandKey, type TerminalCommandReviews } from './terminal-command'
 
 function fixture() {
+  const reviews: TerminalCommandReviews = new Map()
   const calls: any[] = []
   const input: string[] = []
   const state = {
@@ -51,6 +52,7 @@ function fixture() {
   } as unknown as WakuClient
   const bar = createTerminalCommand(
     {
+      recovery: { reviews, id: 'pane' },
       task: () => state.task,
       client,
       get cwd() {
@@ -74,8 +76,35 @@ function fixture() {
     'en',
   )
   bar.state.text = '  show changes  '
-  return { state, calls, input, bar }
+  return { state, calls, input, bar, reviews }
 }
+
+test('remounting after a lost reply restores only the reviewed text and cannot repeat the command', async () => {
+  const { state, bar, reviews, input } = fixture()
+  const ack = Promise.withResolvers<boolean>()
+  state.delivery = () => ack.promise
+  await bar.confirm(false)
+  expect(reviews.size).toBe(0)
+  bar.state.text = 'printf edited'
+  const sending = bar.confirm(true)
+  await Promise.resolve()
+  bar.dispose()
+  expect(reviews.get('pane')).toEqual({ text: 'printf edited' })
+  let closed = false
+  expect(recoverTerminalCommand(reviews, 'other', 'en', () => {})).toBeNull()
+  const restored = recoverTerminalCommand(reviews, 'pane', 'en', () => { closed = true })!
+  ack.reject(new Error('lost reply'))
+  await sending
+  expect(restored.state).toMatchObject({ text: 'printf edited', phase: 'unconfirmed' })
+  expect(restored.state.error).toContain('Check the terminal')
+  await restored.confirm(true)
+  await restored.confirm(false)
+  expect(input).toEqual(['printf edited\r'])
+  expect(closed).toBe(false)
+  restored.dismiss()
+  expect(closed).toBe(true)
+  expect(reviews.size).toBe(0)
+})
 
 test('both Enter chords generate once, then require a separate review action', async () => {
   for (const run of [false, true]) {
@@ -132,7 +161,7 @@ test('an unconfirmed command stays available for copying without repeating the w
 })
 
 test('a late acknowledgement cannot dismiss a replacement command bar', async () => {
-  const { state, bar } = fixture()
+  const { state, bar, reviews } = fixture()
   const ack = Promise.withResolvers<boolean>()
   state.delivery = () => ack.promise
   await bar.confirm(false)
@@ -140,9 +169,12 @@ test('a late acknowledgement cannot dismiss a replacement command bar', async ()
   await Promise.resolve()
   expect(bar.state.phase).toBe('sending')
   bar.dispose()
+  const replacement = { text: 'another command' }
+  reviews.set('pane', replacement)
   ack.resolve(true)
   await pending
   expect(state.closed).toBe(false)
+  expect(reviews.get('pane')).toBe(replacement)
 })
 
 test('multiline commands require live bracketed paste and cannot end the paste themselves', async () => {

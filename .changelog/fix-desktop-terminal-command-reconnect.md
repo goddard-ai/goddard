@@ -1,0 +1,1 @@
+- After a terminal reconnects, you can copy an unconfirmed command from its original pane without running it again. The command stays in memory only.

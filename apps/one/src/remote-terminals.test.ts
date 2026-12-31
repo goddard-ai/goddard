@@ -9,12 +9,19 @@ test('remote terminals survive revisits without following a task to another chec
   dock.open()
   const pane = dock.state.panes[0]!
   pane.started = true
+  dock.commandReviews.set(pane.id, { text: 'reviewed command' })
   dock.state.visible = false
   const restored = remoteDock(host, 'task', '/repo')
+  expect(restored.commandReviews.get(pane.id)?.text).toBe('reviewed command')
+  expect(remoteDock({}, 'task', '/repo').commandReviews.size).toBe(0)
+  expect(remoteDock(host, 'other', '/repo').commandReviews.size).toBe(0)
+  expect(remoteDock(host, 'task', '/linked').commandReviews.size).toBe(0)
   expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true })
   expect(remoteDock({}, 'task', '/repo').state.panes).toHaveLength(0)
   expect(remoteDock(host, 'other', '/repo').state.panes).toHaveLength(0)
   expect(remoteDock(host, 'task', '/linked').state.panes).toHaveLength(0)
+  restored.close(pane.id)
+  expect(dock.commandReviews.size).toBe(0)
 })
 
 test('splits inherit the shell directory and failed closure keeps the original pane recoverable', () => {
@@ -59,7 +66,9 @@ test('missing remote shells get fresh IDs in the original split only while the t
   pane.closing = true
   expect(dock.restore(old, '/repo/sub', owner, [])).toBe(false)
   pane.closing = false
+  dock.commandReviews.set(old, { text: 'old command' })
   expect(dock.restore(old, '/repo/sub', owner, [])).toBe(true)
+  expect(dock.commandReviews.size).toBe(0)
   const next = dock.state.selected
   expect(next).not.toBe(old)
   expect(dock.state.zoom).toBe(next)
@@ -160,7 +169,9 @@ test('a saved remote dock restores shell identities, directories and split layou
   original.open(first)
   const second = original.state.selected
   original.state.panes[1]!.started = true
+  original.commandReviews.set(second, { text: 'private command text' })
   original.saveLayout(storage, 'host-a')
+  expect([...values.values()].join('')).not.toContain('private command text')
   const restored = remoteDock({}, 'task', '/repo')
   restored.restoreLayout(storage, 'host-a')
   expect(restored.state.panes.map((pane) => pane.id)).toEqual([first, second])

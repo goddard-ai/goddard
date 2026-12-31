@@ -16,7 +16,7 @@ import { relocateProject } from '../src/project-location'
 import { readDraftSync, draftSyncScript } from '../src/draft-sync'
 import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
-import { createTerminalCommand } from '../src/terminal-command'
+import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
 import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
@@ -2601,7 +2601,9 @@ async function checkTerminal(
     // the bar. A second Enter must not duplicate a command that already ran.
     const uncertain = terminal.commandTarget(terminal.inputEpoch)
     if (!uncertain) throw new Error('Could not reopen terminal command review.')
+    const reviews: TerminalCommandReviews = new Map()
     const lost = createTerminalCommand({
+      recovery: { reviews, id },
       client: provider, task: () => ({ provider: 'codex' } as AgentSession),
       cwd: worktree, shell: 'sh', current: uncertain.current,
       context: async () => output, mode: () => uncertain.mode(async () => 'plain'),
@@ -2644,6 +2646,12 @@ async function checkTerminal(
     } else {
       await client.connect()
     }
+    const restored = recoverTerminalCommand(reviews, id, 'en', () => {})
+    if (!restored || restored.state.text !== append || restored.state.phase !== 'unconfirmed')
+      throw new Error('The replacement terminal lost the unconfirmed command.')
+    await restored.confirm(true)
+    restored.dismiss()
+    if (reviews.has(id)) throw new Error('Dismissal retained an unconfirmed command.')
     // Simulate WebKit finishing earlier message reads after reattachment.
     write('smoke_terminal=stale', beforeDisconnect)
     write('smoke_terminal=offline', whileDisconnected)
@@ -2652,6 +2660,8 @@ async function checkTerminal(
       () => /\ngoddard-reconnected:original\r?\n/.test(output),
       'The reconnected terminal did not retain the original shell.',
     )
+    if (await readFile(proof, 'utf8') !== 'reviewedonce')
+      throw new Error('The replacement terminal repeated an unconfirmed command.')
     if ([...output.matchAll(/\ngoddard-offline-output\r?\n/g)].length !== 1)
       throw new Error('The terminal did not recover the disconnected output exactly once.')
 

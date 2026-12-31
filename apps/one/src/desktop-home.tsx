@@ -372,6 +372,7 @@ import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitP
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
+import type { TerminalCommandReviews } from './terminal-command'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
@@ -868,6 +869,13 @@ function DesktopWorkspace() {
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task' | 'incognito'>(false)
   const terminalActions = useRef(new Map<string, TerminalActions>())
+  const terminalCommandReviews = useRef<TerminalCommandReviews>(new Map())
+  useEffect(() => {
+    for (const id of terminalCommandReviews.current.keys()) {
+      if (!terminals.some(item => item.id === id && !item.exited))
+        terminalCommandReviews.current.delete(id)
+    }
+  }, [terminals])
   const [paletteTerminalId, setPaletteTerminalId] = useState<string | null>(null)
   const workspaceCatalogs = useRef<WorkspaceCatalogs | null>(null)
   const [remoteStartupFailed, setRemoteStartupFailed] = useState(false)
@@ -8703,6 +8711,7 @@ function DesktopWorkspace() {
                 ) : <TerminalView
                   client={client}
                   id={terminal.id}
+                  commandReviews={terminalCommandReviews.current}
                   owner={terminal.owner}
                   remote={!!terminal.remote}
                   localFiles={!terminal.remote && daemonConfig.kind !== 'external'}

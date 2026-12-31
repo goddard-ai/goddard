@@ -5,7 +5,7 @@ import { terminalPreferences } from './terminal-settings'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { terminalMenu } from './terminal-menu'
 import { TerminalMenuPopup } from './terminal-menu-popup'
-import { createTerminalCommand } from './terminal-command'
+import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from './terminal-command'
 import { TerminalCommandBar } from './terminal-command-bar'
 import commandStyles from './terminal-command-bar.style'
 import { terminalGridBindings } from './terminal-find-shortcuts'
@@ -20,7 +20,7 @@ import { macOS } from 'one/macos'
 import { Bundle, FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication, NSPasteboard, NSPasteboard_PasteboardType, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
 import { missingShellHandler } from './terminal-relaunch'
 import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
@@ -38,6 +38,7 @@ export function TerminalView({
   client,
   id,
   owner,
+  commandReviews,
   commandTask,
   remote,
   localFiles = false,
@@ -78,6 +79,7 @@ export function TerminalView({
   client: WakuClient
   id: string
   owner?: string
+  commandReviews?: TerminalCommandReviews
   commandTask: () => AgentSession | null
   remote?: boolean
   localFiles?: boolean
@@ -144,6 +146,11 @@ export function TerminalView({
   const [findFocus, setFindFocus] = useState(0)
   const locale = useContext(DesktopLanguage)
   const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
+  useLayoutEffect(() => {
+    if (view && active && focusPane && !find && commandReviews?.has(id)) {
+      setBar(previous => previous ?? recoverTerminalCommand(commandReviews, id, locale, () => setBar(null)))
+    }
+  }, [view, active, focusPane, find, commandReviews, id, locale])
   const modeWatch = useRef(0)
   const modeBar = useRef<typeof bar>(null)
   useEffect(() => {
@@ -390,6 +397,7 @@ export function TerminalView({
               )
             : undefined,
           exit: () => {
+            commandReviews?.delete(id)
             setBar(null)
             callbacks.current.onExit()
           },
@@ -503,17 +511,23 @@ export function TerminalView({
                       setFind(null)
                       void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
                       setBarFocus(value => value + 1)
-                      setBar(previous => previous ?? createTerminalCommand({
-                        client, task: () => commandOwner.current.commandTask(),
-                        get cwd() { return commandOwner.current.shell.workingDirectory || cwd },
-                        shell: command?.shell?.trim() || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
-                        current: () => !disposed && input.current() && commandOwner.current.active &&
-                          commandOwner.current.commandTask()?.id === task?.id,
-                        context: () => input.context(() => webview.evaluateJavaScript('window.terminalCommandContext()')),
-                        mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
-                        insert: input.insert,
-                        close: () => setBar(null),
-                      }, owner.locale))
+                      setBar(previous => {
+                        if (previous) return previous
+                        const close = () => setBar(null)
+                        const recovered = commandReviews && recoverTerminalCommand(commandReviews, id, owner.locale, close)
+                        return recovered ?? createTerminalCommand({
+                          recovery: commandReviews && { reviews: commandReviews, id },
+                          client, task: () => commandOwner.current.commandTask(),
+                          get cwd() { return commandOwner.current.shell.workingDirectory || cwd },
+                          shell: command?.shell?.trim() || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
+                          current: () => !disposed && input.current() && commandOwner.current.active &&
+                            commandOwner.current.commandTask()?.id === task?.id,
+                          context: () => input.context(() => webview.evaluateJavaScript('window.terminalCommandContext()')),
+                          mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
+                          insert: input.insert,
+                          close,
+                        }, owner.locale)
+                      })
                     }
                     if (body.type === 'commandOpen') generate()
                     else if (commandOwner.current.active) {
@@ -628,7 +642,7 @@ export function TerminalView({
         )
       else callbacks.current.onDisposed(!started.current)
     }
-  }, [client, id, owner, cwd, command, commandTerminal, syncCommand])
+  }, [client, id, owner, cwd, command, commandTerminal, syncCommand, commandReviews])
 
   return view ? (
     <>
