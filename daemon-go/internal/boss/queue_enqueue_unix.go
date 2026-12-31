@@ -21,11 +21,17 @@ type NewSummonOutcome struct {
 	ID, Outcome, SuccessCriteria string
 }
 
+// SummonUpdates are committed with the prepared shell and its ticket.
+type SummonUpdates struct {
+	Outcome    *NewSummonOutcome
+	NameCursor *uint64
+}
+
 // EnqueueEmployee commits the roster ticket and its prepared task shell in one
 // FULL SQLite transaction. The caller holds the employee lifecycle gate and
 // publishes the committed shell before waking the scheduler. validate checks
 // the caller, persona, workspace and already-resolved assignment contract.
-func (l *PromptAuthorityLease) EnqueueEmployee(ctx context.Context, conn *sql.Conn, employee, ticket json.RawMessage, newOutcome *NewSummonOutcome, shell SessionWrite, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (json.RawMessage, error) {
+func (l *PromptAuthorityLease) EnqueueEmployee(ctx context.Context, conn *sql.Conn, employee, ticket json.RawMessage, updates SummonUpdates, shell SessionWrite, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (json.RawMessage, error) {
 	if l == nil || ctx == nil || conn == nil || shell == nil || validate == nil {
 		return nil, errors.New("Boss enqueue authority is unavailable")
 	}
@@ -50,6 +56,10 @@ func (l *PromptAuthorityLease) EnqueueEmployee(ctx context.Context, conn *sql.Co
 			return err
 		}
 		now := uint64(time.Now().Unix())
+		if updates.NameCursor != nil {
+			state["nameCursor"], _ = json.Marshal(*updates.NameCursor)
+		}
+		newOutcome := updates.Outcome
 		validatedState := raw
 		if newOutcome != nil {
 			if err = appendSummonOutcome(state, *newOutcome, now); err != nil {

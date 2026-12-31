@@ -62,13 +62,15 @@ func TestEnqueueEmployeeCommitsTicketAndShellTogether(t *testing.T) {
 	employee := json.RawMessage(`{"sessionId":"` + session + `","supervisorId":"` + supervisor + `","identity":{"id":"` + session + `","name":"Worker"},"jobTitle":"Work","assignment":{"outcomeId":"` + outcome + `","finishesOutcome":true}}`)
 	ticket := json.RawMessage(`{"generation":1,"provider":"codex","model":"fixture","project":"/tmp","prompt":"Start","groupId":"group","outcomeId":"` + outcome + `"}`)
 	newOutcome := &NewSummonOutcome{ID: outcome, Outcome: "verified work", SuccessCriteria: "a committed result"}
+	cursor := uint64(2)
+	updates := SummonUpdates{Outcome: newOutcome, NameCursor: &cursor}
 	validate := func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error { return nil }
 	shell := func(ctx context.Context, conn *sql.Conn) error {
 		_, err := conn.ExecContext(ctx, `INSERT INTO shells VALUES (?)`, session)
 		return err
 	}
 	rejected := errors.New("shell write failed")
-	if _, err = lease.EnqueueEmployee(ctx, conn, employee, ticket, newOutcome, func(ctx context.Context, conn *sql.Conn) error {
+	if _, err = lease.EnqueueEmployee(ctx, conn, employee, ticket, updates, func(ctx context.Context, conn *sql.Conn) error {
 		if err := shell(ctx, conn); err != nil {
 			return err
 		}
@@ -81,15 +83,15 @@ func TestEnqueueEmployeeCommitsTicketAndShellTogether(t *testing.T) {
 		t.Fatalf("shell survived rollback: %d %v", count, err)
 	}
 	storedBefore, _, err := ReadSnapshot(ctx, db)
-	if err != nil || strings.Contains(string(storedBefore), outcome) {
+	if err != nil || strings.Contains(string(storedBefore), outcome) || strings.Contains(string(storedBefore), `"nameCursor":2`) {
 		t.Fatalf("failed shell write left an outcome: %v", err)
 	}
-	record, err := lease.EnqueueEmployee(ctx, conn, employee, ticket, newOutcome, shell, validate)
+	record, err := lease.EnqueueEmployee(ctx, conn, employee, ticket, updates, shell, validate)
 	if err != nil || !strings.Contains(string(record), `"sequence":9`) || !strings.Contains(string(record), `"state":"queued"`) {
 		t.Fatalf("enqueued record=%s err=%v", record, err)
 	}
 	stored, _, err := ReadSnapshot(ctx, db)
-	if err != nil || !strings.Contains(string(stored), `"finishingAssignment":"`+session+`"`) || !strings.Contains(string(stored), `"members":[{"sessionId":"`+session+`"}]`) {
+	if err != nil || !strings.Contains(string(stored), `"nameCursor":2`) || !strings.Contains(string(stored), `"finishingAssignment":"`+session+`"`) || !strings.Contains(string(stored), `"members":[{"sessionId":"`+session+`"}]`) {
 		t.Fatalf("assignment or wave missing: %s %v", stored, err)
 	}
 	if err = conn.QueryRowContext(ctx, `SELECT count(*) FROM shells`).Scan(&count); err != nil || count != 1 {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
@@ -27,6 +28,7 @@ type bossSummonState struct {
 		DefaultPurpose *string
 		Permissions    json.RawMessage
 		PinnedFiles    []string
+		Icon           json.RawMessage
 	}
 	Employees, RetiredEmployees []struct {
 		SessionID, RequestID, RequestFingerprint string
@@ -166,6 +168,13 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if !validOutcome || (input.FinishesOutcome && input.AfterSuccess != nil) {
 			return result, errors.New("Boss summon outcome is unavailable for this assignment")
 		}
+		if state.EmployeePersonaID == "" {
+			return result, errors.New("the Employee base persona is unresolved")
+		}
+		if utf8.RuneCountInString(input.JobTitle) > 100 || strings.TrimSpace(input.JobTitle) == "" {
+			return result, errors.New("name must contain 1–100 characters")
+		}
+		icon := input.Icon
 		var permissions json.RawMessage
 		var pinned []string
 		purpose := input.Purpose
@@ -178,6 +187,9 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 				continue
 			}
 			permissions, pinned = persona.Permissions, persona.PinnedFiles
+			if summonNull(icon) {
+				icon = persona.Icon
+			}
 			if purpose == nil {
 				purpose = persona.DefaultPurpose
 			}
@@ -212,9 +224,13 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err != nil {
 			return result, err
 		}
+		identity, cursor, err := boss.NextEmployeeIdentity(raw, id)
+		if err != nil {
+			return result, err
+		}
 		now := uint64(time.Now().Unix())
-		employee := map[string]any{"sessionId": id, "supervisorId": supervisor, "identity": map[string]string{"id": id, "name": "Worker " + id[:8], "avatarSeed": id}, "personaId": personaID,
-			"jobTitle": input.JobTitle, "createdAt": now, "workGoal": input.WorkGoal, "purpose": *purpose, "permissions": permissions, "bossAuthority": input.BossAuthority,
+		employee := map[string]any{"sessionId": id, "supervisorId": supervisor, "identity": identity, "personaId": personaID,
+			"jobTitle": strings.TrimSpace(input.JobTitle), "createdAt": now, "workGoal": input.WorkGoal, "purpose": *purpose, "permissions": permissions, "bossAuthority": input.BossAuthority,
 			"needsAttention": input.NeedsAttention}
 		if !assistant {
 			assignment := map[string]any{"outcomeId": *input.OutcomeID, "finishesOutcome": input.FinishesOutcome}
@@ -244,8 +260,12 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		} else if input.AssignmentKind != nil {
 			employee["assignmentKind"] = *input.AssignmentKind
 		}
-		if !summonNull(input.Icon) {
-			employee["icon"] = input.Icon
+		if !summonNull(icon) {
+			var value string
+			if json.Unmarshal(icon, &value) != nil || !storage.ValidEmployeeIcon(value) {
+				return result, errors.New("icon is not in the employee icon set")
+			}
+			employee["icon"] = value
 		}
 		if input.RequestID != nil {
 			employee["requestId"], employee["requestFingerprint"] = *input.RequestID, fingerprint
@@ -287,7 +307,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 			return result, err
 		}
 		configText := string(configuration)
-		columns := storage.SessionColumns{ID: id, ProjectID: projectID, Title: input.JobTitle, Provider: *input.Provider, Model: input.Model, ReasoningEffort: input.ReasoningEffort,
+		columns := storage.SessionColumns{ID: id, ProjectID: projectID, Title: identity.Name, Provider: *input.Provider, Model: input.Model, ReasoningEffort: input.ReasoningEffort,
 			Status: "idle", CreatedAt: now, UpdatedAt: now, BossManaged: true, TaskConfiguration: &configText}
 		fields, err := storage.ProjectSession(columns)
 		if err != nil {
@@ -302,7 +322,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if err = json.Unmarshal(shellJSON, &shell); err != nil {
 			return result, err
 		}
-		_, err = runtime.EnqueueBossEmployee(ctx, db, gate, wake, caller, employeeJSON, ticketJSON, newOutcome, columns, shell, func(ctx context.Context, conn *sql.Conn, current, _ json.RawMessage) error {
+		_, err = runtime.EnqueueBossEmployee(ctx, db, gate, wake, caller, employeeJSON, ticketJSON, boss.SummonUpdates{Outcome: newOutcome, NameCursor: &cursor}, columns, shell, func(ctx context.Context, conn *sql.Conn, current, _ json.RawMessage) error {
 			if !bytes.Equal(current, raw) {
 				return errors.New("Boss state changed before summon")
 			}

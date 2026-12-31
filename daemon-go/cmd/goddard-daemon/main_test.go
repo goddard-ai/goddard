@@ -740,7 +740,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
-				"type": "summon", "jobTitle": "Candidate Boss Actor", "project": projectDir,
+				"type": "summon", "jobTitle": " Candidate Boss Actor ", "icon": "brain", "project": projectDir,
 				"provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "cancel",
 				"permissions": map[string]any{"integrationIds": []string{"fixture-only"}, "summonEmployees": true},
 				"newOutcome":  map[string]string{"outcome": "Verify candidate dispatch"},
@@ -751,6 +751,31 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
 		}
 		waitOutput(bossReply.Result.SessionID, "waiting")
+		identityRaw, _, err := boss.ReadSnapshot(ctx, db)
+		var names struct {
+			NameCursor uint64
+			Identity   boss.EmployeeIdentity
+			Employees  []struct {
+				SessionID, Icon, JobTitle string
+				Identity                  boss.EmployeeIdentity
+			}
+		}
+		if err != nil || json.Unmarshal(identityRaw, &names) != nil || names.NameCursor == 0 {
+			t.Fatal("missing employee identity", err)
+		}
+		var title string
+		if err = db.QueryRowContext(ctx, "SELECT title FROM sessions WHERE id=?", bossReply.Result.SessionID).Scan(&title); err != nil {
+			t.Fatal(err)
+		}
+		matched := false
+		for _, e := range names.Employees {
+			if e.SessionID == bossReply.Result.SessionID {
+				matched = e.Identity.ID == e.SessionID && e.Identity.Name == title && e.Identity.AvatarStyle == names.Identity.AvatarStyle && e.Icon == "brain" && e.JobTitle == "Candidate Boss Actor"
+			}
+		}
+		if !matched {
+			t.Fatal("session title, role or icon differs from assigned identity")
+		}
 		received, err = os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
 		if err != nil {
 			t.Fatal(err)
