@@ -17,6 +17,7 @@ export type DisplayPreferences = {
   compactOnSend: boolean
   keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
+  threeFingerSwipeNavigation: boolean
   sidebarShortcutTags: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: (typeof draftColors)[number]
@@ -92,6 +93,7 @@ export function restoreDisplayPreferences(
     compactOnSend: base.compactOnSend,
     keepScrollOnSend: base.keepScrollOnSend,
     showResponseTokenSpeed: base.showResponseTokenSpeed,
+    threeFingerSwipeNavigation: base.threeFingerSwipeNavigation,
     sidebarShortcutTags: base.sidebarShortcutTags,
     sidebarComposerDrafts: base.sidebarComposerDrafts,
     sidebarDraftPreviewColor: base.sidebarDraftPreviewColor,
@@ -137,6 +139,7 @@ export const sidebarTitles = {
   pasteSubmitEnabled: 'settings.composer_paste_submit',
   pasteSubmitWords: 'settings.composer_paste_submit_word',
   keepScrollOnSend: 'settings.transcript_keep_scroll_on_send',
+  threeFingerSwipeNavigation: 'settings.three_finger_swipe_navigation',
 } as const
 export function sidebarSettings(
   locale: DesktopLocale,

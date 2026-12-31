@@ -9,6 +9,7 @@ import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
 import { watchGitShortcutScope } from './git-shortcuts'
 import { readSettingsPage, writeSettingsPage, removeSettingsPage, type SettingsHistory } from './settings-history'
+import { useTrackpadNavigation } from './use-trackpad-navigation.macos'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
@@ -620,6 +621,7 @@ function DesktopWorkspace() {
     compactOnSend: false,
     keepScrollOnSend: false,
     showResponseTokenSpeed: false,
+    threeFingerSwipeNavigation: false,
     sidebarShortcutTags: true,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
@@ -8687,6 +8689,13 @@ function DesktopWorkspace() {
       : task.archived_at == null && (sidebarTaskVisible(task) || managedIds.has(task.id))))
   }
 
+  const settingsMove = useRef<((direction: -1 | 1) => void) | null>(null)
+  useTrackpadNavigation(desktopPreferences.threeFingerSwipeNavigation, direction => {
+    if (rushPage) return
+    if (daemonSettings) return settingsMove.current?.(direction)
+    if (desktopSelectionReady && connectedClient && taskState) moveHistory(direction)
+  }, pushNotice)
+
   function moveHistory(direction: -1 | 1) {
     if (direction === 1 && settingsReturn && workspaceCatalogs.current) {
       setDaemonSettings({ page: settingsReturn.current.page, history: settingsReturn })
@@ -11671,6 +11680,7 @@ function DesktopWorkspace() {
       {daemonSettings && workspaceCatalogs.current && (
         <WatchActions.Provider value={{ targets: watching?.targets ?? [], open: openWatch }}>
         <DaemonSettingsPage
+          historyMove={settingsMove}
           bossHost={{
             client: remoteSelected ? settingsChatHost?.client ?? null : connectedClient,
             style: (remoteSelected ? settingsChatHost?.rows : chatRows)?.find(row => row.role === 'boss')?.identity?.avatarStyle,

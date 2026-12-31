@@ -26,6 +26,7 @@ const base: DisplayPreferences = {
   compactOnSend: false,
   keepScrollOnSend: false,
   showResponseTokenSpeed: false,
+  threeFingerSwipeNavigation: false,
   sidebarShortcutTags: true,
   sidebarComposerDrafts: false,
   sidebarDraftPreviewColor: 'accent',
@@ -124,7 +125,7 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(13)
+      expect(rows).toHaveLength(14)
       expect(rows[1]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
@@ -290,4 +291,14 @@ test('recent transcript options include an imported non-preset count in sorted o
   for (const value of ['101', '-1', '', '03', 'false'])
     expect(() => save('recentTranscriptLimit', value)).toThrow()
   expect(read('b').recentTranscriptLimit).toBe(3)
+})
+
+test('three-finger navigation is opt-in per profile and can be disabled again', () => {
+  const { save, read } = fixture()
+  expect(read().threeFingerSwipeNavigation).toBe(false)
+  save('threeFingerSwipeNavigation', 'true')
+  expect(read().threeFingerSwipeNavigation).toBe(true)
+  expect(read('b').threeFingerSwipeNavigation).toBe(false)
+  save('threeFingerSwipeNavigation', 'false')
+  expect(read().threeFingerSwipeNavigation).toBe(false)
 })

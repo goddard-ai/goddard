@@ -1,3 +1,4 @@
+import { buildTrackpad } from './trackpad'
 import { fontResources } from './bundled-fonts'
 import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
@@ -133,6 +134,7 @@ if (identity !== '-') {
   signingFlags.push('--options', 'runtime', '--timestamp')
   run('codesign', [...signingFlags, join(bundle, 'Contents', previewSwiftLibrary)])
 }
+buildTrackpad(join(bundle, 'Contents/PlugIns'), signingFlags)
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', daemon])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', agent])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', host])

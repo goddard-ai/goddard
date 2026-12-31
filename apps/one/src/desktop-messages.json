@@ -2914,6 +2914,16 @@
     "ja": "develop, release/1.2",
     "zh-CN": "develop, release/1.2"
   },
+  "settings.three_finger_swipe_navigation": {
+    "en": "Three-finger swipe navigation",
+    "ja": "3本指スワイプでタスク間を移動",
+    "zh-CN": "三指轻扫切换任务"
+  },
+  "settings.three_finger_swipe_navigation_description": {
+    "en": "Swipe left or right with three fingers on the trackpad to move between tasks. Requires \"Swipe between full-screen apps\" to use four fingers in System Settings → Trackpad.",
+    "ja": "トラックパッドを3本指で左右にスワイプしてタスク間を移動します。システム設定 → トラックパッドで「フルスクリーンアプリケーション間をスワイプ」を4本指に設定してください。",
+    "zh-CN": "在触控板上用三指向左或向右轻扫即可在任务之间切换。需在系统设置 → 触控板中将“在全屏 App 之间轻扫”设为四指。"
+  },
   "settings.sidebar_shortcut_tags": {
     "en": "Sidebar shortcut tags",
     "ja": "サイドバーのショートカットタグ",

@@ -1,3 +1,4 @@
+import { buildTrackpad } from './trackpad'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -46,6 +47,8 @@ const runtimeEnv =
   command === 'dev'
     ? {
         ...env,
+        GODDARD_ONE_TRACKPAD: process.platform === 'darwin'
+          ? buildTrackpad(join(appDirectory, '.one/dev'), ['--force', '--sign', '-']) : undefined,
         GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(
           new URL('../../../temp/one-terminal', import.meta.url),
         ),

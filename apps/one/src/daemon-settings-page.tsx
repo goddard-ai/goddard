@@ -54,7 +54,7 @@ import { GitActionIcon } from './git-action-icon'
 import { IntegrationSettingsPage } from './integration-settings-page'
 import type { DaemonSettings, ProviderKind, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
@@ -383,6 +383,7 @@ export function DaemonSettingsPage({
   gitContext,
   gitPreferences,
   changeGitPreference,
+  historyMove,
   initial,
   rememberPage,
   leave,
@@ -421,6 +422,7 @@ export function DaemonSettingsPage({
   gitContext: GitContext
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
+  historyMove: React.Ref<(direction: -1 | 1) => void>
   initial: SettingsVisit & { history?: SettingsHistory }
   rememberPage(page: SettingsPage): void
   leave(history: SettingsHistory): void
@@ -457,6 +459,7 @@ export function DaemonSettingsPage({
     setHistory(previous => visitSettings(previous, next, offset))
     setQuery('')
   }
+  useImperativeHandle(historyMove, () => move)
   function move(direction: -1 | 1) {
     const target = query.trim() ? null : moveSettings(
       history, direction === -1 ? 'back' : 'forward', content.current?.scrollTop ?? 0,
@@ -735,6 +738,35 @@ export function DaemonSettingsPage({
   const gitGroup = desktopText(locale, 'settings.group_git')
   const sessions = desktopText(locale, 'settings.group_sessions')
   const notificationGroup = desktopText(locale, 'settings.group_notifications')
+  function sessionCard(row: (typeof sidebarRows)[number]) {
+    const { field, label, description } = row
+    const failed = appearanceError?.field === field ? appearanceError : null
+    return <SwitchCard
+      key={field}
+      label={label}
+      description={description}
+      icon={field === 'recentTranscriptLimit' ? appearanceIcons.folderClock(16)
+        : row.options.length ? appearanceIcons.hourglass(16)
+        : field === 'starredIdleBeforeUnseen' || field === 'preferStarredWhenNothingUnread' ? commandIcons.star(16)
+        : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
+        : field === 'threeFingerSwipeNavigation' ? appearanceIcons.hand(16)
+        : field === 'sidebarShortcutTags' ? appearanceIcons.keyboard(16)
+        : field === 'sidebarComposerDrafts' ? commandIcons.compose(16)
+        : field === 'sidebarGroupRelatedTasks' ? commandIcons.fork(16)
+        : 'M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12'}
+      retry={failed ? () => changeAppearance(field, failed.value) : undefined}
+      error={desktopText(locale, 'common.retry')}
+      enabled={!!displayPreferences[field]}
+      toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
+      control={row.options.length ? (
+        <AppearanceMenu row={row} value={String(displayPreferences[field])}
+          change={value => changeAppearance(field, value)} />
+      ) : field === 'pasteSubmitWords' ? (
+        <PasteTriggers label={label} value={failed?.value ?? displayPreferences[field]}
+          change={value => changeAppearance(field, value)} />
+      ) : undefined}
+    />
+  }
   for (const source of matchSources) {
     if (!searching && source !== 'setting') break
     const belongs = (row: { label: string; description?: string }, group?: string) =>
@@ -782,6 +814,7 @@ export function DaemonSettingsPage({
                     </select>
                   }
                 />}
+                {sidebarCards.filter(row => row.field !== 'threeFingerSwipeNavigation').map(sessionCard)}
                 {showDictation && (
                   <SwitchCard
                     {...dictationCard}
@@ -801,34 +834,7 @@ export function DaemonSettingsPage({
                     {model.downloadError && <div role="alert" className={styles.retry}>{model.downloadError}</div>}
                   </SwitchCard>
                 )}
-                {sidebarCards.map(row => {
-                  const { field, label, description } = row
-                  const failed = appearanceError?.field === field ? appearanceError : null
-                  return <SwitchCard
-                    key={field}
-                    label={label}
-                    description={description}
-                    icon={field === 'recentTranscriptLimit' ? appearanceIcons.folderClock(16)
-                      : row.options.length ? appearanceIcons.hourglass(16)
-                      : field === 'starredIdleBeforeUnseen' || field === 'preferStarredWhenNothingUnread' ? commandIcons.star(16)
-                      : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
-                      : field === 'sidebarShortcutTags' ? appearanceIcons.keyboard(16)
-                      : field === 'sidebarComposerDrafts' ? commandIcons.compose(16)
-                      : field === 'sidebarGroupRelatedTasks' ? commandIcons.fork(16)
-                      : 'M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12'}
-                    retry={failed ? () => changeAppearance(field, failed.value) : undefined}
-                    error={desktopText(locale, 'common.retry')}
-                    enabled={!!displayPreferences[field]}
-                    toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
-                    control={row.options.length ? (
-                      <AppearanceMenu row={row} value={String(displayPreferences[field])}
-                        change={value => changeAppearance(field, value)} />
-                    ) : field === 'pasteSubmitWords' ? (
-                      <PasteTriggers label={label} value={failed?.value ?? displayPreferences[field]}
-                        change={value => changeAppearance(field, value)} />
-                    ) : undefined}
-                  />
-                })}
+                {sidebarCards.filter(row => row.field === 'threeFingerSwipeNavigation').map(sessionCard)}
               </div>
             </section>
           )}

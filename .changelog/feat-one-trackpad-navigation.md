@@ -1,0 +1,1 @@
+- Enable three-finger swipes in One’s General settings to move backward and forward through task and settings history on macOS.
