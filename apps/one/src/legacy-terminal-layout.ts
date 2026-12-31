@@ -61,16 +61,13 @@ export function importLegacyTerminals(
     throw new Error('Invalid desktop terminal layout')
   const projects = new Map(catalog.projects.map((project) => [project.id, project.path]))
   const sessions = new Map(catalog.sessions.map((task) => [task.id, task]))
+  const archived = new Set<string>()
   const records = new Map<string, { record: RecordFields; item: DesktopTerminal }>()
   for (const record of state.terminals ?? []) {
     if (!object(record) || !uuid(record.id) || records.has(record.id)) continue
     const owner = typeof record.session === 'string' ? record.session : undefined
     const task = owner ? sessions.get(owner) : undefined
-    if (
-      record.session != null &&
-      (!task || task.incognito || task.archived_at != null || task.friend_peer_id)
-    )
-      continue
+    if (record.session != null && (!task || task.incognito || task.friend_peer_id)) continue
     const workspace = task?.workspace
     const root =
       workspace?.kind === 'worktree'
@@ -117,18 +114,27 @@ export function importLegacyTerminals(
       legacyScrollbackId: record.id,
       shell: { workingDirectory: directory, running: false, lastExit: null },
     }
+    if (task?.archived_at != null) archived.add(record.id)
     records.set(record.id, { record, item })
   }
   const groups: PaneTree[] = []
   const groupedMembers = new Map<string, string[]>()
   const claimed = new Set<string>()
   for (const [id, { record, item }] of records) {
-    if (record.pane_of != null || !Array.isArray(record.panes)) continue
+    if (record.pane_of != null) continue
+    // An archived task may still own a pinned group in an older snapshot.
+    // Only release children when both sides agree on their membership.
+    const release = archived.has(id) && item.pinned
+    if (archived.has(id) && !release) continue
+    if (release) item.owner = undefined
+    if (!Array.isArray(record.panes)) continue
     const members = new Map([[id, item.id]])
     for (const child of record.panes) {
       const pane = records.get(child)
       if (!pane || pane.record.pane_of !== id || claimed.has(child) || members.size >= paneLimit)
         continue
+      if (archived.has(child) && !release) continue
+      if (release) pane.item.owner = undefined
       members.set(child, pane.item.id)
       claimed.add(child)
     }
@@ -136,6 +142,9 @@ export function importLegacyTerminals(
       groups.push(restoreTree(record.pane_layout, members))
       groupedMembers.set(item.id, [...members.values()].slice(1))
     }
+  }
+  for (const id of archived) {
+    if (records.get(id)?.item.owner) records.delete(id)
   }
   // A dragged terminal may have been created before its new anchor. Keep the
   // anchor first in the One list so the sidebar and close actions retain it.

@@ -171,6 +171,8 @@ test('restores scoped terminal identities and nested geometry without saving out
     resume: true,
     shell: { workingDirectory: '/repo/sub', running: false, lastExit: null },
   })
+  a.pinned = false
+  save()
   expect(readTerminalLayout(storage, 'local', [], () => false).terminals).toEqual([])
 })
 test('a close acknowledged before catalog hydration still removes the stale pane and collapses its split', async () => {
@@ -539,4 +541,51 @@ test('only a public pinned anchor releases panes when its task disappears', () =
   expect(next.map(p => p.owner)).toEqual([undefined, undefined, 'private'])
   expect(next[1]?.id).toBe(b.id)
   expect(next[2]).toBe(c)
+})
+
+test('a public pinned split survives offline task deletion with no command replay', () => {
+  const { a, b, c, layout, storage, save } = fixture()
+  b.pinned = false
+  c.pinned = false
+  c.commandTerminal = true
+  layout.groups = [{ first: b.id, second: { first: a.id, second: c.id, down: true }, down: false }]
+  const unpinned = terminal('task')
+  unpinned.pinned = false
+  layout.terminals.push(unpinned)
+  save()
+  const restored = readTerminalLayout(storage, 'local', [], () => false)
+  expect(restored.terminals.map((pane) => pane.id)).toEqual([a.id, b.id, c.id])
+  expect(restored.groups).toEqual(layout.groups)
+  expect(restored.selected).toBe(a.id)
+  expect(restored.terminals[2]?.commandTerminal).toBe(true)
+  expect(
+    restored.terminals.every(
+      (pane) => !pane.owner && pane.resume && pane.detached === 'task-removed',
+    ),
+  ).toBe(true)
+  writeTerminalLayout(storage, 'local', restored, [])
+  expect(readTerminalLayout(storage, 'local', [], () => false)).toEqual(restored)
+})
+
+test('offline pins cannot bypass private owners, pending closes or missing group evidence', () => {
+  const { a, b, c, storage, save } = fixture()
+  save()
+  const key = storage.key(0)!
+  const raw = JSON.parse(storage.getItem(key)!)
+  const hidden = readTerminalLayout(
+    storage,
+    'local',
+    [{ id: 'task', incognito: true }],
+    () => false,
+  )
+  expect(hidden.terminals).toEqual([])
+  const closed = readTerminalLayout(storage, 'local', [], (id) => id === b.id)
+  expect(closed.terminals.map((pane) => pane.id)).toEqual([a.id, c.id])
+  expect(closed.groups).toEqual([{ first: a.id, second: c.id, down: false }])
+  raw.terminals[0].pinnedGroup = c.id
+  storage.setItem(key, JSON.stringify(raw))
+  expect(readTerminalLayout(storage, 'local', [], () => false).terminals).toEqual([])
+  for (const pane of raw.terminals) delete pane.pinnedGroup
+  storage.setItem(key, JSON.stringify(raw))
+  expect(readTerminalLayout(storage, 'local', [], () => false).terminals).toEqual([])
 })

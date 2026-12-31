@@ -1,0 +1,1 @@
+- Pinned terminal splits survive task removal while One is closed and can be imported from archived desktop tasks.

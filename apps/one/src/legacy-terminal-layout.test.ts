@@ -127,3 +127,29 @@ test('unknown desktop state versions are rejected before reading terminal record
     ),
   ).toThrow('Invalid desktop terminal layout')
 })
+
+test('an archived GPUI pin imports only verified members as a deferred standalone split', () => {
+  const archived = {
+    ...catalog,
+    sessions: catalog.sessions.map((task) => ({ ...task, archived_at: 1 })),
+  }
+  const records = {
+    app_state_version: 1,
+    selected_terminal: b,
+    terminals: [
+      { id: b, session: 'task', pane_of: a, last_working_directory: '/checkout/sub' },
+      { id: a, session: 'task', pinned: true, panes: [b, c, d] },
+      { id: c, session: 'private', pane_of: a },
+      { id: d, session: 'task', pane_of: c },
+    ],
+  }
+  const result = importLegacyTerminals(records, archived, true)
+  expect(result.terminals.map((item) => item.legacyScrollbackId)).toEqual([a, b])
+  expect(result.terminals.every((item) => !item.owner && item.deferred)).toBe(true)
+  expect(result.terminals[0]?.pinned).toBe(true)
+  expect(result.terminals[1]?.shell.workingDirectory).toBe('/checkout/sub')
+  expect(result.selected).toBe(result.terminals[1]!.id)
+  expect(paneIds(result.groups[0]!)).toEqual(result.terminals.map((item) => item.id))
+  records.terminals[1]!.pinned = false
+  expect(importLegacyTerminals(records, archived, true).terminals).toEqual([])
+})

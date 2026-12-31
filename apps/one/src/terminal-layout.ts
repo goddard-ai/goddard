@@ -4,6 +4,7 @@ import type { CustomCommand } from '@waku/client'
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
 import type { TerminalShellState } from './terminal-shell-state'
+import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
 
 export type TerminalHost = { hostId: string; transport: string }
@@ -180,6 +181,14 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
   const live = layout.terminals.filter(
     (item) => !item.exited && (!item.owner || owners.has(item.owner)),
   )
+  const groups = repair(layout.groups, live)
+  // Only public owners survive the filter above. Mark exactly the members of
+  // pinned local groups so a later missing task cannot revive unrelated tabs.
+  const pinnedGroups = new Map<string, string>()
+  for (const { anchor, members } of terminalRows(live, groups)) {
+    if (!anchor.pinned || !anchor.owner || anchor.remote) continue
+    for (const pane of members) pinnedGroups.set(pane.id, anchor.id)
+  }
   const terminals = live.map(
     ({
       id,
@@ -204,6 +213,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       ...(remote ? { remote, remoteCwd: cwd } : { cwd }),
       owner,
       pinned,
+      pinnedGroup: pinnedGroups.get(id),
       customTitle,
       openedAt,
       directory: shell.workingDirectory,
@@ -220,7 +230,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
     ids: new Set(live.map((item) => item.id)),
     value: JSON.stringify({
       terminals,
-      groups: repair(layout.groups, live),
+      groups,
       selected,
       expanded: layout.expanded,
     }),
@@ -248,7 +258,11 @@ export function readTerminalLayout(
       ? [source.owner]
       : source.filter((item) => !item.incognito).map((item) => item.id),
   )
-  const terminals: DesktopTerminal[] = []
+  const privateOwners = new Set(
+    'owner' in source ? [] : source.filter((item) => item.incognito).map((item) => item.id),
+  )
+  const pinnedGroups = new Map<string, string>()
+  let terminals: DesktopTerminal[] = []
   let readOnly = false
   const seen = new Set<string>()
   const ids = new Set<string>()
@@ -277,7 +291,9 @@ export function readTerminalLayout(
       readOnly = true
       continue
     }
-    if (item.owner !== undefined && !owners.has(item.owner)) continue
+    if (privateOwners.has(item.owner)) continue
+    if (!dock && !remote && validId(item.pinnedGroup)) pinnedGroups.set(item.id, item.pinnedGroup)
+    if (item.owner !== undefined && !owners.has(item.owner) && !pinnedGroups.has(item.id)) continue
     seen.add(item.id)
     terminals.push({
       id: item.id,
@@ -315,10 +331,39 @@ export function readTerminalLayout(
       },
     })
   }
+  let groups = repair(data.groups, terminals)
+  if (pinnedGroups.size && terminals.some((pane) => pane.owner && !owners.has(pane.owner))) {
+    // Recheck the saved anchor against the surviving split. A close intent,
+    // private owner or malformed tree must not promote an unrelated pane.
+    const released = new Set<string>()
+    for (const { anchor, members } of terminalRows(terminals, groups)) {
+      if (
+        !anchor.pinned ||
+        !anchor.owner ||
+        owners.has(anchor.owner) ||
+        pinnedGroups.get(anchor.id) !== anchor.id
+      )
+        continue
+      for (const pane of members) {
+        if (pinnedGroups.get(pane.id) === anchor.id) released.add(pane.id)
+      }
+    }
+    terminals = terminals.filter((pane) => {
+      if (released.has(pane.id)) {
+        pane.owner = undefined
+        pane.detached ??= 'task-removed'
+        return true
+      }
+      if (!pane.owner || owners.has(pane.owner)) return true
+      seen.delete(pane.id)
+      return false
+    })
+    groups = repair(groups, terminals)
+  }
   return {
     terminals,
     ...(readOnly ? { readOnly } : {}),
-    groups: repair(data.groups, terminals),
+    groups,
     selected: seen.has(data.selected) ? data.selected : null,
     expanded: data.expanded === true,
   }
