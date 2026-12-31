@@ -156,7 +156,7 @@ struct State {
     thread: Option<String>,
     turn: Option<Turn>,
     requests: HashMap<String, Request>,
-    rpcs: HashMap<String, SyncSender<Value>>,
+    rpcs: HashMap<String, (SyncSender<Value>, Option<GoalReply>)>,
     next_rpc: u64,
     revision: u64,
     failed: bool,
@@ -473,6 +473,11 @@ impl CodexAdapter {
             },
         });
         adapter.emit(ProviderEvent::SessionLive);
+        if adapter.launch.resume_thread_id.is_some() {
+            // Restored threads can have an existing goal. The reader emits
+            // confirmed state in order. Older servers can ignore the probe.
+            let _ = adapter.begin_rpc("thread/goal/get", json!({"threadId":thread}));
+        }
         Ok(adapter)
     }
 
@@ -500,7 +505,7 @@ impl CodexAdapter {
             .map_err(|_| ())?;
         received.recv_timeout(RPC_TIMEOUT).map_err(|_| ())?
     }
-    fn rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn begin_rpc(&self, method: &str, params: Value) -> Result<mpsc::Receiver<Value>, RpcError> {
         let (tx, rx) = mpsc::sync_channel(1);
         let id = {
             let mut state = self.state.lock();
@@ -509,20 +514,94 @@ impl CodexAdapter {
             }
             state.next_rpc += 1;
             let id = format!("runtime:{}", state.next_rpc);
-            state.rpcs.insert(json!(id).to_string(), tx);
+            let goal = match method {
+                "thread/goal/get" => Some(GoalReply::Get),
+                "thread/goal/clear" => Some(GoalReply::Clear),
+                "thread/goal/set" => Some(GoalReply::Set),
+                _ => None,
+            };
+            state.rpcs.insert(json!(id).to_string(), (tx, goal));
             id
         };
         // Timeouts keep their identity pending: late acceptance is never a
         // reason to resend. A bounded pending map inhibits further work.
         self.write(json!({"id":id,"method":method,"params":params}))
             .map_err(|_| RpcError::Unknown)?;
-        let reply = rx
+        Ok(rx)
+    }
+    fn rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let reply = self
+            .begin_rpc(method, params)?
             .recv_timeout(RPC_TIMEOUT)
             .map_err(|_| RpcError::Unknown)?;
         if reply.get("error").is_some() {
             return Err(RpcError::Refused);
         }
         reply.get("result").cloned().ok_or(RpcError::Unknown)
+    }
+}
+
+enum GoalReply {
+    Get,
+    Clear,
+    Set,
+}
+
+impl CodexAdapter {
+    fn goal(&self, operation: &Value) -> DispatchOutcome {
+        let Some(thread) = self.state.lock().thread.clone() else {
+            return refused("Codex thread is unavailable");
+        };
+        let mut params = json!({"threadId":thread});
+        let outcome = match operation["kind"].as_str() {
+            Some("refresh") => self.rpc("thread/goal/get", params),
+            Some("clear") => self.rpc("thread/goal/clear", params),
+            Some("set") => {
+                let Some(replace) = operation["replace"].as_bool() else {
+                    return refused("missing goal replacement flag");
+                };
+                if !operation["objective"].is_null() {
+                    let Some(text) = operation["objective"].as_str() else {
+                        return refused("invalid goal objective");
+                    };
+                    params["objective"] = json!(text);
+                }
+                if !operation["status"].is_null() {
+                    if !matches!(
+                        operation["status"].as_str(),
+                        Some(
+                            "active"
+                                | "paused"
+                                | "blocked"
+                                | "usageLimited"
+                                | "budgetLimited"
+                                | "complete"
+                        )
+                    ) {
+                        return refused("invalid goal status");
+                    }
+                    params["status"] = operation["status"].clone();
+                }
+                // Validate the replacement before clearing the old ledger.
+                if params.to_string().len() >= MAX_MESSAGE / 2 {
+                    return refused("goal too large");
+                }
+                if replace {
+                    self.rpc("thread/goal/clear", json!({"threadId":thread}))
+                        .and_then(|_| self.rpc("thread/goal/set", params))
+                } else {
+                    self.rpc("thread/goal/set", params)
+                }
+            }
+            _ => return refused("invalid goal operation"),
+        };
+        match outcome {
+            Ok(_) => DispatchOutcome::Accepted,
+            Err(RpcError::Refused) => refused("Codex refused the goal operation"),
+            Err(RpcError::Unknown) => DispatchOutcome::Unknown {
+                detail: "goal operation unconfirmed; never resend".into(),
+            },
+        }
     }
 }
 
@@ -538,6 +617,7 @@ impl AdapterHandle for CodexAdapter {
             };
         }
         match action {
+            CanonicalAction::Goal { operation } => self.goal(operation),
             CanonicalAction::Steer { turn_id, input, .. } => {
                 let Some(text) = input.as_str().filter(|text| text.len() < MAX_MESSAGE / 2) else {
                     return refused("input must be a text string");
@@ -896,8 +976,30 @@ fn receive(
     let mut state = shared.lock();
     if value.get("method").is_none() {
         if let Some(id) = value.get("id")
-            && let Some(reply) = state.rpcs.remove(&id.to_string())
+            && let Some((reply, goal)) = state.rpcs.remove(&id.to_string())
         {
+            // Publish on the reader thread so a later notification cannot
+            // be overtaken by a delayed RPC waiter. Late replies still count.
+            if let Some(kind) = goal
+                && value.get("error").is_none()
+                && let Some(result) = value.get("result")
+                && let Some(thread_id) = state.thread.clone()
+            {
+                let goal = match kind {
+                    GoalReply::Clear => None,
+                    GoalReply::Get if result.get("goal").is_some_and(Value::is_null) => None,
+                    _ if result["goal"].is_object() => Some(result["goal"].clone()),
+                    _ => return,
+                };
+                if sink
+                    .try_send(ProviderEvent::GoalUpdated { thread_id, goal })
+                    .is_err()
+                {
+                    drop(state);
+                    fail(shared, sink, child, "Codex goal intake capacity exhausted");
+                    return;
+                }
+            }
             let _ = reply.try_send(value);
         }
         return;
@@ -969,6 +1071,21 @@ fn receive(
                 subject: value.clone(),
                 deadline_ms: None,
             })
+        } else if matches!(method, "thread/goal/updated" | "thread/goal/cleared") {
+            let Some(thread_id) = state.thread.clone() else {
+                return;
+            };
+            if params["threadId"] != thread_id {
+                return;
+            }
+            let goal = if method == "thread/goal/cleared" {
+                None
+            } else if params["goal"].is_object() {
+                Some(params["goal"].clone())
+            } else {
+                return;
+            };
+            Some(ProviderEvent::GoalUpdated { thread_id, goal })
         } else if method == "thread/settings/updated" {
             let settings = &params["threadSettings"];
             Some(ProviderEvent::ConfigActivated {

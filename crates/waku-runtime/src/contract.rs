@@ -66,6 +66,8 @@ pub enum CanonicalAction {
         turn_id: Uuid,
         input: Value,
     },
+    /// A provider-managed thread goal is independent of any turn.
+    Goal { operation: Value },
     /// Cancel one named turn. Queued deliveries are preserved but held
     /// until cancellation settles and the controller explicitly permits
     /// the next dispatch.
@@ -321,6 +323,10 @@ pub enum DropReason {
 pub enum ProviderEvent {
     /// The adapter's transport is live; emitted once per generation.
     SessionLive,
+    GoalUpdated {
+        thread_id: String,
+        goal: Option<Value>,
+    },
     TurnStarted {
         turn_id: Uuid,
         delivery_id: Uuid,

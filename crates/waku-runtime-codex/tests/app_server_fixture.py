@@ -5,6 +5,7 @@ with open('provider-environment.json','w') as f: json.dump(sorted(k for k in os.
 thread='fixture-thread'
 turn='native-turn'
 compact_count=0
+goal=None
 def emit(v): print(json.dumps(v),flush=True)
 def notice(m,p): emit({'method':m,'params':p})
 def request(i,m): emit({'id':i,'method':m,'params':{'threadId':thread,'turnId':turn,'tool':'runtime_probe','arguments':{},'callId':'call'}})
@@ -14,6 +15,24 @@ for line in sys.stdin:
     method=v.get('method')
     if method=='initialize': emit({'id':v['id'],'result':{}})
     elif method=='thread/start': emit({'id':v['id'],'result':{'thread':{'id':thread}}})
+    elif method=='thread/goal/set':
+        params=v['params']
+        assert params.pop('threadId')==thread and set(params)<= {'objective','status'}
+        if params.get('status')=='paused':
+            assert 'objective' not in params
+        if params.get('objective')=='replacement':
+            assert goal is None
+        goal={**(goal or {'status':'active','tokensUsed':17}),**params}
+        emit({'id':v['id'],'result':{'goal':goal}})
+    elif method=='thread/goal/get':
+        assert v['params']=={'threadId':thread}
+        goal['tokensUsed']=42
+        emit({'id':v['id'],'result':{'goal':goal}})
+        notice('thread/goal/cleared',{'threadId':'foreign'})
+    elif method=='thread/goal/clear':
+        assert v['params']=={'threadId':thread}
+        goal=None
+        emit({'id':v['id'],'result':{}})
     elif method=='thread/compact/start':
         assert v['params']=={'threadId':thread}
         compact_count+=1

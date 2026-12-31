@@ -22,7 +22,7 @@ type ExperimentalConnection struct {
 
 func runtimeCommand(kind string) bool {
 	switch kind {
-	case "setTaskView", "attachSession", "start", "promptWithConfiguration", "prompt", "steer", "cancel", "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput", "runComputerTool", "rejectComputerTool", "applyOptions", "rollback", "fork", "forkSessionFromResponse", "switchSessionProvider", "rewindSessionToMessage", "openTerminal", "openCommandTerminal", "writeTerminal", "resizeTerminal", "closeTerminal", "closeSession", "removeSession":
+	case "setTaskView", "attachSession", "start", "promptWithConfiguration", "prompt", "steer", "compact", "goal", "cancel", "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput", "runComputerTool", "rejectComputerTool", "applyOptions", "rollback", "fork", "forkSessionFromResponse", "switchSessionProvider", "rewindSessionToMessage", "openTerminal", "openCommandTerminal", "writeTerminal", "resizeTerminal", "closeTerminal", "closeSession", "removeSession":
 		return true
 	default:
 		return false

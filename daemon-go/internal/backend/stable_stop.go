@@ -320,7 +320,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	control := false
 	switch kind {
-	case "applyOptions", "cancel", "compact", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
+	case "applyOptions", "cancel", "compact", "goal", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "clarifyUserInput", "cancelUserInput":
 	case "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "runComputerTool", "rejectComputerTool", "rollback", "fork":
 		control = true
 	default:
@@ -402,6 +402,10 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	defer route.mu.Unlock()
 	if control {
 		return stableDriverControl(kind, request.Command)
+	}
+	if kind == "goal" {
+		request.SessionID = task
+		return b.handleStableGoal(ctx, route, request)
 	}
 	if kind == "steer" {
 		result, err := b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)

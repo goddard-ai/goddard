@@ -216,6 +216,30 @@ enum IdentityNamespace {
         #[serde(rename = "steerGuardV1")]
         namespace: String,
     },
+    Goals {
+        #[serde(rename = "goalGuardV1")]
+        namespace: String,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum IdentityGuard {
+    Plain,
+    Steer,
+    Goals,
+}
+
+fn needs_goal_guard(record: &JournalRecord) -> bool {
+    match record {
+        JournalRecord::Command {
+            action: CanonicalAction::Goal { .. },
+            ..
+        } => true,
+        JournalRecord::Event { envelope } => {
+            matches!(envelope.event, ProviderEvent::GoalUpdated { .. })
+        }
+        _ => false,
+    }
 }
 
 fn contains_steer(frames: &[Frame]) -> bool {
@@ -400,7 +424,8 @@ pub struct RuntimeHost {
     instance: Uuid,
     creds: Credentials,
     root: PathBuf,
-    guarded_identity: Option<bool>,
+    guarded_identity: Option<IdentityGuard>,
+    goal_frames: bool,
     steer_frames: bool,
     journal: Journal,
     factory: Arc<dyn AdapterFactory>,
@@ -484,6 +509,7 @@ impl RuntimeHost {
             root: root.to_owned(),
             guarded_identity: Some(guarded_identity),
             steer_frames: contains_steer(&frames),
+            goal_frames: frames.iter().any(|f| needs_goal_guard(&f.record)),
             journal,
             factory,
             clock,
@@ -583,6 +609,16 @@ impl RuntimeHost {
         self.clock.now_ms().max(self.journal.floor_ms())
     }
 
+    // Both immediate appends and buffered retries must publish a compatible
+    // reader requirement before the first frame an older host cannot decode.
+    fn append_record(&mut self, record: JournalRecord) -> Result<(), JournalError> {
+        if needs_goal_guard(&record) {
+            self.goal_frames = true;
+            self.guard_identity(true).map_err(io::Error::other)?;
+        }
+        self.journal.append(self.now(), record)
+    }
+
     fn journal_record(&mut self, record: JournalRecord) -> Result<(), JournalError> {
         if self.replaying {
             return Ok(());
@@ -595,8 +631,7 @@ impl RuntimeHost {
             self.persistence_ok = false;
             return Err(e);
         }
-        let at = self.now();
-        match self.journal.append(at, record) {
+        match self.append_record(record) {
             Ok(()) => {
                 if self.pending_journal.is_empty() {
                     self.persistence_ok = true;
@@ -614,8 +649,7 @@ impl RuntimeHost {
     /// failure, leaving the rest queued for the next attempt.
     fn flush_pending(&mut self) -> Result<(), JournalError> {
         while let Some(record) = self.pending_journal.front() {
-            let at = self.now();
-            self.journal.append(at, record.clone())?;
+            self.append_record(record.clone())?;
             self.pending_journal.pop_front();
         }
         self.persistence_ok = true;
@@ -687,6 +721,7 @@ impl RuntimeHost {
             "reconfigure".into(),
             "muse-input-actions-v1".into(),
             "codex-compact-v1".into(),
+            "codex-goal-v1".into(),
             "opencode-compact-v1".into(),
             "pending-request-set-v1".into(),
             "pending-request-working-turns-v1".into(),
@@ -769,19 +804,29 @@ impl RuntimeHost {
     }
 
     fn guard_identity(&mut self, guarded: bool) -> Result<(), HostError> {
-        if self.guarded_identity == Some(guarded) {
+        let guard = if self.goal_frames {
+            IdentityGuard::Goals
+        } else if guarded {
+            IdentityGuard::Steer
+        } else {
+            IdentityGuard::Plain
+        };
+        if self.guarded_identity == Some(guard) {
             return Ok(());
         }
-        let namespace = if guarded {
-            IdentityNamespace::Guarded {
+        let namespace = match guard {
+            IdentityGuard::Goals => IdentityNamespace::Goals {
                 namespace: self.namespace.clone(),
-            }
-        } else {
-            IdentityNamespace::Plain(self.namespace.clone())
+            },
+            IdentityGuard::Steer => IdentityNamespace::Guarded {
+                namespace: self.namespace.clone(),
+            },
+            IdentityGuard::Plain => IdentityNamespace::Plain(self.namespace.clone()),
         };
         // A replaced root must never receive the previous owner's credentials.
         let current = load_credentials(&self.root)?;
-        if current.controller != self.creds.controller || current.emergency != self.creds.emergency {
+        if current.controller != self.creds.controller || current.emergency != self.creds.emergency
+        {
             return Err(HostError::Unauthorized);
         }
         // A directory sync can fail after rename. Retry the write even if
@@ -795,7 +840,7 @@ impl RuntimeHost {
                 emergency: self.creds.emergency.clone(),
             },
         )?;
-        self.guarded_identity = Some(guarded);
+        self.guarded_identity = Some(guard);
         Ok(())
     }
 
@@ -2472,6 +2517,12 @@ impl RuntimeHost {
             return self.reject(command_id, code, detail);
         }
         match action {
+            CanonicalAction::Goal { .. } => {
+                if self.sessions[&session_id].current().hold {
+                    return self.reject(command_id, RejectCode::Held, "dispatch is held");
+                }
+                self.dispatch(command_id, target, action);
+            }
             CanonicalAction::Steer { turn_id, .. } => {
                 let generation = self.sessions[&session_id].current();
                 if generation.hold {
@@ -2799,6 +2850,15 @@ impl RuntimeHost {
             .and_then(|s| s.adapter.as_mut())
             .map(|a| a.dispatch(&action));
         match outcome {
+            Some(DispatchOutcome::Accepted) if matches!(action, CanonicalAction::Goal { .. }) => {
+                self.set_disposition(
+                    command_id,
+                    CommandDisposition::Terminal {
+                        outcome: TerminalOutcome::Completed,
+                        event_sequence: None,
+                    },
+                );
+            }
             Some(DispatchOutcome::Accepted) => {
                 self.set_disposition(command_id, CommandDisposition::ProviderAccepted);
             }
@@ -3014,11 +3074,13 @@ impl RuntimeHost {
         }
         let frames = self.snapshot_frames();
         let steer_frames = contains_steer(&frames);
+        let goal_frames = frames.iter().any(|f| needs_goal_guard(&f.record));
         if self.journal.rewrite(self.now(), frames).is_err() {
             self.persistence_ok = false;
             return;
         }
         self.steer_frames = steer_frames;
+        self.goal_frames = goal_frames;
         if self
             .guard_identity(self.compatibility_fence || steer_frames)
             .is_err()
@@ -3742,15 +3804,19 @@ pub fn load_credentials(root: &Path) -> Result<Credentials, HostError> {
     })
 }
 
-fn load_or_mint_identity(root: &Path, namespace: &str) -> Result<(Credentials, bool), HostError> {
+fn load_or_mint_identity(
+    root: &Path,
+    namespace: &str,
+) -> Result<(Credentials, IdentityGuard), HostError> {
     let path = root.join("identity.json");
     if path.exists() {
         let raw = fs::read(&path).map_err(io_err)?;
         let id: IdentityFile =
             serde_json::from_slice(&raw).map_err(|e| HostError::Malformed(e.to_string()))?;
         let (stored, guarded) = match id.namespace {
-            IdentityNamespace::Plain(name) => (name, false),
-            IdentityNamespace::Guarded { namespace: name } => (name, true),
+            IdentityNamespace::Plain(name) => (name, IdentityGuard::Plain),
+            IdentityNamespace::Guarded { namespace: name } => (name, IdentityGuard::Steer),
+            IdentityNamespace::Goals { namespace: name } => (name, IdentityGuard::Goals),
         };
         if stored != namespace {
             return Err(HostError::Unauthorized);
@@ -3774,7 +3840,7 @@ fn load_or_mint_identity(root: &Path, namespace: &str) -> Result<(Credentials, b
             controller: id.controller,
             emergency: id.emergency,
         },
-        false,
+        IdentityGuard::Plain,
     ))
 }
 

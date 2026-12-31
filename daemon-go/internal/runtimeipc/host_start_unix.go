@@ -187,8 +187,8 @@ func readHostCredentials(root, namespace string) (string, string, error) {
 	return identity.Controller, identity.Emergency, nil
 }
 
-// Older hosts require a string namespace. An active steering fence or a
-// retained steer command requires a reader that recognizes this version.
+// Older hosts require a string namespace. A steering fence or a retained
+// steering or goal record requires a reader that recognizes this version.
 func matchesIdentityNamespace(raw json.RawMessage, want string) bool {
 	if want == "" {
 		return false
@@ -198,7 +198,7 @@ func matchesIdentityNamespace(raw json.RawMessage, want string) bool {
 		return name == want
 	}
 	var guarded map[string]string
-	return json.Unmarshal(raw, &guarded) == nil && len(guarded) == 1 && guarded["steerGuardV1"] == want
+	return json.Unmarshal(raw, &guarded) == nil && len(guarded) == 1 && (guarded["steerGuardV1"] == want || guarded["goalGuardV1"] == want)
 }
 
 func probeEmergency(ctx context.Context, endpoint Endpoint, credential string) error {

@@ -30,13 +30,19 @@ func TestCodexGoalNotificationsPreserveManagedAuthority(t *testing.T) {
 		t.Fatalf("goal clear: %s %+v", candidate["thread_goal"], emitted)
 	}
 	managed := map[string]json.RawMessage{"turns": json.RawMessage(`[]`), "messages": json.RawMessage(`[]`), "thread_goal": json.RawMessage(`{"objective":"Managed","status":"active","managedId":"00000000-0000-4000-8000-000000000003","tokensUsed":0,"timeUsedSeconds":0}`)}
-	for _, event := range []string{updated, cleared} {
+	for _, event := range []string{updated, cleared,
+		`{"event":{"kind":"goalUpdated","threadId":"thread","goal":null}}`,
+		`{"event":{"kind":"goalUpdated","threadId":"thread","goal":{"objective":"Ship","status":"active"}}}`,
+	} {
 		candidate, emitted = apply(managed, event)
 		if string(candidate["thread_goal"]) != string(managed["thread_goal"]) || len(emitted) != 1 {
 			t.Fatalf("managed goal overwritten: %s %+v", candidate["thread_goal"], emitted)
 		}
 	}
 	for _, event := range []string{
+		`{"event":{"kind":"goalUpdated","threadId":"thread"}}`,
+		`{"event":{"kind":"goalUpdated","threadId":"child","goal":null}}`,
+		`{"event":{"kind":"goalUpdated","threadId":"thread","goal":{"objective":"bad","status":"unknown"}}}`,
 		`{"event":{"kind":"turnDelta","delta":{"method":"thread/goal/updated","params":{"threadId":"child","goal":{"objective":"bad","status":"active"}}}}}`,
 		`{"event":{"kind":"turnDelta","delta":{"method":"thread/goal/updated","params":{"threadId":"thread","goal":{"objective":"bad","status":"unknown"}}}}}`,
 	} {

@@ -1230,6 +1230,10 @@ fn translate(env: &EventEnvelope) -> Option<DriverEvent> {
         ProviderEvent::SessionLive => DriverEvent::Connected {
             provider_cursor: None,
         },
+        ProviderEvent::GoalUpdated { goal, .. } => DriverEvent::GoalUpdated(match goal {
+            Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
+            None => None,
+        }),
         ProviderEvent::TurnStarted { turn_id, .. } => {
             let _ = turn_id;
             DriverEvent::TurnStarted

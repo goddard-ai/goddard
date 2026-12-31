@@ -134,6 +134,49 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	goal := func(suffix string, operation map[string]any, want string) {
+		t.Helper()
+		cmd := map[string]any{"type": "goal", "operation": operation}
+		var events []map[string]any
+		if suffix == "" {
+			if err := client.WriteJSON(map[string]any{"type": "request", "requestId": "00000000-0000-0000-0000-000000000000", "sessionId": fixtureSession, "runtimeId": runtime, "command": cmd}); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			events = send(client, "00000000-0000-4000-8000-0000000000"+suffix, runtime, cmd)
+		}
+		for _, item := range events {
+			event, _ := item["event"].(map[string]any)
+			if event["kind"] == "error" {
+				t.Fatalf("goal command: %v", event["payload"])
+			}
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var state string
+			var turns int
+			err := checkDB.QueryRow(`SELECT coalesce(json_extract(data,'$.thread_goal.objective')||':'||json_extract(data,'$.thread_goal.status')||':'||json_extract(data,'$.thread_goal.tokensUsed'),''),
+			(SELECT count(*) FROM transcript_turns WHERE session_id=?) FROM session_details WHERE session_id=?`, fixtureSession, fixtureSession).Scan(&state, &turns)
+			if err != nil || turns != 0 || time.Now().After(deadline) {
+				t.Fatalf("idle goal %s: state=%q want=%q turns=%d err=%v", suffix, state, want, turns, err)
+			}
+			if state == want {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	goal("", map[string]any{"kind": "set", "objective": "first", "replace": false}, "first:active:17")
+	goal("", map[string]any{"kind": "set", "status": "paused", "replace": false}, "first:paused:17")
+	goal("62", map[string]any{"kind": "refresh"}, "first:paused:42")
+	for range 2 {
+		goal("63", map[string]any{"kind": "set", "objective": "replacement", "replace": true}, "replacement:active:17")
+	}
+	goal("64", map[string]any{"kind": "clear"}, "")
+	requests, err := os.ReadFile(filepath.Join(root, "received.jsonl"))
+	if err != nil || strings.Count(string(requests), `"method": "thread/goal/clear"`) != 2 || strings.Count(string(requests), `"method": "thread/goal/set"`) != 3 {
+		t.Fatal("goal replacement was not applied exactly once")
+	}
 	// The fixture starts with one saved user message. Compact must not add a second.
 	send(client, "00000000-0000-4000-8000-000000000053", runtime, map[string]any{"type": "compact"})
 	compactDeadline := time.Now().Add(5 * time.Second)

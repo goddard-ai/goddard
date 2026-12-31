@@ -92,6 +92,9 @@ for line in sys.stdin:
         (directory / "resumed-thread").write_text(thread)
     if method in ("thread/start", "thread/resume"):
         result = {"thread":{"id":thread,"turns":[]}}
+    elif method == "thread/goal/get":
+        assert params == {"threadId":"rewound-thread"}
+        result = {"goal":{"objective":"Resume review","status":"paused"}}
     elif method == "thread/turns/list":
         assert params["threadId"] == "source-thread"
         result = {"data":[{"id":"turn-2"},{"id":"turn-1"}]}
@@ -142,6 +145,7 @@ for line in sys.stdin:
 	const task = "30000000-0000-4000-8000-000000000003"
 	runtime := "30000000-0000-4000-8000-000000000004"
 	sequence, finished := 100, 0
+	var resumedGoal bool
 	read := func() (string, json.RawMessage, json.RawMessage) {
 		t.Helper()
 		var frame struct {
@@ -150,10 +154,16 @@ for line in sys.stdin:
 				Status         string
 				Error, Payload json.RawMessage
 			}
-			Event struct{ Kind string }
+			Event struct {
+				Kind    string
+				Payload json.RawMessage
+			}
 		}
 		if err := ws.ReadJSON(&frame); err != nil {
 			t.Fatal(err)
+		}
+		if frame.Event.Kind == "goalUpdated" && strings.Contains(string(frame.Event.Payload), "Resume review") {
+			resumedGoal = true
 		}
 		if frame.Event.Kind == "turnFinished" {
 			finished++
@@ -268,6 +278,9 @@ for line in sys.stdin:
 	start["options"].(map[string]any)["providerCursor"] = map[string]string{"provider": "codex", "threadId": "rewound-thread"}
 	send(start)
 	prompt("30000000-0000-4000-8000-000000000011", "30000000-0000-4000-8000-000000000012", "replacement turn")
+	if !resumedGoal {
+		t.Fatal("missing restored Codex goal")
+	}
 	if data, err := os.ReadFile(filepath.Join(root, "resumed-thread")); err != nil || string(data) != "rewound-thread" {
 		t.Fatalf("provider resumed %q, err = %v", data, err)
 	}

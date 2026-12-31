@@ -332,6 +332,35 @@ fn compatibility_fence_without_owner_fails_closed_after_restart() {
 }
 
 #[test]
+fn idle_goal_events_guard_the_journal_until_acknowledged_and_compacted() {
+    let root = TestRoot::new();
+    let mut rig = open(
+        &root,
+        Budgets {
+            compact_at_fraction: 0.0,
+            ..Default::default()
+        },
+    );
+    let grant = rig.control();
+    let (session, _) = rig.admit(&grant);
+    let fake = rig.factory.for_session(session).unwrap();
+    fake.emit_live();
+    fake.emit(ProviderEvent::GoalUpdated {
+        thread_id: "thread".into(),
+        goal: Some(json!({"objective":"ship","status":"active"})),
+    });
+    let high = rig.events(&grant, session, 0).high_water;
+    assert!(!legacy_can_open_identity(&root));
+    let identity: Value =
+        serde_json::from_slice(&std::fs::read(root.path().join("identity.json")).unwrap()).unwrap();
+    assert_eq!(identity["namespace"]["goalGuardV1"], NS);
+    rig.host
+        .acknowledge(&rig.creds().0, grant.epoch, rig.cursor(session, high))
+        .unwrap();
+    assert!(legacy_can_open_identity(&root));
+}
+
+#[test]
 fn rejected_steer_blocks_rollback_until_its_record_is_compacted_away() {
     let root = TestRoot::new();
     let mut rig = open(

@@ -268,14 +268,51 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		}
 		emit(kind, payload, true)
 	}
+	projectGoal := func(goal map[string]any) error {
+		emit("goalUpdated", goal, true)
+		var current map[string]json.RawMessage
+		if raw := bytes.TrimSpace(candidate["thread_goal"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
+			if json.Unmarshal(raw, &current) != nil || current == nil {
+				return errors.New("invalid stored thread goal")
+			}
+		}
+		managed := bytes.TrimSpace(current["managedId"])
+		if len(managed) == 0 || bytes.Equal(managed, []byte("null")) {
+			if goal == nil {
+				delete(candidate, "thread_goal")
+			} else {
+				candidate["thread_goal"], _ = json.Marshal(goal)
+			}
+		}
+		columns.UpdatedAt = nowSeconds
+		candidate["updated_at"], _ = json.Marshal(nowSeconds)
+		return nil
+	}
 	for _, raw := range events {
 		fields, err := strictFields(raw, "event", "sequence", "generation")
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "turnId", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
+		body, err := strictFields(fields["event"], "kind", "threadId", "goal", "turnId", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
 		if err != nil {
 			return columns, nil, err
+		}
+		if jsonString(body["kind"]) == "goalUpdated" {
+			if columns.Provider != "codex" || projection == nil || projection.CodexThread == nil || *projection.CodexThread == "" || *projection.CodexThread != jsonString(body["threadId"]) {
+				continue
+			}
+			var goal map[string]any
+			if !bytes.Equal(bytes.TrimSpace(body["goal"]), []byte("null")) {
+				var ok bool
+				goal, ok = decodeThreadGoal(body["goal"])
+				if !ok {
+					continue
+				}
+			}
+			if err := projectGoal(goal); err != nil {
+				return columns, nil, err
+			}
+			continue
 		}
 		turn := jsonString(body["turnId"])
 		sessionScopedACP := false
@@ -510,23 +547,9 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				continue
 			}
 			if codex.kind == "goal" {
-				emit("goalUpdated", codex.goal, true)
-				var current map[string]json.RawMessage
-				if raw := bytes.TrimSpace(candidate["thread_goal"]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
-					if json.Unmarshal(raw, &current) != nil || current == nil {
-						return columns, nil, errors.New("invalid stored thread goal")
-					}
+				if err := projectGoal(codex.goal); err != nil {
+					return columns, nil, err
 				}
-				managed := bytes.TrimSpace(current["managedId"])
-				if len(managed) == 0 || bytes.Equal(managed, []byte("null")) {
-					if codex.goal == nil {
-						delete(candidate, "thread_goal")
-					} else {
-						candidate["thread_goal"], _ = json.Marshal(codex.goal)
-					}
-				}
-				columns.UpdatedAt = nowSeconds
-				candidate["updated_at"], _ = json.Marshal(nowSeconds)
 				continue
 			}
 			if codex.kind == "title" {
