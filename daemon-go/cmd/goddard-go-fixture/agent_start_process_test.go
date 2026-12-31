@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/gorilla/websocket"
 )
 
@@ -44,22 +43,7 @@ func TestFixtureProcessStartsAgentIngress(t *testing.T) {
 	if err = os.WriteFile(provider, fixture, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		for ctx.Err() == nil {
-			cmd := exec.CommandContext(ctx, host, "drain", "--root", hostRoot, "--namespace", "go-process-e2e", "--policy", "forced")
-			out, err := cmd.Output()
-			if err == nil && strings.Contains(string(out), `"report":"drained"`) {
-				return
-			}
-			if _, err = runtimeipc.ReadEndpoint(hostRoot); err != nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Error("test runtime host did not drain")
-	})
+	drainFixtureHostOnCleanup(t, host, hostRoot)
 	first, stdout := startFixture(t, root, migrations, hostRoot, "", host, helper)
 	var ready struct {
 		Address string `json:"address"`

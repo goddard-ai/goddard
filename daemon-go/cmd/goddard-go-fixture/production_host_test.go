@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,24 +38,7 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	if err = os.WriteFile(codexBinary, codexFixture, 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		// The host belongs to this test's unique namespace; drain it even if
-		// an assertion failed while its provider was active.
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		defer cancel()
-		for ctx.Err() == nil {
-			cmd := exec.CommandContext(ctx, hostBinary, "drain", "--root", hostRoot, "--namespace", "go-process-e2e", "--policy", "forced")
-			out, err := cmd.Output()
-			if err == nil && strings.Contains(string(out), `"report":"drained"`) {
-				return
-			}
-			if _, err = runtimeipc.ReadEndpoint(hostRoot); err != nil {
-				return
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
-		t.Error("test runtime host did not drain")
-	})
+	drainFixtureHostOnCleanup(t, hostBinary, hostRoot)
 	connect := func() (*exec.Cmd, *websocket.Conn) {
 		t.Helper()
 		cmd, stdout := startFixture(t, root, migrations, hostRoot, "", hostBinary)
@@ -467,4 +451,42 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 			t.Fatalf("Rust deletion retained active Go route: %q", routeState)
 		}
 	}
+}
+
+// Register before startFixture so its daemon is gone before draining the
+// standalone host. A drain response precedes the final journal and socket
+// cleanup. Wait for the Rust host to relinquish its namespace lock.
+func drainFixtureHostOnCleanup(t *testing.T, binary, root string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		drained := false
+		for ctx.Err() == nil {
+			if !drained {
+				cmd := exec.CommandContext(ctx, binary, "drain", "--root", root, "--namespace", "go-process-e2e", "--policy", "forced")
+				out, err := cmd.Output()
+				drained = err == nil && strings.Contains(string(out), `"report":"drained"`)
+			}
+			lock, err := os.OpenFile(filepath.Join(root, "runtime.lock"), os.O_RDWR, 0)
+			if os.IsNotExist(err) {
+				return
+			}
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			lock.Close()
+			if err == nil {
+				return
+			}
+			if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+				t.Error(err)
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		t.Error("test runtime host did not release runtime.lock")
+	})
 }
