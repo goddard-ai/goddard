@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -79,4 +80,60 @@ func (b *CandidateSettingsBackend) routeAgentChild(ctx context.Context, project,
 		last = at
 	}
 	return b.decideRoute(ctx, input, raw)
+}
+
+// Explicit traits are passed through, including ids absent from a stale
+// catalog. Only inherited traits are constrained by a model change.
+func agentTrait(explicit *string, inherited string, options []providers.ModelOption, fallback *string) string {
+	if explicit != nil {
+		value := strings.TrimSpace(*explicit)
+		if value == "default" {
+			return ""
+		}
+		return value
+	}
+	if inherited == "" || len(options) == 0 {
+		return inherited
+	}
+	for _, option := range options {
+		if option.ID == inherited {
+			return inherited
+		}
+	}
+	if fallback != nil {
+		return *fallback
+	}
+	return ""
+}
+
+func applyChildTraits(selection childSelection, child *storage.AgentChild, models []providers.Model) error {
+	model := providers.CatalogSelection(models, child.Provider, child.Model)
+	if model == nil {
+		model = &providers.Model{}
+	}
+	var parentProvider string
+	_ = json.Unmarshal(child.Parent["provider"], &parentProvider)
+	inherited := func(name string) string {
+		var value string
+		if child.Provider == parentProvider {
+			_ = json.Unmarshal(child.Parent[name], &value)
+		}
+		return value
+	}
+	effort := strings.ToLower(strings.TrimSpace(inherited("reasoning_effort")))
+	effort = strings.NewReplacer("_", "-", " ", "-").Replace(effort)
+	if effort == "extra-high" {
+		effort = "xhigh"
+	}
+	explicit := selection.ReasoningEffort
+	if explicit == nil && child.Route != nil {
+		explicit = child.Route.Target.Effort
+	}
+	child.Effort = agentTrait(explicit, effort, model.ReasoningEfforts, model.DefaultReasoningEffort)
+	tier := agentTrait(selection.ServiceTier, inherited("service_tier"), model.ServiceTiers, model.DefaultServiceTier)
+	window := agentTrait(selection.ContextWindow, inherited("context_window"), model.ContextWindows, model.DefaultContextWindow)
+	if tier != "" || window != "" {
+		return errors.New("stable runtime service tier/context window options are not supported")
+	}
+	return nil
 }

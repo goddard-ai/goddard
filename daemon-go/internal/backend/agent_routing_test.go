@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
@@ -61,5 +62,29 @@ func TestAgentChildRouting(t *testing.T) {
 		if err != nil || !strings.Contains(string(record), `"feature":"route"`) {
 			t.Fatalf("decision missing: %v", err)
 		}
+	}
+}
+
+func TestAgentChildTraits(t *testing.T) {
+	var child storage.AgentChild
+	child.Provider = "codex"
+	child.Model = "new-medium"
+	child.Parent = map[string]json.RawMessage{"provider": json.RawMessage(`"codex"`), "reasoning_effort": json.RawMessage(`"Extra High"`)}
+	def := "low"
+	catalog := []providers.Model{{ID: "new", ReasoningEfforts: []providers.ModelOption{{ID: "medium"}}, DefaultReasoningEffort: &def}}
+	if err := applyChildTraits(childSelection{}, &child, catalog); err != nil || child.Effort != "low" {
+		t.Fatalf("ineligible inherited effort %s: %v", child.Effort, err)
+	}
+	catalog[0].ReasoningEfforts = append(catalog[0].ReasoningEfforts, providers.ModelOption{ID: "xhigh"})
+	if err := applyChildTraits(childSelection{}, &child, catalog); err != nil || child.Effort != "xhigh" {
+		t.Fatalf("normalized effort %s: %v", child.Effort, err)
+	}
+	explicit := "future"
+	if err := applyChildTraits(childSelection{ReasoningEffort: &explicit}, &child, catalog); err != nil || child.Effort != "future" {
+		t.Fatalf("explicit effort %s: %v", child.Effort, err)
+	}
+	child.Provider = "claude"
+	if err := applyChildTraits(childSelection{}, &child, catalog); err != nil || child.Effort != "" {
+		t.Fatalf("cross-provider inheritance %s: %v", child.Effort, err)
 	}
 }

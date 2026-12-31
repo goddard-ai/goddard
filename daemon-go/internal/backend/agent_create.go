@@ -81,23 +81,16 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	if !ok {
 		return selection, child, errors.New("invalid agent task provider")
 	}
-	option := func(request *string, key string) string {
-		if request == nil {
-			if child.Provider == read("provider") {
-				return read(key)
-			}
-			return ""
+	if selection.Model != nil {
+		child.Model = strings.TrimSpace(*selection.Model)
+		if child.Model == "default" {
+			child.Model = ""
 		}
-		v := strings.TrimSpace(*request)
-		if v == "default" {
-			return ""
+		if child.Model == "auto" && selection.Provider != nil {
+			return selection, child, errors.New("automatic routing requires omitting the provider")
 		}
-		return v
-	}
-	child.Model = option(selection.Model, "model")
-	child.Effort = option(selection.ReasoningEffort, "reasoning_effort")
-	if child.Model == "auto" && selection.Provider != nil || option(selection.ServiceTier, "service_tier") != "" || option(selection.ContextWindow, "context_window") != "" {
-		return selection, child, errors.New("unsupported agent task routing, service tier or context window")
+	} else if child.Provider == read("provider") {
+		child.Model = read("model")
 	}
 	child.Parent = parent
 	child.Sender = read("id")
@@ -163,17 +156,20 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 			return nil, err
 		}
 		child.Route = &decision
-		if decision.Target.Provider != child.Provider && selection.ReasoningEffort == nil {
-			child.Effort = ""
-		}
 		child.Provider = decision.Target.Provider
 		child.Model = ""
 		if decision.Target.Model != nil {
 			child.Model = *decision.Target.Model
 		}
-		if selection.ReasoningEffort == nil && decision.Target.Effort != nil {
-			child.Effort = *decision.Target.Effort
-		}
+	}
+	probe := b.createAgentTask.settings.PlanProviders
+	if probe == nil {
+		return nil, errors.New("provider catalog unavailable")
+	}
+	models, _, _ := providers.FallbackCatalog(child.Provider, probe.Config.Translate)
+	models = providers.SelectCachedModels(probe.Config.CacheDir, child.Provider, models)
+	if err := applyChildTraits(selection, &child, models); err != nil {
+		return nil, err
 	}
 	if b.Start.ValidateLaunch != nil {
 		if err := b.Start.ValidateLaunch(child.Provider); err != nil {

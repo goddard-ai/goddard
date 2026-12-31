@@ -11,7 +11,10 @@ func TestAgentChildSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	selection := func(extra string) (string, string, string, error) {
-		_, child, err := selectAgentChild(json.RawMessage(`{"type":"agentCreateSession","workspace":"local","project":"/fixture","prompt":"hello"`+extra+`}`), parent)
+		selected, child, err := selectAgentChild(json.RawMessage(`{"type":"agentCreateSession","workspace":"local","project":"/fixture","prompt":"hello"`+extra+`}`), parent)
+		if err == nil {
+			err = applyChildTraits(selected, &child, nil)
+		}
 		return child.Mode, child.Model, child.Effort, err
 	}
 	if mode, model, effort, err := selection(""); err != nil || mode != "ask" || model != "fixture" || effort != "high" {
