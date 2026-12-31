@@ -1,0 +1,1 @@
+- In One, commit history now shows files beyond the first 50,000 diff rows when selected. Selecting the same large file again returns to its first page.

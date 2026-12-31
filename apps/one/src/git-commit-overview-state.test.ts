@@ -1,4 +1,4 @@
-import { diffStack, prepareDiffFiles } from './git-diff-stack'
+import { diffFilePage, diffStack, prepareDiffFiles, preparePagedDiffFile } from './git-diff-stack'
 import { expect, test } from 'bun:test'
 import { commitBody } from './git-commit-text'
 import {
@@ -73,13 +73,14 @@ test('file selection stays within the active commit and resets on switch', () =>
   ).toBeNull()
 })
 
-test('files omitted from the bounded stack remain selectable by the commit tree', async () => {
+test('commit tree selections beyond the stack limit render their own headers and changes', async () => {
   const owner = request()
   const patch = '@@ -0,0 +1,50000 @@\n' + '+line\n'.repeat(50_000)
   const prepared = (await prepareDiffFiles(
     [
       { label: 'big', patch },
       { label: 'later', patch: 'Binary files differ' },
+      { label: 'last.ts', patch: 'diff --git a/last.ts b/last.ts\n--- a/last.ts\n+++ b/last.ts\n@@ -1 +1 @@\n-before\n+after\n' },
     ],
     true,
     () => true,
@@ -93,7 +94,20 @@ test('files omitted from the bounded stack remain selectable by the commit tree'
   })
   const selected = commitView(loaded, { type: 'select', request: owner, index: 1 })!
   expect(selected.selected).toBe(1)
-  expect(selected.files![1]!.patch).toBe('Binary files differ')
+  const binary = (await preparePagedDiffFile(selected.files![1]!, true, () => true))!
+  const page = diffFilePage(binary, 0)
+  expect(diffStack([page]).items.map((item) => item.raw ?? item.row))
+    .toEqual(['header', 'Binary files differ'])
+  expect(diffStack([page], new Set([0])).items.map((item) => item.row)).toEqual(['header'])
+  const last = commitView(selected, { type: 'select', request: owner, index: 2 })!
+  const text = (await preparePagedDiffFile(last.files![last.selected]!, true, () => true))!
+  const changes = diffFilePage(text, 0)
+  expect(changes.path).toBe('last.ts')
+  const stack = diffStack([changes])
+  expect(stack.headers).toEqual([0])
+  expect(stack.items.at(-1)?.row).toMatchObject({ kind: 'line', line: { text: 'after' } })
+  expect(prepared[1]!.omitted).toBeTrue()
+  expect(prepared[2]!.omitted).toBeTrue()
   expect(commitView(selected, { type: 'select', request: request(), index: 0 })).toBe(selected)
 })
 test('commit body folds wrapped lines and retains paragraphs', () => {

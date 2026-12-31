@@ -63,7 +63,7 @@ export function CommitFiles({
       return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
     return (
       <PagedCommitFiles
-        key={view.selected}
+        key={`${view.selected}:${view.jump}`}
         prepared={prepared.result}
         view={view}
         dispatch={dispatch}
@@ -84,12 +84,17 @@ function PagedCommitFiles({
 }) {
   const [page, setPage] = useState(0)
   const [expanded, setExpanded] = useState<{ page: number; file: DiffFile } | null>(null)
-  const file = expanded?.page === page ? expanded.file : diffFilePage(prepared, page)
+  const files = useMemo(
+    () => [expanded?.page === page ? expanded.file : diffFilePage(prepared, page)],
+    [expanded, page, prepared],
+  )
   const originalIndex = view.selected
+  const closed = view.collapsed.has(originalIndex)
+  const collapsed = useMemo(() => new Set(closed ? [0] : []), [closed])
   const pagedView = {
     ...view,
     selected: 0,
-    collapsed: view.collapsed.has(originalIndex) ? new Set([0]) : new Set<number>(),
+    collapsed,
   }
   return (
     <div className={diff.list}>
@@ -97,7 +102,7 @@ function PagedCommitFiles({
       <CommitStack
         key={page}
         view={pagedView}
-        files={[file]}
+        files={files}
         dispatch={dispatch}
         onToggle={() => dispatch({ type: 'toggle', request: view.request, index: originalIndex })}
         onExpand={(key, direction) =>

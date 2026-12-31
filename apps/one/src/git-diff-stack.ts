@@ -46,7 +46,9 @@ export async function preparePagedDiffFile(
   }
   const count = rawLines?.length ?? rows.length
   return {
-    file: { ...file, path, lines, rows, rawLines },
+    // Commit history passes a DiffFile from the bounded stack. Its omission
+    // and truncation flags belong only to that stack, never to this file.
+    file: { ...file, path, lines, rows, rawLines, omitted: false, truncated: false },
     pages: Math.max(1, Math.ceil(count / (REVIEW_LINE_LIMIT - 1))),
   }
 }
