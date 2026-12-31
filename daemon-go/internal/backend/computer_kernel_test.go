@@ -332,3 +332,47 @@ func TestComputerBrowserThroughSettings(t *testing.T) {
 		t.Fatal("unexpected evaluation log")
 	}
 }
+
+func TestComputerKernelDaemonShutdown(t *testing.T) {
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &StableRuntimeBackend{Hub: hub}
+	if err = runtime.Bind(fixtureID, fixtureProject, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	k := testTextKernel(t)
+	cleaned := make(chan struct{})
+	k.cleanup = func() { close(cleaned) }
+	runtime.bindComputer(ctx, fixtureID, runtime.routes[fixtureID], k)
+	code := "fixture"
+	if _, err := k.call(t.Context(), k.current(), &code, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	done := make(chan struct{})
+	go func() { runtime.WaitComputerShutdown(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("kernel shutdown blocked")
+	}
+	select {
+	case <-cleaned:
+	default:
+		t.Fatal("shutdown did not wait for cleanup")
+	}
+	if k.conn != nil {
+		t.Fatal("kernel still connected")
+	}
+	late := testTextKernel(t)
+	runtime.bindComputer(t.Context(), fixtureID, &stableStopRoute{}, late)
+	select {
+	case <-late.current():
+	default:
+		t.Fatal("late startup survived shutdown")
+	}
+}

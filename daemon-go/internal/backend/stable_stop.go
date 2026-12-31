@@ -76,6 +76,8 @@ type StableRuntimeBackend struct {
 	ExperimentalAgentQueueDrain bool
 	Now                         func() uint64
 	NewID                       func() (string, error)
+	computerWorkers             sync.WaitGroup
+	computerStopping            bool
 	lifecycle                   sync.RWMutex
 	mu                          sync.Mutex
 	routes                      map[string]*stableStopRoute

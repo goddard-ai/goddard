@@ -203,15 +203,31 @@ func (b *StableRuntimeBackend) computerFor(ctx context.Context, request transpor
 func (b *StableRuntimeBackend) bindComputer(ctx context.Context, task string, route *stableStopRoute, k *computerKernel) {
 	k.approvals = &computerApprovals{hub: b.Hub, task: task, runtime: route.runtime}
 	b.mu.Lock()
+	if b.computerStopping || ctx.Err() != nil {
+		b.mu.Unlock()
+		k.close()
+		return
+	}
+	b.computerWorkers.Add(1)
 	route.computer = k
 	b.mu.Unlock()
 	go func() {
+		defer b.computerWorkers.Done()
 		select {
 		case <-ctx.Done():
 		case <-route.retired:
 		}
 		k.close()
 	}()
+}
+
+// WaitComputerShutdown joins kernel cleanup after the daemon cancels its
+// runtime context. A retired kernel can outlive its entry in routes.
+func (b *StableRuntimeBackend) WaitComputerShutdown() {
+	b.mu.Lock()
+	b.computerStopping = true
+	b.mu.Unlock()
+	b.computerWorkers.Wait()
 }
 
 // Reject new work synchronously with route removal. Pipe teardown and
