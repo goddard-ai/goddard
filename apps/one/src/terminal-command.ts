@@ -27,14 +27,14 @@ type CommandHost = {
   context: () => Promise<unknown>
   mode: () => Promise<unknown>
   current: () => boolean
-  insert: (data: string) => void
+  insert: (data: string) => Promise<boolean>
   close: () => void
 }
 
 export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) {
   const { client } = host
   const state = proxy({
-    phase: 'describe' as 'describe' | 'generating' | 'review',
+    phase: 'describe' as 'describe' | 'generating' | 'review' | 'sending' | 'unconfirmed',
     text: '',
     provider: '',
     error: '',
@@ -119,7 +119,7 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
     }
   }
   async function confirm(run: boolean) {
-    if (closed || inserting || state.phase === 'generating') return
+    if (closed || inserting || state.phase === 'generating' || state.phase === 'unconfirmed') return
     state.error = ''
     try {
       check()
@@ -143,13 +143,25 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
       if (!bracketed && text.includes('\n'))
         throw new Error(desktopText(locale, 'terminal_command.multiline_blocked'))
       const pasted = bracketed ? '\x1b[200~' + text + '\x1b[201~' : text
-      host.insert(pasted + (run ? '\r' : ''))
-      dismiss()
+      const delivery = host.insert(pasted + (run ? '\r' : ''))
+      state.phase = 'sending'
+      const confirmed = await delivery
+      if (closed) return
+      if (confirmed) return dismiss()
+      unconfirmed()
     } catch (error) {
-      if (!closed) state.error = error instanceof Error ? error.message : String(error)
+      if (closed) return
+      if (state.phase === 'sending') unconfirmed()
+      else state.error = error instanceof Error ? error.message : String(error)
     } finally {
       inserting = false
     }
+  }
+  // The shell may already have run the command. Preserve it for copying
+  // without allowing another Enter to repeat the write.
+  function unconfirmed() {
+    state.phase = 'unconfirmed'
+    state.error = desktopText(locale, 'terminal_command.unconfirmed')
   }
   return {
     state,

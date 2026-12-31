@@ -4585,6 +4585,10 @@ terminal_command.dismiss:
   en: dismiss
 terminal_command.generating:
   en: Generating command…
+terminal_command.sending:
+  en: Sending command…
+terminal_command.unconfirmed:
+  en: Could not confirm delivery. Check the terminal before sending this command again.
 terminal_command.via:
   en: via %{provider}
 terminal_command.multiline_blocked:

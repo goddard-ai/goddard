@@ -758,6 +758,8 @@ const keys = [
   'terminal_command.run',
   'terminal_command.dismiss',
   'terminal_command.generating',
+  'terminal_command.sending',
+  'terminal_command.unconfirmed',
   'terminal_command.via',
   'terminal_command.multiline_blocked',
   'terminal_command.agent_unavailable',

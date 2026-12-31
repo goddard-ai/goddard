@@ -2567,10 +2567,12 @@ async function checkTerminal(
     } as WakuClient
     const target = terminal.commandTarget(terminal.inputEpoch)
     if (!target) throw new Error('No terminal prompt available for command review.')
+    let commandBarClosed = false
     const bar = createTerminalCommand({
       client: provider, task: () => ({ provider: 'codex' } as AgentSession),
       cwd: worktree, shell: 'sh', current: target.current, insert: target.insert,
-      context: async () => output, mode: () => target.mode(async () => 'plain'), close() {},
+      context: async () => output, mode: () => target.mode(async () => 'plain'),
+      close() { commandBarClosed = true },
     }, 'en')
     bar.state.text = 'write the proof'
     await bar.confirm(true)
@@ -2586,6 +2588,7 @@ async function checkTerminal(
       bar.state.text = 'printf reviewed > command-bar-proof'
       await bar.confirm(true)
       if (bar.state.error) throw new Error(bar.state.error)
+      if (!commandBarClosed) throw new Error('The confirmed command left its review open.')
       await waitFor(() => existsSync(proof), 'Reviewed terminal command did not run.')
       await waitFor(() => additions === 1, 'Terminal completion did not refresh the task change count.')
     } finally {
@@ -2594,12 +2597,38 @@ async function checkTerminal(
     if (await readFile(proof, 'utf8') !== 'reviewed')
       throw new Error('The terminal ran the wrong version of the command.')
 
+    // Let the real PTY accept the command, then withhold confirmation from
+    // the bar. A second Enter must not duplicate a command that already ran.
+    const uncertain = terminal.commandTarget(terminal.inputEpoch)
+    if (!uncertain) throw new Error('Could not reopen terminal command review.')
+    const lost = createTerminalCommand({
+      client: provider, task: () => ({ provider: 'codex' } as AgentSession),
+      cwd: worktree, shell: 'sh', current: uncertain.current,
+      context: async () => output, mode: () => uncertain.mode(async () => 'plain'),
+      insert: async data => {
+        if (!await uncertain.insert(data)) throw new Error('Terminal changed during insertion.')
+        return false
+      },
+      close() { failure = 'An unconfirmed command closed its review.' },
+    }, 'en')
+    lost.state.text = 'write the proof'
+    await lost.confirm(false)
+    const append = 'printf once >> command-bar-proof'
+    lost.state.text = append
+    await lost.confirm(true)
+    await lost.confirm(true)
+    if (lost.state.phase !== 'unconfirmed' || lost.state.text !== append || !lost.state.error)
+      throw new Error('The unconfirmed terminal command was not preserved.')
+    lost.dispose()
+
     write(
       "smoke_terminal=original; touch smoke-waiting; " +
       "while [ ! -f smoke-release ]; do sleep 0.05; done; " +
       "printf '\\n%s%s\\n' 'goddard-' 'offline-output'; touch smoke-finished",
     )
     await waitFor(() => existsSync(join(worktree, 'smoke-waiting')), 'The shell did not reach the reconnect gate.')
+    if (await readFile(proof, 'utf8') !== 'reviewedonce')
+      throw new Error('The unconfirmed command did not execute exactly once.')
     const beforeDisconnect = terminal.inputEpoch
     client.disconnect()
     const whileDisconnected = terminal.inputEpoch

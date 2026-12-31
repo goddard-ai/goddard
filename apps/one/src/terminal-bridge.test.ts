@@ -805,7 +805,7 @@ test('paste and reviewed commands reject output that overtakes the mode read or 
   expect(() => target.insert('stale command')).toThrow('output changed')
   emit('\x1b[?1049l')
   expect(await target.mode(async () => 'plain')).toBe('plain')
-  target.insert('fresh')
+  await target.insert('fresh')
   await Bun.sleep(0)
   expect(writes).toEqual(['fresh'])
   await bridge.close()
@@ -1191,12 +1191,13 @@ test('reviewed insertion releases Enter and confirms selection only after the da
   const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
   await target.mode(async () => 'plain')
   let inserted = false
-  target.insert('pwd', () => { inserted = true })
+  const pending = target.insert('pwd').then(confirmed => { inserted = confirmed })
   f.bridge.receive({ type: 'input', data: '\r' })
   await Bun.sleep(0)
   expect(f.writes).toEqual([])
   expect(inserted).toBe(false)
   ack.resolve()
+  await pending
   await Bun.sleep(0)
   expect(f.writes).toEqual(['pwd', '\r'])
   expect(inserted).toBe(true)
@@ -1212,13 +1213,14 @@ test('a prompt change behind a pending acknowledgement cancels a reviewed insert
   await Bun.sleep(0)
   const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
   await target.mode(async () => 'plain')
-  target.insert('second')
+  const pending = target.insert('second')
   f.bridge.receive({ type: 'input', data: '\r' })
   f.emit('changed prompt')
   ack.resolve()
+  await expect(pending).rejects.toThrow('Terminal output changed')
   await Bun.sleep(0)
   expect(f.writes).toEqual(['first'])
-  expect(f.errors).toEqual(['Terminal output changed. Try again.'])
+  expect(f.errors).toEqual([])
   await f.bridge.close()
 })
 

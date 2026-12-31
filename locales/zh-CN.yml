@@ -1598,6 +1598,8 @@ terminal_command.insert: 插入
 terminal_command.run: 插入并运行
 terminal_command.dismiss: 取消
 terminal_command.generating: 正在生成命令…
+terminal_command.sending: 正在发送命令…
+terminal_command.unconfirmed: 无法确认命令是否已送达。请先检查终端，再决定是否重新发送。
 terminal_command.via: 由 %{provider} 生成
 terminal_command.multiline_blocked: 当前 shell 无法安全地粘贴多行——请缩短为一行或自行复制
 terminal_command.agent_unavailable: 没有可用于生成命令的智能体 CLI

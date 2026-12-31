@@ -52,7 +52,7 @@ export function terminalMenu(body: object, locale: DesktopLocale, host: Host) {
           if (!text) return
           const bracketed = await input.mode(host.preparePaste)
           if (!host.active() || !input.current() || typeof bracketed !== 'boolean') return
-          input.insert(terminalPaste(text, bracketed))
+          await input.insert(terminalPaste(text, bracketed))
         } catch (cause) {
           if (host.active()) host.error(cause instanceof Error ? cause.message : 'Paste failed.')
         }

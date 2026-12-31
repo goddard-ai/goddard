@@ -13,6 +13,7 @@ function fixture() {
     onSettings: () => {},
     command: 'git status',
     closed: false,
+    delivery: async () => true,
     installed: true,
     task: {
       id: 'task',
@@ -62,7 +63,10 @@ function fixture() {
         return state.output
       },
       mode: async () => state.mode,
-      insert: (data) => input.push(data),
+      insert: (data) => {
+        input.push(data)
+        return state.delivery()
+      },
       close: () => {
         state.closed = true
       },
@@ -99,6 +103,46 @@ test('both Enter chords generate once, then require a separate review action', a
     expect(input).toEqual([run ? 'git diff\r' : 'git diff'])
     expect(state.closed).toBeTrue()
   }
+})
+
+test('an unconfirmed command stays available for copying without repeating the write', async () => {
+  for (const run of [false, true]) {
+    const { state, bar, input } = fixture()
+    const ack = Promise.withResolvers<boolean>()
+    state.delivery = () => ack.promise
+    await bar.confirm(false)
+    bar.state.text = 'git diff'
+    const pending = bar.confirm(run)
+    await Promise.resolve()
+    expect(bar.state.phase).toBe('sending')
+    expect(state.closed).toBe(false)
+    await bar.confirm(true)
+    if (run) ack.reject(new Error('timed out'))
+    else ack.resolve(false)
+    await pending
+    await bar.confirm(false)
+    await bar.confirm(true)
+    expect(input).toEqual([run ? 'git diff\r' : 'git diff'])
+    expect(bar.state).toMatchObject({ phase: 'unconfirmed', text: 'git diff' })
+    expect(bar.state.error).toContain('Check the terminal')
+    expect(state.closed).toBe(false)
+    bar.dismiss()
+    expect(state.closed).toBe(true)
+  }
+})
+
+test('a late acknowledgement cannot dismiss a replacement command bar', async () => {
+  const { state, bar } = fixture()
+  const ack = Promise.withResolvers<boolean>()
+  state.delivery = () => ack.promise
+  await bar.confirm(false)
+  const pending = bar.confirm(true)
+  await Promise.resolve()
+  expect(bar.state.phase).toBe('sending')
+  bar.dispose()
+  ack.resolve(true)
+  await pending
+  expect(state.closed).toBe(false)
 })
 
 test('multiline commands require live bracketed paste and cannot end the paste themselves', async () => {

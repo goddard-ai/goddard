@@ -8,7 +8,11 @@ function fixture() {
     input: {
       current: () => state.current,
       mode: (read) => read(),
-      insert: (text) => calls.push(text),
+      context: (read) => read(),
+      insert: async (text) => {
+        calls.push(text)
+        return true
+      },
     },
     active: () => state.active,
     clipboard: () => state.text,
@@ -59,6 +63,13 @@ test('paste uses the latest clipboard and live mode, without allowing early brac
   state.text = ''
   await actions[1]!.run()
   expect(calls).toEqual(['\x1b[200~a\nb[201~\x1b[201~', 'plain'])
+})
+
+test('menu paste reports a rejected write once while the pane is active', async () => {
+  const { actions, calls, host } = fixture()
+  host.input!.insert = async () => { throw new Error('queue full') }
+  await actions[1]!.run()
+  expect(calls).toEqual(['error queue full'])
 })
 
 test('paste cannot follow a changed prompt or inactive pane while WebKit replies', async () => {

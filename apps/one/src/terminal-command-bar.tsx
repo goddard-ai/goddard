@@ -15,6 +15,7 @@ export function TerminalCommandBar({
   const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLTextAreaElement>(null)
   const { text, phase, error, bracketed, provider } = useSnapshot(bar.state)
+  const busy = phase === 'generating' || phase === 'sending'
   useLayoutEffect(() => {
     input.current?.focus()
   }, [bar, focus])
@@ -22,6 +23,7 @@ export function TerminalCommandBar({
   const blocked = phase === 'review' && !bracketed && text.includes('\n')
   const hints = []
   if (phase === 'generating') hints.push(desktopText(locale, 'terminal_command.generating'))
+  if (phase === 'sending') hints.push(desktopText(locale, 'terminal_command.sending'))
   if (phase === 'describe') hints.push('↵ ' + desktopText(locale, 'terminal_command.generate'))
   if (phase === 'review') {
     hints.push(desktopText(locale, 'terminal_command.via', { provider }))
@@ -44,9 +46,10 @@ export function TerminalCommandBar({
           className={styles.input}
           rows={Math.min(4, text.split('\n').length)}
           value={text}
-          readOnly={phase === 'generating'}
+          readOnly={busy || phase === 'unconfirmed'}
+          aria-busy={busy}
           onValueChange={(value) => {
-            if (bar.state.phase === 'generating') return
+            if (bar.state.phase !== 'describe' && bar.state.phase !== 'review') return
             bar.state.text = value
             bar.state.error = ''
           }}

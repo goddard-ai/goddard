@@ -363,7 +363,8 @@ export function TerminalView({
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => {
             if (event.type === 'disconnected') {
-              setBar(null)
+              setBar(previous => previous?.state.phase === 'sending' ||
+                previous?.state.phase === 'unconfirmed' ? previous : null)
               setMenu(null)
             }
             callbacks.current.onShellEvent(event)
@@ -489,11 +490,11 @@ export function TerminalView({
                     const target = bridge?.commandTarget(epoch)
                     const input = target ? {
                       ...target,
-                      insert: (data: string, paste = false) => {
-                        target.insert(data, () => {
+                      insert: (data: string, paste = false) => target.insert(data).then(confirmed => {
+                        if (confirmed && !disposed && bridge?.inputEpoch === epoch)
                           void webview.evaluateJavaScript(`window.terminalInserted(${paste})`).catch(() => {})
-                        })
-                      },
+                        return confirmed
+                      }),
                     } : null
                     const generate = () => {
                       const owner = commandOwner.current

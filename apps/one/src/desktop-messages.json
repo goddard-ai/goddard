@@ -5374,6 +5374,16 @@
     "ja": "コマンドを生成中…",
     "zh-CN": "正在生成命令…"
   },
+  "terminal_command.sending": {
+    "en": "Sending command…",
+    "ja": "コマンドを送信中…",
+    "zh-CN": "正在发送命令…"
+  },
+  "terminal_command.unconfirmed": {
+    "en": "Could not confirm delivery. Check the terminal before sending this command again.",
+    "ja": "送信を確認できませんでした。再送する前にターミナルを確認してください。",
+    "zh-CN": "无法确认命令是否已送达。请先检查终端，再决定是否重新发送。"
+  },
   "terminal_command.via": {
     "en": "via %{provider}",
     "ja": "%{provider} で生成",

@@ -276,14 +276,13 @@ export class TerminalBridge {
         sampled = output
         return value
       },
-      insert: (data: string, inserted?: () => void) => {
+      insert: (data: string) => {
         if (epoch === null || !current()) throw new Error('The terminal input changed.')
         if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
-        this.enqueueInsertion(epoch, async () => {
+        return this.enqueueInsertion(epoch, async () => {
           // A previous write can still be awaiting its acknowledgement.
           if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
           await this.session.write(encodeUtf8(data), epoch, 'confirmed')
-          if (!this.disposed && !this.exited && this.inputEpoch === epoch) inserted?.()
         })
       },
     }
@@ -316,15 +315,21 @@ export class TerminalBridge {
 
   private enqueueInsertion(epoch: symbol, insert: () => Promise<void>) {
     this.inputRevision++
-    this.enqueue(async () => {
+    const active = () => !this.disposed && !this.exited && this.inputEpoch === epoch
+    const result = this.operations.then(async () => {
+      if (!active()) return false
       try {
         await insert()
+        return active()
       } catch (cause) {
-        if (this.disposed || this.exited || this.inputEpoch !== epoch) return
+        if (!active()) return false
         this.cancelInput(epoch)
         throw cause
       }
     })
+    // The caller owns the error display. Keep the queue usable for fresh input.
+    this.operations = result.then(() => {}, () => {})
+    return result
   }
 
   get inputEpoch() {
@@ -388,7 +393,7 @@ export class TerminalBridge {
     } else if (this.ready && message.type === 'paste' && typeof message.data === 'string') {
       const text = message.data
       if (!text || epoch === null || epoch !== this.inputEpoch) return
-      this.enqueueInsertion(epoch, () => this.paste(text, epoch))
+      void this.enqueueInsertion(epoch, () => this.paste(text, epoch)).catch(cause => this.fail(cause))
     } else if (
       this.ready &&
       (message.type === 'input' || message.type === 'mouse') &&

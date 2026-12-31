@@ -1633,6 +1633,8 @@ terminal_command.insert: 挿入
 terminal_command.run: 挿入して実行
 terminal_command.dismiss: 閉じる
 terminal_command.generating: コマンドを生成中…
+terminal_command.sending: コマンドを送信中…
+terminal_command.unconfirmed: 送信を確認できませんでした。再送する前にターミナルを確認してください。
 terminal_command.via: "%{provider} で生成"
 terminal_command.multiline_blocked: このシェルでは複数行を安全にペーストできません。1行にするか、コピーしてください
 terminal_command.agent_unavailable: コマンドを生成できるエージェント CLI がありません

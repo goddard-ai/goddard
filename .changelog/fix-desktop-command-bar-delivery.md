@@ -1,0 +1,1 @@
+- The One terminal command bar keeps the reviewed command available to copy if delivery cannot be confirmed. Pressing Enter again won’t send a duplicate.
