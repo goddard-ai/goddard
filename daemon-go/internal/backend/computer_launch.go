@@ -143,6 +143,7 @@ func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string,
 // The desktop grant is independent of ordinary agent tools. Never turn a
 // computer-only employee launch into an unrestricted agent CLI surface.
 type employeeComputerIngress struct {
+	report        func(context.Context) context.Context
 	backend       transport.RequestBackend
 	task, runtime string
 	authorize     func(context.Context) error
@@ -150,12 +151,26 @@ type employeeComputerIngress struct {
 
 func (e employeeComputerIngress) Handle(ctx context.Context, req transport.Request, agent string) (json.RawMessage, error) {
 	denied := errors.New("employee computer access is unavailable")
-	if !req.StableIngress || !req.DeferredIngress || agent != e.task || req.SessionID != e.task || req.RuntimeID != e.runtime || e.authorize == nil {
+	if !req.StableIngress || agent != e.task || req.SessionID != e.task || req.RuntimeID != e.runtime {
 		return nil, denied
 	}
 	fields, err := commandFields(req.Command, false)
 	var kind string
 	if err != nil || json.Unmarshal(fields["type"], &kind) != nil {
+		return nil, denied
+	}
+	if kind == "boss" && e.report != nil {
+		command, err := exactObject(req.Command, "type", "operation")
+		if err != nil {
+			return nil, denied
+		}
+		op, err := bossOperationFields(command["operation"], "type", "message")
+		if err != nil || string(op["type"]) != `"reportBlocker"` {
+			return nil, errors.New("employee reporting is unavailable")
+		}
+		return e.backend.Handle(e.report(ctx), req, agent)
+	}
+	if !req.DeferredIngress || e.authorize == nil {
 		return nil, denied
 	}
 	switch kind {

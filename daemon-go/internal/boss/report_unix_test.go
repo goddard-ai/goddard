@@ -1,0 +1,141 @@
+//go:build darwin || linux
+
+package boss
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+)
+
+func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
+	root, ctx := t.TempDir(), t.Context()
+	owner, err := storage.OpenDataDirectoryOwner(root, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer owner.Close()
+	db, err := owner.OpenApplicationDatabase(ctx, os.DirFS("../../../db/migrations"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	gate, err := NewPromptAuthorityGate(owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const coordinator = "10000000-0000-4000-8000-000000000001"
+	const employee = "10000000-0000-4000-8000-000000000002"
+	const project = "10000000-0000-4000-8000-000000000003"
+	initial := json.RawMessage(`{"revision":1,"sessionId":"` + coordinator + `","identity":{"id":"` + project + `"},"employees":[{"sessionId":"` + employee + `","state":"working","ticket":{"generation":1,"reservation":"10000000-0000-4000-8000-000000000004"},"identity":{"name":"Builder"},"jobTitle":"Build","supervisorId":"` + coordinator + `"}]}`)
+	if _, err := SaveSnapshot(ctx, db, nil, initial); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{coordinator, employee} {
+		columns := storage.SessionColumns{ID: id, ProjectID: project, Title: "Boss", Provider: "codex", Status: "idle", CreatedAt: 1, UpdatedAt: 2, BossManaged: true}
+		row, err := storage.ProjectSession(columns)
+		if err != nil {
+			t.Fatal(err)
+		}
+		delete(row, "detail_loaded")
+		raw, _ := json.Marshal(row)
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		create, err := storage.PrepareIndexedNewSessionWrite(columns, fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = queueAttemptTransaction(ctx, conn, func() error { return create.Write(ctx, conn) }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn.Close()
+	live, err := storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live.ReplaceProjects([]storage.Project{{ID: project, Path: "/fixture"}})
+	grant, err := EmployeeReportAuthority(ctx, db, employee)
+	if err != nil || grant == nil {
+		t.Fatal(err)
+	}
+	ctx = grant(ctx)
+	fail := true
+	deliver := func(ctx context.Context, report storage.BossReport, commit func(context.Context, *sql.Conn) error) error {
+		if report.Target != coordinator || report.Sender != employee || !strings.Contains(string(report.Trigger), "/fixture") {
+			t.Fatal(report.Target, report.Sender, string(report.Trigger))
+		}
+		_, err := live.EnqueueBossReport(ctx, nil, report, 7, func(ctx context.Context, conn *sql.Conn) error {
+			if err := commit(ctx, conn); err != nil {
+				return err
+			}
+			if fail {
+				return errors.New("simulated commit failure")
+			}
+			return nil
+		})
+		return err
+	}
+	for _, bad := range []string{" ", strings.Repeat("界", 1001)} {
+		if err = gate.ReportBlocker(ctx, db, employee, bad, live, deliver); err == nil {
+			t.Fatal("invalid report accepted")
+		}
+	}
+	if err = gate.ReportBlocker(ctx, db, employee, " blocked ", live, deliver); err == nil || !strings.Contains(err.Error(), "simulated commit failure") {
+		t.Fatal(err)
+	}
+	before, _, err := ReadSnapshot(ctx, db)
+	if err != nil || strings.Contains(string(before), "blocked") {
+		t.Fatal("failed report changed roster", err)
+	}
+	fail = false
+	if err = gate.ReportBlocker(ctx, db, employee, " blocked ", live, deliver); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := ReadSnapshot(ctx, db)
+	if err != nil || !strings.Contains(string(after), `"blocker":"blocked"`) {
+		t.Fatal("missing blocker", err)
+	}
+	live, err = storage.LoadLiveSessions(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = live.BeginSessionUpdate(ctx, coordinator); err != nil {
+		t.Fatal(err)
+	}
+	queue, err := live.AgentQueuedMessages(coordinator)
+	if err != nil || len(queue) != 1 {
+		t.Fatal(len(queue), err)
+	}
+	var message struct {
+		ID, Content string
+		Hidden      bool
+		Trigger     struct{ Employee, EventID, Kind string } `json:"report_trigger"`
+	}
+	if json.Unmarshal(queue[0], &message) != nil || !message.Hidden || message.Trigger.Employee != employee || message.Trigger.Kind != "blocker" || message.Trigger.EventID != message.ID || !strings.HasSuffix(message.Content, ": blocked") {
+		t.Fatal(message)
+	}
+	raw, rev, err := ReadSnapshot(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := strings.Replace(string(raw), `"generation":1`, `"generation":2`, 1)
+	if _, err = SaveSnapshot(ctx, db, &rev, json.RawMessage(replacement)); err != nil {
+		t.Fatal(err)
+	}
+	if err = gate.ReportBlocker(ctx, db, employee, "stale", live, deliver); err == nil || !strings.Contains(err.Error(), "grant expired") {
+		t.Fatal(err)
+	}
+}

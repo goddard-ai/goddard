@@ -34,6 +34,9 @@ func TestCandidateRecoversActiveProviderAfterCrash(t *testing.T) {
 	if host == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
 	}
+	if helper := os.Getenv("GODDARD_AGENT_CLI_BINARY"); helper != "" && os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER") == "" {
+		t.Setenv("GODDARD_TEST_BOSS_AGENT_HELPER", helper)
+	}
 	testCandidate(t, host)
 }
 
@@ -83,6 +86,10 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "request(77,'item/tool/call')", `notice('item/started',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'inProgress'}})
             notice('item/completed',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'completed','success':True,'contentItems':[]}})
             request(77,'item/tool/call')`, 1))
+		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'blocker received'})
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+        elif text=='oversize':`, 1))
 		if err := os.WriteFile(provider, script, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -734,6 +741,20 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss summon produced no task: %s, %v", summoned, err)
 		}
 		waitOutput(bossReply.Result.SessionID, "waiting")
+		if helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER"); helper != "" {
+			employee := bossReply.Result.SessionID
+			command := exec.CommandContext(ctx, helper, "boss", "report-blocker", "--text", "fixture-blocker")
+			command.Dir = projectDir
+			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("scoped report: %v %s", err, output)
+			}
+			waitOutput(firstChat, "blocker received")
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND hidden=1 AND sent_by_task=? AND json_extract(report_trigger,'$.kind')='blocker' AND json_extract(report_trigger,'$.eventId')=id`, firstChat, employee).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("Boss report count %d: %v", count, err)
+			}
+		}
 		send("20000000-0000-4000-8000-000000000033", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
@@ -750,7 +771,7 @@ func testCandidate(t *testing.T, host string) {
 		}, firstChat)
 		waitOutput(firstChat, "abandoned")
 		var humanPrompt string
-		err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user'`, firstChat).Scan(&humanPrompt)
+		err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, firstChat).Scan(&humanPrompt)
 		if err != nil || humanPrompt != "abandon" {
 			t.Fatalf("Boss transcript did not preserve the original human prompt: content=%q, err=%v", humanPrompt, err)
 		}

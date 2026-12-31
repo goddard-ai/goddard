@@ -159,6 +159,17 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return validate, release, nil
 	}
 	if helper != "" {
+		runtime.Start.EmployeeReport = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error) {
+			check, err := boss.EmployeeReportAuthority(ctx, db, task)
+			if err != nil || check == nil {
+				return nil, nil, err
+			}
+			return &storage.StableAgentLaunch{
+				HelperPath: helper, DescriptorDir: filepath.Join(owner.Root(), "boss", "agent-ingress", task),
+				DeveloperInstructions:     "Use goddard-agent boss report-blocker --text only when supervisor action is required.",
+				AllowExistingWithoutAgent: true,
+			}, check, nil
+		}
 		runtime.Start.EmployeeComputer = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) error, error) {
 			raw, _, err := boss.ReadSnapshot(ctx, db)
 			if err != nil || len(raw) == 0 {
@@ -467,6 +478,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		ReportBlocker: func(ctx context.Context, caller, message string) error {
+			return gate.ReportBlocker(ctx, db, caller, message, runtime.Sessions, runtime.DeliverBossReport)
+		},
 		EditPlanning: func(ctx context.Context, caller string, op map[string]json.RawMessage) (json.RawMessage, error) {
 			state, err := gate.EditPlanning(ctx, db, caller, op, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 			if err != nil {

@@ -66,7 +66,7 @@ func (s *LiveSessions) EnqueueClientPrompt(ctx context.Context, p ClientPrompt, 
 		if a.taskID != p.Target {
 			return nil, ErrAgentPromptDenied
 		}
-		return a.enqueueAttachedPrompt(ctx, p.id, p.content, now, authorize, &p)
+		return a.enqueueAttachedPrompt(ctx, p.id, p.content, now, authorize, &p, nil)
 	}
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, p.Target)
 	if err != nil {

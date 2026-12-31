@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	ReportBlocker     func(context.Context, string, string) error
 	EditPlanning      func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
 	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
 	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
@@ -64,6 +65,28 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "reportBlocker":
+		if agent == "" {
+			return nil, errors.New("only a Boss employee can report a blocker")
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) || b.ReportBlocker == nil {
+			return nil, errors.New("Boss reporting is unavailable")
+		}
+		op, err := bossOperationFields(fields["operation"], "type", "message")
+		if err != nil {
+			return nil, err
+		}
+		var message string
+		if json.Unmarshal(op["message"], &message) != nil {
+			return nil, errors.New("a blocker report needs a message")
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		if err = b.ReportBlocker(ctx, agent, message); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
 	case "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlanning == nil {
 			return nil, errors.New("Boss planning is unavailable")

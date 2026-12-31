@@ -16,10 +16,10 @@ import (
 // sender-less daemon queue entry together under the current runtime fence.
 // The caller holds the employee lifecycle, route and Boss authority lease.
 func (a *ManagedStableAttachment) EnqueueComposerPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
-	return a.enqueueAttachedPrompt(ctx, id, content, now, receipt, nil)
+	return a.enqueueAttachedPrompt(ctx, id, content, now, receipt, nil, nil)
 }
 
-func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error, client *ClientPrompt) ([]json.RawMessage, error) {
+func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id, content string, now uint64, receipt func(context.Context, *sql.Conn) error, client *ClientPrompt, report *BossReport) ([]json.RawMessage, error) {
 	id, err := wireuuid.Normalize(id)
 	if err != nil || strings.TrimSpace(content) == "" || receipt == nil {
 		return nil, errors.New("invalid employee submission")
@@ -67,7 +67,12 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 		}
 		sender = client.sender
 	}
-	candidate, agent, err := appendAgentMessage(snapshot, id, sender, content, now)
+	var trigger json.RawMessage
+	if report != nil {
+		sender = &report.Sender
+		trigger = report.Trigger
+	}
+	candidate, agent, err := appendQueuedAgentMessage(snapshot, id, sender, content, now, trigger)
 	if err != nil {
 		return nil, err
 	}
@@ -83,4 +88,72 @@ func (a *ManagedStableAttachment) enqueueAttachedPrompt(ctx context.Context, id,
 		return nil, err
 	}
 	return agent, nil
+}
+
+// BossReport is created by daemon-owned employee lifecycle operations.
+type BossReport struct {
+	Target, Sender, ID, Content string
+	Trigger                     json.RawMessage
+}
+
+// EnqueueBossReport commits the report marker and the sender's roster change
+// together. A dormant target must not have an unclaimed runtime link.
+func (s *LiveSessions) EnqueueBossReport(ctx context.Context, a *ManagedStableAttachment, report BossReport, now uint64, commit func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+	if commit == nil || len(report.Trigger) == 0 || strings.TrimSpace(report.Content) == "" {
+		return nil, errors.New("invalid Boss report")
+	}
+	if a != nil {
+		if a.taskID != report.Target {
+			return nil, errors.New("Boss report target changed")
+		}
+		return a.enqueueAttachedPrompt(ctx, report.ID, report.Content, now, commit, nil, &report)
+	}
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, report.Target)
+	if err != nil {
+		return nil, err
+	}
+	if !sessionDetailLoaded(snapshot) || !columns.BossManaged || columns.ArchivedAt != nil || metadataBool(snapshot, "incognito") || metadataBool(snapshot, "quarantined") {
+		return nil, errors.New("Boss report target is unavailable")
+	}
+	candidate, queue, err := appendQueuedAgentMessage(snapshot, report.ID, &report.Sender, report.Content, now, report.Trigger)
+	if err != nil {
+		return nil, err
+	}
+	columns.UpdatedAt = now
+	change := LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: columns, agentQueueOnly: true}
+	err = s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
+		link, err := LoadStableLink(ctx, conn, report.Target)
+		if err != nil {
+			return err
+		}
+		if link != nil {
+			return ErrAgentPromptScheduleUnavailable
+		}
+		return commit(ctx, conn)
+	})
+	return queue, err
+}
+
+// ReportReference snapshots the original checkout without copying the
+// sender's transcript or scanning unrelated tasks.
+func (s *LiveSessions) ReportReference(sender string) map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.sessions[sender]
+	projectID := jsonString(row["project_id"])
+	if projectID == "" {
+		return nil
+	}
+	for _, project := range s.projects {
+		if project.ID != projectID {
+			continue
+		}
+		ref := map[string]string{"projectRoot": project.Path}
+		var workspace struct{ Kind, Path string }
+		if json.Unmarshal(row["workspace"], &workspace) == nil && workspace.Kind == "worktree" && workspace.Path != "" {
+			ref["worktree"] = workspace.Path
+		}
+		return ref
+	}
+	return nil
 }

@@ -238,3 +238,37 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 	}
 	return errors.Join(err, notifyErr)
 }
+
+// DeliverBossReport mirrors the report while the caller holds the Boss
+// authority lease. Never wait for an occupied runtime route under that lease.
+func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report storage.BossReport, commit func(context.Context, *sql.Conn) error) error {
+	b.mu.Lock()
+	route := b.routes[report.Target]
+	b.mu.Unlock()
+	var owner *storage.ManagedStableAttachment
+	if route != nil {
+		if !route.mu.TryLock() {
+			return storage.ErrAgentPromptScheduleUnavailable
+		}
+		defer route.mu.Unlock()
+		b.mu.Lock()
+		current := b.routes[report.Target] == route
+		b.mu.Unlock()
+		var ok bool
+		owner, ok = route.owner.(*storage.ManagedStableAttachment)
+		if !ok || !current || route.reports == nil || !route.queueReady {
+			return storage.ErrAgentPromptScheduleUnavailable
+		}
+	}
+	queue, err := b.Sessions.EnqueueBossReport(ctx, owner, report, uint64(time.Now().Unix()), commit)
+	if err != nil {
+		return err
+	}
+	if route != nil {
+		// A committed report survives route replacement and drains on reattach.
+		_ = b.publishQueueLocked(report.Target, route, queue)
+	} else {
+		_ = b.ScheduleAgentPrompt(report.Target)
+	}
+	return nil
+}

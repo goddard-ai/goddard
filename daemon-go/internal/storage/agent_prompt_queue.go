@@ -86,6 +86,9 @@ func (s *LiveSessions) enqueueAgentPrompt(ctx context.Context, task, id, sender,
 }
 
 func appendAgentMessage(snapshot map[string]json.RawMessage, id string, sender *string, content string, now uint64) (map[string]json.RawMessage, []json.RawMessage, error) {
+	return appendQueuedAgentMessage(snapshot, id, sender, content, now, nil)
+}
+func appendQueuedAgentMessage(snapshot sessionFields, id string, sender *string, content string, now uint64, trigger json.RawMessage) (sessionFields, []json.RawMessage, error) {
 	queue, err := savedQueue(snapshot)
 	if err != nil {
 		return nil, nil, err
@@ -114,7 +117,16 @@ func appendAgentMessage(snapshot map[string]json.RawMessage, id string, sender *
 			return nil, nil, errors.New("queued prompt identity was already delivered")
 		}
 	}
-	entry, err := json.Marshal(map[string]any{"id": id, "content": content, "created_at": now, "source": map[string]any{"agent": map[string]any{"sentBy": sender}}})
+	fields := map[string]any{"id": id, "content": content, "created_at": now, "source": map[string]any{"agent": map[string]any{"sentBy": sender}}}
+	if len(trigger) > 0 {
+		report, ok := decodeReportTrigger(trigger)
+		if !ok || sender == nil || report["eventId"] != id || report["employee"] != *sender || report["boundary"] != "opening" {
+			return nil, nil, errors.New("invalid Boss report")
+		}
+		fields["hidden"] = true
+		fields["report_trigger"] = report
+	}
+	entry, err := json.Marshal(fields)
 	if err != nil {
 		return nil, nil, err
 	}
