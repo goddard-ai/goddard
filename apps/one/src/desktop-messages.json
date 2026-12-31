@@ -3134,6 +3134,11 @@
     "ja": "アーカイブ",
     "zh-CN": "归档"
   },
+  "session.archive_preparing": {
+    "en": "Preparing archive…",
+    "ja": "アーカイブを準備中…",
+    "zh-CN": "正在准备归档…"
+  },
   "archive.confirm_title_named": {
     "en": "Archive %{name}?",
     "ja": "%{name} をアーカイブしますか？",

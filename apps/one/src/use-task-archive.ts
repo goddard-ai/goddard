@@ -30,6 +30,12 @@ export function useTaskArchive(
   const owner = useRef<typeof batch | null>(batch)
   owner.current = batch
   const pending = useRef(false)
+  const [inspection, setInspection] = useState<object | null>(null)
+  useEffect(() => {
+    if (!inspection) return
+    const timer = setTimeout(() => setInspection(current => current === inspection ? null : current), 2500)
+    return () => clearTimeout(timer)
+  }, [inspection])
   const [working, setWorking] = useState(false)
   const [failure, setFailure] = useState('')
   const [warning, setWarning] = useState<(ArchiveWarning & { checkout: string | null }) | null>(
@@ -43,6 +49,7 @@ export function useTaskArchive(
   useEffect(() => {
     owner.current = batch
     setWarning(null)
+    setInspection(null)
     setWorking(false)
     setFailure('')
     pending.current = false
@@ -72,6 +79,9 @@ export function useTaskArchive(
       clientId,
       generation,
       current: () => owner.current === batch,
+      inspecting: (active: boolean) => {
+        if (owner.current === batch) setInspection(active ? {} : null)
+      },
       confirm: (prompt: ArchiveWarning) => {
         const warning = { ...prompt, checkout: archiveCheckout(prompt.task, !!remote) }
         setWarning(warning)
@@ -88,7 +98,7 @@ export function useTaskArchive(
           const result = operation
             ? await operation(task, undo, context.confirm, context.current, (message) => {
                 if (context.current()) setFailure(message)
-              })
+              }, context.inspecting)
             : undo
               ? await undoTaskArchive(context, task)
               : sweepDays
@@ -138,6 +148,7 @@ export function useTaskArchive(
   visibleReceipts.current = archiveToastVisible && !failure ? receipts : []
   return {
     working,
+    preparing: !!inspection,
     warning,
     respond,
     failure,

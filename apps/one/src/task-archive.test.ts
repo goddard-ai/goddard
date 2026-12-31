@@ -170,12 +170,25 @@ test('removal rechecks archive ownership, activity and transcript identity befor
   }
 })
 
+test('ordinary archive and restore never announce worktree inspection', async () => {
+  const { context, state } = fixture()
+  const progress: boolean[] = []
+  context.inspecting = active => progress.push(active)
+  const receipt = await archiveTask(context, state.task)
+  expect(await undoTaskArchive(context, receipt!)).toMatchObject({ id: state.task.id })
+  expect(progress).toEqual([])
+})
+
 test('worktree inspection failure and cancelled warnings never write', async () => {
   const { state, calls, context } = fixture(true)
+  const progress: boolean[] = []
+  context.inspecting = active => progress.push(active)
   state.preview = null
   await expect(archiveTask(context, state.task)).rejects.toThrow('safety check')
+  expect(progress).toEqual([true, false])
   state.preview = { files: [{ path: 'a', status: 'M' }], unpushed_commits: ['local'] }
   context.confirm = async (warning) => {
+    expect(progress).toEqual([true, false, true, false])
     expect(warning.preview).toEqual(state.preview!)
     return false
   }

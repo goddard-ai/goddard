@@ -137,6 +137,7 @@ const keys = [
   'file_finder.project_placeholder',
   'session.new_task',
   'common.undo',
+  'session.archive_preparing',
   'session.archived',
   'session.archived_many',
   'session.unarchived_many',

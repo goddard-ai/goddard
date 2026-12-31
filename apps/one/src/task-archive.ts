@@ -25,6 +25,7 @@ type CleanupQueue = Pick<RemoteQueue, 'allowsComposerSend' | 'enqueueArchiveClea
 export type ArchiveContext = WorkspaceContext & {
   confirm: (warning: ArchiveWarning) => Promise<ArchiveChoice>
   queue?: () => CleanupQueue | Promise<CleanupQueue | null> | null
+  inspecting?: (active: boolean) => void
   committedOnly?: () => void
 }
 
@@ -163,25 +164,30 @@ async function prepareRetirement(
     throw new Error('The task is already dormant.')
   let preview: ArchivePreview = { files: [], unpushed_commits: [] }
   if (task.workspace?.kind === 'worktree') {
-    const result = await context.client.request({
-      type: 'workspace',
-      operation: {
-        type: 'inspectArchivePreview',
-        cwd: task.workspace.path,
-        base: task.workspace.baseBranch ?? null,
-        eligibility_only: false,
-      },
-    })
-    if (
-      result.type !== 'workspace' ||
-      result.result.type !== 'archivePreview' ||
-      !result.result.preview
-    )
-      throw new Error('Archive safety check failed.')
-    preview = result.result.preview
-    const refreshed = await freshTask(context, task)
-    task = refreshed.task
-    catalog = refreshed.catalog
+    context.inspecting?.(true)
+    try {
+      const result = await context.client.request({
+        type: 'workspace',
+        operation: {
+          type: 'inspectArchivePreview',
+          cwd: task.workspace.path,
+          base: task.workspace.baseBranch ?? null,
+          eligibility_only: false,
+        },
+      })
+      if (
+        result.type !== 'workspace' ||
+        result.result.type !== 'archivePreview' ||
+        !result.result.preview
+      )
+        throw new Error('Archive safety check failed.')
+      preview = result.result.preview
+      const refreshed = await freshTask(context, task)
+      task = refreshed.task
+      catalog = refreshed.catalog
+    } finally {
+      context.inspecting?.(false)
+    }
   }
   const active = busy(task) ? await runtime(context, task) : null
   requireConnection(context)

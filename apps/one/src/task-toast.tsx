@@ -19,7 +19,7 @@ export function TaskToast({
   onDismiss?: () => void
   action?: { label: string; tooltip?: string; run: () => void }
   error?: boolean
-  pending?: boolean
+  pending?: boolean | 'inspection'
   persistent?: boolean
   preview?: DesktopTerminal['commandPreview']
 }) {
@@ -46,7 +46,7 @@ export function TaskToast({
         onPointerLeave={() => setHovered(false)}
       >
         <div className={styles.row}>
-          {pending && preview && (
+          {pending && (preview || pending === 'inspection') && (
             <svg
               className={styles.spinner}
               width="14"

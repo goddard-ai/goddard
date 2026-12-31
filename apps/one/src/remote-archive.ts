@@ -16,6 +16,7 @@ type RemoteOperation = (
   confirm: ArchiveContext['confirm'],
   active: () => boolean,
   report: (message: string) => void,
+  inspecting?: ArchiveContext['inspecting'],
 ) => Promise<AgentSession | null>
 
 export type RemoteArchive = RemoteOperation & {
@@ -222,7 +223,7 @@ export function createRemoteArchives(
     { hostId, identity, projectId, sessionId }: RemoteTaskTarget,
     sweep?: { days: number | null },
   ): RemoteArchive {
-    const run: RemoteOperation = async (task, undo, confirm, active, report) => {
+    const run: RemoteOperation = async (task, undo, confirm, active, report, inspecting) => {
       const client = remotes.clientFor(hostId)
       const current = () =>
         !disposed &&
@@ -254,6 +255,7 @@ export function createRemoteArchives(
         generation: () => ++generation,
         current,
         confirm,
+        inspecting,
         queue: () => followUps.watchReady(hostId, identity, sessionId),
         committedOnly: () => {
           committedOnly = true

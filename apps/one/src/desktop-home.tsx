@@ -4709,7 +4709,7 @@ function DesktopWorkspace() {
     if (remoteOwner && workspaceCatalogs.current?.identityFor(remoteOwner.hostId) !== remoteOwner.identity)
       return
     setTaskToast(current => {
-      if (current.version !== taskToast.version) return current
+      if (current.version !== taskToast.version || (current.message && !current.archive)) return current
       const message = saved.length > 1
         ? desktopText(desktopPreferences.locale, 'session.unarchived_many', { count: saved.length })
         : ''
@@ -6266,7 +6266,7 @@ function DesktopWorkspace() {
   const openHint = useWorkspaceShortcutHint('openServer')
   const tabHint = useWorkspaceShortcutHint('openServerTab')
   const restoreHint = useWorkspaceShortcutHint('viewRestored')
-  const restored = !archive.failure && !archive.working && !recoveryWarnings.length && taskToastVisible
+  const restored = !archive.failure && !archive.preparing && !recoveryWarnings.length && taskToastVisible
     ? taskToast.restored : undefined
   function viewRestoredTask() {
     if (!restored) return
@@ -6288,7 +6288,7 @@ function DesktopWorkspace() {
     navigationVersion.current++
     setSelectedTaskId(task.id)
   }
-  const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToastVisible
+  const serverVisible = !archive.failure && !archive.preparing && !recoveryWarnings.length && !taskToastVisible
   const server = serverVisible ? servers[0] : servers[servers.length - 1]
   function dismissServer() {
     setServers(queue => queue.filter(item => item !== server))
@@ -10657,10 +10657,10 @@ function DesktopWorkspace() {
       {archive.failure && (
         <TaskToast message={archive.failure} error onDismiss={archive.dismissFailure} />
       )}
-      {!archive.failure && archive.working && !archive.warning && (
-        <TaskToast message="Preparing archive…" pending />
+      {!archive.failure && archive.preparing && (
+        <TaskToast message={desktopText(desktopPreferences.locale, 'session.archive_preparing')} pending="inspection" />
       )}
-      {!archive.failure && !archive.working && recoveryWarnings.length > 0 && (
+      {!archive.failure && !archive.preparing && recoveryWarnings.length > 0 && (
         <TaskToast
           message={recoveryWarnings[0]!.message}
           error
@@ -10675,7 +10675,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!archive.failure && !archive.working && !recoveryWarnings.length && taskToastVisible && (
+      {!archive.failure && !archive.preparing && !recoveryWarnings.length && taskToastVisible && (
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}

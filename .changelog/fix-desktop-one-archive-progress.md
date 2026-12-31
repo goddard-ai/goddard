@@ -1,0 +1,1 @@
+- In One, the archive progress notification appears only during worktree inspection. Undo keeps unrelated notifications in place.

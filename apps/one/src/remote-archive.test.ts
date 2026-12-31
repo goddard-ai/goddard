@@ -157,13 +157,17 @@ async function fixture(worktree = true) {
       point(destination)
       await remotes.connect('host')
     },
-    archive: (confirm: import('./task-archive').ArchiveContext['confirm'] = async () => true) =>
+    archive: (
+      confirm: import('./task-archive').ArchiveContext['confirm'] = async () => true,
+      inspecting?: (active: boolean) => void,
+    ) =>
       run(
         task,
         false,
         confirm,
         () => true,
         (msg) => errors.push(msg),
+        inspecting,
       ),
     sweep: (confirm = async () => true) =>
       catalogs.archives.forTask(target, { days: null })(
@@ -318,7 +322,11 @@ test('remote archive and undo use the saved revision and refresh the owning side
 test('cancel and repoint during a remote worktree warning cannot write', async () => {
   const f = await fixture()
   try {
-    expect(await f.archive(async () => false)).toBeNull()
+    const progress: boolean[] = []
+    expect(await f.archive(async () => {
+      expect(progress).toEqual([true, false])
+      return false
+    }, active => progress.push(active))).toBeNull()
     await expect(
       f.archive(async () => {
         f.point('replacement')
