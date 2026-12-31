@@ -93,7 +93,7 @@ export function encodePanelLayout(
     )
       continue
     if (tab.kind === 'sideChat') {
-      if (tab.parent.id !== owner.task || tab.parent.incognito) continue
+      if (tab.initial || tab.parent.id !== owner.task || tab.parent.incognito) continue
       if (tab.id === selected) layout.active_surface = layout.surfaces.length
       layout.surfaces.push({ side_chat: tab.taskId })
       continue

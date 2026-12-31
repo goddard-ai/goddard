@@ -55,6 +55,8 @@ type Props = Pick<
   route?: EmployeeRoute
   notify: (message: string) => void
   refresh: () => void
+  editDraft(change: Pick<AgentSession, 'title'> | Pick<AgentSession, 'service_tier'>): void
+  prepareSide: NonNullable<Parameters<typeof sendSidePrompt>[8]['prepare']>
   readyQueue(id: string): Promise<RemoteQueue | null>
   current(): boolean
   onLinkPress(target: string, resolved?: boolean): void
@@ -69,6 +71,8 @@ export function PanelChat({
   client,
   task,
   route,
+  editDraft,
+  prepareSide,
   readyQueue,
   notify,
   refresh,
@@ -90,7 +94,8 @@ export function PanelChat({
   const latest = useRef(current)
   latest.current = current
   const archived = task?.archived_at != null
-  const id = task?.id
+  const draft = tab.kind === 'sideChat' && task === tab.initial
+  const id = draft ? undefined : task?.id
   const saved = useMemo(() => createTranscriptStore(), [client, id])
   const readingHistory = useRef(historical)
   readingHistory.current = historical
@@ -126,8 +131,7 @@ export function PanelChat({
     }
   }, [saved, id, client, match, position])
   useEffect(() => {
-    if (!task || archived) return
-    void runtime.open(client, task)
+    if (task && id && !archived) void runtime.open(client, task)
     return () => runtime.clear()
   }, [runtime, id, client, archived])
   const transcript = useSnapshot(saved)
@@ -197,7 +201,9 @@ export function PanelChat({
               onRespond={attention.respondPermission}
             />
           )}
-          {data ? (
+          {draft ? (
+            <div className={styles.empty} />
+          ) : data ? (
             <TranscriptView
               key={historical ? 'history' : 'latest'}
               client={client}
@@ -319,6 +325,7 @@ export function PanelChat({
           {canCompose && (
             <Composer
               {...composer}
+              onRename={draft ? async (title) => editDraft({ title }) : composer.onRename}
               client={client}
               task={task}
               compact={
@@ -327,7 +334,7 @@ export function PanelChat({
                       client,
                       task,
                       cwd: referencePath,
-                      draft: false,
+                      draft,
                       current,
                       notify,
                       remote: checkout.remote,
@@ -335,6 +342,7 @@ export function PanelChat({
                       goalChanged: queue?.observeGoal,
                       saveModelOptions: async (next) => {
                         if (!current()) throw new Error('The side chat changed.')
+                        if (draft) return editDraft({ service_tier: next.service_tier })
                         await saveModelSettings(client, next, task)
                         refresh()
                       },
@@ -372,6 +380,7 @@ export function PanelChat({
                   source === 'continue',
                   {
                     current,
+                    prepare: prepareSide,
                     queue: readyQueue,
                     record: composer.store.recordDirectPrompt,
                     observe: async () => {

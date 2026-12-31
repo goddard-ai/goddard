@@ -1,0 +1,1 @@
+- Keep new One side chats local until their first turn and preserve the title and Fast mode when sending.

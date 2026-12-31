@@ -1,9 +1,14 @@
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
-import { newTask } from './new-task'
+import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import type { AnnotationSubmission } from './annotation-submission'
 import type { RemoteQueue } from './remote-follow-ups'
 import { retireWorkspace } from './workspace-use'
-import { loadComposerTarget, needsFollowUpQueue, sendLocalComposerPrompt } from './send-prompt'
+import {
+  sendPrompt,
+  loadComposerTarget,
+  needsFollowUpQueue,
+  sendLocalComposerPrompt,
+} from './send-prompt'
 import { closePanelTab, type PanelTabs, type PanelTab } from './panel-tabs'
 
 export type SideChatTab = Extract<PanelTab, { kind: 'sideChat' }>
@@ -73,21 +78,13 @@ export async function createSideChat(
 ) {
   const parent = await loadComposerTarget(client, selected)
   if (!current()) throw new Error('The parent task changed.')
-  const child = newSideChat(parent)
-  const reply = await client.request({
-    type: 'saveTaskState',
-    projects: [],
-    sessions: [child],
-    liveSessionIds: [child.id],
-    sessionTails: [],
-  })
-  const saved = reply.type === 'taskStateSaved' && reply.sessions.find((row) => row.id === child.id)
-  if (!saved || !ownsSideChat(parent, saved))
-    throw new Error('The daemon did not save the side chat.')
-  return saved
+  // The daemon rejects empty rows. A bare /side is a local draft until
+  // its first turn has real message and turn IDs.
+  return newSideChat(parent)
 }
 
 export async function closeSideChat(client: WakuClient, tab: SideChatTab, current: () => boolean) {
+  if (tab.initial && !registered.has(tab.initial)) return
   const removed = await retireWorkspace([tab.taskId], async () => {
     const result = await client.request({ type: 'hydrateSession', sessionId: tab.taskId })
     if (result.type !== 'session' || !current()) throw new Error('The side chat changed.')
@@ -163,6 +160,33 @@ export function syncSideChats(
   return next
 }
 
+type PreparedSideChat = ReturnType<typeof prepareNewTask> & { expectedProjectPath: string }
+// Each tab owns a fresh parent binding which survives catalog and title updates.
+// A save acknowledgement can be lost even after the child appears in the catalog.
+const attempts = new WeakMap<SideChatTab['parent'], PreparedSideChat>()
+const registered = new WeakSet<AgentSession>()
+
+export function editSideDraft(
+  tab: SideChatTab,
+  change: Pick<AgentSession, 'title'> | Pick<AgentSession, 'service_tier'>,
+) {
+  const draft = tab.initial
+  if (!draft || registered.has(draft) || attempts.has(tab.parent))
+    throw new Error('Wait for the first side chat turn to appear.')
+  return (state: PanelTabs): PanelTabs => ({
+    ...state,
+    tabs: state.tabs.map((item) =>
+      item.kind === 'sideChat' && item.parent === tab.parent && item.initial === draft
+        ? {
+            ...item,
+            initial: { ...draft, ...change },
+            label: 'title' in change ? change.title : item.label,
+          }
+        : item,
+    ),
+  })
+}
+
 type SideQueue = Pick<RemoteQueue, 'allowsComposerSend' | 'enqueue' | 'enqueueSteer'>
 export async function sendSidePrompt(
   client: WakuClient,
@@ -174,6 +198,11 @@ export async function sendSidePrompt(
   annotations: AnnotationSubmission | undefined,
   continuing: boolean,
   owner: {
+    prepare?: (
+      draft: AgentSession,
+      text: string,
+      check: () => void,
+    ) => Promise<{ task: AgentSession; projectPath: string }>
     current(): boolean
     observe(): Promise<void>
     queue(id: string): Promise<SideQueue | null>
@@ -185,6 +214,59 @@ export async function sendSidePrompt(
       throw new Error('The side chat changed.')
   }
   check()
+  let attempt = attempts.get(tab.parent)
+  if (!attempt && tab.initial && registered.has(tab.initial))
+    throw new Error('Wait for the first side chat turn to appear.')
+  if (attempt || tab.initial) {
+    const parent = await client.request({ type: 'hydrateSession', sessionId: tab.parent.id })
+    check()
+    if (
+      parent.type !== 'session' ||
+      !parent.session ||
+      parent.session.archived_at != null ||
+      parent.session.side_chat_of ||
+      !ownsSideChat(parent.session, task)
+    )
+      throw new Error('The parent task changed.')
+    const retry = !!attempt
+    if (!attempt) {
+      if (!owner.prepare) throw new Error('The side chat project is unavailable.')
+      const prepared = await owner.prepare(task, text, check)
+      check()
+      attempt = {
+        ...prepareNewTask(prepared.task, text, attachments, annotations),
+        expectedProjectPath: prepared.projectPath,
+      }
+    } else if (
+      attempt.text !== text.trim() ||
+      JSON.stringify(attempt.attachments) !== JSON.stringify(attachments) ||
+      JSON.stringify(attempt.annotations) !== JSON.stringify(annotations)
+    ) {
+      throw new Error('Review the first side chat prompt before retrying.')
+    }
+    const first = attempt
+    await activateLocalDraft(client, first, retry, check, () => {
+      attempts.set(tab.parent, first)
+      if (tab.initial) registered.add(tab.initial)
+    })
+    check()
+    await sendPrompt(
+      client,
+      first.task,
+      text,
+      owner.observe,
+      undefined,
+      first,
+      attachments,
+      false,
+      undefined,
+      annotations,
+      check,
+      task.incognito ? undefined : ({ taskId, messageId }) => owner.record(taskId, messageId),
+    )
+    attempts.delete(tab.parent)
+    return task.incognito ? undefined : first.messageId
+  }
   const queue = await owner.queue(task.id)
   check()
   if (!queue?.allowsComposerSend(task.id, client))

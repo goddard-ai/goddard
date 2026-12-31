@@ -1,10 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
-import { newTask } from './new-task'
+import { newTask, prepareNewTask } from './new-task'
 import {
   claimSidePrompt,
   closeSideChat,
   createSideChat,
+  editSideDraft,
   newSideChat,
   ownsSideChat,
   parseSideCommand,
@@ -55,7 +56,7 @@ test('side invocation accepts a bare command and a multiline prompt without capt
     expect(parseSideCommand(text)).toBeNull()
 })
 
-test('side session saves only a fresh child after hydrating the parent, preserving workspace and privacy', async () => {
+test('a bare side chat stays local after hydrating the parent, preserving workspace and privacy', async () => {
   const { parent, calls, client } = fixture()
   parent.provider_session_id = 'old'
   parent.turns = [{ provider_turn_started: true } as AgentSession['turns'][number]]
@@ -76,8 +77,9 @@ test('side session saves only a fresh child after hydrating the parent, preservi
     provider_session_id: null,
   })
   expect(saved.id).not.toBe(parent.id)
-  expect(calls.map((item) => item.command.type)).toEqual(['hydrateSession', 'saveTaskState'])
-  expect(calls[1]!.command).toMatchObject({ liveSessionIds: [saved.id], sessions: [saved] })
+  const tab = sideChatTab('scope', 'daemon', parent, saved, 'Side chat')
+  await closeSideChat(client, { ...tab, initial: saved }, () => true)
+  expect(calls.map((item) => item.command.type)).toEqual(['hydrateSession'])
 })
 
 test('no extra checkout for planned work and no nested, archived or transferred sessions', () => {
@@ -218,4 +220,95 @@ test('side delivery observes and checkpoints the child before sending, then queu
   await send(true)
   expect(actions).toEqual(['observe', 'queue:' + child.id, 'steer:' + child.id])
   expect(calls.some((call) => call.taskId === parent.id)).toBe(false)
+})
+
+test('draft rename and Fast mode survive first turn preparation and stale edits cannot overwrite a saved child', () => {
+  const { parent, child, tab } = fixture()
+  const initial = { ...tab, initial: child }
+  const state = openEmployeeTab({ tabs: [], selected: {} }, initial)
+  const renamed = editSideDraft(initial, { title: 'Audit' })(state).tabs[0]
+  if (renamed?.kind !== 'sideChat') throw new Error('Expected side tab')
+  expect(renamed.label).toBe('Audit')
+  const fast = editSideDraft(renamed, { service_tier: 'fast' })
+  const updated = fast({ ...state, tabs: [renamed] })
+  const row = updated.tabs[0]
+  if (row?.kind !== 'sideChat' || !row.initial) throw new Error('Expected a draft')
+  expect(prepareNewTask(row.initial, 'review').task).toMatchObject({
+    title: 'Audit',
+    service_tier: 'fast',
+    side_chat_of: parent.id,
+  })
+  const saved = syncSideChats(updated, 'task', 'host', [child], 'Side chat')
+  expect(fast(saved)).toEqual(saved)
+  expect(child.title).toBe('New task')
+})
+
+test('first side prompt persists a started child and recovers the same IDs after a dropped save reply', async () => {
+  const { parent, child, tab, client } = fixture()
+  let stored: AgentSession | undefined
+  const saves: AgentSession[] = []
+  const prompts: Command[] = []
+  const server = {
+    connected: true,
+    request: async (command: Command, id?: string) => {
+      if (command.type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projects: [{ id: 'repo', path: '/repo' }],
+          sessions: [parent, ...(stored ? [stored] : [])],
+        }
+      if (command.type === 'saveTaskState') {
+        const row = command.sessions[0]!
+        if (!row.messages.length && !row.turns.length)
+          return { type: 'taskStateSaved', sessions: [] }
+        stored = row
+        saves.push(row)
+        throw new Error('lost save reply')
+      }
+      if (command.type === 'hydrateSession' && command.sessionId === child.id)
+        return { type: 'session', session: stored }
+      if (command.type === 'promptWithConfiguration') {
+        expect(id).toBe(child.id)
+        prompts.push(command)
+        return { type: 'ack' }
+      }
+      return client.request(command, id)
+    },
+  } as unknown as WakuClient
+  let draft: typeof tab = { ...tab, initial: child }
+  const send = (text: string) =>
+    sendSidePrompt(server, draft, child, text, [], false, undefined, false, {
+      current: () => true,
+      prepare: async (task) => ({ task, projectPath: '/repo' }),
+      observe: async () => {},
+      queue: async () => {
+        throw new Error('initial prompt must not be queued')
+      },
+      record: () => {
+        throw new Error('private drafts have no durable receipt')
+      },
+    })
+  await expect(send('review')).rejects.toThrow('lost save reply')
+  expect(prompts).toEqual([])
+  const tabs = syncSideChats(
+    openEmployeeTab({ tabs: [], selected: {} }, draft),
+    'task',
+    'host',
+    [stored!],
+    'Side chat',
+  )
+  const updated = tabs.tabs[0]
+  if (updated?.kind !== 'sideChat' || updated.initial) throw new Error('Expected catalog handoff')
+  draft = updated
+  await expect(send('different')).rejects.toThrow('first side chat prompt')
+  await send('review')
+  expect(saves).toHaveLength(1)
+  expect(stored).toMatchObject({
+    side_chat_of: parent.id,
+    messages: [{ content: 'review' }],
+    turns: [{ provider_turn_started: false }],
+  })
+  expect(prompts).toMatchObject([
+    { messageId: stored!.messages[0]!.id, turnId: stored!.turns[0]!.id, prompt: 'review' },
+  ])
 })

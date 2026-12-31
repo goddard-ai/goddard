@@ -8,5 +8,6 @@ export default {
     minWidth: 0,
     overflow: 'hidden',
   }),
+  empty: css({ flex: 1 }),
   notice: css({ color: 'var(--text-secondary)', fontSize: '12px', padding: '4px 8px' }),
 }

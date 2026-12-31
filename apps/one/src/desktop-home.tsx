@@ -1,4 +1,4 @@
-import { closeSideChat, createSideChat, ownsSideChat, sideChatTab, syncSideChats, type SideChatTab } from './side-chat'
+import { closeSideChat, createSideChat, editSideDraft, ownsSideChat, sideChatTab, syncSideChats, type SideChatTab } from './side-chat'
 import { employeeDocument, employeeFileLink, employeeFileOwner, openEmployeeDocument, retainEmployeeDocuments } from './employee-files'
 import { PanelChat } from './panel-chat'
 import { employeePanelTarget, openEmployeeTab, retainEmployeeTabs, type EmployeeTab } from './employee-panel'
@@ -8519,10 +8519,10 @@ function DesktopWorkspace() {
     const valid = () => current() && chatParentCurrent() && parent.id === panelTask?.id
     if (!panelClient?.connected || !valid()) throw new Error('The parent task changed.')
     const child = await createSideChat(panelClient, parent, valid)
+    if (!valid()) throw new Error('The parent task changed.')
     const tab = sideChatTab(panelScope, chatDaemon, parent, child, sideLabel, !prompt)
     tab.initial = child
-    refreshSideChats()
-    if (prompt && valid()) {
+    if (prompt) {
       const drafts = sideDrafts()
       drafts.edit(child, prompt)
       const slot = drafts.drafts[child.id]
@@ -8531,7 +8531,6 @@ function DesktopWorkspace() {
     }
     setPanelTabs(state => openEmployeeTab(state, tab))
     setPanelModes(state => ({ ...state, [tab.scope]: undefined }))
-    if (!valid()) throw new Error('The side chat opened without sending because the task changed.')
   }
   const closingSideChats = useRef(new Set<string>())
   async function removeSideTab(tab: SideChatTab) {
@@ -10589,6 +10588,19 @@ function DesktopWorkspace() {
           task={chatTask} route={bossEmployee ? routeForEmployee(chatTask, currentPanelChat, true) : undefined}
           notify={pushNotice}
           refresh={sideTab ? refreshSideChats : refreshManaged}
+          editDraft={change => {
+            if (!sideTab || !currentPanelChat()) throw new Error('The side chat changed.')
+            setPanelTabs(editSideDraft(sideTab, change))
+          }}
+          prepareSide={async (draft, text, check) => {
+            const project = chatProjects?.find(row => row.id === draft.project_id)
+            if (!project) throw new Error('The side chat project is unavailable.')
+            if (draft.auto_route && desktopPreferences.routing === 'disabled')
+              throw new Error('Automatic routing is disabled. Choose a model before sending.')
+            const task = await routeDraft(panelClient, draft, text, project.name, check,
+              draft.auto_route ? readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner) : undefined)
+            return { task, projectPath: project.path }
+          }}
           readyQueue={async id => chatTarget
             ? await remoteWorkspace?.catalogs.followUps.watchReady(chatTarget.hostId, chatTarget.identity, id) ?? null
             : followUps$}
