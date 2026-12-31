@@ -131,24 +131,25 @@ jobs:
           go-version-file: daemon-go/go.mod
           cache-dependency-path: daemon-go/go.sum
 
-      - name: Build runtime host and Iroh adapter for Go integration tests
+      - name: Build Rust fixtures and reference executables for Go daemon compatibility
         if: runner.os != 'Windows'
         run: >-
           cargo build --locked
+          -p waku-daemon --bin goddard-daemon
           -p waku-runtime-host --bin waku-runtime-host
+          -p waku-runtime --bin waku-runtime-fixture
           -p waku-share --bin goddard-iroh
+          -p waku-agent --bin goddard-agent
+          -p waku-drivers --example projection_oracle
+          -p waku-base --example resource_broker_oracle
+          -p waku-store --example transcript_store_oracle --example agent_search_oracle --example agent_history_oracle
+          -p waku-protocol --example model_cache_oracle --example session_model_oracle --example driver_wire_oracle
 
-      - name: Run Go daemon suite with the runtime host
+      - name: Run Go daemon race and Rust compatibility tests
         if: runner.os != 'Windows'
-        working-directory: daemon-go
         env:
           CGO_ENABLED: "1"
-          GODDARD_RUNTIME_HOST_BINARY: ${{ github.workspace }}/target/debug/waku-runtime-host
-          GODDARD_IROH_BIN: ${{ github.workspace }}/target/debug/goddard-iroh
-        run: |
-          test -x "$GODDARD_RUNTIME_HOST_BINARY"
-          test -x "$GODDARD_IROH_BIN"
-          go test -race -count=1 ./...
+        run: ./daemon-go/scripts/check-compat.sh
 
   release-metadata:
     name: Release metadata
