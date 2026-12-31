@@ -6954,6 +6954,101 @@
     "ja": "そのデーモンには接続されていません。",
     "zh-CN": "该守护进程未连接。"
   },
+  "automations.schedule_none": {
+    "en": "No schedule",
+    "ja": "スケジュールなし",
+    "zh-CN": "无计划"
+  },
+  "automations.schedule_hourly": {
+    "en": "Hourly at :%{minute}",
+    "ja": "毎時 %{minute} 分",
+    "zh-CN": "每小时 :%{minute}"
+  },
+  "automations.schedule_daily": {
+    "en": "Daily at %{time}",
+    "ja": "毎日 %{time}",
+    "zh-CN": "每天 %{time}"
+  },
+  "automations.schedule_weekdays": {
+    "en": "Weekdays at %{time}",
+    "ja": "平日 %{time}",
+    "zh-CN": "工作日 %{time}"
+  },
+  "automations.schedule_weekly": {
+    "en": "%{day}s at %{time}",
+    "ja": "毎週%{day} %{time}",
+    "zh-CN": "每%{day} %{time}"
+  },
+  "automations.schedule_cron": {
+    "en": "Cron %{expression}",
+    "ja": "cron %{expression}",
+    "zh-CN": "Cron %{expression}"
+  },
+  "automations.weekday_sun": {
+    "en": "Sunday",
+    "ja": "日曜日",
+    "zh-CN": "周日"
+  },
+  "automations.weekday_mon": {
+    "en": "Monday",
+    "ja": "月曜日",
+    "zh-CN": "周一"
+  },
+  "automations.weekday_tue": {
+    "en": "Tuesday",
+    "ja": "火曜日",
+    "zh-CN": "周二"
+  },
+  "automations.weekday_wed": {
+    "en": "Wednesday",
+    "ja": "水曜日",
+    "zh-CN": "周三"
+  },
+  "automations.weekday_thu": {
+    "en": "Thursday",
+    "ja": "木曜日",
+    "zh-CN": "周四"
+  },
+  "automations.weekday_fri": {
+    "en": "Friday",
+    "ja": "金曜日",
+    "zh-CN": "周五"
+  },
+  "automations.weekday_sat": {
+    "en": "Saturday",
+    "ja": "土曜日",
+    "zh-CN": "周六"
+  },
+  "automations.trigger_webhook": {
+    "en": "Webhook",
+    "ja": "Webhook",
+    "zh-CN": "Webhook"
+  },
+  "automations.error_name_required": {
+    "en": "Name is required.",
+    "ja": "名前は必須です。",
+    "zh-CN": "名称为必填项。"
+  },
+  "automations.error_prompt_required": {
+    "en": "Prompt is required.",
+    "ja": "プロンプトは必須です。",
+    "zh-CN": "提示词为必填项。"
+  },
+  "automations.error_schedule_invalid": {
+    "en": "Enter the time as HH:MM (or :MM for hourly), or a cron expression.",
+    "ja": "時刻は HH:MM（毎時は :MM）または cron 式で入力してください。",
+    "zh-CN": "请输入 HH:MM 格式的时间（每小时任务用 :MM），或 cron 表达式。"
+  },
+  "automations.error_project_required": {
+    "en": "Pick a project.",
+    "ja": "プロジェクトを選択してください。",
+    "zh-CN": "请选择项目。"
+  },
+  "automations.error_session_required": {
+    "en": "Pick the task to run in.",
+    "ja": "実行するタスクを選択してください。",
+    "zh-CN": "请选择运行所在的任务。"
+  },
   "speed_reader.image": {
     "en": "Image",
     "ja": "画像",

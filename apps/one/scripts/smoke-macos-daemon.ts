@@ -79,6 +79,7 @@ import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-
 import { pushWorkspaceBranch } from '../src/workspace-push'
 import { gitLandingQueue } from '../src/git-landing-queue-state'
 import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
+import { automationDraft, validateAutomation } from '../src/automation-editor'
 import { changeAutomation, scheduleRows, watchAutomations, type AutomationHost } from '../src/automations'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
@@ -1645,15 +1646,13 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
   }
   try {
     await waitFor(0)
-    const saved = await writer.request({
-      type: 'upsertAutomation',
-      input: {
-        id: null, name: 'Paused fixture', prompt: 'Do not dispatch', provider: 'codex', model: null,
-        projectPath: home, workspace: 'local', baseBranch: null, sessionId: null,
-        schedule: null, webhook: false, timezone: null, enabled: false, precheck: null,
-        missedRunGraceMinutes: null, reuseSession: false,
-      },
-    })
+    const draft = automationDraft('codex', home)
+    const form = validateAutomation({
+      ...draft, name: 'Paused fixture', prompt: 'Do not dispatch', enabled: false,
+      preset: 'weekly', time: '09:05', timezone: 'UTC', graceMinutes: '15',
+    }, null, 'en')
+    if ('error' in form) throw new Error(form.error)
+    const saved = await writer.request({ type: 'upsertAutomation', input: form.input })
     const original = scheduleRows([await waitFor(1)], 'paused')[0]
     if (saved.type !== 'automation' || !original || original.automation.id !== saved.automation.id)
       throw new Error('The second client missed a new paused automation.')
@@ -1663,6 +1662,12 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
     const restored = scheduleRows([await waitFor(1)], 'paused')[0]
     if (!restored || restored.automation.id !== original.automation.id || restored.automation.enabled)
       throw new Error('Reconnection lost the paused schedule.')
+    if (restored.host.state.runs.length) throw new Error('A paused automation produced a run.')
+    const edit = automationDraft('claude', null, restored.automation)
+    if (edit.provider !== 'codex' || edit.preset !== 'weekly' || edit.dayOfWeek !== 5 ||
+        edit.time !== '09:05' || edit.timezone !== 'UTC' || edit.graceMinutes !== '15' ||
+        !restored.automation.nextRunAt || restored.automation.webhookSecret !== null)
+      throw new Error('The paused schedule did not round-trip through the editor.')
     const removed = await changeAutomation(restored, 'remove', current, 'en')
     if (removed.type !== 'ack' || (await waitFor(0)).state.runs.length)
       throw new Error('Automation removal did not settle cleanly.')
