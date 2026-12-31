@@ -69,3 +69,26 @@ func TestSummonGrantFingerprintPreservesNullOverrides(t *testing.T) {
 		}
 	}
 }
+
+func TestBossControlModelIgnoresLegacyInterrupt(t *testing.T) {
+	calls := 0
+	b := BossControlBackend{Enabled: func(context.Context) bool { return true }, SetModel: func(_ context.Context, caller, task, provider, model string, effort *string) error {
+		if caller != "supervisor" || task != fixtureID || provider != "codex" || model != "gpt-5.5" {
+			t.Fatal("model selection changed")
+		}
+		if calls == 0 && effort != nil || calls == 1 && (effort == nil || *effort != "high") {
+			t.Fatal("wrong reasoning effort")
+		}
+		calls++
+		return nil
+	}}
+	for _, fields := range []string{`"interrupt":true`, `"interrupt":false,"reasoningEffort":"high"`} {
+		req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + fixtureID + `","action":{"type":"setModel","provider":"codex","model":"gpt-5.5",` + fields + `}}}`)}
+		if _, err := b.Handle(t.Context(), req, "supervisor"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 2 {
+		t.Fatal(calls)
+	}
+}

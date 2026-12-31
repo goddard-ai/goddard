@@ -114,7 +114,9 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	case "steer":
 		keys = append(keys, "prompt", "jobTitle")
 	case "setModel":
-		keys = append(keys, "provider", "model", "reasoningEffort")
+		// Older clients supplied interrupt. Rust ignores it and determines
+		// whether to interrupt from the current turn.
+		keys = append(keys, "provider", "model", "reasoningEffort", "interrupt")
 	case "setWorkspace":
 		keys = append(keys, "workspace", "baseBranch")
 	case "setResources":
