@@ -151,6 +151,10 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"id": task, "project_id": project, "title": "ACP", "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
+	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
+		"name": "ACP review", "prompt": "Review", "projectPath": repo, "workspace": "existing",
+		"sessionId": task, "provider": provider, "enabled": false,
+	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
 	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a"}}
 	send(start)

@@ -30,12 +30,7 @@ func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, r
 		route = b.routes[task]
 		b.mu.Unlock()
 		if route == nil {
-			if run.Workspace != "existing" {
-				err = b.prepareAutomationTask(ctx, run)
-			}
-			if err == nil {
-				err = b.startExistingAutomationRuntime(ctx, run, resolve)
-			}
+			err = b.startAutomationRuntime(ctx, run, resolve)
 			b.mu.Lock()
 			route = b.routes[task]
 			b.mu.Unlock()
@@ -84,21 +79,41 @@ func (b *StableRuntimeBackend) existingAutomationSession(ctx context.Context, ru
 	return row, columns, nil
 }
 
-func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Context, run storage.ExistingAutomationRun, resolve func(context.Context, string) (string, error)) error {
+func (b *StableRuntimeBackend) startAutomationRuntime(ctx context.Context, run storage.ExistingAutomationRun, resolve func(context.Context, string) (string, error)) error {
 	if b.Start == nil || resolve == nil {
 		return errors.New("automation target requires a stable runtime host")
 	}
-	// Reattach and replay any surviving runtime through the normal start path.
-	row, columns, err := b.existingAutomationSession(ctx, run)
+	newTask := run.Workspace != "existing"
+	var row map[string]json.RawMessage
+	var columns storage.SessionColumns
+	var err error
+	if newTask {
+		// Reject unavailable providers before creating a task or Git worktree.
+		if validate := b.Start.ValidateLaunch; validate != nil {
+			if err := validate(run.Provider); err != nil {
+				return err
+			}
+		}
+	} else {
+		row, columns, err = b.existingAutomationSession(ctx, run)
+		if err != nil {
+			return err
+		}
+	}
+	binary, err := resolve(ctx, run.Provider)
 	if err != nil {
 		return err
 	}
-
-	binary, err := resolve(ctx, columns.Provider)
-	if err != nil {
-		return err
+	if newTask {
+		if err := b.prepareAutomationTask(ctx, run); err != nil {
+			return err
+		}
+		row, columns, err = b.existingAutomationSession(ctx, run)
+		if err != nil {
+			return err
+		}
 	}
-	return b.startSavedRuntime(ctx, run.SessionID, row, columns, binary, run.Workspace != "existing")
+	return b.startSavedRuntime(ctx, run.SessionID, row, columns, binary, newTask)
 }
 
 func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, binary string, newTask bool) error {
