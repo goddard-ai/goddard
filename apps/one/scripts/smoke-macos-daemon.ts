@@ -93,7 +93,8 @@ import { TerminalSession } from '../src/terminal-session'
 import { findRetainedTranscript } from '../src/transcript-find-pages'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readTaskChangeCounts, watchTaskChangeCounts } from '../src/task-change-counts'
-import { readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
+import { commitEditorPath } from '../src/git-editor'
+import { reviewPath, readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -754,6 +755,65 @@ async function checkCommitGeneration(
       git(cwd, 'rev-parse', 'HEAD') !== head || storage.length)
     throw new Error('Commit generation crossed the staged boundary or changed commit state.')
   await writeFile(working, 'unreviewed change\n')
+}
+
+async function checkNestedProject(client: WakuClient, root: string, local: boolean) {
+  await initRepository(root)
+  const cwd = join(root, 'src')
+  await mkdir(cwd)
+  const path = 'file[1].txt'
+  const selected = join(root, path)
+  const sibling = join(root, 'file1.txt')
+  const nested = join(cwd, path)
+  for (const file of [selected, sibling, nested]) await writeFile(file, 'original\n')
+  git(root, 'add', '.')
+  git(root, 'commit', '-m', 'Nested project')
+  git(root, 'config', 'diff.relative', 'true')
+  git(root, 'config', 'diff.noprefix', 'true')
+  await writeFile(selected, 'selected edit\n')
+  await writeFile(sibling, 'keep sibling\n')
+  await writeFile(nested, 'keep nested\n')
+  const current = () => client.connected
+  const context = { client, cwd, base: null, task: null, checkout: root, current }
+  const mutate = async (type: 'stageFile' | 'unstageFile') => {
+    const result = await client.request({ type: 'workspace', operation: { type, cwd, path } })
+    if (result.type !== 'workspace' || result.result.type !== 'ack')
+      throw new Error('The nested project file action failed.')
+  }
+  const preview = await readSelectedFileReview(client, cwd, reviewTarget(path, false))
+  if (reviewPath(preview.patch) !== path || !preview.patch.includes('+selected edit') ||
+      preview.patch.includes('+keep'))
+    throw new Error('The nested project preview did not isolate the selected file.')
+  await mutate('stageFile')
+  const staged = await loadCommitReview(context)
+  if (staged.reviewed.staged.length !== 1 || staged.reviewed.staged[0]?.path !== path)
+    throw new Error('The nested project staged a different file.')
+  await mutate('unstageFile')
+  const unstaged = await loadCommitReview(context)
+  if (unstaged.reviewed.staged.length) throw new Error('The nested project did not unstage the file.')
+  const discard = await prepareDiscard(client, cwd, unstaged.reviewed, path)
+  await discardGitFile(client, cwd, null, discard, current)
+  if (await readFile(selected, 'utf8') !== 'original\n')
+    throw new Error('The nested project did not discard the selected edit.')
+  await writeFile(selected, 'reviewed edit\n')
+  await mutate('stageFile')
+  const patch = await readWorkspaceReview(client, cwd, 'staged')
+  if (reviewPath(patch.patch) !== path || !patch.patch.includes('+reviewed edit'))
+    throw new Error('Staged review omitted a file outside the project subdirectory.')
+  const review = await loadCommitReview(context)
+  await runCommitAction(context, review, 'commit', 'Nested review', false, fixtureStorage())
+  const sha = git(root, 'rev-parse', 'HEAD').trim()
+  const history = await readCommitReview(client, cwd, sha)
+  const file = reviewPath(history.patch)
+  if (file !== path || !history.patch.includes('+reviewed edit') ||
+      git(root, 'diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim() !== path ||
+      await readFile(sibling, 'utf8') !== 'keep sibling\n' ||
+      await readFile(nested, 'utf8') !== 'keep nested\n')
+    throw new Error('The nested project commit crossed file boundaries or lost its review.')
+  const editor = await commitEditorPath({ client, cwd, local }, file, current)
+  if (editor !== (local ? await realpath(selected) : null))
+    throw new Error('The nested project commit resolved the wrong editor destination.')
+  console.log(`Nested project preview, stage, unstage, discard, commit and history passed over ${local ? 'local' : 'SSH'}.`)
 }
 
 async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
@@ -3112,6 +3172,7 @@ async function runSmoke() {
     const client = await connect(daemon)
     if (['Goddard', 'Goddard Debug'].some((name) => existsSync(join(support, name))))
       throw new Error('Preview startup migrated data inside the inherited home.')
+    await checkNestedProject(client, join(data, 'nested-review'), true)
     // The daemon stores opaque Finder bytes. Use synthetic data so the
     // headless check never opens a sheet or grants filesystem access.
     const path = join(data, 'Selected project')
@@ -3373,6 +3434,7 @@ async function runSmoke() {
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
       await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
+        await checkNestedProject(client, join(directory, 'nested-review'), false)
         const repository = join(directory, 'git-review')
         const worktree = join(directory, 'git-review-worktree')
         await createRepository(repository)
@@ -3447,6 +3509,7 @@ async function runSmoke() {
     console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }
   await checkPagedHistory(second)
+  await checkNestedProject(second, join(data, 'nested-review'), true)
   await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)
   const checkLandingHistory = await checkBaseChange(
