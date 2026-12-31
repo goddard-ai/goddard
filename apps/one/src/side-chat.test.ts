@@ -3,6 +3,7 @@ import type { AgentSession, Command, WakuClient } from '@waku/client'
 import { newTask, prepareNewTask } from './new-task'
 import {
   claimSidePrompt,
+  isSideOpening,
   closeSideChat,
   createSideChat,
   editSideDraft,
@@ -311,4 +312,16 @@ test('first side prompt persists a started child and recovers the same IDs after
   expect(prompts).toMatchObject([
     { messageId: stored!.messages[0]!.id, turnId: stored!.turns[0]!.id, prompt: 'review' },
   ])
+})
+
+test('the original /side argument stays plain text across remount and retry until edited', () => {
+  const opening = { version: 1 }
+  const text = parseSideCommand('/side /rename example')!.prompt
+  expect(text).toBe('/rename example')
+  expect(claimSidePrompt(opening, 1)).toBe(true)
+  expect(isSideOpening(opening, 1)).toBe(true)
+  expect(claimSidePrompt(opening, 1)).toBe(false)
+  expect(isSideOpening(opening, 1)).toBe(true)
+  expect(isSideOpening(opening, 2)).toBe(false)
+  expect(isSideOpening(undefined, 1)).toBe(false)
 })

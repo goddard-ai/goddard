@@ -517,3 +517,31 @@ test('quit drains the newest pending task and project drafts without persisting 
     draft,
   ])
 })
+
+test('opening a side chat consumes only the matching command text and persists the parent extras', async () => {
+  const writes: any[] = []
+  const client = {
+    request: async (command: any) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'parent', incognito: false }
+  const attachments = [{ name: 'file', path: 'file', mention: '@file', is_dir: false, is_image: false }]
+  const annotations = [{ id: 1, message_id: 'm', spans: [], comment: 'note' }]
+  store.setAttachments(task, attachments)
+  store.setAnnotations(task, annotations)
+  store.edit(task, '/side inspect')
+  const version = store.drafts.parent!.version
+  store.clearCommand(task, version)
+  await store.save(task)
+  expect(writes[0].changes[0].draft).toEqual({ text: '', attachments, annotations })
+  store.edit(task, 'parent follow-up')
+  store.clearCommand(task, version)
+  expect(snapshot(store).drafts.parent!.draft).toEqual({ text: 'parent follow-up', attachments, annotations })
+})

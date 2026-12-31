@@ -1,0 +1,1 @@
+- Opening a side chat in One now keeps attachments and annotations in the parent composer and sends the opening prompt as plain text.

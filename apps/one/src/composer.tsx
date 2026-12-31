@@ -26,7 +26,7 @@ import { GitSuggestionAction, LandingFollowUpAction, LandSuggestionChip, useLand
 import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
 import { sideChatCommandHidden } from './composer-commands'
-import { claimSidePrompt, parseSideCommand } from './side-chat'
+import { claimSidePrompt, isSideOpening, parseSideCommand } from './side-chat'
 import { EmployeeWorkspace, type EmployeeCheckout } from './employee-workspace'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
@@ -615,14 +615,11 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
-    const side = !canned && parseSideCommand(text)
+    const allowCommands = !canned && !isSideOpening(openingSidePrompt, version)
+    const side = allowCommands && parseSideCommand(text)
     if (side) {
       if (task.side_chat_of || draftProjectId || !openSideChat) {
         setSendError(desktopText(locale, task.side_chat_of ? 'side_chat.no_nesting' : 'side_chat.no_task'))
-        return
-      }
-      if (slot.draft.attachments?.length || slot.draft.annotations?.length) {
-        setSendError('Open the side chat first, then add attachments and annotations there.')
         return
       }
       if (!store.beginSend(task.id)) return
@@ -630,7 +627,7 @@ function EditableComposer({
       try {
         setSendError(null)
         await openSideChat(task, side.prompt, () => visiting() && store.drafts[draftTarget.id]?.version === version)
-        store.clearSubmitted(draftTarget, version)
+        store.clearCommand(draftTarget, version)
         return true
       } catch (cause) {
         if (visiting()) setSendError(cause instanceof Error ? cause.message : 'Could not open the side chat.')
@@ -639,7 +636,7 @@ function EditableComposer({
       }
       return
     }
-    if (!canned && clearChat && chatRole && text.trim() === '/clear') {
+    if (allowCommands && clearChat && chatRole && text.trim() === '/clear') {
       if (slot.draft.attachments?.length || slot.draft.annotations?.length) {
         setSendError('Remove attachments and annotations before clearing the chat.')
         return
@@ -657,16 +654,16 @@ function EditableComposer({
       }
       return
     }
-    if (!canned && openCounsel && text.trim() === '/counsel' &&
+    if (allowCommands && openCounsel && text.trim() === '/counsel' &&
         !slot.draft.attachments?.length && !slot.draft.annotations?.length) {
       if (await openCounsel()) store.clearSubmitted(draftTarget, version)
       return
     }
-    if (!canned && task.side_chat_of && sideChatCommandHidden(/^\/([^\s]+)/u.exec(text.trim())?.[1] ?? '')) {
+    if (allowCommands && task.side_chat_of && sideChatCommandHidden(/^\/([^\s]+)/u.exec(text.trim())?.[1] ?? '')) {
       setSendError(desktopText(locale, 'side_chat.command_unavailable'))
       return
     }
-    const temporary = canned ? null : parseIncognitoCommand(text)
+    const temporary = allowCommands ? parseIncognitoCommand(text) : null
     if (temporary) {
       if (!draftProjectId || !onSetIncognito) {
         setSendError(desktopText(locale, draftProjectId ? 'commands.incognito_no_draft' : 'commands.incognito_too_late'))
@@ -681,7 +678,7 @@ function EditableComposer({
       return
     }
     if (
-      !canned && consumeLandSubmission(text, store, draftTarget, version, () => {
+      allowCommands && consumeLandSubmission(text, store, draftTarget, version, () => {
         setSendError(null)
         onLand(task, client)
       })
@@ -692,7 +689,7 @@ function EditableComposer({
     setSendError(null)
     try {
       const goal = /^\/goal(?:\s|$)/u.test(text.trim())
-      if (!canned && (goal || (text.trim() === '/fast' && task.provider === 'codex'))) {
+      if (allowCommands && (goal || (text.trim() === '/fast' && task.provider === 'codex'))) {
         if (!compact || compact.task.id !== task.id || compact.client !== client)
           throw new Error('Task settings are unavailable.')
         const current = () => store.drafts[draftTarget.id]?.version === version
@@ -700,32 +697,23 @@ function EditableComposer({
           ? await submitGoal(compact, text, current, setGoalEditor)
           : await toggleFast(compact, current)
         if (handled) {
-          if (current()) {
-            store.edit(draftTarget, '')
-            void store.save(draftTarget).catch(() => {})
-          }
+          store.clearCommand(draftTarget, version)
           return
         }
       }
-      const title = canned ? null : renameTitle(text)
+      const title = allowCommands ? renameTitle(text) : null
       if (title) {
         await onRename(title)
-        if (store.drafts[draftTarget.id]?.version === version) {
-          store.edit(draftTarget, '')
-          void store.save(draftTarget).catch(() => {})
-        }
+        store.clearCommand(draftTarget, version)
         return
       }
       if (
-        !canned && text.trim() === '/compact' &&
+        allowCommands && text.trim() === '/compact' &&
         await consumeCompact(
           text,
           compact?.task.id === task.id && compact.client === client ? compact : null,
           () => store.drafts[draftTarget.id]?.version === version,
-          () => {
-            store.edit(draftTarget, '')
-            void store.save(draftTarget).catch(() => {})
-          },
+          () => store.clearCommand(draftTarget, version),
         )
       )
         return

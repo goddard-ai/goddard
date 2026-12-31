@@ -122,11 +122,17 @@ export function sideChatTab(
   }
 }
 
+// Rust submits the argument to /side as a plain provider message. Only
+// subsequent user edits can invoke local commands inside the child.
+export function isSideOpening(opening: SideChatTab['opening'], version: number | undefined) {
+  return !!opening && opening.version === version
+}
+
 const consumed = new WeakSet<{ version: number }>()
 export function claimSidePrompt(opening: { version: number }, version: number | undefined) {
   if (consumed.has(opening)) return false
   consumed.add(opening)
-  return version === opening.version
+  return isSideOpening(opening, version)
 }
 
 export function syncSideChats(

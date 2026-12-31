@@ -48,6 +48,7 @@ type DraftState = {
   clearAnnotations(task: Task, version: number): boolean
   rotateBossDraft(from: string, to: string, retarget?: RetargetAnnotations): boolean
   recoverEmployee(client: WakuClient, task: Task, draft: ComposerDraft): boolean
+  clearCommand(task: Task, version: number): void
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
   flushDirty(): Promise<void>
@@ -107,6 +108,13 @@ export function createComposerDraftStore(
     setAnnotations,
     clearAnnotations,
     rotateBossDraft,
+    // A local slash command consumes only the text. Files and annotations
+    // still belong to the original composer, even when a child tab opens.
+    clearCommand(task, version) {
+      if (state$.drafts[task.id]?.version !== version) return
+      edit(task, '')
+      void save(task).catch(() => {})
+    },
     clearSubmitted,
     recoverEmployee(owner, task, draft) {
       const slot = state$.drafts[task.id]
