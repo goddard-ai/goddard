@@ -77,7 +77,7 @@ func bundledBossAgentHelper(executable string) (string, error) {
 	return "", nil
 }
 
-func configureLocalAgents(ctx context.Context, state *startup.State, runtime *backend.StableRuntimeBackend, home, executable, helper string, stderr io.Writer) error {
+func configureLocalAgents(ctx context.Context, state *startup.State, runtime *backend.StableRuntimeBackend, settings *backend.CandidateSettingsBackend, home, executable, helper string, stderr io.Writer) error {
 	if helper == "" {
 		var err error
 		helper, err = bundledBossAgentHelper(executable)
@@ -98,6 +98,9 @@ func configureLocalAgents(ctx context.Context, state *startup.State, runtime *ba
 	}
 	cfg := runtime.Start
 	if err = cfg.Manager.ConfigureResourceBroker(ctx, broker, func(e error) { fmt.Fprintf(stderr, "agent resource cleanup: %v\n", e) }); err != nil {
+		return err
+	}
+	if err := runtime.ConfigureLocalPrompts(cfg.Manager, state.Owner, settings); err != nil {
 		return err
 	}
 	cfg.LocalAgent = func(task string) *storage.StableAgentLaunch {

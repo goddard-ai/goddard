@@ -1296,7 +1296,7 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 	queueReplay := func() {
 		t.Helper()
 		e := owner.WithIngressControl(ctx, func() error {
-			return m.serveAgentPromptUnderControl(ctx, settings, owner, service, source, target, requests[0], func() uint64 { return uint64(time.Now().UnixMilli()) }, func(context.Context, *sql.Conn) error { t.Fatal("steer was readmitted as queue"); return nil }, func(string) error { t.Fatal("steer scheduled the queue"); return nil }, func(json.RawMessage) error { t.Fatal("steer was reported by the queue path"); return nil })
+			return m.serveAgentPromptUnderControl(ctx, settings, owner, service, source, target, requests[0], func() uint64 { return uint64(time.Now().UnixMilli()) }, func(context.Context, *sql.Conn) error { t.Fatal("steer was readmitted as queue"); return nil }, nil, func(string) error { t.Fatal("steer scheduled the queue"); return nil }, func(json.RawMessage) error { t.Fatal("steer was reported by the queue path"); return nil })
 		})
 		if !errors.Is(e, errAgentPromptSteerRecovery) {
 			t.Fatalf("steer entered queue recovery: %v", e)

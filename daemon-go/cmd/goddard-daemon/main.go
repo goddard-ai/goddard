@@ -405,7 +405,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				}
 			},
 		}
-		if err := configureLocalAgents(runtimeCtx, state, runtime, home, executable, *agentHelper, stderr); err != nil {
+		if err := configureLocalAgents(runtimeCtx, state, runtime, settings, home, executable, *agentHelper, stderr); err != nil {
 			return err
 		}
 	}

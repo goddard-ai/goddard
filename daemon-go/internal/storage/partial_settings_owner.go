@@ -46,14 +46,33 @@ func (s *PartialSettingsOwner) withAgentPromptTools(work func() error) error {
 	if s == nil || s.store == nil || work == nil {
 		return errors.New("agent prompt settings are unavailable")
 	}
-	if !s.mu.TryLock() {
+	return LiveAgentPromptSettings{Mu: &s.mu, Read: func() ([]byte, error) { return s.store.Get(), nil }}.withAgentPromptTools(work)
+}
+
+// AgentPromptSettings holds the settings writer's lock through admission.
+type AgentPromptSettings interface{ withAgentPromptTools(func() error) error }
+
+type LiveAgentPromptSettings struct {
+	Mu   *sync.Mutex
+	Read func() ([]byte, error)
+}
+
+func (s LiveAgentPromptSettings) withAgentPromptTools(work func() error) error {
+	if s.Mu == nil || s.Read == nil || work == nil {
+		return errors.New("agent prompt settings are unavailable")
+	}
+	if !s.Mu.TryLock() {
 		return errAgentPromptGateBusy
 	}
-	defer s.mu.Unlock()
+	defer s.Mu.Unlock()
+	raw, err := s.Read()
+	if err != nil {
+		return err
+	}
 	var settings struct {
 		Enabled *bool `json:"agent_tools_enabled"`
 	}
-	if json.Unmarshal(s.store.Get(), &settings) != nil || settings.Enabled == nil {
+	if json.Unmarshal(raw, &settings) != nil || settings.Enabled == nil {
 		return errors.New("agent prompt settings require reconciliation")
 	}
 	if !*settings.Enabled {

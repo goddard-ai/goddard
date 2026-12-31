@@ -587,7 +587,7 @@ func TestAgentPromptRouteCertification(t *testing.T) {
 				failReport := false
 				serve := func(failWake bool, selected string) error {
 					return controller.WithIngressControl(ctx, func() error {
-						return manager.serveAgentPromptUnderControl(ctx, settings, controller, inspector, source, selected, thirdRequest, func() uint64 { return 1000 }, authorize, func(got string) error {
+						return manager.serveAgentPromptUnderControl(ctx, settings, controller, inspector, source, selected, thirdRequest, func() uint64 { return 1000 }, authorize, nil, func(got string) error {
 							if got != target {
 								return errors.New("wrong target wake")
 							}

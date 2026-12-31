@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	stdbinary "encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -180,7 +179,7 @@ func testStablePromptWebSocketThroughRustRuntime(t *testing.T, mode string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	if strings.HasPrefix(mode, "agent_ingress") {
+	if mode == "agent_ingress_interrupt" {
 		if _, err = boss.SaveSnapshot(ctx, db, nil, []byte(`{"identity":{"id":"10000000-0000-4000-8000-000000000099"},"sessionId":null,"employees":[]}`)); err != nil {
 			t.Fatal(err)
 		}
@@ -211,48 +210,8 @@ func testStablePromptWebSocketThroughRustRuntime(t *testing.T, mode string) {
 	}
 	backend := &StableStopBackend{Hub: hub, Sessions: live, Labels: storage.StopLabels{Stopped: "Stopped", BeforeStart: "Stopped before start"}, ExperimentalAgentQueueDrain: strings.HasPrefix(mode, "agent_queue") || strings.HasPrefix(mode, "agent_ingress")}
 	if strings.HasPrefix(mode, "agent_ingress") {
-		// No other process writes this isolated Boss root.
-		gate, err := boss.NewPromptAuthorityGate(directoryOwner)
-		if err != nil {
-			t.Fatal(err)
-		}
-		settingsRoot := t.TempDir()
-		settings, err := storage.OpenPartialSettingsOwner(ctx, filepath.Join(settingsRoot, "settings.json"), nil, storage.PartialDaemonSettingsCodec{}, storage.NewFileOnlySecretStore(settingsRoot), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = settings.Replace(ctx, []byte(`{"agent_tools_enabled":true}`), nil); err != nil {
-			t.Fatal(err)
-		}
-		if err = manager.ConfigureExperimentalAgentPromptIngress(&storage.ExperimentalAgentPromptIngressConfig{Settings: settings, AcquireAuthority: func(context.Context) (storage.AgentPromptAuthorizer, func(), error) {
-			lease, err := gate.TryObserve()
-			if errors.Is(err, boss.ErrPromptAuthorityBusy) {
-				return nil, nil, storage.ErrAgentPromptAuthorityBusy
-			}
-			if err != nil {
-				return nil, nil, err
-			}
-			return func(ctx context.Context, conn *sql.Conn, source, target string, _ runtimeipc.ForwardedRequest) error {
-				if source != sourceTask || target != fixtureID {
-					return storage.ErrAgentPromptDenied
-				}
-				route, err := lease.ResolveRouteInTransaction(ctx, conn, source, target)
-				if err != nil {
-					return err
-				}
-				if route.Kind != boss.PromptRouteOrdinary || route.Target != target || route.Sender.Managed() || route.AddressedTarget.EmployeeIncludingRetired() {
-					return storage.ErrAgentPromptDenied
-				}
-				var count int
-				if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id IN (?,?) AND boss_managed=0`, source, target).Scan(&count); err != nil {
-					return err
-				}
-				if count != 2 {
-					return storage.ErrAgentPromptDenied
-				}
-				return nil
-			}, lease.Close, nil
-		}, Schedule: backend.ScheduleAgentPrompt}); err != nil {
+		settings := &CandidateSettingsBackend{Read: func() ([]byte, error) { return []byte(`{"agent_tools_enabled":true}`), nil }}
+		if err := backend.ConfigureLocalPrompts(manager, directoryOwner, settings); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -395,6 +354,33 @@ func testStablePromptWebSocketThroughRustRuntime(t *testing.T, mode string) {
 		}
 		if reply := call(map[string]any{"namespace": endpoint.Namespace, "auth": map[string]any{"role": "agent", "grant": grant}}); !strings.Contains(string(reply), `"response":"ok"`) {
 			t.Fatal("agent authentication failed")
+		}
+		// Reject an unavailable task without taking down the shared ingress service.
+		const unknownID = "10000000-0000-4000-8000-000000000089"
+		unknown := map[string]any{"type": "agentPrompt", "taskId": "10000000-0000-4000-8000-000000000088", "prompt": "unknown task"}
+		if reply := call(map[string]any{"op": "ingress", "request": map[string]any{"requestId": unknownID, "class": "cli", "subject": unknown, "deadlineMs": time.Now().Add(time.Minute).UnixMilli()}}); !strings.Contains(string(reply), `"response":"ingress"`) {
+			t.Fatal("missing task request was not forwarded")
+		}
+		inspect, err := owner.OpenServiceStream(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inspect.Close()
+		for {
+			item, err := inspect.ServiceIngressInspect(ctx, owner.Grant().Epoch, ref, unknownID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state struct {
+				State string `json:"state"`
+			}
+			if item != nil && json.Unmarshal(item.Disposition, &state) == nil && state.State == "failed" {
+				break
+			}
+			if ctx.Err() != nil {
+				t.Fatal("unavailable target did not receive a failure")
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
 		const ingressID = "10000000-0000-4000-8000-000000000044"
 		subject := map[string]any{"type": "agentPrompt", "taskId": fixtureID, "prompt": "agent follow-up"}

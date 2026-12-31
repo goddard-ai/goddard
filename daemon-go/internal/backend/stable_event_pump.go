@@ -87,7 +87,7 @@ func (b *StableRuntimeBackend) startRuntimeEventsLocked(ctx, lifetime context.Co
 	if err != nil {
 		return nil, err
 	}
-	drainQueue := b.ExperimentalAgentQueueDrain || route.composer != nil
+	drainQueue := b.ExperimentalAgentQueueDrain || route.localQueue || route.composer != nil
 	if drainQueue && !waiter.CanWake() {
 		_ = waiter.Close()
 		return nil, errors.New("agent queue requires a wakeable event subscription")

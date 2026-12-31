@@ -15,6 +15,6 @@ func startBoss(context.Context, *startup.State, *backend.StableRuntimeBackend, *
 	return nil, errors.New("Boss dispatch is unavailable on this platform")
 }
 
-func configureLocalAgents(context.Context, *startup.State, *backend.StableRuntimeBackend, string, string, string, io.Writer) error {
+func configureLocalAgents(context.Context, *startup.State, *backend.StableRuntimeBackend, *backend.CandidateSettingsBackend, string, string, string, io.Writer) error {
 	return nil
 }

@@ -187,7 +187,7 @@ func TestAgentPromptQueueAndReceiptCommitTogether(t *testing.T) {
 	}
 	scheduled, sent := false, false
 	err = controller.WithIngressControl(ctx, func() error {
-		return manager.serveAgentPromptUnderControl(ctx, settings, controller, inspector, liveTestID, target, request, func() uint64 { return 1000 }, authorize, func(string) error {
+		return manager.serveAgentPromptUnderControl(ctx, settings, controller, inspector, liveTestID, target, request, func() uint64 { return 1000 }, authorize, nil, func(string) error {
 			scheduled = true
 			return nil
 		}, func(json.RawMessage) error {

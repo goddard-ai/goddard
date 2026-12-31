@@ -131,6 +131,26 @@ func TestPromptAuthorityLeaseFencesMutationAndRefreshesEvidence(t *testing.T) {
 	if route, err := lease.ResolveRouteInTransaction(ctx, conn, old, target); err != nil || route.Kind != PromptRouteOrdinary {
 		t.Fatalf("initial authority: %+v, %v", route, err)
 	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO sessions VALUES(?,?,0,NULL),(?,?,0,NULL),(?,?,0,NULL)`, old, project, target, project, current, project); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.AuthorizeLocalPrompt(ctx, conn, old, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range [][2]string{{current, target}, {old, current}, {old, old}, {old, project}} {
+		if err := lease.AuthorizeLocalPrompt(ctx, conn, pair[0], pair[1]); !errors.Is(err, storage.ErrAgentPromptDenied) {
+			t.Fatalf("accepted restricted route %v: %v", pair, err)
+		}
+	}
+	if _, err := conn.ExecContext(ctx, `UPDATE sessions SET boss_managed=1 WHERE id=?`, target); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.AuthorizeLocalPrompt(ctx, conn, old, target); !errors.Is(err, storage.ErrAgentPromptDenied) {
+		t.Fatalf("managed task admitted: %v", err)
+	}
+	if _, err := conn.ExecContext(ctx, `DELETE FROM sessions`); err != nil {
+		t.Fatal(err)
+	}
 	lease.Close()
 	lease.Close()
 	if _, err := lease.ResolveRouteInTransaction(ctx, conn, old, target); err == nil {

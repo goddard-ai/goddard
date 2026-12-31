@@ -264,6 +264,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
 	route.cwd = opts.CWD
+	route.localQueue = cfg.LocalAgent != nil && opts.BossAuthorize == nil && !opts.BossCoordinator
 	if b.Maps != nil && provisioned && !opts.BossCoordinator {
 		b.bindIndex(cfg.Context, route, opts.CWD)
 	}

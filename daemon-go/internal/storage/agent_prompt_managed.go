@@ -77,7 +77,7 @@ func (m *StableRuntimeManager) commitManagedAgentPromptQueueWithInspector(ctx co
 // commitAuthorizedAgentPromptQueueUnderControl retains the current settings
 // gate through admission. The caller holds the host controller gate and must
 // supply transaction-local Boss and target authority checks.
-func (m *StableRuntimeManager) commitAuthorizedAgentPromptQueueUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller agentPromptController, inspector agentPromptInspector, source, target string, expected runtimeipc.ForwardedRequest, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
+func (m *StableRuntimeManager) commitAuthorizedAgentPromptQueueUnderControl(ctx context.Context, settings AgentPromptSettings, controller agentPromptController, inspector agentPromptInspector, source, target string, expected runtimeipc.ForwardedRequest, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) ([]json.RawMessage, error) {
 	var queued []json.RawMessage
 	err := settings.withAgentPromptTools(func() error {
 		var err error

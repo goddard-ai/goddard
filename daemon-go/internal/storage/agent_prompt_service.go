@@ -45,15 +45,17 @@ func agentPromptDelivery(fields map[string]json.RawMessage) (string, bool) {
 // Steer publication is optional and requires a host-advertised capability;
 // idle-target startup and complete prompt semantics remain unsupported.
 type ExperimentalAgentPromptIngressConfig struct {
-	Settings  *PartialSettingsOwner
+	Settings  AgentPromptSettings
 	Authorize AgentPromptAuthorizer // populated on a scoped worker copy
 	// AcquireAuthority must not wait for another owner or call a controller:
 	// the ingress controller is already held. Its lease must serialize every
 	// relevant Boss journal and continuity mutation through admission.
 	AcquireAuthority func(context.Context) (AgentPromptAuthorizer, func(), error)
-	Schedule         func(string) error
-	PublishSteer     func(string, string, string, string, json.RawMessage) error
-	ReleaseSteer     func(string, string, string)
+	// CheckTarget applies only to new admissions, after checking durable receipts.
+	CheckTarget  func(string) error
+	Schedule     func(string) error
+	PublishSteer func(string, string, string, string, json.RawMessage) error
+	ReleaseSteer func(string, string, string)
 }
 
 // AgentPromptAuthorizer reads authority inside the admission transaction. The
@@ -141,7 +143,7 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 	var reportErr error
 	err = m.serveAgentPromptUnderControl(ctx, config.Settings, controller, service, source, target, request, func() uint64 { return uint64(time.Now().UnixMilli()) }, func(ctx context.Context, conn *sql.Conn) error {
 		return authorize(ctx, conn, source, target, request)
-	}, config.Schedule, func(outcome json.RawMessage) error {
+	}, config.CheckTarget, config.Schedule, func(outcome json.RawMessage) error {
 		_, reportErr = service.ServiceResult(ctx, epoch, request.RequestID, outcome)
 		return reportErr
 	})
@@ -182,7 +184,7 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 // supplies current Boss/target authority. schedule must be a nonblocking wake:
 // it runs under a SQLite write reservation and must not start a runtime or
 // acquire another controller. A failed wake leaves the receipt for retry.
-func (m *StableRuntimeManager) serveAgentPromptUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, schedule func(string) error, report func(json.RawMessage) error) error {
+func (m *StableRuntimeManager) serveAgentPromptUnderControl(ctx context.Context, settings AgentPromptSettings, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, checkTarget, schedule func(string) error, report func(json.RawMessage) error) error {
 	if ctx == nil || m == nil || m.live == nil || m.live.db == nil || controller == nil || inspector == nil || settings == nil || nowMS == nil || authorize == nil || schedule == nil || report == nil {
 		return errors.New("agent prompt service is unavailable")
 	}
@@ -262,6 +264,11 @@ func (m *StableRuntimeManager) serveAgentPromptUnderControl(ctx context.Context,
 	found, err := reportExisting()
 	if err != nil || found {
 		return err
+	}
+	if checkTarget != nil {
+		if err := checkTarget(target); err != nil {
+			return err
+		}
 	}
 	if _, err = m.commitAuthorizedAgentPromptQueueUnderControl(ctx, settings, controller, inspector, source, target, request, nowMS, authorize); err != nil {
 		return err

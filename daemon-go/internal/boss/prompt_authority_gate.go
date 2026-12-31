@@ -90,6 +90,30 @@ func (l *PromptAuthorityLease) Close() {
 }
 
 func (l *PromptAuthorityLease) ResolveRouteInTransaction(ctx context.Context, conn *sql.Conn, source, target string) (PromptRoute, error) {
+	return l.resolveRoute(ctx, conn, source, target, false)
+}
+
+// AuthorizeLocalPrompt admits only ordinary, distinct tasks. Before Boss
+// initialization both task rows and the absence of rotation state are required.
+func (l *PromptAuthorityLease) AuthorizeLocalPrompt(ctx context.Context, conn *sql.Conn, source, target string) error {
+	route, err := l.resolveRoute(ctx, conn, source, target, true)
+	if errors.Is(err, storage.ErrAgentPromptAuthorityBusy) {
+		return err
+	}
+	if err != nil || route.Kind != PromptRouteOrdinary || route.Target != target || route.Sender.Managed() || route.AddressedTarget.EmployeeIncludingRetired() {
+		return storage.ErrAgentPromptDenied
+	}
+	var count int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id IN (?,?) AND boss_managed=0 AND archived_at IS NULL`, source, target).Scan(&count); err != nil {
+		return err
+	}
+	if count != 2 {
+		return storage.ErrAgentPromptDenied
+	}
+	return nil
+}
+
+func (l *PromptAuthorityLease) resolveRoute(ctx context.Context, conn *sql.Conn, source, target string, allowUninitialized bool) (PromptRoute, error) {
 	if l == nil {
 		return PromptRoute{}, errors.New("Boss authority lease is closed")
 	}
@@ -102,6 +126,19 @@ func (l *PromptAuthorityLease) ResolveRouteInTransaction(ctx context.Context, co
 	}
 	if err := l.owner.ValidateBossConnection(ctx, conn); err != nil {
 		return PromptRoute{}, err
+	}
+	if allowUninitialized {
+		raw, _, err := ReadSnapshotInTransaction(ctx, conn)
+		if err != nil {
+			return PromptRoute{}, err
+		}
+		if len(raw) == 0 {
+			j := l.journal
+			if j.pendingOld != "" || j.pendingNew != "" || len(j.retired) != 0 || len(j.lineage) != 0 || !j.coordinatorCheckSafe || *l.continuity != (PromptContinuity{}) {
+				return PromptRoute{}, storage.ErrAgentPromptDenied
+			}
+			return PromptRoute{Kind: PromptRouteOrdinary, Target: target}, nil
+		}
 	}
 	return ResolvePromptRouteInTransaction(ctx, conn, l.journal, source, target)
 }

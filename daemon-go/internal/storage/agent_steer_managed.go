@@ -19,7 +19,7 @@ import (
 // Boss/rotation operation gate; authorize reads current transaction-local
 // authority. It must not dispatch or report success until later phases have
 // implemented durable attempts and receipt reconciliation.
-func (m *StableRuntimeManager) prepareManagedAgentSteerUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, command, delivery string, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, advance ...agentSteerFenceAdvance) (*agentSteerIntent, error) {
+func (m *StableRuntimeManager) prepareManagedAgentSteerUnderControl(ctx context.Context, settings AgentPromptSettings, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, command, delivery string, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, advance ...agentSteerFenceAdvance) (*agentSteerIntent, error) {
 	if len(advance) > 1 {
 		return nil, errors.New("invalid agent steer compatibility advance")
 	}
@@ -34,7 +34,7 @@ func (m *StableRuntimeManager) prepareManagedAgentSteerUnderControl(ctx context.
 // settings and attributed input before committing the one-way attempt. The
 // caller still holds the Boss/rotation gate and may contact the host only
 // after this returns successfully and its transaction has committed.
-func (m *StableRuntimeManager) beginManagedAgentSteerAttemptUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller agentPromptController, inspector agentPromptInspector, prepared agentSteerIntent, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) (*agentSteerIntent, error) {
+func (m *StableRuntimeManager) beginManagedAgentSteerAttemptUnderControl(ctx context.Context, settings AgentPromptSettings, controller agentPromptController, inspector agentPromptInspector, prepared agentSteerIntent, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) (*agentSteerIntent, error) {
 	return m.withManagedAgentSteerUnderControl(ctx, settings, controller, inspector, prepared.Source, prepared.Target, prepared.Request, prepared.Command, prepared.Delivery, nowMS, authorize, nil, &prepared, nil)
 }
 
@@ -42,7 +42,7 @@ func (m *StableRuntimeManager) beginManagedAgentSteerAttemptUnderControl(ctx con
 // before committing the attempt, then holds both active task owners and the
 // session write gate until the single host send returns. It does not publish
 // or settle ingress; the caller must retain and reconcile an uncertain result.
-func (m *StableRuntimeManager) beginAndDispatchManagedAgentSteerUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller *runtimeipc.SharedController, inspector agentPromptInspector, prepared agentSteerIntent, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) (*agentSteerIntent, *runtimeipc.CommandReceipt, error) {
+func (m *StableRuntimeManager) beginAndDispatchManagedAgentSteerUnderControl(ctx context.Context, settings AgentPromptSettings, controller *runtimeipc.SharedController, inspector agentPromptInspector, prepared agentSteerIntent, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error) (*agentSteerIntent, *runtimeipc.CommandReceipt, error) {
 	if ctx == nil || controller == nil {
 		return nil, nil, errors.New("agent steer controller is unavailable")
 	}
@@ -68,7 +68,7 @@ func (m *StableRuntimeManager) beginAndDispatchManagedAgentSteerUnderControl(ctx
 	return attempted, receipt, err
 }
 
-func (m *StableRuntimeManager) withManagedAgentSteerUnderControl(ctx context.Context, settings *PartialSettingsOwner, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, command, delivery string, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, advance agentSteerFenceAdvance, prepared *agentSteerIntent, dispatch func(agentSteerIntent) error) (*agentSteerIntent, error) {
+func (m *StableRuntimeManager) withManagedAgentSteerUnderControl(ctx context.Context, settings AgentPromptSettings, controller agentPromptController, inspector agentPromptInspector, source, target string, request runtimeipc.ForwardedRequest, command, delivery string, nowMS func() uint64, authorize func(context.Context, *sql.Conn) error, advance agentSteerFenceAdvance, prepared *agentSteerIntent, dispatch func(agentSteerIntent) error) (*agentSteerIntent, error) {
 	if ctx == nil || m == nil || m.live == nil || m.live.db == nil || settings == nil || controller == nil || inspector == nil || nowMS == nil || authorize == nil {
 		return nil, errors.New("agent steer preparation is unavailable")
 	}
