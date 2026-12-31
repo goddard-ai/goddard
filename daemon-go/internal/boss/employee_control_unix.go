@@ -72,12 +72,26 @@ func (lease *PromptAuthorityLease) editEmployeeInTransaction(ctx context.Context
 					return err
 				}
 			}
+			wasQueued := string(employee["state"]) == `"queued"`
 			if err = edit(conn, state, employee); err != nil {
 				return err
 			}
 			employees[i], err = json.Marshal(employee)
 			if err != nil {
 				return err
+			}
+			// A revived retired employee must become visible to admission
+			// in the same roster write as the new ticket.
+			if group == "retiredEmployees" && !wasQueued && string(employee["state"]) == `"queued"` {
+				active, err := continuityArray(state, "employees")
+				if err != nil {
+					return err
+				}
+				state["employees"], err = json.Marshal(append(active, employees[i]))
+				if err != nil {
+					return err
+				}
+				employees = append(employees[:i], employees[i+1:]...)
 			}
 			state[group], err = json.Marshal(employees)
 			if err != nil {

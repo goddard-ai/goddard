@@ -243,6 +243,42 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 		t.Fatalf("repeat stop changed revision: %d -> %d, err=%v", stopRevision, afterRetry, err)
 	}
 
+	// Simulate roster compaction between stop and the supervisor's edit.
+	var compaction map[string]json.RawMessage
+	var entries []json.RawMessage
+	if err = json.Unmarshal(snapshot, &compaction); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(compaction["employees"], &entries); err != nil {
+		t.Fatal(err)
+	}
+	for i, entry := range entries {
+		var record struct{ SessionID string }
+		if err = json.Unmarshal(entry, &record); err != nil {
+			t.Fatal(err)
+		}
+		if record.SessionID == response.Payload.Result.SessionID {
+			compaction["retiredEmployees"], _ = json.Marshal([]json.RawMessage{entry})
+			compaction["employees"], _ = json.Marshal(append(entries[:i], entries[i+1:]...))
+			break
+		}
+	}
+	if compaction["retiredEmployees"] == nil {
+		t.Fatal("missing stopped actor")
+	}
+	compacted, err := json.Marshal(compaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = boss.SaveSnapshot(ctx, db, &stopRevision, compacted); err != nil {
+		t.Fatal(err)
+	}
+	if err = edit(`{"type":"setModel","provider":"codex","model":"gpt-5.5","reasoningEffort":"high"}`, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.QueryRow(`SELECT count(*) FROM boss_records r JOIN sessions s ON s.id=json_extract(r.data,'$.sessionId') WHERE r.collection='employees' AND s.id=? AND r.lifecycle='queued' AND s.reasoning_effort='high' AND json_extract(r.data,'$.ticket.reasoningEffort')='high' AND json_extract(r.data,'$.ticket.resumeCount')=1 AND json_extract(r.data,'$.ticket.lastResumedCause')='stopped' AND json_extract(r.data,'$.ticket.prompt')='Proceed'`, response.Payload.Result.SessionID).Scan(&count); err != nil || count != 1 {
+		t.Fatal("unstarted model revival lost original brief or expiry", count, err)
+	}
 	_, sessions := live.CatalogSnapshot()
 	if len(sessions) != 3 {
 		t.Fatalf("task count = %d, want existing task and two summoned employees", len(sessions))

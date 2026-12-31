@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -24,6 +25,7 @@ type ModelChange struct {
 	Pending    string `json:"pending,omitempty"`
 }
 
+var ErrExpiredModel = errors.New("expired employee needs a new admission")
 var ErrQueuedModel = errors.New("queued employee needs a shell edit")
 
 func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, caller, task, provider, model string, effort *string) error {
@@ -32,6 +34,13 @@ func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, 
 		change.Effort = *effort
 	}
 	err := g.editEmployee(ctx, db, caller, task, func(conn *sql.Conn, state, employee planFields) error {
+		expired, err := bossEmployeeExpired(employee)
+		if err != nil {
+			return err
+		}
+		if expired {
+			return ErrExpiredModel
+		}
 		if string(employee["state"]) == `"queued"` {
 			return ErrQueuedModel
 		}
@@ -156,20 +165,115 @@ func (l *PromptAuthorityLease) FinishModelChangeInTransaction(ctx context.Contex
 		// messages in the session queue still need delivery.
 		delete(ticket, "pendingPrompts")
 
-		delete(ticket, "reasoningEffort")
-		delete(ticket, "serviceTier")
-		delete(ticket, "contextWindow")
-		ticket["model"], _ = json.Marshal(change.Model)
-		label := providerLabel + " " + change.Model
-		if change.Effort != "" {
-			ticket["reasoningEffort"], _ = json.Marshal(change.Effort)
-			label += " at " + change.Effort + " effort"
+		return change.requeue(state, employee, ticket, task, providerLabel, session, false)
+	})
+}
+
+// ReviveModelInTransaction checks the prior role and workspace before reopening
+// the assignment. A never-started employee keeps the original brief.
+func (l *PromptAuthorityLease) ReviveModelInTransaction(ctx context.Context, conn *sql.Conn, caller, task, providerLabel string, change ModelChange) error {
+	return l.editEmployeeInTransaction(ctx, conn, caller, task, func(conn *sql.Conn, state, employee planFields) error {
+		if employeeRestartPending(employee) || string(employee["workGoal"]) == `"assistant"` {
+			return errors.New("employee model is unavailable")
 		}
-		prompt := fmt.Sprintf("You were interrupted — your supervisor changed your model configuration to %s. Verify the state of your partial work and continue where it left off.", label)
-		if _, err = requeueEmployeeTicket(state, employee, ticket, task, prompt, session, uint64(time.Now().Unix()), true); err != nil {
+		raw, err := json.Marshal(state)
+		if err != nil {
 			return err
 		}
-		employee["ticket"], err = json.Marshal(ticket)
-		return err
+		controls, err := composerControls(raw)
+		if err != nil {
+			return err
+		}
+		control := controls[task]
+		if control.Reason != nil {
+			return errors.New(*control.Reason)
+		}
+		if !control.Resumes {
+			return errors.New("employee is no longer expired")
+		}
+		binding, err := FindChainBinding(raw, task)
+		if err != nil {
+			return err
+		}
+		if binding != nil && caller != "" {
+			return errors.New("chain attempts requeue through chain controls; direct resume requires a human")
+		}
+		ticket, err := continuityObject(employee["ticket"])
+		if err != nil {
+			return err
+		}
+		prior, err := continuityRequired[string](ticket, "provider")
+		if err != nil || prior != change.Provider {
+			return errors.New("resuming with a different provider requires a provider handoff")
+		}
+		if continuityPresent(ticket["reservation"]) || continuityPresent(ticket["pendingReservation"]) || continuityPresent(employee["resourceRelease"]) {
+			return errors.New("employee resources are still being released")
+		}
+		session, err := storage.ReadComposerResume(ctx, conn, task)
+		if err != nil {
+			return err
+		}
+		var count uint32
+		if continuityPresent(ticket["resumeCount"]) {
+			if err = json.Unmarshal(ticket["resumeCount"], &count); err != nil {
+				return err
+			}
+		}
+		if count < math.MaxUint32 {
+			count++
+		}
+		ticket["resumeCount"], _ = json.Marshal(count)
+		cause := "finished"
+		if continuityPresent(employee["expiry"]) {
+			expiry, err := continuityObject(employee["expiry"])
+			if err != nil {
+				return err
+			}
+			cause, err = continuityRequired[string](expiry, "cause")
+			if err != nil {
+				return err
+			}
+		}
+		ticket["lastResumedCause"], _ = json.Marshal(cause)
+		if session.Started {
+			delete(ticket, "pendingPrompts")
+		}
+		return change.requeue(state, employee, ticket, task, providerLabel, session, true)
 	})
+}
+
+func (change ModelChange) requeue(state, employee, ticket planFields, task, providerLabel string, session storage.ComposerResume, expired bool) error {
+	delete(ticket, "reasoningEffort")
+	delete(ticket, "serviceTier")
+	delete(ticket, "contextWindow")
+	ticket["model"], _ = json.Marshal(change.Model)
+	label := providerLabel + " " + change.Model
+	if change.Effort != "" {
+		ticket["reasoningEffort"], _ = json.Marshal(change.Effort)
+		if !expired {
+			label += " at " + change.Effort + " effort"
+		}
+	}
+	prefix := "You were interrupted — your supervisor"
+	if expired {
+		prefix = "Your supervisor"
+	}
+	prompt := fmt.Sprintf("%s changed your model configuration to %s. Verify the state of your partial work and continue where it left off.", prefix, label)
+	prior := ticket["pendingPrompts"]
+	if !session.Started {
+		var err error
+		prompt, err = continuityRequired[string](ticket, "prompt")
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := requeueEmployeeTicket(state, employee, ticket, task, prompt, session, uint64(time.Now().Unix()), true); err != nil {
+		return err
+	}
+	if !session.Started && continuityPresent(prior) {
+		ticket["pendingPrompts"] = prior
+	}
+	var err error
+	employee["ticket"], err = json.Marshal(ticket)
+	return err
 }

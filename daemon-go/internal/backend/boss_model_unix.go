@@ -30,7 +30,8 @@ func (b *StableRuntimeBackend) SetBossModel(ctx context.Context, db *sql.DB, gat
 	if err == nil {
 		return b.FinishBossModelChange(ctx, db, gate, broker, task)
 	}
-	if !errors.Is(err, boss.ErrQueuedModel) {
+	expired := errors.Is(err, boss.ErrExpiredModel)
+	if !expired && !errors.Is(err, boss.ErrQueuedModel) {
 		return err
 	}
 	lease, err := gate.TryObserve()
@@ -38,7 +39,14 @@ func (b *StableRuntimeBackend) SetBossModel(ctx context.Context, db *sql.DB, gat
 		return err
 	}
 	defer lease.Close()
-	err = b.Sessions.UpdateBossModel(ctx, task, provider, model, effort, false, func(ctx context.Context, conn *sql.Conn) error {
+	err = b.Sessions.UpdateBossModel(ctx, task, provider, model, effort, expired, func(ctx context.Context, conn *sql.Conn) error {
+		if expired {
+			change := boss.ModelChange{Provider: provider, Model: model}
+			if effort != nil {
+				change.Effort = *effort
+			}
+			return lease.ReviveModelInTransaction(ctx, conn, caller, task, providerDisplayNames[provider], change)
+		}
 		return lease.SetQueuedModelInTransaction(ctx, conn, caller, task, provider, model, effort)
 	})
 	if err == nil && b.Hub != nil {

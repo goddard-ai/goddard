@@ -1059,6 +1059,14 @@ func testCandidate(t *testing.T, host string) {
 		if err != nil || !strings.Contains(string(snapshot), `"purpose":"helping"`) || !strings.Contains(string(snapshot), `"state":"expired"`) {
 			t.Fatal("purpose edit lost or employee revived", err)
 		}
+		send("20000000-0000-4000-8000-000000000889", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "setModel", "provider": "codex", "model": "gpt-5.5", "reasoningEffort": "medium"}}})
+		if next := waitGeneration(generation + 1); next != generation+2 {
+			t.Fatal("unexpected resumed generation", next)
+		}
+		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND s.reasoning_effort='medium' AND m.role='user' AND m.content LIKE 'Your supervisor changed your model configuration to Codex CLI gpt-5.5. Verify%'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
+			t.Fatal("expired model continuation", restarts, err)
+		}
+		send("20000000-0000-4000-8000-000000000890", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"}}})
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},

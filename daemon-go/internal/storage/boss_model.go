@@ -15,7 +15,17 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, mode
 	if err != nil {
 		return err
 	}
-	if commit == nil || !columns.BossManaged || columns.ArchivedAt != nil || columns.MetadataRevision >= math.MaxInt64 || columns.Status != "idle" || (!restart && metadataPresent(snapshot, "provider_cursor")) || restart && columns.Provider != provider {
+	if commit == nil || !columns.BossManaged || columns.MetadataRevision >= math.MaxInt64 {
+		return errors.New("employee session is unavailable")
+	}
+	if restart {
+		if columns.Provider != provider {
+			return errors.New("changing providers requires a provider handoff")
+		}
+		if !oneOf(columns.Status, "idle", "failed") {
+			return errors.New("employee runtime is still active")
+		}
+	} else if columns.Status != "idle" || columns.ArchivedAt != nil || metadataPresent(snapshot, "provider_cursor") {
 		return errors.New("employee model requires an idle task shell")
 	}
 	var turns []json.RawMessage
