@@ -1377,6 +1377,16 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal("unexpected cold prompt generation", next)
 		}
 		employeeControl("894", map[string]any{"type": "stop"})
+		resume := map[string]any{"type": "boss", "operation": map[string]any{"type": "resume", "sessionId": bossReply.Result.SessionID}}
+		send("20000000-0000-4000-8000-000000000952", resume)
+		if next := waitGeneration(idleGeneration + 2); next != idleGeneration+3 {
+			t.Fatal("unexpected resume generation", next)
+		}
+		sendChecking("employee "+bossReply.Result.SessionID+" is still live — prompt it instead of resuming", "20000000-0000-4000-8000-000000000953", resume)
+		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND role='user' AND content='You were interrupted — a supervisor stopped it. Verify the state of your partial work before continuing where it left off.'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
+			t.Fatal("explicit resume prompt", restarts, err)
+		}
+		employeeControl("954", map[string]any{"type": "stop"})
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
 			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},

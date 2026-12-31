@@ -13,6 +13,7 @@ import (
 
 // BossControlBackend routes employee edits and lifecycle commands.
 type BossControlBackend struct {
+	Resume         func(context.Context, string, string) error
 	SetModel       func(context.Context, string, string, string, string, *string) error
 	SetWorkspace   func(context.Context, string, string, string, *string) error
 	Prompt         func(context.Context, string, boss.ControlPrompt) error
@@ -91,6 +92,24 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "resume" {
+		op, err := bossOperationFields(fields["operation"], "type", "sessionId")
+		if err != nil {
+			return nil, err
+		}
+		var id string
+		if err = json.Unmarshal(op["sessionId"], &id); err != nil {
+			return nil, err
+		}
+		id, err = wireuuid.Normalize(id)
+		if err != nil {
+			return nil, err
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) || b.Resume == nil {
+			return nil, errors.New("Boss control service is unavailable")
+		}
+		return bossOperationResult(map[string]string{"type": "saved"}, b.Resume(ctx, agent, id))
 	}
 	if kind != "control" {
 		return b.forward(ctx, request, agent)

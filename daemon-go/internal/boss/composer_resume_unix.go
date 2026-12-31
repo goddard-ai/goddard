@@ -281,6 +281,10 @@ func advanceOutcomeAssignment(state, employee composerFields, id string, generat
 }
 
 func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt string, session storage.ComposerResume, now uint64, revival bool) ([]string, error) {
+	return queueEmployeeGeneration(state, employee, ticket, id, prompt, "", session, now, revival)
+}
+
+func queueEmployeeGeneration(state, employee, ticket composerFields, id, prompt, resume string, session storage.ComposerResume, now uint64, revival bool) ([]string, error) {
 	generation, err := continuityRequired[uint64](ticket, "generation")
 	if err != nil || generation == math.MaxUint64 {
 		return nil, errors.New("invalid admission generation")
@@ -333,6 +337,10 @@ func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt st
 		seen[key] = true
 	}
 	pending := []json.RawMessage{}
+	if resume != "" {
+		notice, _ := json.Marshal(resume)
+		pending = append(pending, notice)
+	}
 	for _, entry := range session.Parked {
 		if seen[entry.ID] {
 			continue
@@ -347,13 +355,15 @@ func requeueEmployeeTicket(state, employee, ticket composerFields, id, prompt st
 		ticket["transferredPromptIds"], _ = json.Marshal(transferred)
 	}
 	text, _ := json.Marshal(prompt)
-	if session.Started {
+	if session.Started || resume != "" {
 		prior, err := continuityArray(ticket, "pendingPrompts")
 		if err != nil {
 			return nil, err
 		}
 		pending = append(pending, prior...)
-		ticket["prompt"] = json.RawMessage(`""`)
+		if session.Started {
+			ticket["prompt"] = json.RawMessage(`""`)
+		}
 		if prompt != "" {
 			pending = append(pending, text)
 		}

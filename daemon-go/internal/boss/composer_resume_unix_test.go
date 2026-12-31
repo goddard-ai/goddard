@@ -13,10 +13,12 @@ import (
 )
 
 func TestComposerRevivesRetiredEmployee(t *testing.T) {
-	t.Run("composer", func(t *testing.T) { testReviveEmployee(t, false) })
-	t.Run("control", func(t *testing.T) { testReviveEmployee(t, true) })
+	t.Run("resume", func(t *testing.T) { testReviveEmployee(t, "resume") })
+	t.Run("composer", func(t *testing.T) { testReviveEmployee(t, "composer") })
+	t.Run("control", func(t *testing.T) { testReviveEmployee(t, "control") })
 }
-func testReviveEmployee(t *testing.T, control bool) {
+func testReviveEmployee(t *testing.T, mode string) {
+	control := mode == "control"
 	ctx := t.Context()
 	owner, err := storage.OpenDataDirectoryOwner(t.TempDir(), nil)
 	if err != nil {
@@ -72,7 +74,7 @@ func testReviveEmployee(t *testing.T, control bool) {
 	}
 	state := json.RawMessage(`{"revision":3,"nextSequence":8,"identity":{"id":"10000000-0000-4000-8000-000000000001"},
  "employeePersonaId":"` + persona + `","personas":[{"id":"` + persona + `"}],
- "employees":[],"retiredEmployees":[{"sessionId":"` + id + `","supervisorId":"` + prior + `","state":"expired","expired":true,"expiredAt":5,"bossAuthority":true,"identity":{"name":"employee"},"personaId":"` + persona + `","ticket":{"provider":"codex","model":"fixture","sequence":8,"generation":2,"forceStart":true,"humanInteraction":true,"prompt":"original","pendingPrompts":["next"],"reservation":"` + prior + `"},"assignment":{"outcomeId":"` + outcome + `"}}],
+ "employees":[],"retiredEmployees":[{"sessionId":"` + id + `","supervisorId":"` + prior + `","state":"expired","expired":true,"expiredAt":5,"expiry":{"cause":"unansweredAsk","pendingQuestion":"Use which branch?"},"bossAuthority":true,"identity":{"name":"employee"},"personaId":"` + persona + `","ticket":{"provider":"codex","model":"fixture","sequence":8,"generation":2,"forceStart":true,"humanInteraction":true,"prompt":"original","pendingPrompts":["next"],"reservation":"` + prior + `"},"assignment":{"outcomeId":"` + outcome + `"}}],
  "waves":[{"id":"wave","resolvedAt":4,"members":[{"sessionId":"` + id + `","outcome":"done"}]}],
  "outcomes":[{"id":"` + outcome + `","assignments":[{"session":"` + id + `","generation":2}]}]}`)
 	if _, err = SaveSnapshot(ctx, db, nil, state); err != nil {
@@ -102,7 +104,19 @@ func testReviveEmployee(t *testing.T, control bool) {
 	if _, err = conn.ExecContext(ctx, `UPDATE sessions SET workspace=NULL WHERE id=?`, id); err != nil {
 		t.Fatal(err)
 	}
-	if control {
+	if mode == "resume" {
+		lease.Close()
+		if _, err = gate.ResumeEmployee(ctx, db, id, id); err == nil {
+			t.Fatal("inactive employee resumed itself")
+		}
+		stale, err := gate.ResumeEmployee(ctx, db, "", id)
+		if err != nil || len(stale) != 1 || stale[0] != prior {
+			t.Fatal("resume", err, stale)
+		}
+		if _, err = gate.ResumeEmployee(ctx, db, "", id); err == nil {
+			t.Fatal("duplicated resume")
+		}
+	} else if control {
 		title := "New role"
 		input := ControlPrompt{Prompt: "follow up", Delivery: "steer", JobTitle: &title}
 		if stale, err := lease.QueueControlPrompt(ctx, conn, id, input); err != nil || len(stale) != 1 || stale[0] != prior {
@@ -143,7 +157,11 @@ func testReviveEmployee(t *testing.T, control bool) {
 		}
 	}
 	prompt, _, err := BuildQueuedLaunchPrompt(employee, true, nil)
-	if err != nil || !strings.Contains(prompt, "parked") || strings.Index(prompt, "next") < strings.Index(prompt, "parked") || strings.Index(prompt, "follow up") < strings.Index(prompt, "next") || strings.Contains(prompt, "original") {
+	if mode == "resume" {
+		if err != nil || prompt != "You were interrupted — a question went unanswered. Verify the state of your partial work before continuing where it left off. Your unanswered question was: \"Use which branch?\"\n\nparked\n\nnext" || !strings.Contains(string(employee), `"resumeCount":1`) || !strings.Contains(string(employee), `"lastResumedCause":"unansweredAsk"`) {
+			t.Fatal(prompt, err, string(employee))
+		}
+	} else if err != nil || !strings.Contains(prompt, "parked") || strings.Index(prompt, "next") < strings.Index(prompt, "parked") || strings.Index(prompt, "follow up") < strings.Index(prompt, "next") || strings.Contains(prompt, "original") {
 		t.Fatal("invalid resumed prompt", prompt, err)
 	}
 	for _, key := range []string{`"generation":3`, `"forceStart":false`, `"bossAuthority":false`, `"state":"queued"`, `"transferredPromptIds":["` + parked + `"]`, `"verdict":"superseded"`} {

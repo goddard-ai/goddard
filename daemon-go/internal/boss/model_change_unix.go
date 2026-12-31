@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -211,27 +210,8 @@ func (l *PromptAuthorityLease) ReviveModelInTransaction(ctx context.Context, con
 		if employeeRestartPending(employee) || string(employee["workGoal"]) == `"assistant"` {
 			return errors.New("employee model is unavailable")
 		}
-		raw, err := json.Marshal(state)
-		if err != nil {
+		if err := validateEmployeeRevival(state, task, caller); err != nil {
 			return err
-		}
-		controls, err := composerControls(raw)
-		if err != nil {
-			return err
-		}
-		control := controls[task]
-		if control.Reason != nil {
-			return errors.New(*control.Reason)
-		}
-		if !control.Resumes {
-			return errors.New("employee is no longer expired")
-		}
-		binding, err := FindChainBinding(raw, task)
-		if err != nil {
-			return err
-		}
-		if binding != nil && caller != "" {
-			return errors.New("chain attempts requeue through chain controls; direct resume requires a human")
 		}
 		ticket, err := continuityObject(employee["ticket"])
 		if err != nil {
@@ -251,28 +231,9 @@ func (l *PromptAuthorityLease) ReviveModelInTransaction(ctx context.Context, con
 		if err != nil {
 			return err
 		}
-		var count uint32
-		if continuityPresent(ticket["resumeCount"]) {
-			if err = json.Unmarshal(ticket["resumeCount"], &count); err != nil {
-				return err
-			}
+		if _, err = recordEmployeeResume(ticket, employee); err != nil {
+			return err
 		}
-		if count < math.MaxUint32 {
-			count++
-		}
-		ticket["resumeCount"], _ = json.Marshal(count)
-		cause := "finished"
-		if continuityPresent(employee["expiry"]) {
-			expiry, err := continuityObject(employee["expiry"])
-			if err != nil {
-				return err
-			}
-			cause, err = continuityRequired[string](expiry, "cause")
-			if err != nil {
-				return err
-			}
-		}
-		ticket["lastResumedCause"], _ = json.Marshal(cause)
 		if session.Started {
 			delete(ticket, "pendingPrompts")
 		}
