@@ -23,6 +23,7 @@ export type TranscriptRow =
     }
   | {
       kind: 'activity-group'
+      localAnchor?: string | null
       key: string
       turnId?: string | null
       live?: boolean

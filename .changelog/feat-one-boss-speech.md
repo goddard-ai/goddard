@@ -1,0 +1,1 @@
+- One desktop now records live Boss speech requests as “Spoken aloud” activity in the selected conversation.

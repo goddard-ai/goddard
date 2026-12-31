@@ -150,3 +150,30 @@ test('a delayed write from another window stays beside the message it followed',
     'second',
   ])
 })
+
+test('spoken activity keeps the receiving task, turn and absolute message boundary on reload', () => {
+  const storage = memory()
+  const notices = bossNotices('task', 1)
+  notices.attach('host', storage)
+  notices.observe(null, page(4, ['before'], 5))
+  notices.spoken('speech-id', ['first', 'second'], 'turn')
+  notices.spoken('speech-id', ['duplicate'], null)
+  const restored = bossNotices('task', 1)
+  restored.attach('host', storage)
+  const items = messages('before', 'after')
+  expect(
+    withBossNotices(rows(items), restored.state.items, null, page(4, ['before', 'after'], 6))[1],
+  ).toMatchObject({
+    kind: 'activity-group',
+    turnId: 'turn',
+    localAnchor: 'after',
+    items: [
+      { activity: { title: 'Spoken aloud', detail: 'first second', kind: 'tool', complete: true } },
+    ],
+  })
+  expect(restored.state.items).toHaveLength(1)
+  for (const other of [bossNotices('task', 2), bossNotices('next', 1)]) {
+    other.attach('host', storage)
+    expect(other.state.items).toEqual([])
+  }
+})

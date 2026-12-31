@@ -18,6 +18,7 @@ import { bossLinkTarget, cachedManagedProject, managedChats, managedProject, mer
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { bossAnnotationHistory } from './boss-annotation-history'
+import { bossSpeechEvents } from './boss-speech'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
@@ -8762,7 +8763,7 @@ function DesktopWorkspace() {
       desktopText(desktopPreferences.locale, 'right_panel.resources'),
       desktopText(desktopPreferences.locale, 'boss.commits')))
   }, [panelScope, bossChat, desktopPreferences.locale])
-  const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
+  const noticeSession = panelTask?.id
   const noticeGeneration = panelTask?.history_generation ?? 0
   const rotationLog = useMemo(
     () => noticeSession ? bossNotices(noticeSession, noticeGeneration) : undefined,
@@ -8776,6 +8777,24 @@ function DesktopWorkspace() {
       // Some hosts deny access to localStorage itself. Keep notices in memory.
     }
   }, [rotationLog, selectionScope, panelStorageScope, panelTask?.incognito])
+  const [speechEvents] = useState(bossSpeechEvents)
+  const noticeTurn = panelTask?.turns.at(-1)
+  const speechTurn = noticeTurn?.status === 'running' ? noticeTurn.id : null
+  useLayoutEffect(() => {
+    // GPUI records the utterance at receipt, even when voice playback is off.
+    const record = (_source: WakuClient, request: import('@waku/client').BossSpeechRequest) =>
+      rotationLog?.spoken(request.requestId, request.parts, speechTurn)
+    const local = connectedClient && speechEvents.subscribe(
+      connectedClient, () => connectedClientRef.current === connectedClient, record,
+    )
+    const remotes = remoteWorkspace ? chatHosts.map(host => speechEvents.subscribe(
+      host.client, () => ownsChatHost(remoteWorkspace.remotes, host), record,
+    )) : []
+    return () => {
+      local?.()
+      for (const unsubscribe of remotes) unsubscribe()
+    }
+  }, [speechEvents, connectedClient, remoteWorkspace, chatHosts, rotationLog, speechTurn])
   const managedVisit = () => remoteSelected
     ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
       workspaceCatalogs.current === remoteWorkspace.catalogs &&

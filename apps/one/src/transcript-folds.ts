@@ -71,7 +71,7 @@ export function turnFolds(
           row.kind === 'message'
             ? row.message.id
             : row.kind === 'activity-group'
-              ? row.items[0]?.activity.id
+              ? (row.localAnchor === undefined ? row.items[0]?.activity.id : row.localAnchor ?? undefined)
               : undefined,
       })
     }

@@ -501,7 +501,7 @@ export function TranscriptView({
     const row = visibleRows[first]
     const entryId = row?.kind === 'message'
       ? (row.localAnchor === undefined ? row.message.id : row.localAnchor ?? undefined)
-      : row?.kind === 'activity-group' ? row.items[0]?.activity.id
+      : row?.kind === 'activity-group' ? (row.localAnchor === undefined ? row.items[0]?.activity.id : row.localAnchor ?? undefined)
       : row?.kind === 'turn-fold' || row?.kind === 'report' || row?.kind === 'counsel' ? row.entryId : undefined
     position.current = next.kind === 'row' ? { ...next, entryId } : next
     if (saveTimer.current !== null) clearTimeout(saveTimer.current)

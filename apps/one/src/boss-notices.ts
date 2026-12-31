@@ -2,7 +2,14 @@ import type { AgentSession, TranscriptWindow } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
 import type { TranscriptRow } from './transcript-rows'
 
-type Notice = { id: string; content: string; createdAt: number; after: number | null }
+type Notice = {
+  id: string
+  content: string
+  createdAt: number
+  after: number | null
+  speech?: boolean
+  turnId?: string | null
+}
 type StoragePort = Pick<Storage, 'getItem' | 'setItem'>
 type Page = Pick<TranscriptWindow, 'messageBase' | 'messageCount' | 'entries' | 'hasMoreAfter'>
 type Session = Pick<AgentSession, 'messages'>
@@ -16,6 +23,8 @@ function read(storage: StoragePort, key: string): Notice[] {
       row &&
       typeof row.id === 'string' &&
       typeof row.content === 'string' &&
+      (row.speech === undefined || row.speech === true) &&
+      (row.turnId == null || typeof row.turnId === 'string') &&
       Number.isSafeInteger(row.createdAt) &&
       (row.after === null || (Number.isSafeInteger(row.after) && row.after >= 0)),
   )
@@ -60,6 +69,18 @@ export function bossNotices(sessionId: string, generation: number) {
     })
     persist()
   }
+  function spoken(requestId: string, parts: string[], turnId: string | null) {
+    if (state.items.some((item) => item.id === requestId)) return
+    state.items.push({
+      id: requestId,
+      createdAt: Math.floor(Date.now() / 1000),
+      content: parts.join(' '),
+      after: count,
+      speech: true,
+      turnId,
+    })
+    persist()
+  }
   function observe(session: Session | null, page?: Page) {
     count = page
       ? Math.max(page.messageCount, page.messageBase + (session?.messages.length ?? 0))
@@ -73,7 +94,7 @@ export function bossNotices(sessionId: string, generation: number) {
       }
     if (changed) persist()
   }
-  return { sessionId, state, attach, append, observe }
+  return { sessionId, state, attach, append, spoken, observe }
 }
 export type BossNotices = ReturnType<typeof bossNotices>
 
@@ -107,6 +128,30 @@ export function withBossNotices(
     while (next < visible.length) {
       const item = visible[next]!
       if ((item.after ?? Infinity) > before) break
+      if (item.speech) {
+        result.push({
+          kind: 'activity-group',
+          key: 'boss-speech-' + item.id,
+          turnId: item.turnId,
+          localAnchor: entryId ?? ids.at(-1) ?? null,
+          items: [
+            {
+              activity: {
+                id: item.id,
+                source_id: null,
+                kind: 'tool',
+                title: 'Spoken aloud',
+                detail: item.content,
+                complete: true,
+                failed: false,
+              },
+              payloads: [],
+            },
+          ],
+        })
+        next++
+        continue
+      }
       result.push({
         kind: 'message',
         key: 'boss-notice-' + item.id,
