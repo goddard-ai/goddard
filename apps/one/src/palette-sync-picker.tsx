@@ -1,5 +1,5 @@
 import { abbreviateHomePath } from './home-path'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -12,6 +12,7 @@ import {
   type BaseSyncReview,
   loadSyncTargets,
   probeProject,
+  prepareSyncProject,
   pickerConflict,
   type PickerConflict,
   syncCheckout,
@@ -74,12 +75,16 @@ export function SyncPicker({
   const [revision, setRevision] = useState(0)
   const busy = useRef(false)
   const mounted = useRef(true)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
     }
   }, [])
+  function dismiss(exit: () => void) {
+    mounted.current = false
+    exit()
+  }
   const input = useRef<HTMLInputElement>(null)
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
   useEffect(() => {
@@ -167,7 +172,7 @@ export function SyncPicker({
     }
   }, [selected, index])
   async function activate(row: Choice, keepOpen = false) {
-    if (busy.current) return
+    if (!mounted.current || busy.current) return
     if (review && !row.target) {
       setReview(null)
       setCursor(null)
@@ -178,10 +183,12 @@ export function SyncPicker({
     busy.current = true
     let started = false
     try {
-      if (row.project?.resolveOwner) {
-        const remoteOwner = await row.project.resolveOwner()
-        if (!remoteOwner || !owner.current()) throw new Error('The remote checkout changed.')
-        owner = { ...owner, remoteOwner }
+      let target = row.target
+      if (row.project) {
+        const prepared = await prepareSyncProject(row.project, keepOpen, localStorage, () => mounted.current)
+        if (!prepared || !mounted.current) return
+        owner = prepared.owner
+        target = prepared.target
       }
       if (row.target?.review) {
         const selectedOwner = owner
@@ -218,17 +225,6 @@ export function SyncPicker({
         setError('')
         return
       }
-      let target = row.target
-      if (row.project) {
-        const status = row.project.status ?? (await probeProject(row.project))
-        if (!status?.current || !status.upstream) throw new Error('This branch has no upstream.')
-        target = {
-          cwd: owner.cwd,
-          branch: status.current,
-          upstream: status.upstream.name,
-          current: false,
-        }
-      }
       if (!target) return
       started = true
       if (!keepOpen) close()
@@ -240,11 +236,11 @@ export function SyncPicker({
         const conflict = pickerConflict(owner, target.cwd, localStorage)
         if (!conflict)
           return context.notify('Sync stopped. Reconnect to the checkout to review conflicts.')
-        if (keepOpen) close()
+        if (keepOpen && mounted.current) close()
         context.recover(conflict, 'new')
       }
     } catch (cause) {
-      if (!mounted.current && row.target?.review) return
+      if (!mounted.current && !started) return
       if (row.target?.review) {
         setReview(null)
         setRevision((n) => n + 1)
@@ -253,7 +249,7 @@ export function SyncPicker({
     } finally {
       busy.current = false
       if (started) context.refresh()
-      if (started && keepOpen) setRevision((n) => n + 1)
+      if (started && keepOpen && mounted.current) setRevision((n) => n + 1)
     }
   }
   const placeholder = review
@@ -263,7 +259,7 @@ export function SyncPicker({
         scope ? 'input.search_branches' : 'command_palette.sync_branch_project_placeholder',
       )
   return (
-    <div className={styles.overlay} onClick={close}>
+    <div className={styles.overlay} onClick={() => dismiss(close)}>
       <section
         role="dialog"
         aria-modal="true"
@@ -283,8 +279,7 @@ export function SyncPicker({
           event.stopPropagation()
           if (event.repeat && event.key === 'Enter') return
           if (action === 'dismiss') {
-            if (scope) close()
-            else back()
+            dismiss(scope ? close : back)
           } else if (typeof action === 'number') setCursor(rows[action]?.id ?? null)
           else if (
             rows[index] &&

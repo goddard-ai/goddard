@@ -5,7 +5,7 @@ import type { DesktopLocale } from './desktop-language'
 import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { isProjectlessPath } from './projectless'
-import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
+import { beginGitOperation, gitPanelFor, watchGitCheckout, watchGitOperation, pendingGitOperation } from './git-operation'
 import { claimRemoteGitOwner, remoteGitOwnerMatches } from './remote-git-owner'
 import { pushReviewedBranch } from './git-push'
 import {
@@ -192,6 +192,51 @@ export function pickerConflict(scope: SyncScope, cwd: string, storage: Storage):
   return {
     scope, checkout, record, conflict: details.conflict, canMerge: details.canMerge,
     target: { ...target, cwd, current: scope.cwd === cwd },
+  }
+}
+
+// Project selection may await both a transport identity and an upstream probe.
+// Dismissal cancels those reads' authority to dispatch, never an accepted sync.
+export async function prepareSyncProject(
+  project: SyncProject,
+  keepOpen: boolean,
+  storage: Storage,
+  open: () => boolean,
+) {
+  const checkout = JSON.stringify([project.daemon, project.cwd])
+  let interrupted = !!pendingGitOperation(checkout)
+  const stop = watchGitOperation(checkout, () => { interrupted = true })
+  const visit = watchGitCheckout(project.client, () => !interrupted && project.current())
+  function current() {
+    if (!open()) return false
+    if (!visit.current()) throw new Error('The selected checkout changed.')
+    return true
+  }
+  try {
+    if (!current()) return
+    let owner: SyncScope = project
+    if (project.resolveOwner) {
+      const remoteOwner = await project.resolveOwner()
+      if (!current()) return
+      if (!remoteOwner) throw new Error('The remote checkout changed.')
+      owner = { ...project, remoteOwner }
+    }
+    let target: SyncTarget | undefined
+    if (keepOpen && !pickerConflict(owner, owner.cwd, storage)) {
+      const status = project.status ?? (await probeProject(project))
+      if (!current()) return
+      if (!status?.current || !status.upstream) throw new Error('This branch has no upstream.')
+      target = {
+        cwd: owner.cwd,
+        branch: status.current,
+        upstream: status.upstream.name,
+        current: false,
+      }
+    }
+    return { owner, target }
+  } finally {
+    visit.stop()
+    stop()
   }
 }
 

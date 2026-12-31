@@ -6,6 +6,7 @@ import {
   includeStoppedTargets,
   pickerConflict,
   preparePickerResolution,
+  prepareSyncProject,
   loadSyncTargets,
   syncTargets,
   syncProjectOrder,
@@ -14,7 +15,7 @@ import {
   syncProjects,
   probeProject,
 } from './palette-sync'
-import { pendingGitOperation } from './git-operation'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { saveResolutionDraft, syncDetails } from './git-sync'
 import { createComposerDraftStore } from './composer-draft-store'
 import { composerDraftTarget } from './composer-drafts'
@@ -532,4 +533,43 @@ test('picker refreshes the selected checkout after a partial sync, conflict and 
   state.conflict = false
   await syncCheckout(project, target, true, storage, { kind: 'merge', record: stopped.record })
   expect(calls).toEqual(['/linked', '/linked/sub'])
+})
+
+test('dismissing the project picker cancels remote resolution and upstream lookup before sync', async () => {
+  const { scope, storage, calls } = fixture()
+  const project = { ...scope, id: 'p', projectId: 'p', name: 'test' }
+  let open = true
+  const remote = prepareSyncProject({ ...project, resolveOwner: async () => 'ssh' }, true, storage, () => open)
+  open = false
+  expect(await remote).toBeUndefined()
+  expect(calls).toEqual([])
+  open = true
+  const local = prepareSyncProject(project, true, storage, () => open)
+  open = false
+  expect(await local).toBeUndefined()
+  expect(calls.map(call => call.type)).toEqual(['inspectUpstreamStatus'])
+})
+
+test('a project sync cannot cross reconnects or a competing checkout operation', async () => {
+  const { scope, storage, reconnect, records } = fixture()
+  const project = { ...scope, id: 'p', projectId: 'p', name: 'test' }
+  const remote = prepareSyncProject({ ...project, resolveOwner: async () => 'ssh' }, true, storage, () => true)
+  reconnect()
+  await expect(remote).rejects.toThrow('checkout changed')
+  const local = prepareSyncProject(project, true, storage, () => true)
+  beginGitOperation(JSON.stringify([scope.daemon, scope.cwd]))!()
+  await expect(local).rejects.toThrow('checkout changed')
+  expect(records.size).toBe(0)
+})
+
+test('Enter selects the resolved project while Shift-Enter prepares its tracked branch', async () => {
+  const { scope, storage, calls } = fixture()
+  const project = { ...scope, id: 'p', projectId: 'p', name: 'test', resolveOwner: async () => 'ssh' }
+  const selected = await prepareSyncProject(project, false, storage, () => true)
+  expect(selected?.owner.remoteOwner).toBe('ssh')
+  expect(selected?.target).toBeUndefined()
+  expect(calls).toEqual([])
+  const quick = await prepareSyncProject(project, true, storage, () => true)
+  expect(quick?.target).toEqual({ ...target, cwd: scope.cwd, current: false })
+  expect(quick?.owner.remoteOwner).toBe('ssh')
 })

@@ -1,0 +1,1 @@
+- Closing the Sync Branch picker while a project is loading now cancels the pending selection before Git can start syncing.
