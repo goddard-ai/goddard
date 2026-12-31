@@ -93,7 +93,7 @@ func saveMetadataEqual(a, b sessionFields) (bool, error) {
 	return true, nil
 }
 
-type savedProviderSwitch struct{ ID, Provider string }
+type savedProviderSwitch struct{ ID, Provider, Source string }
 
 func latestSavedProviderSwitch(session sessionFields) (*savedProviderSwitch, error) {
 	raw := session["messages"]
@@ -105,6 +105,7 @@ func latestSavedProviderSwitch(session sessionFields) (*savedProviderSwitch, err
 		Notice *struct {
 			Type string `json:"type"`
 			To   string `json:"to"`
+			From string `json:"from"`
 		} `json:"notice"`
 	}
 	if err := json.Unmarshal(raw, &messages); err != nil {
@@ -113,7 +114,7 @@ func latestSavedProviderSwitch(session sessionFields) (*savedProviderSwitch, err
 	for i := len(messages) - 1; i >= 0; i-- {
 		message := messages[i]
 		if message.Notice != nil && message.Notice.Type == "providerSwitched" {
-			return &savedProviderSwitch{message.ID, message.Notice.To}, nil
+			return &savedProviderSwitch{message.ID, message.Notice.To, message.Notice.From}, nil
 		}
 	}
 	return nil, nil

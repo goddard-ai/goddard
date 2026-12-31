@@ -5,12 +5,25 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 )
+
+type BossModelSelection struct {
+	Source, Provider, Model string
+	Effort                  *string
+	Restart                 bool
+	NewID                   func() (string, error)
+}
 
 // UpdateBossModel applies a selection to an unstarted or retired runtime. The caller
 // holds the task lifecycle and saves the ticket through the same transaction.
-func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, model string, effort *string, restart bool, commit func(context.Context, *sql.Conn) error) error {
+func (s *LiveSessions) UpdateBossModel(ctx context.Context, task string, selection BossModelSelection, commit func(context.Context, *sql.Conn) error) error {
+	provider, model, effort, restart := selection.Provider, selection.Model, selection.Effort, selection.Restart
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, task)
 	if err != nil {
 		return err
@@ -19,8 +32,8 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, mode
 		return errors.New("employee session is unavailable")
 	}
 	if restart {
-		if columns.Provider != provider {
-			return errors.New("changing providers requires a provider handoff")
+		if columns.Provider != selection.Source {
+			return errors.New("employee source provider changed")
 		}
 		if !oneOf(columns.Status, "idle", "failed") {
 			return errors.New("employee runtime is still active")
@@ -34,6 +47,13 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, mode
 	}
 	if err = ValidateStableProviderMode(provider, metadataString(snapshot, "runtime_mode")); err != nil {
 		return err
+	}
+	if restart && columns.Provider != provider && sessionStarted(snapshot) {
+		change, err := prepareBossHandoff(snapshot, columns, selection)
+		if err != nil {
+			return err
+		}
+		return s.commitProviderSwitch(ctx, task, change, commit)
 	}
 	candidate := cloneSession(snapshot)
 	if restart || columns.Provider != provider || columns.Model == nil || *columns.Model != model {
@@ -54,4 +74,35 @@ func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, mode
 		return err
 	}
 	return s.applySessionChanges(ctx, []LiveSessionChange{{Expected: snapshot, Candidate: candidate, Columns: updated}}, nil, commit)
+}
+
+func bossHandoff(from, to string) string {
+	return fmt.Sprintf("This session moved from %s to %s — the %s side holds none of the earlier conversation. This task's transcript so far is readable with `goddard-agent read`; the workspace still holds whatever work was committed or left on disk.", providers.DisplayNames[from], providers.DisplayNames[to], providers.DisplayNames[to])
+}
+
+func prepareBossHandoff(snapshot sessionFields, columns SessionColumns, selection BossModelSelection) (LiveSessionChange, error) {
+	var messages, blocks []json.RawMessage
+	if !columns.BossManaged || selection.NewID == nil || json.Unmarshal(snapshot["messages"], &messages) != nil || json.Unmarshal(snapshot["transcript_blocks"], &blocks) != nil {
+		return LiveSessionChange{}, errors.New("invalid employee handoff")
+	}
+	id, err := selection.NewID()
+	if err != nil {
+		return LiveSessionChange{}, err
+	}
+	options := map[string]any{"mode": metadataString(snapshot, "runtime_mode"), "model": selection.Model}
+	if selection.Effort != nil {
+		options["reasoningEffort"] = *selection.Effort
+	}
+	config, err := json.Marshal(map[string]any{"provider": selection.Provider, "options": options})
+	if err != nil {
+		return LiveSessionChange{}, err
+	}
+	request := ProviderSwitch{
+		Source: columns.Provider, Configuration: config,
+		Messages: uint64(len(messages)), Blocks: uint64(len(blocks)), HistoryGeneration: columns.HistoryGeneration,
+		NoticeID: id, Now: uint64(time.Now().Unix()), Handoff: bossHandoff(columns.Provider, selection.Provider),
+		NoticeText: func(from, to string, _ bool) string {
+			return localization.Render("transcript.provider_switched", map[string]string{"from": providers.DisplayNames[from], "to": providers.DisplayNames[to]})
+		}}
+	return prepareProviderSwitch(snapshot, columns, request, true)
 }

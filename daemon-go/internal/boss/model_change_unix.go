@@ -17,6 +17,7 @@ import (
 // ModelChange binds a pending provider restart to the assignment it replaces.
 // Recovery uses this decision even if the catalog has changed since acceptance.
 type ModelChange struct {
+	Source     string `json:"source,omitempty"`
 	Generation uint64 `json:"generation"`
 	Provider   string `json:"provider"`
 	Model      string `json:"model"`
@@ -28,8 +29,8 @@ type ModelChange struct {
 var ErrExpiredModel = errors.New("expired employee needs a new admission")
 var ErrQueuedModel = errors.New("queued employee needs a shell edit")
 
-func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, caller, task, provider, model string, effort *string) error {
-	change := ModelChange{Provider: provider, Model: model}
+func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, caller, task, source, provider, model string, effort *string) error {
+	change := ModelChange{Source: source, Provider: provider, Model: model}
 	if effort != nil {
 		change.Effort = *effort
 	}
@@ -81,8 +82,11 @@ func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, 
 			return err
 		}
 		current, err := continuityRequired[string](ticket, "provider")
-		if err != nil || current != provider {
-			return errors.New("a running employee requires a provider handoff to change providers")
+		if err != nil || current != source {
+			return errors.New("employee source provider changed")
+		}
+		if err = validateEmployeeProvider(employee, provider); err != nil {
+			return err
 		}
 		change.Generation = grant.generation
 		change.Held, err = continuityUUID(ticket, "reservation")
@@ -94,7 +98,7 @@ func (g *PromptAuthorityGate) BeginModelChange(ctx context.Context, db *sql.DB, 
 			return err
 		}
 		var running bool
-		if err = conn.QueryRowContext(ctx, `SELECT coalesce(json_extract(d.data,'$.turns[#-1].status')='running',0) FROM sessions s JOIN session_details d ON d.session_id=s.id WHERE s.id=? AND s.provider=? AND s.boss_managed=1 AND s.archived_at IS NULL`, task, provider).Scan(&running); err != nil {
+		if err = conn.QueryRowContext(ctx, `SELECT coalesce(json_extract(d.data,'$.turns[#-1].status')='running',0) FROM sessions s JOIN session_details d ON d.session_id=s.id WHERE s.id=? AND s.provider=? AND s.boss_managed=1 AND s.archived_at IS NULL`, task, source).Scan(&running); err != nil {
 			return err
 		}
 		if !running {
@@ -142,7 +146,7 @@ func (change ModelChange) ticket(employee planFields) (planFields, error) {
 	if err = errors.Join(e1, e2, e3, e4); err != nil {
 		return nil, err
 	}
-	if json.Unmarshal(employee["modelTransition"], &stored) != nil || stored != change || change.Model == "" || !storage.StableProviderSupported(change.Provider) || generation != change.Generation || provider != change.Provider || held != change.Held || pending != change.Pending || string(employee["state"]) != `"working"` || string(employee["cancelled"]) == "true" {
+	if json.Unmarshal(employee["modelTransition"], &stored) != nil || stored != change || change.Model == "" || !storage.StableProviderSupported(change.Provider) || generation != change.Generation || provider != change.PreviousProvider() || held != change.Held || pending != change.Pending || string(employee["state"]) != `"working"` || string(employee["cancelled"]) == "true" {
 		return nil, errors.New("employee assignment changed during model retirement")
 	}
 	return ticket, nil
@@ -203,8 +207,11 @@ func (l *PromptAuthorityLease) ReviveModelInTransaction(ctx context.Context, con
 			return err
 		}
 		prior, err := continuityRequired[string](ticket, "provider")
-		if err != nil || prior != change.Provider {
-			return errors.New("resuming with a different provider requires a provider handoff")
+		if err != nil || prior != change.Source {
+			return errors.New("employee source provider changed")
+		}
+		if err = validateEmployeeProvider(employee, change.Provider); err != nil {
+			return err
 		}
 		if continuityPresent(ticket["reservation"]) || continuityPresent(ticket["pendingReservation"]) || continuityPresent(employee["resourceRelease"]) {
 			return errors.New("employee resources are still being released")
@@ -246,6 +253,7 @@ func (change ModelChange) requeue(state, employee, ticket planFields, task, prov
 	delete(ticket, "reasoningEffort")
 	delete(ticket, "serviceTier")
 	delete(ticket, "contextWindow")
+	ticket["provider"], _ = json.Marshal(change.Provider)
 	ticket["model"], _ = json.Marshal(change.Model)
 	label := providerLabel + " " + change.Model
 	if change.Effort != "" {
@@ -276,4 +284,12 @@ func (change ModelChange) requeue(state, employee, ticket planFields, task, prov
 	var err error
 	employee["ticket"], err = json.Marshal(ticket)
 	return err
+}
+
+// Older pending decisions were restricted to the original provider.
+func (change ModelChange) PreviousProvider() string {
+	if change.Source == "" {
+		return change.Provider
+	}
+	return change.Source
 }

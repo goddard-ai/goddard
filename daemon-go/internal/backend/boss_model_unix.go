@@ -5,6 +5,7 @@ package backend
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
@@ -26,7 +27,18 @@ func (b *StableRuntimeBackend) SetBossModel(ctx context.Context, db *sql.DB, gat
 		return err
 	}
 	defer release()
-	err = gate.BeginModelChange(ctx, db, caller, task, provider, model, effort)
+	snapshot, err := b.Sessions.Get(task)
+	if err != nil {
+		return err
+	}
+	var source, mode string
+	if json.Unmarshal(snapshot["provider"], &source) != nil || json.Unmarshal(snapshot["runtime_mode"], &mode) != nil {
+		return errors.New("employee configuration unavailable")
+	}
+	if err = storage.ValidateStableProviderMode(provider, mode); err != nil {
+		return err
+	}
+	err = gate.BeginModelChange(ctx, db, caller, task, source, provider, model, effort)
 	if err == nil {
 		return b.FinishBossModelChange(ctx, db, gate, broker, task)
 	}
@@ -39,9 +51,9 @@ func (b *StableRuntimeBackend) SetBossModel(ctx context.Context, db *sql.DB, gat
 		return err
 	}
 	defer lease.Close()
-	err = b.Sessions.UpdateBossModel(ctx, task, provider, model, effort, expired, func(ctx context.Context, conn *sql.Conn) error {
+	err = b.Sessions.UpdateBossModel(ctx, task, storage.BossModelSelection{Source: source, Provider: provider, Model: model, Effort: effort, Restart: expired, NewID: runtimeUUID}, func(ctx context.Context, conn *sql.Conn) error {
 		if expired {
-			change := boss.ModelChange{Provider: provider, Model: model}
+			change := boss.ModelChange{Source: source, Provider: provider, Model: model}
 			if effort != nil {
 				change.Effort = *effort
 			}
@@ -81,7 +93,7 @@ func (b *StableRuntimeBackend) FinishBossModelChange(ctx context.Context, db *sq
 	if change.Effort != "" {
 		effort = &change.Effort
 	}
-	err = b.Sessions.UpdateBossModel(ctx, task, change.Provider, change.Model, effort, true, func(ctx context.Context, conn *sql.Conn) error {
+	err = b.Sessions.UpdateBossModel(ctx, task, storage.BossModelSelection{Source: change.PreviousProvider(), Provider: change.Provider, Model: change.Model, Effort: effort, Restart: true, NewID: runtimeUUID}, func(ctx context.Context, conn *sql.Conn) error {
 		return lease.FinishModelChangeInTransaction(ctx, conn, task, providerDisplayNames[change.Provider], *change)
 	})
 	if err == nil && b.Hub != nil {

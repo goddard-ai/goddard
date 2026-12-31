@@ -29,6 +29,9 @@ type ProviderSwitch struct {
 // its provider. No live or durable state is changed. The caller must still
 // confirm provider termination, retire its runtime and publish notifications.
 func PrepareProviderSwitch(snapshot map[string]json.RawMessage, columns SessionColumns, request ProviderSwitch) (LiveSessionChange, error) {
+	return prepareProviderSwitch(snapshot, columns, request, false)
+}
+func prepareProviderSwitch(snapshot sessionFields, columns SessionColumns, request ProviderSwitch, employee bool) (LiveSessionChange, error) {
 	fail := func(message string) (LiveSessionChange, error) { return LiveSessionChange{}, errors.New(message) }
 	if !sessionDetailLoaded(snapshot) {
 		return fail("the task is unavailable")
@@ -36,7 +39,7 @@ func PrepareProviderSwitch(snapshot map[string]json.RawMessage, columns SessionC
 	if oneOf(metadataString(snapshot, "status"), "connecting", "working", "waiting", "background") {
 		return fail("the task is busy")
 	}
-	if metadataPresent(snapshot, "archived_at") {
+	if !employee && metadataPresent(snapshot, "archived_at") {
 		return fail("the task is archived")
 	}
 	var messages, blocks, turns []json.RawMessage
@@ -77,6 +80,17 @@ func PrepareProviderSwitch(snapshot map[string]json.RawMessage, columns SessionC
 		suspended, ok = decodeArray(string(raw), decodeSuspendedProvider)
 		if !ok {
 			return fail("invalid suspended provider sessions")
+		}
+	}
+	if employee {
+		for _, entry := range suspended {
+			if entry["provider"] == target {
+				resume, ok = entry["cursor"].(map[string]any)
+				if !ok || resume["provider"] != target {
+					return fail("invalid suspended employee cursor")
+				}
+				break
+			}
 		}
 	}
 	acp := metadataBool(snapshot, "antigravity_acp")
@@ -128,6 +142,9 @@ func PrepareProviderSwitch(snapshot map[string]json.RawMessage, columns SessionC
 	}
 	for _, key := range []string{"provider_session_id", "pending_model_switch", "agent_preset", "available_commands", "context_usage", "runtime_event_cursor"} {
 		delete(candidate, key)
+	}
+	if employee {
+		delete(candidate, "thread_goal")
 	}
 	candidate["pending_provider_context"], _ = json.Marshal(request.Handoff)
 	if raw := candidate["queued_messages"]; len(raw) > 0 {
@@ -188,6 +205,9 @@ func (s *LiveSessions) CommitProviderSwitch(ctx context.Context, change LiveSess
 	if err != nil {
 		return err
 	}
+	return s.commitProviderSwitch(ctx, id, change, nil)
+}
+func (s *LiveSessions) commitProviderSwitch(ctx context.Context, id string, change LiveSessionChange, commit func(context.Context, *sql.Conn) error) error {
 	return s.applySessionChanges(ctx, []LiveSessionChange{change}, nil, func(ctx context.Context, conn *sql.Conn) error {
 		link, err := LoadStableLink(ctx, conn, id)
 		if err != nil {
@@ -199,6 +219,12 @@ func (s *LiveSessions) CommitProviderSwitch(ctx context.Context, change LiveSess
 		if err = ensureNoPendingSwitchStop(ctx, conn, id); err != nil {
 			return err
 		}
-		return ensureSwitchCanRetireIntents(ctx, conn, id, nil)
+		if err = ensureSwitchCanRetireIntents(ctx, conn, id, nil); err != nil {
+			return err
+		}
+		if commit != nil {
+			return commit(ctx, conn)
+		}
+		return nil
 	})
 }

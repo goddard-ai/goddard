@@ -9,10 +9,10 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 )
 
-// providerSwitchContext identifies only the ordinary-task handoff owned by
+// providerSwitchContext identifies the handoff owned by
 // the most recent provider switch. Other pending context has different owners.
 func providerSwitchContext(session map[string]json.RawMessage) (string, bool, error) {
-	if metadataBool(session, "boss_managed") || !saveNonNull(session["pending_provider_context"]) {
+	if !saveNonNull(session["pending_provider_context"]) {
 		return "", false, nil
 	}
 	var context string
@@ -24,6 +24,10 @@ func providerSwitchContext(session map[string]json.RawMessage) (string, bool, er
 		return "", false, err
 	}
 	if switchNotice == nil || switchNotice.Provider != metadataString(session, "provider") {
+		return "", false, nil
+	}
+	// Boss handoffs can only deliver the fixed daemon-generated guidance.
+	if metadataBool(session, "boss_managed") && (providers.DisplayNames[switchNotice.Source] == "" || providers.DisplayNames[switchNotice.Provider] == "" || switchNotice.Source == switchNotice.Provider || context != bossHandoff(switchNotice.Source, switchNotice.Provider)) {
 		return "", false, nil
 	}
 	return context, true, nil

@@ -87,8 +87,8 @@ func (l *PromptAuthorityLease) SetQueuedModelInTransaction(ctx context.Context, 
 		if err != nil {
 			return err
 		}
-		if continuityPresent(employee["planBinding"]) && string(employee["assignmentKind"]) != `"research"` && provider != "codex" && provider != "devin" {
-			return errors.New("model provider cannot accept the complete approved plan")
+		if err = validateEmployeeProvider(employee, provider); err != nil {
+			return err
 		}
 		priorProvider, err := continuityRequired[string](ticket, "provider")
 		if err != nil {
@@ -112,4 +112,11 @@ func (l *PromptAuthorityLease) SetQueuedModelInTransaction(ctx context.Context, 
 		employee["ticket"], err = json.Marshal(ticket)
 		return err
 	})
+}
+
+func validateEmployeeProvider(employee planFields, provider string) error {
+	if continuityPresent(employee["planBinding"]) && string(employee["assignmentKind"]) != `"research"` && provider != "codex" && provider != "devin" {
+		return errors.New("model provider cannot accept the complete approved plan")
+	}
+	return nil
 }

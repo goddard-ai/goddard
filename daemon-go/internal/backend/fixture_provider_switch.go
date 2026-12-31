@@ -7,12 +7,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-var providerDisplayNames = map[string]string{"antigravity": "Antigravity CLI", "amp": "Amp", "claude": "Claude Code", "codex": "Codex CLI", "copilot": "GitHub Copilot", "cursor": "Cursor CLI", "deepSeek": "DeepSeek Harness", "devin": "Devin CLI", "droid": "Droid", "fx": "Fx", "openCode": "OpenCode", "goose": "Goose", "grok": "Grok Build", "kimi": "Kimi Code", "muse": "Muse Code", "ohMyPi": "Oh My Pi", "pi": "Pi"}
+var providerDisplayNames = providers.DisplayNames
 
 func fixtureSwitchNotice(from, to string, restarted bool) string {
 	result := "Switched provider — " + providerDisplayNames[from] + " → " + providerDisplayNames[to]
