@@ -57,6 +57,11 @@ func TestCandidateGooseACP(t *testing.T) {
 
 func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
 func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
+func TestCandidateDeepSeekACP(t *testing.T) {
+	for _, mode := range []string{"ask", "auto", "autoAcceptEdits", "fullAccess"} {
+		t.Run(mode, func(t *testing.T) { testACP(t, "deepSeek", mode, false) })
+	}
+}
 func TestCandidateCopilotACP(t *testing.T) {
 	for _, mode := range []string{"ask", "fullAccess", "autoAcceptEdits", "auto"} {
 		t.Run(mode, func(t *testing.T) { testACP(t, "copilot", mode, false) })
@@ -107,6 +112,10 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		model = "vendor/model-a"
 	}
 	executable := provider
+	if provider == "deepSeek" {
+		executable = "dsh"
+		model = "vendor/model-a"
+	}
 	if provider == "ohMyPi" {
 		executable = "omp"
 	}
@@ -121,7 +130,7 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" || provider == "amp" || pi || provider == "copilot" {
+	if provider == "claude" || provider == "amp" || pi || provider == "copilot" || provider == "deepSeek" {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -135,6 +144,9 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	if provider == "deepSeek" {
+		raw = bytes.ReplaceAll(raw, []byte("EXPECTED_MODE"), []byte(mode))
 	}
 	if pi && savedCursor != nil {
 		raw = bytes.Replace(raw, []byte(`"get_state","set_model"`), []byte(`"get_state","switch_session","set_model"`), 1)
@@ -360,8 +372,8 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 	}
 	var windowChoice, serviceTier any
-	if provider == "copilot" && mode == "auto" {
-		savedCursor = map[string]string{"provider": "copilot", "sessionId": "40000000-0000-4000-8000-000000000777"}
+	if (provider == "copilot" || provider == "deepSeek") && mode == "auto" {
+		savedCursor = map[string]string{"provider": provider, "sessionId": "40000000-0000-4000-8000-000000000777"}
 	}
 	if provider == "amp" && savedCursor != nil {
 		serviceTier = "fast"
@@ -381,17 +393,17 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	// Effective runtime configuration changes leave the saved user selection intact.
 	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
 	send(start)
-	if provider == "copilot" {
+	if provider == "copilot" || provider == "deepSeek" {
 		for i, prompt := range []string{"first", "second", "failure"} {
 			permission = ""
 			if i == 1 {
 				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": "model-b", "reasoningEffort": "high"}})
 			}
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
-			if i < 2 {
+			if i < 2 && !(provider == "deepSeek" && i == 0 && (mode == "fullAccess" || mode == "autoAcceptEdits")) {
 				for permission == "" {
 					if finished > i {
-						t.Fatal("Copilot bypassed the user decision")
+						t.Fatal("provider bypassed the user decision")
 					}
 					read()
 				}
@@ -404,12 +416,12 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			for finished <= i {
 				read()
 			}
-			if i < 2 && (!settlement.Success || tokens != 42 || window != 128000 || (providerError != "" && !strings.HasPrefix(providerError, "runtime prompt uncertain:"))) {
-				t.Fatalf("Copilot turn: %+v %s", settlement, providerError)
+			if i < 2 && (!settlement.Success || tokens != 42 || (provider == "copilot" && window != 128000) || (providerError != "" && !strings.HasPrefix(providerError, "runtime prompt uncertain:"))) {
+				t.Fatalf("provider turn: %+v %s", settlement, providerError)
 			}
 		}
 		if settlement.Success || providerError != "fixture quota exhausted" {
-			t.Fatalf("missing Copilot error: %q", providerError)
+			t.Fatalf("missing provider error: %q", providerError)
 		}
 		return
 	}

@@ -68,6 +68,7 @@ type modelChange struct {
 }
 
 type streamSession struct {
+	ds                    *deepSeekSession
 	cop                   *copilotSession
 	pi                    *piSession
 	amp                   *ampSession
@@ -110,7 +111,12 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 	}
 	events := make(chan event, 32)
 	go readMessages(ctx, stdin, false, events)
-	if c.cop != nil {
+	if c.ds != nil {
+		if err = c.deepSeekConnect(ctx, out, events); err != nil {
+			return err
+		}
+		defer c.ds.close()
+	} else if c.cop != nil {
 		go readCopilot(ctx, out, events)
 	} else {
 		go readMessages(ctx, out, true, events)
@@ -128,7 +134,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				return e.err
 			}
 			if e.native {
-				if c.cop != nil {
+				if c.ds != nil {
+					err = c.deepSeekMessage(e.msg)
+				} else if c.cop != nil {
 					err = c.copilotMessage(e.msg)
 				} else if c.pi != nil {
 					err = c.piMessage(e.msg)
@@ -142,6 +150,11 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{}, "authMethods": []any{}})
 			} else if initialized && !opened && e.msg["method"] == "session/new" {
 				opened = true
+				if c.ds != nil {
+					if err = c.deepSeekOpen(); err != nil {
+						return err
+					}
+				}
 				if c.cop != nil {
 					c.cop.open = e.msg["id"]
 					err = c.copilotCall("connect", object{"supportedTaskKinds": []string{"agent", "client", "shell"}})
@@ -191,6 +204,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		delete(c.pending, id)
+		if c.ds != nil {
+			return c.deepSeekAnswer(pending, obj(m["result"]))
+		}
 		if c.cop != nil {
 			return c.copilotAnswer(pending, obj(m["result"]))
 		}
@@ -213,8 +229,23 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_model":
+		if c.ds != nil {
+			if c.prompt != nil || m["id"] == nil {
+				return errors.New("invalid DeepSeek switch")
+			}
+			model, effort := str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"])
+			if model != c.model || effort != c.effort {
+				if err := c.deepSeekModel(model, effort); err != nil {
+					return err
+				}
+			}
+			return c.reply(m["id"], object{"modelId": model})
+		}
 		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
 	case "session/set_config_option":
+		if c.ds != nil {
+			return errors.New("DeepSeek requires a combined model change")
+		}
 		if c.cop != nil {
 			return errors.New("Copilot requires a combined model and effort change")
 		}
@@ -244,6 +275,13 @@ func (c *streamSession) host(m object) error {
 		c.streamed.Reset()
 		c.wroteText = false
 		c.lastAssistantModel = ""
+		if c.ds != nil {
+			_, err := c.deepSeekCall("session.prompt", object{"mode": "queue", "content": []object{{"type": "text", "text": obj(blocks[0])["text"]}}})
+			if err != nil {
+				return c.finishNative("DeepSeek rejected the prompt")
+			}
+			return nil
+		}
 		if c.cop != nil {
 			return c.copilotPrompt(str(obj(blocks[0])["text"]))
 		}
@@ -259,6 +297,10 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		c.interrupted = true
+		if c.ds != nil {
+			_, err := c.deepSeekCall("session.cancel", object{})
+			return err
+		}
 		if c.cop != nil {
 			return c.copilotCall("session.abort", object{"sessionId": c.session})
 		}

@@ -114,9 +114,13 @@ func (c *streamSession) copilotPrompt(text string) error {
 }
 
 func (c *streamSession) copilotFinish(failure string) error {
+	c.cop.active = false
+	return c.finishNative(failure)
+}
+
+func (c *streamSession) finishNative(failure string) error {
 	id := c.prompt
 	c.prompt = nil
-	c.cop.active = false
 	clear(c.pending)
 	result := object{"stopReason": "end_turn"}
 	if c.interrupted {

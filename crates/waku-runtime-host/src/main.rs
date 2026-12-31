@@ -152,6 +152,12 @@ mod unix {
                             "WAKU_RUNTIME_CLAUDE_BINARY",
                             AcpFactory::claude as fn(PathBuf, PathBuf) -> AcpFactory,
                         ),
+                        (
+                            "deepSeek",
+                            "dsh",
+                            "WAKU_RUNTIME_DEEPSEEK_BINARY",
+                            AcpFactory::deep_seek,
+                        ),
                         ("amp", "amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
                         ("pi", "pi", "WAKU_RUNTIME_PI_BINARY", AcpFactory::pi),
                         (

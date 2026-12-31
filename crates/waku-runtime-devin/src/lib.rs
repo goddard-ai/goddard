@@ -51,6 +51,13 @@ impl AcpFactory {
             bridge: None,
         }
     }
+    pub fn deep_seek(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "deepSeek",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
     pub fn copilot(binary: PathBuf, bridge: PathBuf) -> Self {
         Self {
             provider: "copilot",
@@ -346,7 +353,7 @@ impl AdapterFactory for AcpFactory {
                 return Err(SpawnError("missing Go provider bridge".into()));
             }
             let mut session_file = None;
-            let resume = if matches!(self.provider, "claude" | "copilot") {
+            let resume = if matches!(self.provider, "claude" | "copilot" | "deepSeek") {
                 payload
                     .as_object_mut()
                     .and_then(|obj| obj.remove("resumeSessionId"))
@@ -649,7 +656,9 @@ impl AdapterHandle for AcpHandle {
                         "ACP configuration requires an idle session and newer revision",
                     );
                 }
-                if matches!(self.shared.provider, "grok" | "copilot") && target.model.is_none() {
+                if matches!(self.shared.provider, "grok" | "copilot" | "deepSeek")
+                    && target.model.is_none()
+                {
                     return refused("provider requires a model when changing effort");
                 }
                 let native = native_target(self.shared.provider, &state.config, target);
@@ -862,7 +871,7 @@ async fn run_owned(
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
-        "claude" | "amp" | "pi" | "ohMyPi" | "copilot" => {
+        "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek" => {
             let Some(bridge) = &shared.bridge else {
                 return Err(config_error("missing Go provider bridge"));
             };
@@ -1206,7 +1215,7 @@ fn config_writes(
     if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
         return Err("unsupported ACP configuration");
     }
-    if matches!(provider, "grok" | "copilot") {
+    if matches!(provider, "grok" | "copilot" | "deepSeek") {
         if target.model.as_deref().is_some_and(|m| m.trim().is_empty())
             || target
                 .effort
@@ -1287,7 +1296,7 @@ async fn configure(
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
     let target = &native_target(provider, &options, target);
     config_writes(provider, &options, target).map_err(config_error)?;
-    if matches!(provider, "grok" | "copilot") {
+    if matches!(provider, "grok" | "copilot" | "deepSeek") {
         if let Some(model) = target.model.as_deref() {
             let mut params = serde_json::json!({"sessionId":session,"modelId":model});
             if let Some(effort) = target.effort.as_deref() {
@@ -1406,7 +1415,7 @@ fn initial_config(
         ),
         options: serde_json::json!({"nativeSessionId": native_session, "ownedPid": owned_pid}),
     };
-    if matches!(provider, "grok" | "copilot") && requested.model.is_some() {
+    if matches!(provider, "grok" | "copilot" | "deepSeek") && requested.model.is_some() {
         effective.model = requested.model.clone();
         effective.effort = requested.effort.clone();
     }
@@ -1511,7 +1520,7 @@ async fn connection(
                         (InputFormat::Grok(questions),subject)
                     }
                     method if (method=="cursor/ask_question" && shared.provider=="cursor")
-                        || (method=="goddard/ask_question" && matches!(shared.provider,"claude"|"copilot")) => {
+                        || (method=="goddard/ask_question" && matches!(shared.provider,"claude"|"copilot"|"deepSeek")) => {
                         let questions=params.get("questions").and_then(Value::as_array).cloned().unwrap_or_default();
                         if !questions.iter().any(|q|q.get("prompt").and_then(Value::as_str).is_some_and(|p|!p.trim().is_empty())) {
                             responder.respond(serde_json::json!({"answers":{}}))?;
@@ -1642,7 +1651,7 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot") {
+                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi" | "copilot" | "deepSeek") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {

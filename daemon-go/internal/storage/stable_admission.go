@@ -126,7 +126,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
 			return nil, errors.New("invalid or mismatched durable Amp thread")
 		}
-	} else if oneOf(opts.Provider, "claude", "copilot") && (saved != nil || requested != nil) {
+	} else if oneOf(opts.Provider, "claude", "copilot", "deepSeek") && (saved != nil || requested != nil) {
 		var cursor struct {
 			SessionID string `json:"sessionId"`
 		}
@@ -180,7 +180,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if opts.Provider == "amp" && resume != "" {
 			launch["resumeThreadId"] = resume
 		}
-		if oneOf(opts.Provider, "claude", "copilot") && resume != "" {
+		if oneOf(opts.Provider, "claude", "copilot", "deepSeek") && resume != "" {
 			launch["resumeSessionId"] = resume
 		}
 		if opts.Provider == "droid" {
@@ -191,7 +191,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -252,7 +252,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -267,7 +267,7 @@ func ValidateStableProviderMode(provider, mode string) error {
 			return errors.New("provider requires Full Access")
 		}
 		return nil
-	case "fx", "antigravity", "claude", "copilot":
+	case "fx", "antigravity", "claude", "copilot", "deepSeek":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
 		}

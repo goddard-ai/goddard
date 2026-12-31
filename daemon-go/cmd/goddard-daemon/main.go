@@ -61,6 +61,9 @@ func daemonDataRoot(debug bool) (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "--provider-bridge" {
+		if len(args) >= 2 && args[1] == "deepSeek" {
+			return providerbridge.RunDeepSeek(ctx, args[2:], os.Stdin, stdout)
+		}
 		if len(args) >= 2 && args[1] == "copilot" {
 			return providerbridge.RunCopilot(ctx, args[2:], os.Stdin, stdout)
 		}
@@ -632,6 +635,7 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 		return ""
 	}
 	return runtimeipc.HostExecutables{
+		DeepSeek:    resolve("deepSeek"),
 		Copilot:     resolve("copilot"),
 		Antigravity: resolve("antigravity"),
 		Amp:         resolve("amp"),

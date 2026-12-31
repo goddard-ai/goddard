@@ -2,25 +2,21 @@ package backend
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 )
 
-// Rust serializes host starts and final teardown for each executable. Since Go
-// does not yet host DeepSeek sessions, serialize all catalog hosts until the
-// runtime and discovery can share one owner.
+// Serialize transient catalog hosts. Live sessions own dedicated hosts in
+// their supervised provider processes.
 var deepSeekCatalogOwner = make(chan struct{}, 1)
 
 const deepSeekGuardian = `
@@ -39,23 +35,6 @@ child=$!
 watcher=$!
 while IFS= read -r _; do :; done
 `
-
-func deepSeekPort(line string) string {
-	text, ok := strings.CutPrefix(strings.TrimSpace(line), "dsh web: ")
-	if !ok {
-		return ""
-	}
-	u, err := url.Parse(text)
-	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" {
-		return ""
-	}
-	port := u.Port()
-	n, err := strconv.ParseUint(port, 10, 16)
-	if err != nil || n == 0 {
-		return ""
-	}
-	return port
-}
 
 // discoverDeepSeekCatalog owns the temporary host until both independent RPCs
 // finish. A nil presets slice means the roster RPC failed; an empty non-nil
@@ -167,7 +146,7 @@ func withDeepSeekHost(parent context.Context, binary string, env []string, run f
 		sent := false
 		for scanner.Scan() {
 			if !sent {
-				if port := deepSeekPort(scanner.Text()); port != "" {
+				if port := providers.DeepSeekPort(scanner.Text()); port != "" {
 					ready <- port
 					sent = true
 				}
@@ -195,50 +174,7 @@ func withDeepSeekHost(parent context.Context, binary string, env []string, run f
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	rpc := func(method string, payload map[string]any) (json.RawMessage, bool) {
-		id, err := runtimeUUID()
-		if err != nil {
-			return nil, false
-		}
-		id = "waku-" + id
-		body, _ := json.Marshal(map[string]any{"type": "client-request", "rpcId": id, "method": method, "payload": payload})
-		callCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-		defer stop()
-		req, err := http.NewRequestWithContext(callCtx, "POST", "http://127.0.0.1:"+port+"/api/"+method, bytes.NewReader(body))
-		if err != nil {
-			return nil, false
-		}
-		req.Header.Set("Content-Type", "application/json")
-		response, err := client.Do(req)
-		if err != nil {
-			return nil, false
-		}
-		defer response.Body.Close()
-		if response.StatusCode < 200 || response.StatusCode >= 300 {
-			return nil, false
-		}
-		limit := int64(4 << 20)
-		if method == "session.history" {
-			limit = 64 << 20
-		}
-		raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-		if err != nil || int64(len(raw)) > limit || !providers.ValidCatalogJSON(raw) {
-			return nil, false
-		}
-		var envelope struct {
-			Type   string `json:"type"`
-			ID     string `json:"rpcId"`
-			Result struct {
-				OK    bool            `json:"ok"`
-				Value json.RawMessage `json:"value"`
-			} `json:"result"`
-		}
-		if json.Unmarshal(raw, &envelope) != nil || envelope.Type != "server-response" || envelope.ID != id || !envelope.Result.OK {
-			return nil, false
-		}
-		if len(envelope.Result.Value) == 0 {
-			return json.RawMessage("null"), true
-		}
-		return envelope.Result.Value, true
+		return providers.DeepSeekRPC(ctx, client, port, method, payload)
 	}
 	return run(rpc)
 }
