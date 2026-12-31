@@ -1,3 +1,5 @@
+import type { Phonon } from './phonon'
+import type { VoiceBriefingSettings } from './voice-briefing-settings'
 import type { WakuClient } from '@waku/client'
 
 // Persisted model names and voice-map keys match VoiceBriefingTtsModel.
@@ -81,18 +83,50 @@ export function speechGateway(settings: {
   }
 }
 
+// Local voices still use the configured summary provider for task briefings.
+// Boss utterances already contain their spoken text and need no credential.
+export type SpeechEngine =
+  | SpeechGateway
+  | {
+      provider: SpeechGateway['provider']
+      voice: string
+      phonon: Phonon
+    }
+
+export function speechEngine(
+  settings: VoiceBriefingSettings,
+  phonon?: Phonon,
+): SpeechEngine | null {
+  if (settings.voice_briefing_tts_model !== 'phonon') return speechGateway(settings)
+  return phonon
+    ? {
+        provider: settings.voice_briefing_provider,
+        voice: settings.voice_briefing_phonon_voice,
+        phonon,
+      }
+    : null
+}
+
 type Post = (url: string, init: RequestInit) => Promise<Response>
 
 // Keep the credential scoped to a single utterance from the originating host.
 // Never put it in a store, playback queue, error, or persistent clip metadata.
 export async function synthesizeSpeech(
   source: Pick<WakuClient, 'request'>,
-  gateway: SpeechGateway,
+  gateway: SpeechEngine,
   parts: readonly string[],
   signal: AbortSignal,
   post: Post = fetch,
 ) {
   if (signal.aborted || !parts.length) return []
+  if ('phonon' in gateway) {
+    const audio: ArrayBuffer[] = []
+    for (const part of parts) {
+      if (signal.aborted) return []
+      audio.push(await gateway.phonon(gateway.voice, part, signal))
+    }
+    return signal.aborted ? [] : audio
+  }
   const { provider } = gateway
   const result = await source.request({ type: 'getInferenceCredential', provider })
   if (signal.aborted) return []
@@ -175,7 +209,7 @@ async function synthesizeWithCredential(
 // The reply is never included in a request to the speech endpoint.
 export async function generateBriefing(
   source: Pick<WakuClient, 'request'>,
-  gateway: SpeechGateway,
+  gateway: SpeechEngine,
   model: string,
   instructions: string,
   reply: string,
@@ -197,6 +231,10 @@ export async function generateBriefing(
     post,
   )
   if (!transcript || signal.aborted) return null
+  if ('phonon' in gateway) {
+    const audio = await gateway.phonon(gateway.voice, transcript, signal)
+    return signal.aborted ? null : { transcript, audio }
+  }
   const [audio] = await synthesizeWithCredential(
     result.credential,
     gateway,

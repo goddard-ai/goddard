@@ -1,0 +1,9 @@
+[package]
+name = "goddard-phonon"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+[dependencies]
+ptts = { version = "0.8.4", features = ["hf"] }

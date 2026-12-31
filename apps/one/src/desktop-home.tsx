@@ -328,6 +328,7 @@ import { PromptPosition } from './use-prompt-landing'
 import { Briefings } from './briefing-controls'
 import { useAutomaticBriefings } from './use-automatic-briefings.macos'
 import { manualBriefing } from './manual-briefing'
+import { phonon } from './phonon-native.macos'
 import { playSpeechClip } from './speech-player.macos'
 import { ResponseSpeed } from './message-footer'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
@@ -9089,6 +9090,7 @@ function DesktopWorkspace() {
   const briefingController = useMemo(() => connectedClient && manualBriefing({
     client: connectedClient,
     play: playSpeechClip,
+    phonon,
     error: key => pushNotice(desktopText(briefingLocale, key)),
   }), [connectedClient, desktopPreferencesOwner, briefingLocale])
   const briefingTask = panelTaskId && panelClient && !daemonSettings && !introduction && !githubPageOpen && !projectFile && !showWatch && !rushPage

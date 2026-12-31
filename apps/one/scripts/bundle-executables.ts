@@ -8,6 +8,7 @@ export function bundleExecutables(targetDirectory: string, profile: string, bund
     agent: join(bundle, 'Contents/Resources/goddard-agent'),
     host: join(bundle, 'Contents/MacOS/waku-runtime-host'),
     repl: join(bundle, 'Contents/Resources/goddard_js_repl'),
+    phonon: join(bundle, 'Contents/MacOS/goddard-phonon'),
   }
   const binaries = Object.values(paths).map((destination) => ({
     source: join(targetDirectory, profile, basename(destination)),

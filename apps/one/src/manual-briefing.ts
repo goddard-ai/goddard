@@ -1,7 +1,7 @@
 import { atomVisibleText, type WakuClient } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
 import type { TranscriptRow } from './transcript-rows'
-import { generateBriefing, speechGateway } from './speech-gateway'
+import { generateBriefing, speechEngine } from './speech-gateway'
 import type { VoiceBriefingSettings } from './voice-briefing-settings'
 
 export type Reply = { id: string; text: string }
@@ -10,6 +10,7 @@ type Ports = {
   client: Pick<WakuClient, 'request' | 'connected'>
   play(audio: ArrayBuffer, volume: number, done: () => void): Player | null
   error(key: 'errors.voice_briefing' | 'errors.voice_briefing_playback'): void
+  phonon?: import('./phonon').Phonon
   generate?: typeof generateBriefing
 }
 
@@ -42,6 +43,7 @@ export function briefingTail(text: string) {
 }
 
 export function manualBriefing(ports: Ports) {
+  const engine = (settings: VoiceBriefingSettings) => speechEngine(settings, ports.phonon)
   const state = proxy({
     pending: {} as Record<string, boolean>,
     generated: {} as Record<string, boolean>,
@@ -121,10 +123,7 @@ export function manualBriefing(ports: Ports) {
       leave()
       stop()
     }
-    if (
-      settings &&
-      JSON.stringify(speechGateway(settings)) !== JSON.stringify(speechGateway(next))
-    ) {
+    if (settings && JSON.stringify(engine(settings)) !== JSON.stringify(engine(next))) {
       const selected = latest
       reset()
       select(selected)
@@ -155,7 +154,7 @@ export function manualBriefing(ports: Ports) {
     if (jobs.has(key)) return cancel(key)
     const clip = clips.get(key)
     if (clip) return play(clip)
-    const gateway = speechGateway(settings)
+    const gateway = engine(settings)
     if (!gateway) return ports.error('errors.voice_briefing')
     const job = new AbortController()
     jobs.set(key, job)
@@ -182,6 +181,7 @@ export function manualBriefing(ports: Ports) {
   return {
     state,
     transport,
+    engine,
     onManual(action?: (id: string) => boolean) {
       manualAction = action
     },

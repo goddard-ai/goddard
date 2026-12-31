@@ -40,6 +40,7 @@ const targetDirectory = (JSON.parse(metadata.stdout) as { target_directory: stri
 const cargo = Bun.which('mbx') ?? 'cargo'
 // Build the shared REPL separately so the GPUI package's Cargo features
 // do not change the daemon, agent or runtime host.
+run(cargo, ['build', '--package', 'goddard-phonon', ...profile.cargoArgs])
 run(cargo, ['build', '--package', 'waku', '--bin', 'goddard_js_repl', ...profile.cargoArgs])
 run(cargo, [
   'build',
@@ -100,7 +101,7 @@ copyFileSync(
   join(repository, 'temp/one-terminal/index.html'),
   join(terminalResources, 'index.html'),
 )
-const { daemon, agent, host, repl } = bundleExecutables(
+const { daemon, agent, host, repl, phonon } = bundleExecutables(
   targetDirectory, profile.directory, bundle,
 )
 // The daemon derives the helper name from GODDARD_APP_EXECUTABLE, not the
@@ -139,6 +140,7 @@ run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', d
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', agent])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', host])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.js-repl', repl])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.phonon', phonon])
 if (bundledSandbox && identity !== '-')
   run('codesign', [
     ...signingFlags,
@@ -158,7 +160,7 @@ try {
 }
 // Helpers in Resources are sealed by the outer signature as resources.
 // Verify their executable signatures independently as well.
-for (const helper of [daemon, agent, host, repl]) {
+for (const helper of [daemon, agent, host, repl, phonon]) {
   run('codesign', ['--verify', '--strict', helper])
 }
 if (bundledSandbox && identity !== '-') run('codesign', ['--verify', '--strict', bundledSandbox])

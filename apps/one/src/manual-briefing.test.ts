@@ -124,7 +124,7 @@ test('navigation, voice changes and opt-out discard pending audio', async () => 
     c.reset()
   }
 })
-test('local Phonon never falls back to a hosted voice and a disabled experiment does no work', async () => {
+test('an unavailable Phonon adapter never falls back to a hosted voice and a disabled experiment does no work', async () => {
   const { controller: c, log } = fixture()
   c.configure({ ...settings, voice_briefing_tts_model: 'phonon' }, 'task')
   await c.request(reply)

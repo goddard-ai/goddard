@@ -1,0 +1,1 @@
+- One on macOS can now speak manual and automatic briefings locally with Phonon. The configured provider still generates the summary.

@@ -103,6 +103,10 @@ function fixture(overrides: Partial<typeof settings> = {}) {
     remote = client('remote')
   const player = manualBriefing({
     client: desktop,
+    phonon: async (voice, summary) => {
+      log.push('phonon ' + voice + ' ' + summary)
+      return new ArrayBuffer(2)
+    },
     error: (key) => log.push(key),
     play: () => {
       log.push('play')
@@ -124,12 +128,15 @@ function fixture(overrides: Partial<typeof settings> = {}) {
       if (delay) await delay
       return 'summary'
     },
-    voice: async (source, _gateway, parts) => {
-      expect(source === desktop).toBeTrue()
-      expect(parts).toEqual(['summary'])
-      log.push('voice')
-      return [new ArrayBuffer(2)]
-    },
+    voice:
+      config.voice_briefing_tts_model === 'phonon'
+        ? undefined
+        : async (source, _gateway, parts) => {
+            expect(source === desktop).toBeTrue()
+            expect(parts).toEqual(['summary'])
+            log.push('voice')
+            return [new ArrayBuffer(2)]
+          },
   })
   auto.configure(config)
   function visit(host: WakuClient | null, focused = true) {
@@ -348,5 +355,19 @@ test('bounded remote transcript reads reject partial payloads before hosted work
   f.visit(f.remote)
   await flush()
   expect(f.log).toEqual(['remote window', 'remote window', 'summary a', 'voice', 'play'])
+  f.close()
+})
+
+test('remote autoplay speaks the desktop summary with the selected local voice', async () => {
+  const f = fixture({
+    voice_briefing_tts_model: 'phonon',
+    voice_briefing_phonon_voice: 'LMDIYE0Oa377Qh6Z',
+    voice_briefing_eager: false,
+  })
+  f.complete(f.remote, 'away')
+  await flush()
+  f.visit(f.remote)
+  await flush()
+  expect(f.log).toEqual(['remote read', 'summary a', 'phonon LMDIYE0Oa377Qh6Z summary', 'play'])
   f.close()
 })

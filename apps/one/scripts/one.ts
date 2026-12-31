@@ -43,10 +43,25 @@ if (!command) {
   process.exit(1)
 }
 
+function developmentPhonon() {
+  const build = spawnSync(Bun.which('mbx') ?? 'cargo', ['build', '--package', 'goddard-phonon'], {
+    cwd: appDirectory,
+    stdio: 'inherit',
+  })
+  if (build.status !== 0) throw build.error ?? new Error('Could not build the Phonon adapter.')
+  const metadata = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
+    cwd: appDirectory,
+    encoding: 'utf8',
+  })
+  if (metadata.status !== 0) throw new Error('Could not locate the Phonon adapter.')
+  return join(JSON.parse(metadata.stdout).target_directory, 'debug', 'goddard-phonon')
+}
+
 const runtimeEnv =
   command === 'dev'
     ? {
         ...env,
+        GODDARD_ONE_PHONON: process.platform === 'darwin' ? developmentPhonon() : undefined,
         GODDARD_ONE_TRACKPAD: process.platform === 'darwin'
           ? buildTrackpad(join(appDirectory, '.one/dev'), ['--force', '--sign', '-']) : undefined,
         GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(

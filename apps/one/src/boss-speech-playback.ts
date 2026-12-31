@@ -1,13 +1,13 @@
 import type { BossSpeechRequest, WakuClient } from '@waku/client'
 import { speechConsent, type ConsentPorts } from './speech-consent'
-import { synthesizeSpeech, type SpeechGateway } from './speech-gateway'
+import { synthesizeSpeech, type SpeechEngine } from './speech-gateway'
 
 type Host = Pick<WakuClient, 'request' | 'connected'>
 type Clip<T> = { host: T; bytes: ArrayBuffer }
 type Transport = { pause(): void; resume(): void; stop(): void }
 
 type PlaybackPorts<T extends Host> = Omit<ConsentPorts<T>, 'dispatch'> & {
-  gateway(): SpeechGateway | null
+  gateway(): SpeechEngine | null
   play(bytes: ArrayBuffer, done: () => void): Transport | null
   resolve?: typeof synthesizeSpeech
 }

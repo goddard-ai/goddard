@@ -25,6 +25,7 @@ export function previewExecutables(app: string) {
     'MacOS/One',
     'MacOS/goddard-daemon',
     'MacOS/waku-runtime-host',
+    'MacOS/goddard-phonon',
     'Resources/goddard-agent',
     'Resources/goddard_js_repl',
     helper + '/MacOS/One Computer Use',

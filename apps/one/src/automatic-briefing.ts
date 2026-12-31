@@ -3,7 +3,7 @@ import { panelTaskEligible } from './panel-layout'
 import { routingReady } from './auto-route'
 import { materializeLiveTranscript } from './live-transcript'
 import { briefingReply, briefingTail, type ManualBriefing } from './manual-briefing'
-import { speechGateway, summarizeBriefing, synthesizeSpeech } from './speech-gateway'
+import { summarizeBriefing, synthesizeSpeech } from './speech-gateway'
 import { readSavedTranscript } from './transcript-data'
 import { transcriptRows } from './transcript-rows'
 import { turnEvaluation } from './turn-evaluation'
@@ -175,7 +175,7 @@ export function automaticBriefings({
   }
 
   async function resolve(batch: Batch, config: VoiceBriefingSettings) {
-    const gateway = speechGateway(config)
+    const gateway = player.engine(config)
     if (!gateway) return
     const signal = batch.controller.signal
     const revision = batch.revision
@@ -396,7 +396,7 @@ export function automaticBriefings({
     else advance(batch)
   }
   function configure(next: VoiceBriefingSettings) {
-    const gateway = speechGateway(next)
+    const gateway = player.engine(next)
     const enabled =
       next.voice_briefing_enabled &&
       next.voice_briefing_autoplay &&

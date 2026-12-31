@@ -25,6 +25,7 @@ test.skipIf(process.platform !== 'darwin')(
         'MacOS/One',
         'MacOS/goddard-daemon',
         'MacOS/waku-runtime-host',
+        'MacOS/goddard-phonon',
         'Resources/goddard-agent',
         'Resources/goddard_js_repl',
         'Helpers/One Computer Use.app/Contents/MacOS/One Computer Use',
