@@ -752,7 +752,7 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
         title() {},
         exit() {},
         error() {},
-        commandFinished: (code) => results.push(code),
+        commandFinished: (code) => { results.push(code) },
       },
       false,
       { id: 'test', icon: 'terminal', script: 'true', close_on_success: true },
@@ -1386,5 +1386,58 @@ test('an obsolete startup rejection cannot cover a newer PTY claim result', asyn
     expect(calls).toEqual(outcome === 'same socket' ? ['openTerminal', 'closeTerminal'] :
       ['openTerminal', 'resizeTerminal', ...(outcome === 'success' ? ['writeTerminal'] : [])])
     await bridge.close()
+  }
+})
+
+test('an SSH renderer replacement continues a drained command marker without rerunning the script', async () => {
+  const marker = '\x1b]2;goddard-command-exit:17\x1b\\'
+  for (const boundary of [1, 2, 11, marker.length - 2, marker.length - 1, marker.length, marker.length + 1]) {
+    const staleOwner = boundary > marker.length
+    const calls: string[] = []
+    const results: Array<number | null> = []
+    const claim = { prefix: new Uint8Array() }
+    const command = { id: 'test', icon: 'terminal', script: 'false', close_on_success: false } as const
+    const first = Promise.withResolvers<{ type: 'ack' }>()
+    function attach(tail: string, delayed: boolean) {
+      let emit!: (event: unknown) => void
+      const client = {
+        connected: true,
+        subscribe: (_id: string, _runtime: string, listener: typeof emit) => {
+          emit = listener
+          return () => {}
+        },
+        async request({ type }: { type: string }) {
+          calls.push(type)
+          if (type === 'resizeTerminal') {
+            if (tail) emit({ event: { kind: 'terminalOutput', payload: { data: btoa(tail) } } })
+            if (delayed) return first.promise
+            if (!staleOwner) emit({ event: { kind: 'terminalExited' } })
+          }
+          return { type: 'ack' }
+        },
+      } as unknown as WakuClient
+      const bridge = new TerminalBridge(client, 'pane', 'task', '/work', {
+        commandClaim: claim,
+        write: async () => {},
+        title() {},
+        exit() {},
+        error: message => calls.push(message),
+        commandFinished: code => {
+          if (delayed && staleOwner) return false
+          results.push(code)
+        },
+      }, true, command)
+      bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+      return bridge
+    }
+    const prior = attach('output' + marker.slice(0, boundary), true)
+    await Bun.sleep(0)
+    prior.detach()
+    const next = attach(marker.slice(boundary), false)
+    first.resolve({ type: 'ack' })
+    await Bun.sleep(0)
+    expect(results).toEqual([17])
+    expect(calls).toEqual(['resizeTerminal', 'resizeTerminal'])
+    await next.close()
   }
 })

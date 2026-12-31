@@ -1,3 +1,4 @@
+import type { CommandClaim } from './terminal-title'
 import { readTerminalLayout, writeTerminalLayout, savedTerminalLayoutUses, type DesktopTerminal } from './terminal-layout'
 import { terminalRows } from './terminal-sidebar'
 import { insideWorkspace } from './archive-cleanup'
@@ -38,6 +39,7 @@ function createDock(owner: string, cwd: string) {
   // Output tails change several times per second. Keep them outside the
   // layout subscription so they never trigger session storage writes.
   const previews = new Map<string, NonNullable<DesktopTerminal['commandPreview']>>()
+  const claims = new Map<string, CommandClaim>()
   const commandReviews: TerminalCommandReviews = new Map()
   const state = proxy({
     panes: [] as Pane[],
@@ -117,7 +119,10 @@ function createDock(owner: string, cwd: string) {
     const id = crypto.randomUUID()
     const groups = split ? splitPane(state.groups, split.source, id, split.down, split.limit) : null
     if (split && groups === state.groups) return
-    if (background) previews.set(id, proxy({ text: '' }))
+    if (background) {
+      previews.set(id, proxy({ text: '' }))
+      claims.set(id, { prefix: new Uint8Array() })
+    }
     state.panes.push({
       id,
       cwd: directory,
@@ -169,6 +174,7 @@ function createDock(owner: string, cwd: string) {
       state.panes.some((item) => item.id === member && available(item)),
     )
     previews.delete(id)
+    claims.delete(id)
     commandReviews.delete(id)
     state.groups = removePane(state.groups, id)
     state.panes = state.panes.filter((item) => item.id !== id)
@@ -252,6 +258,7 @@ function createDock(owner: string, cwd: string) {
     newTerminal,
     runSavedCommand: (command: CustomCommand) => spawn(cwd, undefined, command, true),
     finishCommand,
+    commandClaim: (id: string) => claims.get(id),
     commandPreview: (id: string) => previews.get(id),
     commandReviews,
     runCommand: (command: CustomCommand) => spawn(cwd, undefined, command),

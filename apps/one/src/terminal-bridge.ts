@@ -1,3 +1,4 @@
+import { terminalTailLimit } from './terminal-replay'
 import { terminalPaste } from './terminal-paste'
 import { isWorkspaceShortcut, type TerminalShortcut } from './terminal-shortcuts'
 import { encodeUtf8 } from './utf8'
@@ -5,7 +6,7 @@ import { invalidateCheckout } from './workspace-invalidation'
 import type { CustomCommand, WakuClient } from '@waku/client'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
-import { TerminalTitleParser } from './terminal-title'
+import { observeCommandClaim, TerminalTitleParser, type CommandClaim } from './terminal-title'
 import { initialTerminalShell, type TerminalShellEvent } from './terminal-shell-state'
 
 type TerminalAction = 'sync-base' | 'terminal-command'
@@ -38,7 +39,8 @@ export class TerminalBridge {
       title: (title: string) => void
       shellEvent?: (event: TerminalShellEvent) => void
       commandRun?: (action: TerminalAction) => void
-      commandFinished?: (code: number | null) => void
+      commandClaim?: CommandClaim
+      commandFinished?: (code: number | null) => void | false
       commandTail?: (final: boolean) => void
       exit: () => void
       error: (message: string) => void
@@ -63,13 +65,19 @@ export class TerminalBridge {
     this.checkout = new TerminalCheckout(client, shell)
     if (resume) this.events.shellEvent?.({ type: 'disconnected' })
     // A PTY can close after reporting status, or replay the marker on reconnect.
-    let awaitingStatus = !!command
+    const claim = events.commandClaim
+    let awaitingStatus = !!command && !claim?.reported
     let failedChunk = false
     const finishCommand = (code: number | null) => {
       if (!awaitingStatus || this.disposed) return
       awaitingStatus = false
       failedChunk = code !== null && code !== 0
-      this.events.commandFinished?.(code)
+      const accepted = this.events.commandFinished?.(code)
+      if (claim && code !== null) claim.code ??= code
+      if (claim && accepted !== false) {
+        claim.reported = true
+        claim.prefix = new Uint8Array()
+      }
       if (code === null) this.events.commandTail?.(true)
     }
     let completed = false
@@ -90,12 +98,24 @@ export class TerminalBridge {
         this.events.shellEvent?.(observed.event)
       }
     })
+    if (resume && claim) titles.write(claim.prefix)
     this.session = new TerminalSession(
       client,
       id,
       owner,
       cwd,
       {
+        drained: claim ? bytes => {
+          if (bytes.length >= terminalTailLimit && claim.prefix.length) titles.reset()
+          observeCommandClaim(claim, bytes)
+        } : undefined,
+        reattached: () => {
+          // A previous renderer may have drained the marker just before
+          // detaching. The command shell can stay open after the script exits.
+          if (claim?.code === undefined || !awaitingStatus || this.disposed) return
+          finishCommand(claim.code)
+          this.events.shellEvent?.({ type: 'command-exit', code: claim.code })
+        },
         commandStartFailed: () => finishCommand(null),
         commandStarted: () => events.commandRun?.(launchAction ?? 'terminal-command'),
         output: (bytes, replay) => {
@@ -128,7 +148,7 @@ export class TerminalBridge {
           this.checkout.invalidate()
           // Exiting can unmount WebKit. Let queued writes reach it first.
           this.queueNotice(() => {
-            finishCommand(null)
+            finishCommand(claim?.code ?? null)
             if (!this.disposed) this.events.exit()
           })
         },

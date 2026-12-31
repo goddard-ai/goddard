@@ -18,7 +18,7 @@ export class TerminalSession {
   private opening: Promise<void> | undefined
   private closing: Promise<void> | undefined
   private unsubscribeConnection: (() => void) | undefined
-  private initialClaim = false
+  private awaitingTail = false
   // A reconnect can still be the first successful lookup of a saved shell.
   // Once the PTY responds, losing it means exit, never a replacement.
   private restorePending = false
@@ -40,6 +40,8 @@ export class TerminalSession {
     private readonly cwd: string,
     private readonly events: {
       output: (bytes: Uint8Array, replay: boolean) => void
+      drained?: (bytes: Uint8Array) => void
+      reattached?: () => void
       commandStarted?: () => void
       commandStartFailed?: () => void
       exit: () => void
@@ -68,7 +70,7 @@ export class TerminalSession {
           this.disconnected = true
           this.resetConnection()
           if (!this.opening) return
-          this.initialClaim = false
+          this.awaitingTail = false
           // A lost acknowledgement does not undo a daemon tail drain.
           // Finish this batch before a second claim can supply its own tail.
           this.flushReplay()
@@ -105,7 +107,7 @@ export class TerminalSession {
       return Promise.reject(cause)
     }
     this.size = { cols, rows }
-    this.initialClaim = this.resume
+    this.awaitingTail = this.resume
     this.restorePending = this.resume && !this.command
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
       if (this.disposed || this.exited) return
@@ -117,12 +119,14 @@ export class TerminalSession {
           const bytes = new Uint8Array(raw.length)
           for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
           this.restorePending = false
+          const replay = this.awaitingTail
+          if (replay) {
+            this.awaitingTail = false
+            this.events.drained?.(bytes)
+          }
           if (this.replayBuffer) this.replayBuffer.push(bytes)
           else {
-            const replay = this.initialClaim
-            if (this.initialClaim) {
-              this.initialClaim = false
-            } else this.replay.observe(bytes)
+            if (!replay) this.replay.observe(bytes)
             this.events.output(bytes, replay)
           }
         } catch {
@@ -151,8 +155,8 @@ export class TerminalSession {
         this.id,
       )
       .then((response) => {
-        if (this.initialClaim && openingEpoch === this.connectionEpoch) {
-          this.initialClaim = false
+        if (this.awaitingTail && openingEpoch === this.connectionEpoch) {
+          this.awaitingTail = false
         }
         if (response.type !== 'ack')
           throw new Error(
@@ -161,7 +165,10 @@ export class TerminalSession {
               : 'The daemon did not confirm terminal startup.',
           )
         this.restorePending = false
-        if (openingEpoch === this.connectionEpoch) this.attachedEpoch = openingEpoch
+        if (openingEpoch === this.connectionEpoch) {
+          this.attachedEpoch = openingEpoch
+          if (this.resume && !this.disposed) this.events.reattached?.()
+        }
         if (!this.resume && this.command && !this.disposed) this.events.commandStarted?.()
       })
       .catch((cause) => {
@@ -306,6 +313,7 @@ export class TerminalSession {
     const epoch = this.connectionEpoch
     const buffer: ReplayFrame[] = []
     this.replayBuffer = buffer
+    this.awaitingTail = true
     try {
       const response = await this.client.request(
         { type: 'resizeTerminal', ...this.size },
@@ -314,12 +322,14 @@ export class TerminalSession {
       )
       if (response.type !== 'ack') throw new Error('The daemon could not reconnect the terminal.')
       if (this.disposed || this.connectionEpoch !== epoch) return
+      this.awaitingTail = false
       this.restorePending = false
       const { reset, skip } = this.replay.consume(buffer.find((frame) => typeof frame !== 'string'))
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
       this.flushReplay(skip)
       this.attachedEpoch = epoch
+      this.events.reattached?.()
       if (this.claimError && !this.disposed && !this.exited) {
         this.events.recovered?.(this.claimError)
         this.claimError = undefined

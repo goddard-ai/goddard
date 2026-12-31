@@ -1,0 +1,1 @@
+- Remote command terminals now keep the exit status when an SSH reconnect splits the completion message across renderers.

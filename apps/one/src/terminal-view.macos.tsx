@@ -1,3 +1,4 @@
+import type { CommandClaim } from './terminal-title'
 import { isFontAction } from './desktop-font'
 import type { DesktopTerminal } from './terminal-layout'
 import { recordOperation } from './action-journal'
@@ -46,6 +47,7 @@ export function TerminalView({
   localFiles = false,
   command,
   commandTerminal,
+  commandClaim,
   syncCommand,
   cwd,
   active,
@@ -89,6 +91,7 @@ export function TerminalView({
   localFiles?: boolean
   command?: CustomCommand
   commandTerminal?: boolean
+  commandClaim?: CommandClaim
   syncCommand?: boolean
   cwd: string
   active: boolean
@@ -112,7 +115,7 @@ export function TerminalView({
   onOpenServer?: (inTab: boolean) => void
   onTitle: (title: string) => void
   onShellEvent: (event: TerminalShellEvent) => void
-  onCommandFinished?: (code: number | null) => void
+  onCommandFinished?: (code: number | null) => void | false
   commandPreview?: DesktopTerminal['commandPreview']
   previewVisible?: boolean
   onMissing: (directory: string) => void
@@ -388,6 +391,7 @@ export function TerminalView({
             }
             callbacks.current.onShellEvent(event)
           },
+          commandClaim,
           commandTail: refreshTail,
           commandFinished: (code) => callbacks.current.onCommandFinished?.(code),
           commandRun: (action) => {
@@ -652,7 +656,7 @@ export function TerminalView({
         )
       else callbacks.current.onDisposed(!started.current)
     }
-  }, [client, id, owner, cwd, command, commandTerminal, syncCommand, commandReviews])
+  }, [client, id, owner, cwd, command, commandTerminal, commandClaim, syncCommand, commandReviews])
 
   return view ? (
     <>

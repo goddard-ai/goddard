@@ -447,10 +447,11 @@ export function RemoteTerminalDock({
                   onShellEvent={(event) => {
                     pane.shell = applyTerminalShellEvent(pane.shell, event)
                   }}
+                  commandClaim={dock.commandClaim(id)}
                   commandPreview={dock.commandPreview(id)}
                   previewVisible={layout?.remoteCommandId === id}
                   onCommandFinished={code => {
-                    if (!git.current()) return
+                    if (!git.current()) return false
                     const result = dock.finishCommand(id, code)
                     if (!result) return
                     layout?.remoteCommandFinished(id, result.command, code, result.preview)

@@ -1,6 +1,7 @@
 // waku-exec retains the last 256 KiB written since the last channel claim.
 // Keep the same bounded byte window, including partial UTF-8 and VT sequences.
-const limit = 256 * 1024
+export const terminalTailLimit = 256 * 1024
+const limit = terminalTailLimit
 export class TerminalReplay {
   private bytes = new Uint8Array(0)
   private offset = 0

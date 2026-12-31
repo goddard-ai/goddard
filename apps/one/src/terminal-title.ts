@@ -1,3 +1,5 @@
+import { terminalTailLimit } from './terminal-replay'
+
 export type TerminalTitleEvent =
   | { type: 'title'; title: string }
   | { type: 'cwd'; path: string }
@@ -50,6 +52,25 @@ export class TerminalTitleParser {
     }
   }
 
+  // Only carry an incomplete command sentinel between SSH renderers. Never
+  // retain ordinary output, titles, paths or shell commands in the dock.
+  commandPrefix(): Uint8Array {
+    if (this.state === 'escape') return Uint8Array.of(27)
+    if (this.state === 'text' || this.overflow || this.bytes.length > 48) return new Uint8Array()
+    const value = String.fromCharCode(...this.bytes)
+    const possible = ['2;', '0;'].some((channel) =>
+      ['goddard-command-exit:', 'waku-command-exit:'].some((marker) => {
+        const start = channel + marker
+        return (
+          start.startsWith(value) ||
+          (value.startsWith(start) && /^\s*[+-]?\d{0,10}\s*$/.test(value.slice(start.length)))
+        )
+      }),
+    )
+    if (!possible) return new Uint8Array()
+    return Uint8Array.of(27, 93, ...this.bytes, ...(this.state === 'osc-escape' ? [27] : []))
+  }
+
   private append(byte: number): void {
     if (this.bytes.length < 8192) this.bytes.push(byte)
     else this.overflow = true
@@ -72,4 +93,19 @@ export class TerminalTitleParser {
     }
     this.emit({ type: 'title', title: value })
   }
+}
+
+// The daemon drains its tail on each claim. Live output still belongs to
+// the next tail, so checkpoint only bytes delivered by the claim itself.
+export type CommandClaim = { prefix: Uint8Array; code?: number; reported?: boolean }
+
+export function observeCommandClaim(claim: CommandClaim, bytes: Uint8Array) {
+  if (claim.reported || claim.code !== undefined) return
+  const parser = new TerminalTitleParser((event) => {
+    if (event.type === 'command-exit') claim.code ??= event.code
+  })
+  // A full window may have dropped bytes between the two fragments.
+  if (bytes.length < terminalTailLimit) parser.write(claim.prefix)
+  parser.write(bytes)
+  claim.prefix = claim.code === undefined ? parser.commandPrefix() : new Uint8Array()
 }

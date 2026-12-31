@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { TerminalTitleParser, type TerminalTitleEvent } from './terminal-title'
+import { terminalTailLimit } from './terminal-replay'
+import { observeCommandClaim, TerminalTitleParser, type TerminalTitleEvent, type CommandClaim } from './terminal-title'
 
 test('reads UTF-8 titles and shell reports across arbitrary PTY chunk boundaries', () => {
   const events: TerminalTitleEvent[] = []
@@ -29,4 +30,24 @@ test('oversized or interrupted titles cannot leak into the next report', () => {
   parser.reset()
   parser.write(encoder.encode('\x1b]2;valid\x07'))
   expect(events).toEqual([{ type: 'title', title: 'valid' }])
+})
+
+test('remote command checkpoints keep only partial status reports and reject discontinuous tails', () => {
+  const encode = (value: string) => new TextEncoder().encode(value)
+  const claim: CommandClaim = { prefix: new Uint8Array() }
+  for (const input of ['private output', '\x1b]2;private title', '\x1b]2;goddard-shell:cwd:/private']) {
+    observeCommandClaim(claim, encode(input))
+    expect(claim.prefix).toHaveLength(0)
+  }
+  observeCommandClaim(claim, encode('\x1b]2;goddard-command-exit:'))
+  const truncated = new Uint8Array(terminalTailLimit)
+  truncated.set(encode('0\x07'))
+  observeCommandClaim(claim, truncated)
+  expect(claim.code).toBeUndefined()
+  for (const part of ['\x1b]0;wa', 'ku-command-exit:', '0', '\x07'])
+    observeCommandClaim(claim, encode(part))
+  expect(claim.code).toBe(0)
+  expect(claim.prefix).toHaveLength(0)
+  observeCommandClaim(claim, encode('\x1b]2;goddard-command-exit:9\x07'))
+  expect(claim.code).toBe(0)
 })

@@ -332,6 +332,10 @@ test('restored remote commands keep their name and icon without saving live outp
   const unnamed = dock.runSavedCommand({ ...command, id: crypto.randomUUID(), name: null })!
   named.started = unnamed.started = true
   dock.commandPreview(named.id)!.text = 'private-output'
+  const claim = dock.commandClaim(named.id)!
+  expect(claim).toBeDefined()
+  expect(dock.commandClaim(unnamed.id)).not.toBe(claim)
+  claim.prefix = new TextEncoder().encode('private-sentinel')
   unnamed.title = 'dynamic-title'
   let raw = ''
   const storage = {
@@ -339,7 +343,7 @@ test('restored remote commands keep their name and icon without saving live outp
     setItem: (_key: string, value: string) => { raw = value },
   } as Storage
   dock.saveLayout(storage, 'transport')
-  for (const text of ['private-output', 'private-script', '/private/shell', 'dynamic-title', command.id])
+  for (const text of ['private-sentinel', 'private-output', 'private-script', '/private/shell', 'dynamic-title', command.id])
     expect(raw).not.toContain(text)
   for (let i = 0; i < 2; i++) {
     const next = remoteDock({}, 'task', '/repo')
@@ -405,6 +409,7 @@ test('background saved commands preserve focus, settle once, and reveal failures
   expect(dock.state.selected).toBe(selected)
   dock.close(success.id)
   expect(dock.commandPreview(success.id)).toBeUndefined()
+  expect(dock.commandClaim(success.id)).toBeUndefined()
   dock.state.visible = false
   const failure = dock.runSavedCommand(command)!
   expect(dock.state.visible).toBe(false)
