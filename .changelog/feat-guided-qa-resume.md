@@ -1,0 +1,1 @@
+- Return to the Guided QA checklist and resume the same check while its target is still verified.

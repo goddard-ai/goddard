@@ -458,21 +458,32 @@ impl Waku {
                 let action = match &request.action {
                     Action::Start(check, kind) => {
                         let key = wire_key(check);
-                        qa.controller.preparing = Some(key.clone());
-                        if let Some(attempt) = snapshot
-                            .attempt
-                            .as_ref()
-                            .filter(|attempt| attempt.key.check == key)
-                            && *kind == ui::StartKind::Restart
-                        {
-                            ReviewAction::Restart {
-                                attempt: attempt.key.clone(),
-                                target_id: Uuid::new_v4(),
+                        match kind {
+                            ui::StartKind::Start => {
+                                qa.controller.preparing = Some(key.clone());
+                                ReviewAction::Start {
+                                    check: key,
+                                    target_id: Uuid::new_v4(),
+                                }
                             }
-                        } else {
-                            ReviewAction::Start {
-                                check: key,
-                                target_id: Uuid::new_v4(),
+                            ui::StartKind::Resume | ui::StartKind::Restart => {
+                                let Some(attempt) = snapshot.attempt.as_ref().filter(|attempt| {
+                                    attempt.key.check == key
+                                        && attempt.phase == AttemptPhase::Paused
+                                }) else {
+                                    return;
+                                };
+                                if *kind == ui::StartKind::Resume {
+                                    ReviewAction::Resume {
+                                        attempt: attempt.key.clone(),
+                                    }
+                                } else {
+                                    qa.controller.preparing = Some(key);
+                                    ReviewAction::Restart {
+                                        attempt: attempt.key.clone(),
+                                        target_id: Uuid::new_v4(),
+                                    }
+                                }
                             }
                         }
                     }
@@ -497,7 +508,7 @@ impl Waku {
                             self.republish_guided_review(window, cx);
                             return;
                         }
-                        ReviewAction::LeaveCheck {
+                        ReviewAction::Pause {
                             attempt: attempt_by_id(attempt),
                         }
                     }
@@ -1083,10 +1094,14 @@ fn present(view: &GuidedQaView) -> ui::Snapshot {
         checks: snapshot.checks.iter().map(|check| {
             let definition = &check.definition;
             let state = match &check.status {
-                CheckStatus::Ready | CheckStatus::RetestRequired { .. } if paused.is_some_and(|attempt| attempt.key.check == definition.key) =>
-                    ui::CheckState::Runnable(ui::StartKind::Restart),
-                CheckStatus::Ready | CheckStatus::RetestRequired { .. } =>
-                    ui::CheckState::Runnable(ui::StartKind::Start),
+                CheckStatus::Ready | CheckStatus::RetestRequired { .. } => {
+                    let kind = match paused.filter(|attempt| attempt.key.check == definition.key) {
+                        Some(attempt) if attempt.ready.is_some() => ui::StartKind::Resume,
+                        Some(_) => ui::StartKind::Restart,
+                        None => ui::StartKind::Start,
+                    };
+                    ui::CheckState::Runnable(kind)
+                }
                 CheckStatus::Deferred { reason } => ui::CheckState::Deferred(reason.clone().unwrap_or_else(|| "Deferred for later".into())),
                 CheckStatus::Blocked { prerequisites } => ui::CheckState::Blocked(format!("Waiting for {}", prerequisites.join(", "))),
                 CheckStatus::SetupBlocked { reason, .. } => ui::CheckState::SetupBlocked(reason.clone()),

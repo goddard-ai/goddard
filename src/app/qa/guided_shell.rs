@@ -8,6 +8,20 @@ use std::rc::Rc;
 
 use gpui::{AnyView, EventEmitter, FocusHandle, ListAlignment, ListState, list};
 
+pub(super) fn navigate_tab(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
+    let mut modifiers = event.keystroke.modifiers;
+    let backwards = std::mem::take(&mut modifiers.shift);
+    if event.keystroke.key != "tab" || modifiers.modified() {
+        return;
+    }
+    if backwards {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    cx.stop_propagation();
+}
+
 #[derive(Clone)]
 pub(super) enum Action {
     Start(CheckKey, StartKind),
@@ -75,7 +89,7 @@ impl GuidedShell {
             selectable: Vec::new(),
             list: ListState::new(0, ListAlignment::Top, px(280.)),
             results_list: ListState::new(0, ListAlignment::Top, px(280.)),
-            list_focus: cx.focus_handle(),
+            list_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             detail_focus: cx.focus_handle(),
             passed: 0,
             all_passed: false,
@@ -817,5 +831,116 @@ impl Render for GuidedShell {
             .children(self.snapshot.notice.clone())
             .child(body)
             .child(footer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    struct ReviewWindow(Entity<GuidedShell>);
+
+    impl Render for ReviewWindow {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("guided-qa-test")
+                .size_full()
+                .flex()
+                .flex_col()
+                .on_key_down(navigate_tab)
+                .child(self.0.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn keyboard_returns_to_the_checklist_and_uses_the_current_check_action(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let check = CheckKey {
+            id: "pin-atlas".into(),
+            version: 1,
+        };
+        let attempt = Attempt {
+            id: Uuid::new_v4(),
+            check: check.clone(),
+        };
+        let snapshot = |phase, kind| Snapshot {
+            scope: ReviewScope {
+                session: Uuid::nil(),
+                revision: "reviewed".into(),
+                manifest: Some("checklist".into()),
+            },
+            checks: vec![Check {
+                key: check.clone(),
+                group: "Projects".into(),
+                title: "Pin Atlas".into(),
+                instruction: "Pin Atlas to move it to the top".into(),
+                has_report: false,
+                has_draft: false,
+                state: CheckState::Runnable(kind),
+            }],
+            phase,
+            notice: None,
+            destination: "ready".into(),
+            promotion: None,
+            can_refresh: false,
+        };
+        let requests = Rc::new(RefCell::new(Vec::<Action>::new()));
+        let captured = requests.clone();
+        let (window_view, cx) = cx.add_window_view(|window, cx| {
+            let shell =
+                cx.new(|cx| GuidedShell::new(snapshot(Phase::Checklist, StartKind::Start), cx));
+            cx.subscribe(&shell, move |_, _, request: &Request, _| {
+                captured.borrow_mut().push(request.action.clone());
+            })
+            .detach();
+            shell.update(cx, |shell, cx| shell.focus_content(window, cx));
+            ReviewWindow(shell)
+        });
+        let shell = cx.read(|app| window_view.read(app).0.clone());
+
+        cx.simulate_keystrokes("enter");
+        assert!(requests.borrow().is_empty());
+        cx.simulate_keystrokes("down enter");
+        assert!(matches!(
+            requests.borrow_mut().pop(),
+            Some(Action::Start(key, StartKind::Start)) if key == check
+        ));
+
+        for kind in [StartKind::Resume, StartKind::Restart] {
+            cx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.update_review(
+                        snapshot(Phase::Decide(attempt.clone()), kind),
+                        Update::Settled,
+                        true,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.simulate_keystrokes("tab tab tab tab tab enter");
+            assert!(matches!(
+                requests.borrow_mut().pop(),
+                Some(Action::Pause(active)) if active == attempt
+            ));
+            cx.update(|window, app| {
+                shell.update(app, |shell, cx| {
+                    shell.update_review(
+                        snapshot(Phase::Checklist, kind),
+                        Update::Settled,
+                        true,
+                        window,
+                        cx,
+                    );
+                });
+            });
+            cx.simulate_keystrokes("enter");
+            assert!(matches!(
+                requests.borrow_mut().pop(),
+                Some(Action::Start(key, requested)) if key == check && requested == kind
+            ));
+        }
     }
 }
