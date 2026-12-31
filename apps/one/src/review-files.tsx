@@ -24,6 +24,7 @@ import {
   reviewDirectories,
   reviewCursorIndex,
   reviewTreeRows,
+  initialReviewFilter,
   initialReviewSelection,
   reviewSelectionIndex,
   reviewTreeKey,
@@ -99,16 +100,7 @@ export function ReviewFiles({
     initialReviewSelection(files, initialPath, anchor ?? initialSelection),
   )
   const [jump, setJump] = useState(0)
-  const [filter, setFilter] = useState(() => {
-    const savedFilter = initialFilter ?? ''
-    if (
-      initialPath &&
-      files.some((file) => file.label === initialPath) &&
-      !initialPath.toLowerCase().includes(savedFilter.trim().toLowerCase())
-    )
-      return ''
-    return savedFilter
-  })
+  const [filter, setFilter] = useState(() => initialReviewFilter(files, initialPath, initialFilter))
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0, content: 0 })
   const [restoreScroll] = useState(() => reviewTreeScroll(initialTreeOffset ?? 0))
@@ -192,7 +184,7 @@ export function ReviewFiles({
     row: ReviewTreeRow,
     index: number,
   ) {
-    const target = reviewTreeKey(rows, index, event.key, !!filter.trim())
+    const target = reviewTreeKey(rows, index, event.key)
     if (target === null) return
     if (target === 'activate') activate(row)
     event.preventDefault()

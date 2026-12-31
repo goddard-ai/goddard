@@ -1,0 +1,1 @@
+- In One, the changed-files tree now matches desktop filename ordering, filtering and Left Arrow behavior in filtered folders.

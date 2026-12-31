@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  initialReviewFilter,
   reconcileReviewDirectories,
   reviewDirectories,
   reviewCursorIndex,
@@ -79,7 +80,7 @@ test('duplicate file sections jump independently and refresh falls back by path'
 })
 test('tree navigation keeps the cursor distinct from activation and respects filter expansion', () => {
   const rows = reviewTreeRows(files, reviewDirectories(files), '')
-  const key = (index: number, value: string) => reviewTreeKey(rows, index, value, false)
+  const key = (index: number, value: string) => reviewTreeKey(rows, index, value)
   expect(key(0, 'ArrowUp')).toBe(0)
   expect(key(1, 'ArrowRight')).toBe(2)
   expect(key(2, 'ArrowLeft')).toBe('activate')
@@ -91,11 +92,10 @@ test('tree navigation keeps the cursor distinct from activation and respects fil
   expect(key(3, 'Enter')).toBe('activate')
   expect(key(3, ' ')).toBe('activate')
   expect(key(3, 'Tab')).toBeNull()
-  expect(reviewTreeKey(rows, 2, 'ArrowLeft', true)).toBe(1)
-  expect(reviewTreeKey(reviewTreeRows(files, new Set(), ''), 1, 'ArrowRight', false)).toBe(
+  expect(reviewTreeKey(reviewTreeRows(files, new Set(), ''), 1, 'ArrowRight')).toBe(
     'activate',
   )
-  expect(reviewTreeKey([], 0, 'ArrowDown', false)).toBeNull()
+  expect(reviewTreeKey([], 0, 'ArrowDown')).toBeNull()
 })
 
 test('moving the tree cursor scrolls only far enough to reveal a clipped row', () => {
@@ -118,4 +118,26 @@ test('restore a scrolled tree once both dimensions arrive and clamp after a divi
   expect(reviewTreeScroll(348.5)(400, 700)).toBe(300)
   expect(reviewTreeScroll(100)(400, 300)).toBe(0)
   expect(reviewTreeScroll(0)(400, 700)).toBeNull()
+})
+
+test('review paths use Rust ASCII folding and Unicode scalar order without mixing directories', () => {
+  const files = ['ä/b.ts', 'Ä/c.ts', 'Ä/a.ts', '𐀀.ts', '\uE000.ts', 'README', 'readme']
+    .map((label) => ({ label, patch: label }))
+  const expanded = reviewDirectories(files)
+  const rows = reviewTreeRows(files, expanded, '')
+  expect(rows.map((row) => row.name)).toEqual([
+    'README', 'readme', 'Ä', 'a.ts', 'c.ts', 'ä', 'b.ts', '\uE000.ts', '𐀀.ts',
+  ])
+  expect(reviewTreeRows(files, expanded, '  Ä/  ').map((row) => row.name))
+    .toEqual(['Ä', 'a.ts', 'c.ts'])
+  expect(reviewTreeKey(rows, 4, 'ArrowLeft')).toBe(2)
+  expect(initialReviewFilter(files, 'ä/b.ts', 'Ä/')).toBe('')
+  expect(initialReviewFilter(files, 'Ä/a.ts', '  Ä/A  ')).toBe('  Ä/A  ')
+  expect(initialReviewFilter(files, 'missing', 'Ä/')).toBe('Ä/')
+})
+
+test('Left on a filtered directory toggles its saved expansion without moving to its parent', () => {
+  const rows = reviewTreeRows(files, new Set(), 'MAIN')
+  expect(rows[1]).toMatchObject({ name: 'app', expanded: true })
+  expect(reviewTreeKey(rows, 1, 'ArrowLeft')).toBe('activate')
 })

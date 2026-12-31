@@ -43,20 +43,42 @@ export function reviewDirectories(files: readonly ReviewFile[]): Set<string> {
   return result
 }
 
+// Match review_diff_tree_rows in the Rust desktop. Unicode case folding
+// can interleave children of distinct directories on case-sensitive hosts.
+function reviewPathKey(path: string) {
+  return path.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+}
+
+export function initialReviewFilter(
+  files: readonly ReviewFile[],
+  path: string | null | undefined,
+  saved = '',
+) {
+  if (path && files.some((file) => file.label === path) &&
+      !reviewPathKey(path).includes(reviewPathKey(saved.trim()))) return ''
+  return saved
+}
+
+// Rust compares UTF-8 paths in scalar order. JS compares UTF-16 code units.
+function comparePaths(left: string, right: string) {
+  const length = Math.min(left.length, right.length)
+  for (let i = 0; i < length; i++) {
+    const difference = left.codePointAt(i)! - right.codePointAt(i)!
+    if (difference) return difference
+  }
+  return left.length - right.length
+}
+
 export function reviewTreeRows(
   files: readonly ReviewFile[],
   expanded: ReadonlySet<string>,
   query: string,
 ): ReviewTreeRow[] {
-  const filter = query.trim().toLowerCase()
+  const filter = reviewPathKey(query.trim())
   const indexes = files
-    .map((file, index) => ({ file, index }))
-    .filter(({ file }) => !filter || file.label.toLowerCase().includes(filter))
-  indexes.sort((a, b) => {
-    const left = a.file.label.toLowerCase()
-    const right = b.file.label.toLowerCase()
-    return left < right ? -1 : left > right ? 1 : 0
-  })
+    .map((file, index) => ({ file, index, key: reviewPathKey(file.label) }))
+    .filter(({ key }) => !filter || key.includes(filter))
+  indexes.sort((a, b) => comparePaths(a.key, b.key))
   const rows: ReviewTreeRow[] = []
   const occurrences = new Map<string, number>()
   const seen = new Set<string>()
@@ -129,7 +151,6 @@ export function reviewTreeKey(
   rows: readonly ReviewTreeRow[],
   index: number,
   key: string,
-  filtering: boolean,
 ) {
   const row = rows[index]
   if (!row) return null
@@ -146,7 +167,7 @@ export function reviewTreeKey(
     case 'End':
       return rows.length - 1
     case 'ArrowLeft':
-      if (row.kind === 'directory' && row.expanded && !filtering) return 'activate'
+      if (row.kind === 'directory' && row.expanded) return 'activate'
       for (let i = index - 1; i >= 0; i--) {
         const parent = rows[i]!
         if (parent.kind === 'directory' && parent.depth < row.depth) return i
