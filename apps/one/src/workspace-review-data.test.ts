@@ -303,3 +303,27 @@ test('retains complete sections including binary and rename-only files', async (
   ])
   expect(await splitReviewPatch(first, () => false)).toBeNull()
 })
+
+test('superseded checkpoint reads cannot publish a turn or start a full history load', async () => {
+  const turn = { id: 'old', turn_count: 2, checkpoint: { status: 'ready' } }
+  for (const mode of ['ready', 'ambiguous', 'legacy']) {
+    const calls: string[] = []
+    let active = true
+    const client = {
+      transcriptWindowsAvailable: mode !== 'legacy',
+      async request({ type }: { type: string }) {
+        calls.push(type)
+        if (type === 'hydrateSession')
+          return { type: 'session', session: { id: 'task', turns: [turn] } }
+        return {
+          type: 'transcriptWindow',
+          window: { sessionId: 'task', turns: mode === 'ready' ? [turn] : [] },
+        }
+      },
+    } as unknown as WakuClient
+    const result = readLatestReviewTurn(client, 'task', () => active)
+    active = false
+    expect(await result).toBeNull()
+    expect(calls).toEqual([mode === 'legacy' ? 'hydrateSession' : 'readTranscriptWindow'])
+  }
+})

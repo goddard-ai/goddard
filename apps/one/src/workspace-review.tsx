@@ -6,7 +6,7 @@ import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import { loadReviewPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
-import { useContext, useCallback, useEffect, useState } from 'react'
+import { useContext, useCallback, useEffect, useMemo, useState } from 'react'
 import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
 import type { ReviewScrollAnchor } from './review-scroll'
 import { ReviewFiles } from './review-files'
@@ -93,28 +93,39 @@ export function WorkspaceReview({
   } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
-  const [lastTurn, setLastTurn] = useState<LastTurnReviewSource | null>(null)
-  const [turnError, setTurnError] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
   const [turnRetry, setTurnRetry] = useState(0)
+  // A selected checkpoint stays pinned, but only a fresh lookup can label
+  // it Last turn or offer it as the latest checkpoint in the source menu.
+  const turnScope = useMemo(
+    () => ({ client, taskId, revision, refresh, turnRetry }),
+    [client, taskId, revision, refresh, turnRetry],
+  )
+  const [checkpoint, setCheckpoint] = useState<{
+    scope: typeof turnScope
+    turn: LastTurnReviewSource | null
+    error: string | null
+  } | null>(null)
+  const latest = checkpoint?.scope === turnScope ? checkpoint : null
   useEffect(() => {
     let active = true
-    setTurnError(null)
-    void readLatestReviewTurn(client, taskId).then(
+    void readLatestReviewTurn(turnScope.client, turnScope.taskId, () => active).then(
       (turn) => {
-        if (active) setLastTurn(turn)
+        if (active) setCheckpoint({ scope: turnScope, turn, error: null })
       },
       (cause) => {
-        if (active) {
-          setLastTurn(null)
-          setTurnError(cause instanceof Error ? cause.message : 'Could not load task checkpoints.')
-        }
+        if (!active) return
+        setCheckpoint({
+          scope: turnScope,
+          turn: null,
+          error: cause instanceof Error ? cause.message : 'Could not load task checkpoints.',
+        })
       },
     )
     return () => {
       active = false
     }
-  }, [client, taskId, revision, refresh, turnRetry])
+  }, [turnScope])
   const current =
     data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
       ? data
@@ -181,7 +192,7 @@ export function WorkspaceReview({
     <section className={styles.panel} aria-label={desktopText(locale, 'transcript.review_changes')}>
       <ReviewToolbar
         source={source}
-        latest={lastTurn}
+        latest={latest?.turn ?? null}
         numstat={current?.reviewed.data.numstat ?? ''}
         truncated={!!current?.truncated}
         loading={loading}
@@ -201,9 +212,9 @@ export function WorkspaceReview({
           setSource(next)
         }}
       />
-      {turnError && (
+      {latest?.error && (
         <p role="alert">
-          {turnError}{' '}
+          {latest.error}{' '}
           <button type="button" onClick={() => setTurnRetry((value) => value + 1)}>
             {desktopText(locale, 'common.retry')}
           </button>

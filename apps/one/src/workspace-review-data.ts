@@ -66,6 +66,7 @@ export function latestReviewTurn(task: AgentSession): LastTurnReviewSource | nul
 export async function readLatestReviewTurn(
   client: WakuClient,
   taskId: string,
+  active: () => boolean = () => true,
 ): Promise<LastTurnReviewSource | null> {
   if (client.transcriptWindowsAvailable) {
     const response = await client.request({
@@ -78,6 +79,7 @@ export async function readLatestReviewTurn(
         deferNavigation: true,
       },
     })
+    if (!active()) return null
     if (
       response.type !== 'transcriptWindow' ||
       response.window.sessionId !== taskId ||
@@ -95,6 +97,7 @@ export async function readLatestReviewTurn(
     }
   }
   const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
+  if (!active()) return null
   if (
     response.type !== 'session' ||
     !response.session ||

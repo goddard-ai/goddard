@@ -1,0 +1,1 @@
+- In One, the review menu waits for the latest checkpoint before offering Last Turn after a refresh. The selected patch stays open under its turn number.
