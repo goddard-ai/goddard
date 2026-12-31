@@ -117,6 +117,48 @@ fn goose_rejects_wrong_executable_and_provider_before_spawn() {
 }
 
 #[test]
+fn fx_requires_the_selected_account_to_advertise_the_requested_model() {
+    for model in ["vendor/model-b", "vendor/missing", "missing"] {
+        let fixture = Fixture::new();
+        let binary = fixture.root.join("fx");
+        std::fs::rename(&fixture.binary, &binary).unwrap();
+        let (sink, rx) = sync_channel(16);
+        let session = AcpFactory::fx(binary.canonicalize().unwrap()).spawn(SessionContext {
+            session_id: Uuid::new_v4(),
+            generation: 1,
+            namespace: "fx-test".into(),
+            adapter: "fx".into(),
+            launch: json!({"cwd":fixture.root,"binary":binary,"runtimeMode":"ask"}),
+            requested: RequestedConfig {
+                provider: Some("fx".into()),
+                model: Some(model.into()),
+                ..Default::default()
+            },
+            sink,
+        });
+        let writes =
+            std::fs::read_to_string(fixture.root.join("config-writes")).unwrap_or_default();
+        if model == "vendor/model-b" {
+            let mut handle = session.unwrap();
+            assert_eq!(writes.lines().count(), 2);
+            assert!(matches!(recv(&rx), ProviderEvent::SessionLive));
+            assert!(
+                matches!(recv(&rx), ProviderEvent::ConfigActivated { effective, .. } if effective.model.as_deref() == Some(model))
+            );
+            handle.terminate();
+        } else {
+            assert!(session.is_err());
+            assert!(
+                !rx.try_iter()
+                    .any(|event| matches!(event, ProviderEvent::SessionLive))
+            );
+            assert_eq!(writes.lines().count(), usize::from(model.contains('/')));
+            assert!(!writes.contains("missing"));
+        }
+    }
+}
+
+#[test]
 fn droid_requires_the_advertised_access_mode_before_session_live() {
     for (mode, expected) in [
         ("normal", "Normal"),

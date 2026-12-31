@@ -120,7 +120,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	}
 	var launch map[string]any
 	switch opts.Provider {
-	case "devin", "goose", "droid":
+	case "devin", "goose", "droid", "fx":
 		if opts.CodexMCP.Configured() {
 			return nil, errors.New("Codex stdio servers require the Codex adapter")
 		}
@@ -132,6 +132,11 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			}
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
+		}
+		if opts.Provider == "fx" {
+			// Several permission policies share Fx's native code mode. Preserve
+			// the exact selection for reattachment and automatic approvals.
+			launch["runtimeMode"] = opts.Mode
 		}
 		if opts.Provider != "devin" {
 			if !filepath.IsAbs(opts.Binary) {
@@ -188,7 +193,7 @@ func StableProviderSupported(provider string) bool {
 	return provider == "codex" || stableACPProvider(provider)
 }
 
-func stableACPProvider(provider string) bool { return oneOf(provider, "devin", "goose", "droid") }
+func stableACPProvider(provider string) bool { return oneOf(provider, "devin", "goose", "droid", "fx") }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
 // creating its task or checkout. Admission still checks the saved selection.
@@ -197,6 +202,11 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
+	case "fx":
+		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
+			return errors.New("unsupported Fx access mode")
+		}
+		return nil
 	case "droid":
 		_, err := droidAccessMode(mode)
 		return err

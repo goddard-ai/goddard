@@ -11,8 +11,8 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// Read-only agent commands always prefer a single use grant. Droid's
-// native review modes still send escalations to the user. Only its explicit
+// Read-only agent commands always prefer a single use grant. Droid and Fx
+// native review modes still send escalations to the user. Only explicit
 // full access mode may automatically answer other tool approvals.
 func automaticApproval(provider, mode string, opening json.RawMessage) (string, json.RawMessage, bool) {
 	env, err := strictFields(opening, "event")
@@ -38,13 +38,13 @@ func automaticApproval(provider, mode string, opening json.RawMessage) (string, 
 			return "", nil, false
 		}
 		return *id, json.RawMessage(`{"decision":"accept"}`), true
-	case "devin", "goose", "droid":
+	case "devin", "goose", "droid", "fx":
 		var tool map[string]json.RawMessage
 		if json.Unmarshal(subject["toolCall"], &tool) != nil || tool == nil {
 			return "", nil, false
 		}
 		readonly := jsonString(tool["kind"]) == "execute" && json.Unmarshal(tool["rawInput"], &input) == nil && stableReadonlyAgentInput(input)
-		full := provider == "droid" && mode == "fullAccess"
+		full := oneOf(provider, "droid", "fx") && mode == "fullAccess"
 		if !readonly && !full {
 			return "", nil, false
 		}
@@ -179,13 +179,13 @@ func (a *ManagedStableAttachment) resolveAutomaticApprovals(ctx context.Context,
 	if err = reconcileStableInventory(inventory, a.attachment.epoch, a.attachment.row, provider, nil, nil, true, &details, a.attachment.agentEvidence); err != nil {
 		return nil, err
 	}
-	if provider == "droid" {
+	if oneOf(provider, "droid", "fx") {
 		// Recheck both authorities under the write gate before releasing a reply.
 		live.mu.Lock()
 		savedMode := jsonString(live.sessions[a.taskID]["runtime_mode"])
 		live.mu.Unlock()
 		if savedMode != mode {
-			return nil, errors.New("Droid access mode changed during approval")
+			return nil, errors.New("ACP access mode changed during approval")
 		}
 		if err := validateStableLaunch(inventory, a.attachment.row, provider, mode); err != nil {
 			return nil, err

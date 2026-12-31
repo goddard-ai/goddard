@@ -14,6 +14,10 @@ config = [
     {"id":"thought_level", "name":"Effort", "category":"thought_level", "type":"select", "currentValue":"low", "options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]},
 ]
 
+fx = Path(sys.argv[0]).name == "fx"
+if fx:
+    config.insert(0, {"id":"provider", "name":"Provider", "category":"model", "type":"select", "currentValue":"subscription", "options":[{"value":"subscription","name":"Subscription"},{"value":"gateway","name":"Gateway"}]})
+
 droid = Path(sys.argv[0]).name == "droid"
 if droid:
     assert sys.argv[1:] == ["exec", "--output-format", "acp"]
@@ -36,6 +40,11 @@ for raw in sys.stdin:
         reply(request, {"protocolVersion": 1, "agentCapabilities": {"loadSession": False}, "authMethods": []})
     elif method == "session/new":
         session = {"sessionId": "original", "configOptions": config}
+        if fx:
+            session["modes"] = {
+                "currentModeId": "plan",
+                "availableModes": [{"id": name, "name": name} for name in ["plan", "ask", "code"]],
+            }
         if droid:
             session["modes"] = {
                 "currentModeId": "spec",
@@ -44,7 +53,7 @@ for raw in sys.stdin:
             }
         reply(request, session)
     elif method == "session/set_mode":
-        assert droid and request["params"]["sessionId"] == "original"
+        assert (droid or fx) and request["params"]["sessionId"] == "original"
         Path("access-mode").write_text(request["params"]["modeId"])
         if Path("reject-mode").exists():
             send({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32602, "message": "mode refused"}})
@@ -55,12 +64,19 @@ for raw in sys.stdin:
         Path("config-writes").open("a").write(json.dumps(params) + "\n")
         if params["value"] == "no-response":
             continue
+        if fx and params["configId"] == "provider":
+            assert params["value"] == "gateway"
+            config[1]["options"] = [{"value":"vendor/model-b","name":"B"}]
         if params["value"] != "ignored":
             for option in config:
                 if option["id"] == params["configId"]:
                     option["currentValue"] = params["value"]
         reply(request, {"configOptions": config})
     elif method == "session/prompt":
+        if fx:
+            assert Path("access-mode").read_text() == "ask"
+            update("[context] fixture preamble")
+            update("skill discovery warning: fixture preamble")
         if droid:
             assert Path("access-mode").read_text() == "Normal"
         prompt_count += 1

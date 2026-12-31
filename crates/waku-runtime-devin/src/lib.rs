@@ -49,6 +49,12 @@ impl AcpFactory {
             binary,
         }
     }
+    pub fn fx(binary: PathBuf) -> Self {
+        Self {
+            provider: "fx",
+            binary,
+        }
+    }
     pub fn droid(binary: PathBuf) -> Self {
         Self {
             provider: "droid",
@@ -99,6 +105,7 @@ struct Turn {
     id: Uuid,
     delivery: Uuid,
     started: bool,
+    produced_content: bool,
     cancel_requested: bool,
 }
 struct State {
@@ -185,6 +192,19 @@ impl AdapterFactory for AcpFactory {
                     Some(value.to_owned())
                 }
                 _ => return Err(SpawnError("Droid requires an explicit access mode".into())),
+            }
+        } else if self.provider == "fx" {
+            let mode = payload
+                .as_object_mut()
+                .and_then(|obj| obj.remove("runtimeMode"));
+            match mode.as_ref().and_then(Value::as_str) {
+                Some("ask") => Some("ask".into()),
+                Some("autoAcceptEdits" | "auto" | "fullAccess") => Some("code".into()),
+                _ => {
+                    return Err(SpawnError(
+                        "Fx requires an explicit permission policy".into(),
+                    ));
+                }
             }
         } else {
             None
@@ -325,6 +345,7 @@ impl AdapterHandle for AcpHandle {
                     id: *turn_id,
                     delivery: *delivery_id,
                     started: false,
+                    produced_content: false,
                     cancel_requested: false,
                 });
                 if self
@@ -738,6 +759,12 @@ fn config_option<'a>(
     options: &'a [SessionConfigOption],
     model: bool,
 ) -> Option<&'a SessionConfigOption> {
+    if model && provider == "fx" {
+        return options.iter().find(|option| {
+            option.category == Some(SessionConfigOptionCategory::Model)
+                && option.id.to_string().eq_ignore_ascii_case("model")
+        });
+    }
     let names: &[&str] = if model {
         &["model", "models"]
     } else if provider == "droid" {
@@ -760,6 +787,40 @@ fn config_option<'a>(
         })
 }
 
+fn offers(option: &SessionConfigOption, value: &str) -> bool {
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return false;
+    };
+    match &select.options {
+        SessionConfigSelectOptions::Ungrouped(values) => {
+            values.iter().any(|o| o.value.to_string() == value)
+        }
+        SessionConfigSelectOptions::Grouped(groups) => groups
+            .iter()
+            .any(|g| g.options.iter().any(|o| o.value.to_string() == value)),
+        _ => false,
+    }
+}
+
+// Fx scopes its advertised models to the active account. Only switch for
+// qualified model IDs missing from the current account's catalog.
+fn fx_gateway(options: &[SessionConfigOption], target: &RequestedConfig) -> Option<String> {
+    let model = target.model.as_deref()?;
+    if !model.contains('/') || config_option("fx", options, true).is_some_and(|o| offers(o, model))
+    {
+        return None;
+    }
+    let route = options.iter().find(|o| {
+        o.category == Some(SessionConfigOptionCategory::Model)
+            && o.id.to_string().eq_ignore_ascii_case("provider")
+    })?;
+    let SessionConfigKind::Select(select) = &route.kind else {
+        return None;
+    };
+    (select.current_value.to_string() != "gateway" && offers(route, "gateway"))
+        .then(|| route.id.to_string())
+}
+
 fn config_writes(
     provider: &str,
     options: &[SessionConfigOption],
@@ -767,6 +828,11 @@ fn config_writes(
 ) -> Result<Vec<(String, String)>, &'static str> {
     if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
         return Err("unsupported ACP configuration");
+    }
+    if provider == "fx"
+        && let Some(route) = fx_gateway(options, target)
+    {
+        return Ok(vec![(route, "gateway".into())]);
     }
     let mut writes = Vec::new();
     for (model, value) in [(true, &target.model), (false, &target.effort)] {
@@ -776,16 +842,7 @@ fn config_writes(
         let SessionConfigKind::Select(select) = &option.kind else {
             return Err("configuration is not a select");
         };
-        let offered = match &select.options {
-            SessionConfigSelectOptions::Ungrouped(values) => {
-                values.iter().any(|o| o.value.to_string() == *value)
-            }
-            SessionConfigSelectOptions::Grouped(groups) => groups
-                .iter()
-                .any(|g| g.options.iter().any(|o| o.value.to_string() == *value)),
-            _ => false,
-        };
-        if !offered {
+        if !offers(option, value) {
             return Err("configuration value not advertised");
         }
         if select.current_value.to_string() != *value {
@@ -793,6 +850,29 @@ fn config_writes(
         }
     }
     Ok(writes)
+}
+
+async fn write_config(
+    connection: &ConnectionTo<Agent>,
+    session: &agent_client_protocol::schema::v1::SessionId,
+    id: String,
+    value: &str,
+) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
+    let response = smol::future::race(
+        connection
+            .send_request(SetSessionConfigOptionRequest::new(
+                session.clone(),
+                id,
+                value,
+            ))
+            .block_task(),
+        async {
+            smol::Timer::after(Duration::from_secs(10)).await;
+            Err(config_error("ACP configuration response deadline"))
+        },
+    )
+    .await?;
+    Ok(response.config_options)
 }
 
 async fn configure(
@@ -803,6 +883,20 @@ async fn configure(
     target: &RequestedConfig,
 ) -> agent_client_protocol::Result<Vec<SessionConfigOption>> {
     config_writes(provider, &options, target).map_err(config_error)?;
+    if provider == "fx"
+        && let Some(route) = fx_gateway(&options, target)
+    {
+        options = write_config(connection, session, route.clone(), "gateway").await?;
+        let confirmed = options.iter().any(|option| {
+            option.id.to_string() == route
+                && matches!(&option.kind, SessionConfigKind::Select(select)
+                    if select.current_value.to_string() == "gateway")
+        });
+        if !confirmed {
+            return Err(config_error("Fx gateway selection was not confirmed"));
+        }
+        config_writes(provider, &options, target).map_err(config_error)?;
+    }
     // Model writes may replace the effort catalog. Revalidate against every
     // returned catalog and verify actual current values before publishing.
     for model in [true, false] {
@@ -814,21 +908,7 @@ async fn configure(
             ..Default::default()
         };
         for (id, value) in config_writes(provider, &options, &partial).map_err(config_error)? {
-            let response = smol::future::race(
-                connection
-                    .send_request(SetSessionConfigOptionRequest::new(
-                        session.clone(),
-                        id,
-                        value.as_str(),
-                    ))
-                    .block_task(),
-                async {
-                    smol::Timer::after(Duration::from_secs(10)).await;
-                    Err(config_error("ACP configuration response deadline"))
-                },
-            )
-            .await?;
-            options = response.config_options;
+            options = write_config(connection, session, id, &value).await?;
         }
     }
     if !config_writes(provider, &options, target)
@@ -906,6 +986,17 @@ async fn connection(
                         let _ = shared.stop.try_send(());
                     }
                     return Ok(());
+                }
+                if shared.provider == "fx" && let Some(turn) = state.turn.as_mut() {
+                    let kind = delta.get("sessionUpdate").and_then(Value::as_str);
+                    if !turn.produced_content && kind == Some("agent_message_chunk")
+                        && delta.pointer("/content/text").and_then(Value::as_str)
+                            .is_some_and(|text| text.starts_with("[context] ") || text.starts_with("skill discovery warning: ")) {
+                        return Ok(());
+                    }
+                    if matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")) {
+                        turn.produced_content = true;
+                    }
                 }
                 // Configuration/title updates are not proof that a prompt ran.
                 if matches!(delta.get("sessionUpdate").and_then(Value::as_str), Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")) {

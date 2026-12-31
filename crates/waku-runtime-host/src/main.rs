@@ -145,6 +145,7 @@ mod unix {
                         AcpFactory::goose as fn(PathBuf) -> AcpFactory,
                     ),
                     ("droid", "WAKU_RUNTIME_DROID_BINARY", AcpFactory::droid),
+                    ("fx", "WAKU_RUNTIME_FX_BINARY", AcpFactory::fx),
                 ] {
                     let binary = std::env::var_os(key).map(PathBuf::from).or_else(|| {
                         std::env::split_paths(&std::env::var_os("PATH")?)

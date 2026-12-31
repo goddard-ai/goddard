@@ -29,12 +29,15 @@ func TestCandidateGooseACP(t *testing.T) {
 	t.Run("readonly", func(t *testing.T) { testACP(t, "goose", "ask", true) })
 }
 
-func TestCandidateDroidACP(t *testing.T) {
+func TestCandidateDroidACP(t *testing.T) { testNativeACP(t, "droid") }
+func TestCandidateFxACP(t *testing.T)    { testNativeACP(t, "fx") }
+
+func testNativeACP(t *testing.T, provider string) {
 	for _, mode := range []string{"autoAcceptEdits", "auto", "fullAccess"} {
-		t.Run(mode, func(t *testing.T) { testACP(t, "droid", mode, false) })
+		t.Run(mode, func(t *testing.T) { testACP(t, provider, mode, false) })
 	}
-	t.Run("manual", func(t *testing.T) { testACP(t, "droid", "ask", false) })
-	t.Run("readonly", func(t *testing.T) { testACP(t, "droid", "ask", true) })
+	t.Run("manual", func(t *testing.T) { testACP(t, provider, "ask", false) })
+	t.Run("readonly", func(t *testing.T) { testACP(t, provider, "ask", true) })
 }
 
 func testACP(t *testing.T, provider, mode string, readonly bool) {
@@ -63,6 +66,13 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
             import time
             time.sleep(1)
         prompt_count += 1`), 1)
+	}
+	nextModel := "model-b"
+	if provider == "fx" {
+		nextModel = "vendor/model-b"
+		if mode != "ask" {
+			raw = bytes.Replace(raw, []byte(`read_text() == "ask"`), []byte(`read_text() == "code"`), 1)
+		}
 	}
 	helper := ""
 	if mode == "ask" {
@@ -140,6 +150,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			}
 			return msg.RequestID
 		}
+		if bytes.Contains(msg.Event.Payload, []byte("fixture preamble")) {
+			t.Fatal("Fx startup notice leaked into transcript")
+		}
 		switch msg.Event.Kind {
 		case "permission", "userInputRequested":
 			if (readonly || mode == "fullAccess") && msg.Event.Kind == "permission" {
@@ -187,7 +200,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		if i == 0 {
 			cmd["type"], cmd["runtimeMode"] = "prompt", mode
 		} else {
-			opts := map[string]any{"mode": mode, "model": "model-b", "reasoningEffort": "high"}
+			opts := map[string]any{"mode": mode, "model": nextModel, "reasoningEffort": "high"}
 			send(map[string]any{"type": "applyOptions", "options": opts})
 			cmd["type"] = "promptWithConfiguration"
 			cmd["configuration"] = map[string]any{"provider": provider, "options": opts}
@@ -243,7 +256,10 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"model": "model-b", effortID: "high"}
+	want := map[string]string{"model": nextModel, effortID: "high"}
+	if provider == "fx" {
+		want["provider"] = "gateway"
+	}
 	for _, line := range bytes.Split(bytes.TrimSpace(writes), []byte("\n")) {
 		var update struct{ ConfigID, Value string }
 		if json.Unmarshal(line, &update) != nil || update.Value == "" || want[update.ConfigID] != update.Value {
