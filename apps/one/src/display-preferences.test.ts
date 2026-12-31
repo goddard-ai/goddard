@@ -26,6 +26,7 @@ const base: DisplayPreferences = {
   compactOnSend: false,
   keepScrollOnSend: false,
   showResponseTokenSpeed: false,
+  sidebarShortcutTags: true,
   sidebarComposerDrafts: false,
   sidebarDraftPreviewColor: 'accent',
   employeeChatsInBossPanel: true,
@@ -122,7 +123,7 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(11)
+      expect(rows).toHaveLength(12)
       expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
@@ -259,4 +260,14 @@ test('both starred project switches and dormancy change the next jump independen
   expect(next()).toBe('normal')
   save('dormantAfterDays', 'null')
   expect(next()).toBe('star')
+})
+
+test('sidebar tags default on and disabling them stays local to the profile', () => {
+  const { save, read } = fixture()
+  save('sidebarShortcutTags', 'false')
+  expect(read().sidebarShortcutTags).toBe(false)
+  expect(read('b').sidebarShortcutTags).toBe(true)
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    expect(sidebarSettings(locale, '⌘1–⌘9').map((row) => row.field)).toEqual(['sidebarShortcutTags'])
+  }
 })

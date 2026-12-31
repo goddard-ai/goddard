@@ -310,6 +310,7 @@ function RemoteTaskRow({
   return (
     <>
       <TaskRow
+        shortcutId={JSON.stringify([target.hostId, target.sessionId])}
         task={task as AgentSession}
         rush={rushFor(task as AgentSession, target, status)}
         detail={detail}

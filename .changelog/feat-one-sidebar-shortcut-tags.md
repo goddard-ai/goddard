@@ -1,0 +1,1 @@
+- Hold Command in One to show shortcut tags for the first nine sidebar tasks. You can turn tags off in General settings.

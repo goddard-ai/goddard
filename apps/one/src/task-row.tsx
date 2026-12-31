@@ -1,3 +1,4 @@
+import { SidebarShortcutTag } from './sidebar-shortcut-tags'
 import { useTurnMarker } from './status-markers'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
@@ -175,6 +176,7 @@ export function useSidebarModel(task: AgentSession, option: boolean, modelClient
 
 export function TaskRow({
   task,
+  shortcutId = task.id,
   selected,
   batchSelected,
   remote,
@@ -212,6 +214,7 @@ export function TaskRow({
   relatedBelow = false,
 }: {
   task: AgentSession
+  shortcutId?: string
   selected: boolean
   remote?: { name: string; status: string | null; showHost?: boolean }
   detail?: SidebarTaskDetail | null
@@ -506,6 +509,7 @@ export function TaskRow({
               </button>
             )}
           </span>
+          <SidebarShortcutTag id={shortcutId} />
         </div>
       </ContextMenu.Trigger>
       <ContextMenu.Popup className={styles.taskMenu}>

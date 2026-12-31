@@ -811,6 +811,7 @@ export function DaemonSettingsPage({
                     icon={row.options.length ? appearanceIcons.hourglass(16)
                       : field === 'starredIdleBeforeUnseen' || field === 'preferStarredWhenNothingUnread' ? commandIcons.star(16)
                       : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
+                      : field === 'sidebarShortcutTags' ? appearanceIcons.keyboard(16)
                       : field === 'sidebarComposerDrafts' ? commandIcons.compose(16)
                       : field === 'sidebarGroupRelatedTasks' ? commandIcons.fork(16)
                       : 'M15 10l5 5-5 5M4 4v7a4 4 0 0 0 4 4h12'}

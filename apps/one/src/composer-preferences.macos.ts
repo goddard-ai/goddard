@@ -57,6 +57,7 @@ export function readMacDesktopPreferences(): {
   compactOnSend: boolean
   keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
+  sidebarShortcutTags: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
@@ -119,6 +120,7 @@ export function readMacDesktopPreferences(): {
     compactOnSend: false,
     keepScrollOnSend: false,
     showResponseTokenSpeed: false,
+    sidebarShortcutTags: true,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
@@ -196,6 +198,7 @@ export function readMacDesktopPreferences(): {
       transcript_compact_on_send?: unknown
       transcript_keep_scroll_on_send?: unknown
       show_response_token_speed?: unknown
+      sidebar_shortcut_tags?: unknown
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
       github_task_pull_requests_enabled?: unknown
@@ -274,6 +277,7 @@ export function readMacDesktopPreferences(): {
       compactOnSend: value.transcript_compact_on_send === true,
       keepScrollOnSend: value.transcript_keep_scroll_on_send === true,
       showResponseTokenSpeed: value.show_response_token_speed === true,
+      sidebarShortcutTags: value.sidebar_shortcut_tags !== false,
       sidebarComposerDrafts: value.sidebar_composer_drafts === true,
       sidebarPullRequests:
         typeof value.github_task_pull_requests_enabled === 'boolean'

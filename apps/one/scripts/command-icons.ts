@@ -19,6 +19,7 @@ export function appearanceIcons() {
     {
       appearance: 'appearance',
       hourglass: 'hourglass',
+      keyboard: 'keyboard',
       type: 'type',
       file: 'file',
       gauge: 'gauge',

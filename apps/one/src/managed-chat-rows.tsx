@@ -1,3 +1,4 @@
+import { SidebarShortcutTag } from './sidebar-shortcut-tags'
 import { ContextMenu } from 'one/ui'
 import menuStyles from './desktop-home.style'
 import { snapshot, subscribe } from 'onyxia/valtio'
@@ -260,7 +261,8 @@ function Roster({
             const projectLabel = chat
               ? desktopText(locale, 'project.chat')
               : (project ?? desktopText(locale, 'sidebar.unknown_project'))
-            const active = selected === (host ? JSON.stringify([host.hostId, id]) : id)
+            const key = host ? JSON.stringify([host.hostId, id]) : id
+            const active = selected === key
             const member = (
               <div
                 key={id}
@@ -303,6 +305,7 @@ function Roster({
                       task && <TaskStatus status={task.status} unread={unseen(task)} />
                     )}
                   </span>
+                  {!employee && <SidebarShortcutTag planning id={key} />}
                 </ChatButton>
                 {archivable && (
                   <button

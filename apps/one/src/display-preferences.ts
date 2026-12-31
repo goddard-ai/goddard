@@ -17,6 +17,7 @@ export type DisplayPreferences = {
   compactOnSend: boolean
   keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
+  sidebarShortcutTags: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: (typeof draftColors)[number]
   employeeChatsInBossPanel: boolean
@@ -87,6 +88,7 @@ export function restoreDisplayPreferences(
     compactOnSend: base.compactOnSend,
     keepScrollOnSend: base.keepScrollOnSend,
     showResponseTokenSpeed: base.showResponseTokenSpeed,
+    sidebarShortcutTags: base.sidebarShortcutTags,
     sidebarComposerDrafts: base.sidebarComposerDrafts,
     sidebarDraftPreviewColor: base.sidebarDraftPreviewColor,
     employeeChatsInBossPanel: base.employeeChatsInBossPanel,
@@ -123,6 +125,7 @@ export const sidebarTitles = {
   dormantAfterDays: 'settings.dormant_after',
   starredIdleBeforeUnseen: 'settings.starred_idle_before_unseen',
   preferStarredWhenNothingUnread: 'settings.prefer_starred_when_nothing_unread',
+  sidebarShortcutTags: 'settings.sidebar_shortcut_tags',
   sidebarComposerDrafts: 'settings.sidebar_composer_drafts',
   enterSteers: 'settings.composer_enter_steers',
   pasteSubmitEnabled: 'settings.composer_paste_submit',
@@ -175,7 +178,7 @@ export function sidebarSettings(locale: DesktopLocale, query: string, nextUnread
         label: t(title),
         description: desktopText(locale, `${title}_description`, {
           modifier: '⌘',
-          keys: action,
+          keys: field === 'sidebarShortcutTags' ? '⌘1–⌘9' : action,
           action,
         }),
         formatValue,

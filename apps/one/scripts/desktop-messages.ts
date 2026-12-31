@@ -797,6 +797,8 @@ const keys = [
   'settings.starred_idle_before_unseen_description',
   'settings.prefer_starred_when_nothing_unread',
   'settings.prefer_starred_when_nothing_unread_description',
+  'settings.sidebar_shortcut_tags',
+  'settings.sidebar_shortcut_tags_description',
   'settings.sidebar_composer_drafts',
   'settings.sidebar_composer_drafts_description',
   'settings.composer_enter_steers',

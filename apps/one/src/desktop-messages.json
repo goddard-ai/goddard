@@ -2914,6 +2914,16 @@
     "ja": "develop, release/1.2",
     "zh-CN": "develop, release/1.2"
   },
+  "settings.sidebar_shortcut_tags": {
+    "en": "Sidebar shortcut tags",
+    "ja": "サイドバーのショートカットタグ",
+    "zh-CN": "侧边栏快捷键标签"
+  },
+  "settings.sidebar_shortcut_tags_description": {
+    "en": "Show %{keys} tags on the sidebar's first tasks while %{modifier} is held",
+    "ja": "%{modifier} を押している間、サイドバーの先頭タスクに %{keys} タグを表示します",
+    "zh-CN": "按住 %{modifier} 时，在侧边栏的前几个任务上显示 %{keys} 标签"
+  },
   "settings.sidebar_composer_drafts": {
     "en": "Sidebar draft previews",
     "ja": "サイドバーの下書きプレビュー",

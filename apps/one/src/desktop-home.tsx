@@ -394,6 +394,7 @@ import { ambientGitCheckout, captureTaskCheckout, paletteGit, paletteGitTargets,
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
+import { SidebarShortcutTags } from './sidebar-shortcut-tags'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import type { RushForkVisit } from './rush-fork'
 import { prepareRushAction } from './rush-transcript-action'
@@ -617,6 +618,7 @@ function DesktopWorkspace() {
     compactOnSend: false,
     keepScrollOnSend: false,
     showResponseTokenSpeed: false,
+    sidebarShortcutTags: true,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
@@ -9107,7 +9109,10 @@ function DesktopWorkspace() {
         openEditor: loadedPanelScope === selectionScope ? editorLayout.open : undefined,
         setWidth: editorLayout.resize,
       }}>
-      {sidebarVisible && <SidebarOptionProvider>
+      {sidebarVisible && <SidebarShortcutTags
+        enabled={desktopPreferences.sidebarShortcutTags && batch.ids.size === 0}
+        targets={() => visibleSidebarIds(true)}
+      ><SidebarOptionProvider>
         <aside className="sidebar" aria-label="Workspace" style={{ flexBasis: sidebarWidth }}>
         <TreeResize
           label="Resize sidebar"
@@ -9565,7 +9570,7 @@ function DesktopWorkspace() {
         )}
         <TransferIndicator open={() => setDaemonSettings({ page: 'friends' })} />
         </aside>
-      </SidebarOptionProvider>}
+      </SidebarOptionProvider></SidebarShortcutTags>}
 
       {githubPage === 'drafts' && (
         <DraftsPage sources={draftSources()} report={pushNotice} close={() => {
