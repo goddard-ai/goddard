@@ -1245,7 +1245,16 @@ func testCandidate(t *testing.T, host string) {
 					return generation
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("employee generation did not start", generation, err)
+					var observed string
+					inspectErr := db.QueryRowContext(ctx, `SELECT json_object(
+                        'generation',json_extract(r.data,'$.ticket.generation'),
+                        'state',r.lifecycle,'session',s.status,'turn',json_extract(d.data,'$.turns[#-1].status'),
+                        'modelMatches',s.model=json_extract(r.data,'$.ticket.model'),
+                        'effortMatches',s.reasoning_effort IS json_extract(r.data,'$.ticket.reasoningEffort'))
+                        FROM boss_records r LEFT JOIN sessions s ON s.id=json_extract(r.data,'$.sessionId')
+                        LEFT JOIN session_details d ON d.session_id=s.id
+                        WHERE r.collection='employees' AND json_extract(r.data,'$.sessionId')=?`, bossReply.Result.SessionID).Scan(&observed)
+					t.Fatalf("employee generation after %d did not start: %v, observed %s (inspection error %v)", after, err, observed, inspectErr)
 				}
 				time.Sleep(20 * time.Millisecond)
 			}
