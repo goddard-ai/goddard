@@ -95,7 +95,7 @@ func (b *BossSummonBackend) Handle(ctx context.Context, request transport.Reques
 	}
 	result, err := b.Submit(ctx, agent, input)
 	if err != nil {
-		return nil, err
+		return bossOperationResult(nil, err)
 	}
 	return bossSummonedOutcome(result)
 }

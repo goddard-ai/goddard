@@ -46,12 +46,12 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		assistant := input.WorkGoal == "assistant"
 		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			!storage.StableProviderSupported(*input.Provider) || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
-			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil || input.Plan != nil || input.Item != nil ||
+			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil ||
 			!summonNull(input.Permissions) || !summonNull(input.Resources) {
 			return result, errors.New("Boss summon requires a local assignment and an explicit model")
 		}
 		if assistant {
-			if *input.Provider != "codex" || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
+			if input.Plan != nil || input.Item != nil || *input.Provider != "codex" || input.OutcomeID != nil || !summonNull(input.NewOutcome) || input.BossAuthority ||
 				input.FinishesOutcome || input.AfterSuccess != nil || len(input.Prerequisites) > 0 {
 				return result, errors.New("Boss Assistant requires local read-only Codex without an outcome")
 			}
@@ -123,6 +123,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if projectID == "" {
 			return result, errors.New("Boss summon project is not registered")
 		}
+		var attached *string
 		var newOutcome *boss.NewSummonOutcome
 		var validOutcome = assistant
 		if !assistant && input.OutcomeID == nil {
@@ -140,12 +141,20 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		} else if !assistant {
 			for _, item := range state.Outcomes {
 				if item.ID == *input.OutcomeID {
-					validOutcome = item.State == "open" && item.PlanID == nil && (!input.FinishesOutcome || strings.TrimSpace(item.SuccessCriteria) != "")
+					attached = item.PlanID
+					validOutcome = item.State == "open" && (!input.FinishesOutcome || strings.TrimSpace(item.SuccessCriteria) != "")
 					break
 				}
 			}
 		}
 
+		binding, err := boss.SelectPlanBinding(raw, input.Plan, attached, input.Item, input.AssignmentKind)
+		if err != nil {
+			return result, err
+		}
+		if binding != nil && (input.AssignmentKind == nil || *input.AssignmentKind != "research") {
+			return result, &boss.PlanBindingError{Kind: "deliveryUnsupported", Detail: "Implementation blocked: this runtime cannot accept the complete approved plan. Choose a supported runtime, then retry."}
+		}
 		if !validOutcome || (input.FinishesOutcome && input.AfterSuccess != nil) {
 			return result, errors.New("Boss summon outcome is unavailable for this assignment")
 		}
@@ -209,6 +218,12 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		}
 		if len(pinned) > 0 {
 			employee["pinnedFiles"] = pinned
+		}
+		if binding != nil {
+			employee["planId"], employee["planBinding"] = binding.PlanID, binding
+			if input.Item != nil {
+				employee["itemId"] = *input.Item
+			}
 		}
 		if input.AssignmentKind != nil {
 			employee["assignmentKind"] = *input.AssignmentKind

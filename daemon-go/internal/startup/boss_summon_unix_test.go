@@ -53,15 +53,28 @@ func TestPlanningSupervisorAdmission(t *testing.T) {
 	if _, err = summon.Submit(ctx, "20000000-0000-4000-8000-000000000001", req); err == nil {
 		t.Fatal("unregistered planner admitted")
 	}
+	req.Plan = &p.PlanFile
+	if _, err = summon.Submit(ctx, planner, req); err == nil || !strings.Contains(err.Error(), "unapproved") {
+		t.Fatalf("draft implementation admitted: %v", err)
+	}
+	research := "research"
+	req.AssignmentKind = &research
 	result, err := summon.Submit(ctx, planner, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _, err = boss.ReadSnapshot(ctx, state.DB)
 	var saved struct {
-		Employees []struct{ SessionID, SupervisorID string }
+		Employees []struct {
+			SessionID, SupervisorID, PlanID string
+			PlanBinding                     *boss.PlanBinding
+		}
 	}
 	if err != nil || json.Unmarshal(raw, &saved) != nil || len(saved.Employees) != 1 || saved.Employees[0].SupervisorID != planner || saved.Employees[0].SessionID != result.SessionID {
 		t.Fatal("wrong supervisor", err)
+	}
+	employee := saved.Employees[0]
+	if employee.PlanBinding == nil || employee.PlanID == "" || employee.PlanBinding.PlanID != employee.PlanID || employee.PlanBinding.RevisionID != "" {
+		t.Fatal("invalid draft research binding")
 	}
 }
