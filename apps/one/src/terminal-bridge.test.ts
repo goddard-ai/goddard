@@ -376,7 +376,8 @@ test('checkout waits for WebKit messages and cancels only when queued input arri
   const errors: string[] = []
   const client = {
     subscribe: () => () => {},
-    async request({ operation }: { operation?: { type: string } }) {
+    async request({ operation, data }: { data?: string; operation?: { type: string } }) {
+      if (data) writes.push(atob(data))
       if (!operation) return { type: 'ack' }
       return {
         type: 'workspace',
@@ -589,7 +590,8 @@ test('replacement checkout honors the last busy shell and directory until fresh 
       emit = next
       return () => {}
     },
-    async request({ operation }: { operation?: { type: string; cwd: string } }) {
+    async request({ operation, data }: { data?: string; operation?: { type: string; cwd: string } }) {
+      if (data) writes.push(atob(data))
       if (!operation) return { type: 'ack' }
       paths.push(operation.cwd)
       return {
@@ -777,9 +779,9 @@ test('paste and reviewed commands reject output that overtakes the mode read or 
       output = listener
       return () => {}
     },
-    request: async () => ({ type: 'ack' }),
-    notify: async ({ data }: { data?: string }) => {
+    request: async ({ data }: { data?: string }) => {
       if (data) writes.push(atob(data))
+      return { type: 'ack' }
     },
   } as unknown as WakuClient
   const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
@@ -821,7 +823,13 @@ test('checkout rechecks prompt output before interrupt and before pasting the di
         output = listener
         return () => {}
       },
-      async request({ operation }: { operation?: { type: string } }) {
+      async request({ operation, data }: { data?: string; operation?: { type: string } }) {
+        if (data) {
+          const text = atob(data)
+          writes.push(text)
+          if (text === '\x03' && change !== 'plain')
+            emit(change === 'alternate' ? '\x1b[?1049h' : '\x1b[?2004h')
+        }
         if (!operation) return { type: 'ack' }
         return {
           type: 'workspace',
@@ -829,12 +837,6 @@ test('checkout rechecks prompt output before interrupt and before pasting the di
             ? { type: 'branchMetadata', snapshot: { repository: '/work' } }
             : { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
         }
-      },
-      async notify({ data }: { data: string }) {
-        const text = atob(data)
-        writes.push(text)
-        if (text === '\x03' && change !== 'plain')
-          emit(change === 'alternate' ? '\x1b[?1049h' : '\x1b[?2004h')
       },
     } as unknown as WakuClient
     const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
@@ -942,11 +944,17 @@ async function reconnectScreen(
     },
     async request({
       type,
+      data,
       operation,
     }: {
       type: string
+      data?: string
       operation?: { type: string; cwd: string }
     }) {
+      if (type === 'writeTerminal' && data) {
+        await beforeWrite?.()
+        writes.push(Buffer.from(data, 'base64').toString('utf8'))
+      }
       if (type === 'resizeTerminal') return new Promise((resolve) => claims.push(resolve))
       if (operation) lookups.push(operation.cwd)
       if (operation?.type === 'inspectBranchMetadata')
@@ -963,7 +971,6 @@ async function reconnectScreen(
     },
     notify: async ({ data, cols }: { data?: string; cols?: number }) => {
       if (cols) resizes.push(cols)
-      if (data) await beforeWrite?.()
       if (data) writes.push(Buffer.from(data, 'base64').toString('utf8'))
     },
   } as unknown as WakuClient
@@ -1173,6 +1180,69 @@ test('missing paste mode drops queued input but preserves resizes and a fresh re
   await Bun.sleep(0)
   expect(f.writes).toEqual(['retry', '\r'])
   expect(reads).toBe(2)
+  await f.bridge.close()
+})
+
+test('reviewed insertion releases Enter and confirms selection only after the daemon accepts it', async () => {
+  const ack = Promise.withResolvers<void>()
+  const f = await reconnectScreen(undefined, () => ack.promise)
+  f.claim()
+  f.releaseReset()
+  const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  await target.mode(async () => 'plain')
+  let inserted = false
+  target.insert('pwd', () => { inserted = true })
+  f.bridge.receive({ type: 'input', data: '\r' })
+  await Bun.sleep(0)
+  expect(f.writes).toEqual([])
+  expect(inserted).toBe(false)
+  ack.resolve()
+  await Bun.sleep(0)
+  expect(f.writes).toEqual(['pwd', '\r'])
+  expect(inserted).toBe(true)
+  await f.bridge.close()
+})
+
+test('a prompt change behind a pending acknowledgement cancels a reviewed insertion and Enter', async () => {
+  const ack = Promise.withResolvers<void>()
+  const f = await reconnectScreen(async () => false, () => ack.promise)
+  f.claim()
+  f.releaseReset()
+  f.bridge.receive({ type: 'paste', data: 'first' })
+  await Bun.sleep(0)
+  const target = f.bridge.commandTarget(f.bridge.inputEpoch)!
+  await target.mode(async () => 'plain')
+  target.insert('second')
+  f.bridge.receive({ type: 'input', data: '\r' })
+  f.emit('changed prompt')
+  ack.resolve()
+  await Bun.sleep(0)
+  expect(f.writes).toEqual(['first'])
+  expect(f.errors).toEqual(['Terminal output changed. Try again.'])
+  await f.bridge.close()
+})
+
+test('a rejected checkout command suppresses automatic and queued Enter without losing resize', async () => {
+  const ack = Promise.withResolvers<void>()
+  let writes = 0
+  const f = await reconnectScreen(undefined, async () => {
+    if (++writes === 2) await ack.promise
+  })
+  f.claim()
+  f.releaseReset()
+  f.bridge.navigate('primary', async () => 'plain')
+  await Bun.sleep(0)
+  expect(f.writes).toEqual(['\x03'])
+  f.bridge.receive({ type: 'input', data: '\r' })
+  f.bridge.receive({ type: 'resize', cols: 100, rows: 28 })
+  ack.reject(new Error('queue full'))
+  await Bun.sleep(0)
+  expect(f.errors).toEqual(['Could not switch terminal checkout: queue full'])
+  expect(f.writes).toEqual(['\x03'])
+  expect(f.resizes).toEqual([100])
+  f.bridge.receive({ type: 'input', data: 'fresh' })
+  await Bun.sleep(0)
+  expect(f.writes).toEqual(['\x03', 'fresh'])
   await f.bridge.close()
 })
 

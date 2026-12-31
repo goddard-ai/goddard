@@ -1,0 +1,1 @@
+- The One terminal waits for the daemon to accept pasted text and checkout commands before sending Enter. If a write fails, queued keystrokes are discarded so they cannot run an earlier command.

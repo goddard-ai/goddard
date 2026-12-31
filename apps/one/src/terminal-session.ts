@@ -202,7 +202,11 @@ export class TerminalSession {
     return this.disconnected || this.client.connected === false ? null : this.inputToken
   }
 
-  async write(bytes: Uint8Array, epoch = this.inputEpoch): Promise<void> {
+  async write(
+    bytes: Uint8Array,
+    epoch = this.inputEpoch,
+    delivery: 'notify' | 'confirmed' = 'notify',
+  ): Promise<void> {
     if (this.disposed || this.exited || !this.opening) return
     if (epoch === null || epoch !== this.inputEpoch) return
     await this.opening
@@ -210,7 +214,12 @@ export class TerminalSession {
     let raw = ''
     for (let i = 0; i < bytes.length; i += 32768)
       raw += String.fromCharCode(...bytes.subarray(i, i + 32768))
-    await this.client.notify({ type: 'writeTerminal', data: btoa(raw) }, this.id, this.id)
+    const command = { type: 'writeTerminal', data: btoa(raw) } as const
+    if (delivery === 'notify') return this.client.notify(command, this.id, this.id)
+    // A socket send can succeed even when the daemon rejects the PTY write.
+    // Wait before releasing a dependent Enter. Never retry an ambiguous write.
+    const response = await this.client.request(command, this.id, this.id, { timeoutMs: 5000 })
+    if (response.type !== 'ack') throw new Error('The daemon did not confirm terminal input.')
   }
 
   async resize(cols: number, rows: number): Promise<void> {

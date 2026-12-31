@@ -199,7 +199,13 @@ export class TerminalBridge {
             if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
           }
           revision = ++this.inputRevision
-          await this.session.write(encodeUtf8(data), epoch)
+          try {
+            await this.session.write(encodeUtf8(data), epoch, 'confirmed')
+          } catch (cause) {
+            report(cause)
+            this.cancelInput(epoch)
+            throw cause
+          }
         },
       )
     }
@@ -270,10 +276,15 @@ export class TerminalBridge {
         sampled = output
         return value
       },
-      insert: (data: string) => {
-        if (!current()) throw new Error('The terminal input changed.')
+      insert: (data: string, inserted?: () => void) => {
+        if (epoch === null || !current()) throw new Error('The terminal input changed.')
         if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
-        this.receive({ type: 'input', data }, epoch)
+        this.enqueueInsertion(epoch, async () => {
+          // A previous write can still be awaiting its acknowledgement.
+          if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
+          await this.session.write(encodeUtf8(data), epoch, 'confirmed')
+          if (!this.disposed && !this.exited && this.inputEpoch === epoch) inserted?.()
+        })
       },
     }
   }
@@ -293,8 +304,27 @@ export class TerminalBridge {
     if (!current()) return
     if (typeof bracketed !== 'boolean') throw new Error('Could not read terminal paste mode.')
     if (output !== this.output) throw new Error('Terminal output changed. Try pasting again.')
-    await this.session.write(encodeUtf8(terminalPaste(text, bracketed)), epoch)
+    await this.session.write(encodeUtf8(terminalPaste(text, bracketed)), epoch, 'confirmed')
     if (current()) this.events.pasted?.()
+  }
+
+  private cancelInput(epoch: symbol) {
+    if (this.inputEpoch !== epoch) return
+    this.session.invalidateInput(epoch)
+    this.checkout.invalidate()
+  }
+
+  private enqueueInsertion(epoch: symbol, insert: () => Promise<void>) {
+    this.inputRevision++
+    this.enqueue(async () => {
+      try {
+        await insert()
+      } catch (cause) {
+        if (this.disposed || this.exited || this.inputEpoch !== epoch) return
+        this.cancelInput(epoch)
+        throw cause
+      }
+    })
   }
 
   get inputEpoch() {
@@ -358,17 +388,7 @@ export class TerminalBridge {
     } else if (this.ready && message.type === 'paste' && typeof message.data === 'string') {
       const text = message.data
       if (!text || epoch === null || epoch !== this.inputEpoch) return
-      this.inputRevision++
-      this.enqueue(async () => {
-        try {
-          await this.paste(text, epoch)
-        } catch (cause) {
-          if (this.disposed || this.exited || this.inputEpoch !== epoch) return
-          this.session.invalidateInput(epoch)
-          this.checkout.invalidate()
-          throw cause
-        }
-      })
+      this.enqueueInsertion(epoch, () => this.paste(text, epoch))
     } else if (
       this.ready &&
       (message.type === 'input' || message.type === 'mouse') &&

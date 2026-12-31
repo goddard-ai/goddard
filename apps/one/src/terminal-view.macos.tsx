@@ -490,8 +490,9 @@ export function TerminalView({
                     const input = target ? {
                       ...target,
                       insert: (data: string, paste = false) => {
-                        target.insert(data)
-                        void webview.evaluateJavaScript(`window.terminalInserted(${paste})`).catch(() => {})
+                        target.insert(data, () => {
+                          void webview.evaluateJavaScript(`window.terminalInserted(${paste})`).catch(() => {})
+                        })
                       },
                     } : null
                     const generate = () => {

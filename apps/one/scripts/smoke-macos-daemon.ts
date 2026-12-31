@@ -2505,9 +2505,12 @@ async function checkTerminal(
   let messages = Promise.resolve()
   let cancelled = false
   let refusedBusyCheckout = false
+  let pasteConfirmed = false
   let shell = initialTerminalShell(worktree, false)
   const renderer = (resume: boolean) => new TerminalBridge(client, id, undefined, worktree, {
     pendingMessages: () => messages,
+    pasteMode: async () => false,
+    pasted: () => { pasteConfirmed = true },
     async write(base64) {
       output += decoder.decode(Buffer.from(base64, 'base64'), { stream: true })
     },
@@ -2532,11 +2535,13 @@ async function checkTerminal(
     terminal.receive({ type: 'ready', cols: 80, rows: 24 })
     terminal.receive({ type: 'resize', cols: 91, rows: 37 })
     // Keep the expected line out of the PTY's echo of the input command.
-    write("printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size")
+    terminal.receive({ type: 'paste', data: "printf '\\n%s%s\\n' 'goddard-' 'terminal-ready'; stty size" })
+    terminal.receive({ type: 'input', data: '\r' })
     await waitFor(
       () => /(?:^|\n)goddard-terminal-ready\r?\n37 91\r?\n/.test(output),
       'The terminal did not return the command result and new dimensions.',
     )
+    if (!pasteConfirmed) throw new Error('The terminal did not confirm the pasted command.')
 
     // Keep the provider local to this fixture and exercise the daemon's actual
     // generation path without relying on an installed CLI or sending any data.
