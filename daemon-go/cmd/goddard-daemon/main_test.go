@@ -102,6 +102,9 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+        elif text.endswith('fixture counsel question') and '<goddard-counsel>' in text and '<goddard-counsel-recent-sessions>' in text and '<boss-persona>' not in text:
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'fixture counsel reply'})
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif text.endswith('supervisor followup'):
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'followup complete'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
@@ -1735,6 +1738,44 @@ func testCandidate(t *testing.T, host string) {
 		}
 		send("20000000-0000-4000-8000-000000000872", map[string]any{"type": "closeSession"}, planner)
 
+		previousRuntime := runtime
+		runtime = "20000000-0000-4000-8000-000000000975"
+		adviser := advice.Result.Session.ID
+		send("20000000-0000-4000-8000-000000000976", startBossChat, adviser)
+		send("20000000-0000-4000-8000-000000000977", map[string]any{"type": "prompt", "prompt": "fixture counsel question", "runtimeMode": "ask", "turnId": "20000000-0000-4000-8000-000000000978", "messageId": "20000000-0000-4000-8000-000000000979"}, adviser)
+		waitOutput(adviser, "fixture counsel reply")
+		var question string
+		if err := db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user'`, adviser).Scan(&question); err != nil || question != "fixture counsel question" {
+			t.Fatalf("Counsel transcript: %q %v", question, err)
+		}
+		if helper != "" {
+			if out, err := planCommand(adviser, "read", task); err != nil || !strings.Contains(string(out), "first prompt") {
+				t.Fatalf("Counsel read: %v %.180s", err, out)
+			}
+			if out, err := planCommand(adviser, "boss", "context"); err != nil || len(out) == 0 {
+				t.Fatalf("Counsel context: %v %.180s", err, out)
+			}
+			disabled["boss_experiment_enabled"] = json.RawMessage("true")
+			disabled["counsel_experiment_enabled"] = json.RawMessage("false")
+			counselOff, err := json.Marshal(disabled)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(settingsPath, counselOff, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := planCommand(adviser, "read", task); err == nil {
+				t.Fatal("disabled Counsel retained transcript access")
+			}
+			if err = os.WriteFile(settingsPath, savedSettings, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := planCommand(adviser, "boss", "file", "write", "plans/design.md", "--text", "unauthorized"); err == nil {
+				t.Fatal("Counsel obtained Boss write access")
+			}
+		}
+		send("20000000-0000-4000-8000-000000000980", map[string]any{"type": "closeSession"}, adviser)
+		runtime = previousRuntime
 		previewDesign := map[string]any{"type": "boss", "operation": map[string]any{"type": "previewPlan", "plan": "design.md"}}
 		var preview struct {
 			Result struct{ Reviewed json.RawMessage }

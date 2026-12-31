@@ -14,6 +14,7 @@ type promptPersona struct {
 	PinnedFiles        []string
 }
 type CoordinatorRoster struct {
+	Counsel   struct{ SessionID string }
 	SessionID string
 	Planning  []struct {
 		SessionID, PlanFile, Idea string

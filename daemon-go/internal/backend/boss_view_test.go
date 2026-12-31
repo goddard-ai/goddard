@@ -306,3 +306,33 @@ func TestCounselStateScope(t *testing.T) {
 		t.Fatalf("edits: %d", writes)
 	}
 }
+
+func TestCounselIngressReadBoundary(t *testing.T) {
+	target := &fallbackBackend{}
+	allowed := true
+	ingress := counselIngress{backend: target, task: "advisor", runtime: "current", access: func(context.Context, string) (bool, error) { return allowed, nil }}
+	req := transport.Request{StableIngress: true, SessionID: "advisor", RuntimeID: "current"}
+	check := func(command string, ok bool) {
+		t.Helper()
+		target.called = false
+		req.Command = json.RawMessage(command)
+		_, err := ingress.Handle(t.Context(), req, "advisor")
+		if (err == nil) != ok || target.called != ok {
+			t.Fatalf("%s: called=%t err=%v", command, target.called, err)
+		}
+	}
+	const read = `{"type":"agentReadSession"}`
+	check(read, true)
+	check(`{"type":"agentHistorySearch"}`, true)
+	check(`{"type":"boss","operation":{"type":"context"}}`, true)
+	check(`{"type":"boss","operation":{"type":"counsel","action":{"type":"view"}}}`, true)
+	check(`{"type":"boss","operation":{"type":"counsel","action":{"type":"decide"}}}`, false)
+	check(`{"type":"boss","operation":{"type":"summon"}}`, false)
+	check(`{"type":"boss","operation":{"type":"projects","action":{"type":"delete"}}}`, false)
+	check(`{"type":"agentComputerUse"}`, false)
+	req.RuntimeID = "stale"
+	check(read, false)
+	req.RuntimeID = "current"
+	allowed = false
+	check(read, false)
+}

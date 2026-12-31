@@ -40,6 +40,7 @@ type StableStartConfig struct {
 	AuthorizeComposer     storage.ComposerAuthority
 	AuthorizeReport       storage.ReportAuthority
 	BossQueueContext      func(context.Context, string, string) (string, func(context.Context, *sql.Conn) error, error)
+	CounselAccess         func(context.Context, string) (bool, error)
 	// AuthorizeBossChat pins the active coordinator for a desktop launch.
 	AuthorizeBossChat func(context.Context, string, string) (func(context.Context, *sql.Conn) error, func(), error)
 	// EmployeePrompt renders a provider-only prefix and returns a validator for the dispatch transaction.
@@ -250,6 +251,27 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		}
 	}
 
+	counsel := false
+	if opts.BossCoordinator && cfg.CounselAccess != nil {
+		counsel, err = cfg.CounselAccess(ctx, task)
+		if err != nil {
+			return nil, err
+		}
+		check := opts.BossAuthorize
+		opts.BossAuthorize = func(ctx context.Context, conn *sql.Conn) error {
+			if err := check(ctx, conn); err != nil {
+				return err
+			}
+			role, _, err := boss.ReadPromptRolesInTransaction(ctx, conn, task, task)
+			if err != nil {
+				return err
+			}
+			if role.Counsel != counsel {
+				return errors.New("managed role changed during launch")
+			}
+			return nil
+		}
+	}
 	unsupportedSubagents := false
 	if cfg.LaunchSubagents != nil && opts.BossAuthorize == nil && !opts.BossCoordinator {
 		opts.Subagents, err = cfg.LaunchSubagents(opts.Provider)
@@ -434,7 +456,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	if cfg.IngressBackend != nil {
 		ingressBackend := cfg.IngressBackend
-		if employee && (cfg.EmployeeComputer != nil || cfg.EmployeeAgent != nil) {
+		if counsel {
+			ingressBackend = counselIngress{backend: ingressBackend, task: task, runtime: runtime, access: cfg.CounselAccess}
+		} else if employee && (cfg.EmployeeComputer != nil || cfg.EmployeeAgent != nil) {
 			ingressBackend = employeeAgentIngress{backend: ingressBackend, task: task, runtime: runtime, authorize: computerGrant, grant: agentGrant}
 		}
 		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {

@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw json.RawMessage) (json.RawMessage, error) {
@@ -45,11 +46,13 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 		if kind == "open" {
 			return nil, errors.New("only the human can open Counsel")
 		}
-		if kind != "view" || b.FenceCaller == nil {
+		if kind != "view" || (b.FenceCaller == nil && !IsCounselRead(ctx, agent)) {
 			return nil, errors.New("only the human can change Counsel's identity")
 		}
-		if err = b.FenceCaller(ctx, agent); err != nil {
-			return nil, err
+		if b.FenceCaller != nil {
+			if err = b.FenceCaller(ctx, agent); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if kind == "open" {
@@ -83,4 +86,73 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	}
 	state, err := boss.CounselState(roster, agent)
 	return bossOperationResult(map[string]any{"type": "counsel", "state": state}, err)
+}
+
+type counselReadKey struct{}
+
+// IsCounselRead identifies only requests that passed the scoped ingress
+// checks. Recheck the current roster before returning the requested data.
+func IsCounselRead(ctx context.Context, task string) bool {
+	return task != "" && ctx.Value(counselReadKey{}) == task
+}
+
+// Keep Counsel on its own allowlist, including after the runtime reattaches.
+type counselIngress struct {
+	backend       transport.RequestBackend
+	task, runtime string
+	access        func(context.Context, string) (bool, error)
+}
+
+func (c counselIngress) Handle(ctx context.Context, req transport.Request, agent string) (json.RawMessage, error) {
+	denied := errors.New("Counsel can only inspect work through approved commands")
+	if !req.StableIngress || agent != c.task || req.SessionID != c.task || req.RuntimeID != c.runtime {
+		return nil, denied
+	}
+	fields, err := commandFields(req.Command, false)
+	if err != nil {
+		return nil, err
+	}
+	switch string(fields["type"]) {
+	case `"agentReadSession"`, `"agentHistorySearch"`:
+	case `"boss"`:
+		command, err := bossOperationFields(req.Command, "type", "operation")
+		if err != nil {
+			return nil, err
+		}
+		op, err := commandFields(command["operation"], false)
+		if err != nil {
+			return nil, err
+		}
+		switch string(op["type"]) {
+		case `"context"`, `"roster"`, `"transcript"`, `"historySearch"`:
+		case `"counsel"`, `"projects"`:
+			operation, err := bossOperationFields(command["operation"], "type", "action")
+			if err != nil {
+				return nil, err
+			}
+			action, err := commandFields(operation["action"], false)
+			if err != nil {
+				return nil, err
+			}
+			if string(op["type"]) == `"counsel"` {
+				if string(action["type"]) != `"view"` {
+					return nil, denied
+				}
+			} else if string(action["type"]) != `"list"` && string(action["type"]) != `"resolve"` {
+				return nil, denied
+			}
+		default:
+			return nil, denied
+		}
+	default:
+		return nil, denied
+	}
+	ok, err := c.access(ctx, agent)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, denied
+	}
+	return c.backend.Handle(context.WithValue(ctx, counselReadKey{}, agent), req, agent)
 }

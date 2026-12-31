@@ -76,6 +76,27 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	if err != nil {
 		return nil, fmt.Errorf("import Boss roster: %w", err)
 	}
+	counselEnabled := func() bool {
+		if cfg.ReadSettings == nil {
+			return false
+		}
+		settings, err := cfg.ReadSettings()
+		flags := struct {
+			Boss    bool `json:"boss_experiment_enabled"`
+			Counsel bool `json:"counsel_experiment_enabled"`
+		}{Boss: true}
+		return err == nil && json.Unmarshal(settings, &flags) == nil && flags.Boss && flags.Counsel
+	}
+	runtime.Start.CounselAccess = func(ctx context.Context, task string) (bool, error) {
+		role, err := boss.ReadProjectSubmissionRole(ctx, db, task)
+		if err != nil || !role.Counsel {
+			return false, err
+		}
+		if role.BossPrincipal() || role.EmployeeIncludingRetired() || !counselEnabled() {
+			return false, errors.New("Counsel is unavailable")
+		}
+		return true, nil
+	}
 	authorizeBossChat := func(ctx context.Context, task string) (func(context.Context, *sql.Conn) error, func(), error) {
 		row, err := runtime.Sessions.Get(task)
 		if err != nil {
@@ -89,7 +110,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil, nil, err
 		}
 		return func(ctx context.Context, conn *sql.Conn) error {
-			if err := lease.EnsureCoordinatorInTransaction(ctx, conn, task); err != nil {
+			if err := owner.ValidateBossConnection(ctx, conn); err != nil {
 				return err
 			}
 			raw, _, err := boss.ReadSnapshotInTransaction(ctx, conn)
@@ -108,7 +129,18 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err := conn.QueryRowContext(ctx, `SELECT project_id, planning FROM sessions WHERE id=? AND boss_managed=1`, task).Scan(&project, &planning); err != nil {
 				return err
 			}
-			if roster.SessionID != task {
+			if roster.Counsel.SessionID == task {
+				role, _, err := boss.ReadPromptRolesInTransaction(ctx, conn, task, task)
+				if err != nil {
+					return err
+				}
+				if !role.Counsel || role.BossPrincipal() || role.EmployeeIncludingRetired() || planning.Valid || !counselEnabled() {
+					return errors.New("Counsel is unavailable")
+				}
+			} else if err := lease.EnsureCoordinatorInTransaction(ctx, conn, task); err != nil {
+				return err
+			}
+			if roster.SessionID != task && roster.Counsel.SessionID != task {
 				var marker struct{ PlanFile string }
 				if json.Unmarshal([]byte(planning.String), &marker) != nil || marker.PlanFile == "" || marker.PlanFile != roster.PlanFile(task) {
 					return errors.New("desktop runtime access requires the active Boss chat or a registered planning session")
@@ -159,12 +191,19 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}, nil
 	}
 	coordinatorContext := func(raw json.RawMessage, task string) (string, error) {
-		prefix, err := boss.CoordinatorPersonaPrefix(raw, task, filepath.Join(owner.Root(), "boss", "files"))
-		if err != nil {
+		var roster boss.CoordinatorRoster
+		if err := json.Unmarshal(raw, &roster); err != nil {
 			return "", err
 		}
-		var roster struct{ SessionID string }
-		if err := json.Unmarshal(raw, &roster); err != nil {
+		if roster.Counsel.SessionID == task {
+			if !counselEnabled() {
+				return "", errors.New("Counsel is disabled by the experiment setting")
+			}
+			projects, sessions := runtime.Sessions.CatalogSnapshot()
+			return boss.CounselContext(raw, task, projects, sessions)
+		}
+		prefix, err := boss.CoordinatorPersonaPrefix(raw, task, filepath.Join(owner.Root(), "boss", "files"))
+		if err != nil {
 			return "", err
 		}
 		if task != roster.SessionID {
@@ -197,7 +236,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		var prefix string
 		var delivery *boss.PlanDelivery
-		if roster.SessionID == task || roster.PlanFile(task) != "" {
+		if roster.Counsel.SessionID == task || roster.SessionID == task || roster.PlanFile(task) != "" {
 			prefix, err = coordinatorContext(raw, task)
 		} else {
 			prefix, err = boss.QueuedEmployeePersonaPrefix(raw, task)
@@ -302,17 +341,21 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			if err := json.Unmarshal(raw, &roster); err != nil {
 				return nil, err
 			}
-			if roster.SessionID != task && roster.PlanFile(task) == "" {
+			if roster.Counsel.SessionID != task && roster.SessionID != task && roster.PlanFile(task) == "" {
 				return nil, nil
 			}
 			row, err := runtime.Sessions.Get(task)
 			if err != nil || string(row["provider"]) != `"codex"` {
 				return nil, err
 			}
+			instructions := "Use the scoped goddard-agent CLI for Boss operations. Use goddard-agent boss --help to discover commands."
+			if roster.Counsel.SessionID == task {
+				instructions = "Use the scoped goddard-agent CLI to read task transcripts and search history as Counsel."
+			}
 			return &storage.StableAgentLaunch{
 				HelperPath:            helper,
 				DescriptorDir:         filepath.Join(owner.Root(), "boss", "agent-ingress", task),
-				DeveloperInstructions: "Use the scoped goddard-agent CLI for Boss operations. Use goddard-agent boss --help to discover commands.",
+				DeveloperInstructions: instructions,
 			}, nil
 		}
 	}
@@ -736,6 +779,21 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		})
 		return state, err
 	}
+	readAdvisoryState := func(ctx context.Context, caller, denied string) (json.RawMessage, error) {
+		if backend.IsCounselRead(ctx, caller) {
+			raw, err := readState(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = boss.CounselState(raw, caller); err != nil {
+				return nil, err
+			}
+			return raw, nil
+		}
+		var state json.RawMessage
+		err := withBossState(ctx, caller, denied, func(raw json.RawMessage) error { state = raw; return nil })
+		return state, err
+	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
 		InstructionPins: func(ctx context.Context, caller string, action json.RawMessage) (any, error) {
@@ -859,7 +917,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		},
 		ListProjects: func(ctx context.Context, caller string) ([]backend.CanonicalBossProject, error) {
-			if _, err := readCoordinatorState(ctx, caller); err != nil {
+			if _, err := readAdvisoryState(ctx, caller, ""); err != nil {
 				return nil, err
 			}
 			projects, _ := runtime.Sessions.CatalogSnapshot()
@@ -906,17 +964,15 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return automations.Read()
 		},
 		Roster: func(ctx context.Context, caller string) (string, error) {
-			var result string
-			err := withBossState(ctx, caller, "only the boss or a human can read the employee roster", func(raw json.RawMessage) error {
-				projects, sessions := runtime.Sessions.CatalogSnapshot()
-				var err error
-				result, err = boss.EmployeeRoster(raw, projects, sessions, uint64(time.Now().Unix()))
-				return err
-			})
-			return result, err
+			raw, err := readAdvisoryState(ctx, caller, "only the boss or a human can read the employee roster")
+			if err != nil {
+				return "", err
+			}
+			projects, sessions := runtime.Sessions.CatalogSnapshot()
+			return boss.EmployeeRoster(raw, projects, sessions, uint64(time.Now().Unix()))
 		},
 		Context: func(ctx context.Context, caller string) (string, error) {
-			raw, err := readCoordinatorState(ctx, caller)
+			raw, err := readAdvisoryState(ctx, caller, "")
 			if err != nil {
 				return "", err
 			}
