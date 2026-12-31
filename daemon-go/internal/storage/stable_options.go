@@ -106,7 +106,7 @@ func nativeStableModel(provider string, model, window *string) *string {
 	return model
 }
 
-func validStableTier(provider string, tier *string) bool {
+func ValidStableTier(provider string, tier *string) bool {
 	return tier == nil || (provider == "amp" && oneOf(*tier, "default", "fast"))
 }
 func fastTier(tier *string) bool { return tier != nil && *tier == "fast" }
@@ -229,7 +229,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if err != nil {
 		return false, err
 	}
-	if !validStableTier(provider, opts.ServiceTier) || !ValidStableWindow(provider, opts.Model, opts.ContextWindow) {
+	if !ValidStableTier(provider, opts.ServiceTier) || !ValidStableWindow(provider, opts.Model, opts.ContextWindow) {
 		return false, nil
 	}
 	if stableACPProvider(provider) && ValidateStableProviderMode(provider, opts.Mode) != nil {

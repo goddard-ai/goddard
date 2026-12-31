@@ -19,6 +19,7 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 // AgentChild binds the sender posture read during selection to the same
 // durable request and source route when the child is inserted.
 type AgentChild struct {
+	ServiceTier, ContextWindow *string
 	// ClientRequest is set only by the authenticated user RPC path.
 	ClientRequest                                    bool
 	Route                                            *RouteDecision
@@ -151,6 +152,14 @@ func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, select
 	options := map[string]any{"mode": mode, "model": model}
 	if effort != nil {
 		options["reasoningEffort"] = *effort
+	}
+	if child != nil {
+		if child.ServiceTier != nil {
+			options["serviceTier"] = *child.ServiceTier
+		}
+		if child.ContextWindow != nil {
+			options["contextWindow"] = *child.ContextWindow
+		}
 	}
 	configuration := map[string]any{"type": "configuration", "configuration": map[string]any{"provider": provider, "options": options}, "auto_route": false}
 	if child != nil && child.Route != nil {

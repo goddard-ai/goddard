@@ -95,7 +95,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if saveNonNull(session["service_tier"]) && json.Unmarshal(session["service_tier"], &savedTier) != nil {
 		return nil, errors.New("invalid saved service tier")
 	}
-	if !validStableTier(opts.Provider, opts.ServiceTier) || !sameOptionalString(savedTier, opts.ServiceTier) {
+	if !ValidStableTier(opts.Provider, opts.ServiceTier) || !sameOptionalString(savedTier, opts.ServiceTier) {
 		return nil, errors.New("stable runtime service tier is unsupported or does not match the task")
 	}
 	var preset *string

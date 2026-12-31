@@ -132,8 +132,15 @@ func applyChildTraits(selection childSelection, child *storage.AgentChild, model
 	child.Effort = agentTrait(explicit, effort, model.ReasoningEfforts, model.DefaultReasoningEffort)
 	tier := agentTrait(selection.ServiceTier, inherited("service_tier"), model.ServiceTiers, model.DefaultServiceTier)
 	window := agentTrait(selection.ContextWindow, inherited("context_window"), model.ContextWindows, model.DefaultContextWindow)
-	if tier != "" || window != "" {
-		return errors.New("stable runtime service tier/context window options are not supported")
+	child.ServiceTier, child.ContextWindow = nil, nil
+	if tier != "" {
+		child.ServiceTier = &tier
+	}
+	if window != "" {
+		child.ContextWindow = &window
+	}
+	if !storage.ValidStableTier(child.Provider, child.ServiceTier) || !storage.ValidStableWindow(child.Provider, &child.Model, child.ContextWindow) {
+		return errors.New("unsupported agent service tier or context window")
 	}
 	return nil
 }

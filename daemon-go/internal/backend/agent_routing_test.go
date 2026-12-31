@@ -88,3 +88,45 @@ func TestAgentChildTraits(t *testing.T) {
 		t.Fatalf("cross-provider inheritance %s: %v", child.Effort, err)
 	}
 }
+
+func TestAgentChildProviderOptions(t *testing.T) {
+	for _, tc := range []struct {
+		provider, field, value string
+		valid                  bool
+	}{
+		{"amp", "service_tier", "fast", true},
+		{"copilot", "context_window", "long_context", true},
+		{"claude", "context_window", "1m", true},
+		{"openCode", "service_tier", "fast", false},
+	} {
+		row := map[string]json.RawMessage{}
+		row["provider"], _ = json.Marshal(tc.provider)
+		row[tc.field], _ = json.Marshal(tc.value)
+		child := storage.AgentChild{Parent: row, Provider: tc.provider, Model: "model"}
+		err := applyChildTraits(childSelection{}, &child, nil)
+		if (err == nil) != tc.valid {
+			t.Fatalf("%s: %v", tc.provider, err)
+		}
+		if !tc.valid {
+			continue
+		}
+		got := child.ContextWindow
+		if tc.field == "service_tier" {
+			got = child.ServiceTier
+		}
+		if got == nil || *got != tc.value {
+			t.Fatalf("lost inherited %s", tc.field)
+		}
+	}
+}
+func TestRestoreSavedLaunchOptions(t *testing.T) {
+	var opts storage.StableAdmissionOptions
+	row := map[string]json.RawMessage{"service_tier": json.RawMessage("null"), "context_window": json.RawMessage(`"long_context"`), "agent_preset": json.RawMessage(`"review"`)}
+	if err := restoreSavedLaunchOptions(&opts, row); err != nil || opts.ServiceTier != nil || opts.ContextWindow == nil || *opts.ContextWindow != "long_context" || opts.AgentPreset == nil || *opts.AgentPreset != "review" {
+		t.Fatalf("lost launch settings: %+v %v", opts, err)
+	}
+	row["agent_preset"] = json.RawMessage("true")
+	if err := restoreSavedLaunchOptions(&opts, row); err == nil {
+		t.Fatal("accepted invalid preset")
+	}
+}

@@ -91,7 +91,7 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if opts.AgentPreset != nil && opts.Provider != "copilot" && opts.Provider != "deepSeek" && opts.Provider != "openCode" && opts.Provider != "openCode2" {
 		return opts, errors.New("provider does not support agent presets")
 	}
-	if tier := opts.ServiceTier; tier != nil && (opts.Provider != "amp" || (*tier != "fast" && *tier != "default")) {
+	if !storage.ValidStableTier(opts.Provider, opts.ServiceTier) {
 		return opts, errors.New("unsupported stable runtime service tier")
 	}
 	if !storage.ValidStableWindow(opts.Provider, opts.Model, opts.ContextWindow) {

@@ -141,11 +141,24 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 	if err != nil {
 		return err
 	}
-	_, err = b.startRuntime(ctx, task, runtime, storage.StableAdmissionOptions{
+	opts := storage.StableAdmissionOptions{
 		Provider: columns.Provider, Model: columns.Model, ReasoningEffort: columns.ReasoningEffort,
 		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true, AutomationNewTask: newTask,
-	}, false)
+	}
+	if err := restoreSavedLaunchOptions(&opts, row); err != nil {
+		return err
+	}
+	_, err = b.startRuntime(ctx, task, runtime, opts, false)
 	return err
+}
+
+func restoreSavedLaunchOptions(opts *storage.StableAdmissionOptions, row map[string]json.RawMessage) error {
+	for field, dest := range map[string]**string{"service_tier": &opts.ServiceTier, "context_window": &opts.ContextWindow, "agent_preset": &opts.AgentPreset} {
+		if raw := row[field]; len(raw) > 0 && json.Unmarshal(raw, dest) != nil {
+			return errors.New("invalid saved runtime setting: " + field)
+		}
+	}
+	return nil
 }
 
 func (b *StableRuntimeBackend) prepareAutomationTask(ctx context.Context, run storage.ExistingAutomationRun) error {
