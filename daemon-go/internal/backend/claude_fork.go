@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/claudesession"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -38,7 +39,7 @@ func forkClaudeSession(ctx context.Context, id string, resume *string, count uin
 	if _, err := wireuuid.Normalize(*resume); err != nil {
 		return result, errors.New("invalid Claude checkpoint")
 	}
-	file, err := openClaudeSession(id)
+	file, err := claudesession.Open(id)
 	if err != nil {
 		return result, err
 	}

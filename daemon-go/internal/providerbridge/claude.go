@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/claudesession"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
@@ -64,16 +65,18 @@ type modelChange struct {
 }
 
 type claude struct {
-	model, effort      string
-	lastAssistantModel string
-	change             *modelChange
-	out, child         *json.Encoder
-	session            string
-	pending            map[string]control
-	prompt             any
-	interrupted        bool
-	streamed           strings.Builder
-	wroteText          bool
+	transcript            claudesession.Transcript
+	lastTitle, checkpoint string
+	model, effort         string
+	lastAssistantModel    string
+	change                *modelChange
+	out, child            *json.Encoder
+	session               string
+	pending               map[string]control
+	prompt                any
+	interrupted           bool
+	streamed              strings.Builder
+	wroteText             bool
 }
 
 // RunClaude starts exactly the executable selected by the host. The parent
@@ -130,6 +133,9 @@ func RunClaude(ctx context.Context, args []string, stdin io.Reader, stdout io.Wr
 	}
 	defer func() { cancel(); _ = in.Close(); _ = cmd.Wait() }()
 	c := claude{session: session, model: args[2], effort: args[3], out: json.NewEncoder(stdout), child: json.NewEncoder(in), pending: make(map[string]control)}
+	if sessionFlag == "--resume" {
+		_, c.checkpoint, _ = c.transcript.Refresh(session)
+	}
 	events := make(chan event, 32)
 	go readMessages(ctx, stdin, false, events)
 	go readMessages(ctx, out, true, events)
@@ -357,6 +363,9 @@ func (c *claude) native(m object) error {
 			}
 		}
 	case "result":
+		if err := c.sessionInfo(); err != nil {
+			return err
+		}
 		if err := c.usage(0, claudeWindow(obj(m["modelUsage"]), c.lastAssistantModel)); err != nil {
 			return err
 		}
@@ -503,4 +512,27 @@ func (c *claude) toolCall(b object) error {
 		title = "Tool"
 	}
 	return c.update(object{"sessionUpdate": "tool_call", "toolCallId": b["id"], "title": title, "kind": kind, "status": "in_progress", "rawInput": b["input"]})
+}
+
+// A missing or still-flushing transcript must not fail a provider turn.
+func (c *claude) sessionInfo() error {
+	title, checkpoint, err := c.transcript.Refresh(c.session)
+	if err != nil {
+		return nil
+	}
+	update := object{"sessionUpdate": "session_info_update"}
+	if title != "" && title != c.lastTitle {
+		update["title"] = title
+		c.lastTitle = title
+	}
+	if checkpoint != "" && checkpoint != c.checkpoint {
+		if id, err := wireuuid.Normalize(checkpoint); err == nil {
+			update["_meta"] = object{"claudeSessionId": c.session, "claudeResumeAt": id}
+			c.checkpoint = checkpoint
+		}
+	}
+	if len(update) == 1 {
+		return nil
+	}
+	return c.update(update)
 }

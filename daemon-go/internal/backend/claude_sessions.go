@@ -12,16 +12,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/claudesession"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
-
-func claudeConfig() (string, error) {
-	if path := os.Getenv("CLAUDE_CONFIG_DIR"); path != "" {
-		return path, nil
-	}
-	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".claude"), err
-}
 
 type claudeEntry struct {
 	Type, Timestamp, CWD, CustomTitle, AITitle string
@@ -181,7 +174,7 @@ func (f claudeFile) summary(ctx context.Context) (nativeSessionSummary, bool) {
 }
 
 func listClaudeSessions(ctx context.Context, limit int) ([]nativeSessionSummary, error) {
-	root, err := claudeConfig()
+	root, err := claudesession.ConfigDir()
 	if err != nil {
 		return nil, err
 	}
@@ -255,31 +248,9 @@ func listClaudeSessions(ctx context.Context, limit int) ([]nativeSessionSummary,
 	return catalog, ctx.Err()
 }
 
-func openClaudeSession(id string) (*os.File, error) {
-	if _, err := wireuuid.Normalize(id); err != nil {
-		return nil, errors.New("invalid Claude session ID")
-	}
-	root, err := claudeConfig()
-	if err != nil {
-		return nil, err
-	}
-	projects := filepath.Join(root, "projects")
-	dirs, err := os.ReadDir(projects)
-	if err != nil {
-		return nil, err
-	}
-	for _, dir := range dirs {
-		path := filepath.Join(projects, dir.Name(), id+".jsonl")
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			return os.Open(path)
-		}
-	}
-	return nil, errors.New("Claude session not found")
-}
-
 func loadClaudeSession(ctx context.Context, id string) (nativeHistory, error) {
 	h := nativeHistory{Messages: []nativeMessage{}, Turns: []nativeTurn{}}
-	file, err := openClaudeSession(id)
+	file, err := claudesession.Open(id)
 	if err != nil {
 		return h, err
 	}

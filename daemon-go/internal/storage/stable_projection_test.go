@@ -613,3 +613,28 @@ func TestLateReasoningCreatesActivityBeforeSuccessor(t *testing.T) {
 		})
 	}
 }
+
+func TestStableClaudeCheckpointBelongsToActiveTurn(t *testing.T) {
+	const turn = "40000000-0000-4000-8000-000000000001"
+	const native = "40000000-0000-4000-8000-000000000002"
+	const checkpoint = "40000000-0000-4000-8000-000000000003"
+	session := map[string]json.RawMessage{
+		"turns":           json.RawMessage(`[{"id":"` + turn + `","turn_count":1,"status":"running","started_at":1}]`),
+		"messages":        json.RawMessage(`[]`),
+		"provider_cursor": json.RawMessage(`{"provider":"claude","sessionId":"` + native + `"}`),
+	}
+	events := []json.RawMessage{json.RawMessage(`{"event":{"kind":"turnDelta","turnId":"` + turn + `","delta":{"sessionUpdate":"session_info_update","_meta":{"claudeSessionId":"` + native + `","claudeResumeAt":"` + checkpoint + `"}}}}`)}
+	for _, active := range []bool{false, true} {
+		state := StableProjectionState{RuntimeTurnProducts: map[string]string{}}
+		if active {
+			state.RuntimeTurnProducts[turn] = turn
+		}
+		_, got, err := projectStablePage(SessionColumns{Provider: "claude"}, session, events, 5, 5000, func() (string, error) { return "", nil }, &state, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(got["provider_cursor"]), checkpoint) != active || strings.Contains(string(got["turns"]), checkpoint) != active {
+			t.Fatalf("checkpoint mismatch for active=%t: %s %s", active, got["provider_cursor"], got["turns"])
+		}
+	}
+}

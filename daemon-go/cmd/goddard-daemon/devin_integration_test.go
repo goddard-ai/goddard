@@ -91,6 +91,7 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 			t.Fatal(err)
 		}
 		t.Setenv("WAKU_RUNTIME_GO_BRIDGE", bridge)
+		t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 		raw, err = os.ReadFile("testdata/claude.py")
 		if err != nil {
 			t.Fatal(err)
@@ -200,7 +201,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude")
 	var providerError string
 	var tokens, window int
-	var startedRead, failedRead bool
+	var startedRead, failedRead, titled bool
 	var settlement struct {
 		Success bool
 		Summary string
@@ -231,6 +232,10 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			t.Fatal("Fx startup notice leaked into transcript")
 		}
 		switch msg.Event.Kind {
+		case "autoTitleUpdated":
+			if string(msg.Event.Payload) == `"Claude fixture title"` {
+				titled = true
+			}
 		case "richActivity":
 			var item struct {
 				Kind, Title, Output string
@@ -390,6 +395,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for finished <= i {
 			read()
 		}
+	}
+	if provider == "claude" && !titled {
+		t.Fatal("missing Claude native title")
 	}
 	if provider == "claude" && !failedRead {
 		t.Fatal("missing Claude tool start or failure")

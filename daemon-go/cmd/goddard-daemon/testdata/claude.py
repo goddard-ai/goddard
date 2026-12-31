@@ -57,4 +57,9 @@ for line in sys.stdin:
             if decision["behavior"] == "deny":
                 continue
             assert decision["behavior"] == "allow"
+        directory = Path.home() / ".claude" / "projects" / "fixture"
+        directory.mkdir(parents=True, exist_ok=True)
+        with (directory / (session + ".jsonl")).open("a") as transcript:
+            print(json.dumps({"type":"assistant","uuid":f"42222222-0000-4000-8000-{prompt_count:012d}"}), file=transcript)
+            print(json.dumps({"type":"ai-title","aiTitle":"Claude fixture title"}), file=transcript)
         send("result",subtype="success",is_error=False,result="Claude stream",modelUsage={"alias":{"canonicalModel":"main","contextWindow":200000},"helper":{"contextWindow":1000000}})

@@ -619,7 +619,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 		}
 		if jsonString(body["kind"]) == "turnDelta" && stableACPProvider(columns.Provider) && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
-			fields, err := strictFields(body["delta"], "sessionUpdate", "used", "max", "limit", "size", "contextWindow", "context_window", "availableCommands", "title", "currentModeId", "configOptions")
+			fields, err := strictFields(body["delta"], "sessionUpdate", "used", "max", "limit", "size", "contextWindow", "context_window", "availableCommands", "title", "currentModeId", "configOptions", "_meta")
 			if err != nil {
 				return columns, nil, err
 			}
@@ -657,6 +657,11 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				candidate["updated_at"], _ = json.Marshal(nowSeconds)
 				continue
 			case "session_info_update":
+				if columns.Provider == "claude" && turnID != "" && projection != nil && projection.RuntimeTurnProducts[turn] == turnID && fields["_meta"] != nil {
+					if err := recordClaudeCheckpoint(candidate, turns[len(turns)-1], fields["_meta"]); err != nil {
+						return columns, nil, err
+					}
+				}
 				raw, exists := fields["title"]
 				if !exists {
 					continue

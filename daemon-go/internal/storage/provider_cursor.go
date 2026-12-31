@@ -179,3 +179,19 @@ func activateClaudeCursor(session map[string]json.RawMessage, effective json.Raw
 	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "claude", "sessionId": id})
 	return nil
 }
+
+func recordClaudeCheckpoint(session, turn map[string]json.RawMessage, raw json.RawMessage) error {
+	var meta struct{ ClaudeSessionID, ClaudeResumeAt string }
+	if json.Unmarshal(raw, &meta) != nil || meta.ClaudeResumeAt == "" {
+		return nil
+	}
+	cursor, ok := decodeProviderCursor(session["provider_cursor"])
+	id, err := wireuuid.Normalize(meta.ClaudeResumeAt)
+	if !ok || cursor["provider"] != "claude" || cursor["sessionId"] != meta.ClaudeSessionID || err != nil {
+		return errors.New("invalid Claude rewind checkpoint")
+	}
+	cursor["resumeAt"] = id
+	session["provider_cursor"], _ = json.Marshal(cursor)
+	turn["provider_resume_at"], _ = json.Marshal(id)
+	return nil
+}
