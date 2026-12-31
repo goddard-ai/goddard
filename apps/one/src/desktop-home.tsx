@@ -3560,7 +3560,8 @@ function DesktopWorkspace() {
           if (!ambientGit.pane) return
           setPaneFocus(ambientGit.pane)
           setTerminalFocusRequest((current) => current + 1)
-        }, owner, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale)
+        }, owner, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale,
+        ambientGit.pane ? terminalGitRoot?.verifyRoot : undefined)
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected) {

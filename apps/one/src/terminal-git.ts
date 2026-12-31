@@ -7,6 +7,7 @@ export type TerminalGitRoot = {
   scope: string
   root: string
   current: () => boolean
+  verifyRoot: () => Promise<boolean>
 }
 
 // Resolve on the terminal's daemon, including for SSH. A reconnect can
@@ -18,15 +19,27 @@ export function watchTerminalGitRoot(
   publish: (value: TerminalGitRoot | null) => void,
 ) {
   let generation = 0
+  function resolved(root: string, visit: number) {
+    const current = () => visit === generation && client.connected
+    if (!current()) return
+    // The directory can become a nested repository without a shell cd.
+    // Update future commands, but never retarget an already open dialog.
+    async function verifyRoot() {
+      if (!current()) return false
+      const latest = await gitRoot(client, directory)
+      if (!current()) return false
+      if (latest === root) return true
+      resolved(latest, ++generation)
+      return false
+    }
+    publish({ client, scope, root, current, verifyRoot })
+  }
   const stop = client.subscribeConnectionState((state) => {
     const visit = ++generation
     publish(null)
     if (state !== 'connected') return
-    const current = () => visit === generation && client.connected
     void gitRoot(client, directory)
-      .then((root) => {
-        if (current()) publish({ client, scope, root, current })
-      })
+      .then((root) => resolved(root, visit))
       .catch(() => {
         // A failed lookup cannot authorize operations against another task.
       })

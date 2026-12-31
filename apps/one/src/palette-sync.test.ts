@@ -573,3 +573,32 @@ test('Enter selects the resolved project while Shift-Enter prepares its tracked 
   expect(quick?.target).toEqual({ ...target, cwd: scope.cwd, current: false })
   expect(quick?.owner.remoteOwner).toBe('ssh')
 })
+
+test('a terminal checkout change blocks picker sync and a later change stops publish after pull', async () => {
+  for (const afterPull of [false, true]) {
+    const { scope, storage, calls, records } = fixture()
+    let checks = 0
+    const terminal = { ...scope, verifyRoot: async () => ++checks === 1 && afterPull }
+    await expect(syncCheckout(terminal, target, false, storage)).rejects.toThrow('checkout changed')
+    expect(calls.some(call => call.type === 'pullUpstream')).toBe(afterPull)
+    expect(calls.some(call => call.type === 'push')).toBe(false)
+    expect(records.size).toBe(0)
+    expect(pendingGitOperation(JSON.stringify(['test', '/linked']))).toBeUndefined()
+  }
+})
+
+test('terminal root drift preserves a stopped sync without creating a resolution draft', async () => {
+  const { scope, state, storage, records } = fixture()
+  state.conflict = true
+  state.progress = 'rebase'
+  await syncCheckout(scope, target, false, storage)
+  const terminal = { ...scope, verifyRoot: async () => false }
+  const stopped = pickerConflict(terminal, target.cwd, storage)!
+  const before = [...records]
+  const prompts: string[] = []
+  await expect(preparePickerResolution(stopped, storage, async prompt => {
+    prompts.push(prompt)
+  })).rejects.toThrow('terminal checkout changed')
+  expect(prompts).toEqual([])
+  expect([...records]).toEqual(before)
+})

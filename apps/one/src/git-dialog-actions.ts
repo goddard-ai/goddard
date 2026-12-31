@@ -37,6 +37,7 @@ export type CommitContext = {
   task: AgentSession | null
   checkout: string
   current: () => boolean
+  verifyRoot?: () => Promise<boolean>
 }
 export type CommitAction = 'generate' | 'commit' | 'both' | 'push'
 
@@ -62,6 +63,7 @@ export async function loadCommitRecovery(context: CommitContext, receipt: string
   try {
     const changed = 'The checkout or pending commit changed. Reopen the dialog to review it.'
     if (!visit.current()) throw new Error(changed)
+    if (context.verifyRoot && (!(await context.verifyRoot()) || !visit.current())) throw new Error(changed)
     const [tip, snapshot] = await Promise.all([readCommitTip(client, cwd), panel(context)])
     if (!visit.current() || (snapshot.head && tip !== undefined && tip?.sha !== snapshot.head))
       throw new Error(changed)
@@ -97,6 +99,10 @@ async function readCommitReview(context: CommitContext, requireHistory: boolean)
     if (!context.current()) throw new Error('The checkout changed. Reopen the dialog to review it.')
   }
   check()
+  if (context.verifyRoot) {
+    if (!(await context.verifyRoot())) throw new Error('The terminal checkout changed. Reopen the dialog to review it.')
+    check()
+  }
   const [reviewed, result] = await Promise.all([
     panel(context),
     context.client.request({
@@ -386,6 +392,8 @@ export async function runCommitAction(
   try {
     const key = 'goddard.one.pending-commit:' + checkout
     if (!current()) throw new Error('Check the checkout and pending Git operations.')
+    if (context.verifyRoot && (!(await context.verifyRoot()) || !current()))
+      throw new Error('The terminal checkout changed. Reopen the dialog to review it.')
     if (action === 'push') {
       await pushReviewedBranch(client, cwd, base, review, current)
       recordOperation(client, task, 'push')

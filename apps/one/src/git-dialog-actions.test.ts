@@ -1353,3 +1353,17 @@ test('panel can confirm history alongside an unchanged sync without unblocking m
   }
   expect(f.calls.every(op => op.type.startsWith('inspect'))).toBeTrue()
 })
+
+test('terminal checkout drift blocks review, commit, push and recovery without touching receipts', async () => {
+  const f = fixture()
+  const context = { ...f.context, verifyRoot: async () => false }
+  await expect(loadCommitReview(context)).rejects.toThrow('checkout changed')
+  Object.assign(f.context, context)
+  for (const action of ['commit', 'push', 'both'] as const)
+    await expect(f.run(action)).rejects.toThrow('checkout changed')
+  expect(f.values.size).toBe(0)
+  f.values.set('goddard.one.pending-commit:remote', 'receipt')
+  await expect(loadCommitRecovery(context, 'receipt', f.storage)).rejects.toThrow('checkout')
+  expect(f.values.get('goddard.one.pending-commit:remote')).toBe('receipt')
+  expect(f.calls).toEqual([])
+})

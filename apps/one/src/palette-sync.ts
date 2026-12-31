@@ -25,6 +25,7 @@ export type SyncScope = {
   cwd: string
   current: () => boolean
   remoteOwner?: string | null
+  verifyRoot?: () => Promise<boolean>
 }
 export type SyncProject = SyncScope & {
   remote?: { hostId: string; identity: object; projectId: string }
@@ -157,6 +158,8 @@ export async function probeProject(project: SyncProject) {
 
 export async function loadSyncTargets(scope: SyncScope, session: boolean) {
   if (!scope.current()) throw new Error('The selected checkout changed.')
+  if (scope.verifyRoot && (!(await scope.verifyRoot()) || !scope.current()))
+    throw new Error('The terminal checkout changed. Reopen the sync picker.')
   const reply = await scope.client.request({
     type: 'workspace',
     operation: { type: 'listRepoBranches', cwd: scope.cwd },
@@ -292,6 +295,7 @@ export async function acknowledgePanelSync(
 ): Promise<BaseSyncReview | null> {
   const { cwd, daemon } = scope
   const checkout = JSON.stringify([daemon, cwd])
+  if (scope.verifyRoot && !(await scope.verifyRoot())) throw new Error('The terminal checkout changed.')
   if (!scope.current() || !scope.client.connected || pendingGitOperation(checkout) ||
       !ownsCheckout(scope, checkout, storage)) throw new Error('The selected checkout changed.')
   const pending = unconfirmedPickerTarget(record)
@@ -333,6 +337,7 @@ export async function reviewBaseSync(
   const visit = watchGitCheckout(client, current)
   const panel = gitPanelFor(checkout)
   try {
+    if (scope.verifyRoot && (!(await scope.verifyRoot()) || !visit.current())) throw new Error(changed)
     panel?.changing(true)
     const reply = await client.request({
       type: 'workspace', operation: { type: 'inspectGitPanel', cwd, base: null },
@@ -389,6 +394,8 @@ export async function syncCheckout(
   const visit = watchGitCheckout(client, current)
   try {
     panel?.changing(true)
+    if (scope.verifyRoot && (!(await scope.verifyRoot()) || !visit.current()))
+      throw new Error('The terminal checkout changed. Reopen the sync picker.')
     if (recovery?.kind === 'abort')
       return await runGitSync(client, cwd, null, recovery, storage, key, visit.current)
     const reply = await client.request({
@@ -430,6 +437,7 @@ export async function syncCheckout(
         pulled.upstream.behind !== 0) throw new Error(changed)
     if (pulled.upstream.ahead > 0) {
       if (!pulled.can_push || !pulled.head) throw new Error(changed)
+      if (scope.verifyRoot && (!(await scope.verifyRoot()) || !canPublish())) throw new Error(changed)
       await pushReviewedBranch(
         client, cwd, null, { reviewed: pulled, historyHead: undefined }, canPublish, 'sync',
       )
@@ -479,6 +487,8 @@ export async function preparePickerResolution(
   const visit = watchGitCheckout(scope.client, current)
   const panel = gitPanelFor(checkout)
   try {
+    if (scope.verifyRoot && (!(await scope.verifyRoot()) || !visit.current()))
+      throw new Error('The terminal checkout changed. Review the conflict again.')
     panel?.changing(true)
     if ('baseTaskId' in recovery) {
       await resolveSyncInChat(scope.client, target.cwd, storage, key, record, (destination) => {

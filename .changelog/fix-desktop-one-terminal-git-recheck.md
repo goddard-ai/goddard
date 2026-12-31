@@ -1,0 +1,1 @@
+- Git actions from a terminal stop if its directory now belongs to a different repository, including before a sync publishes pulled changes.

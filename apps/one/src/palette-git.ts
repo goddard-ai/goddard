@@ -97,6 +97,7 @@ export function paletteGit(
   autoWorktree?: (conflict: AutomaticConflict) => void,
   remind?: (owner: LandingOwner) => void,
   locale: DesktopLocale = 'en',
+  verifyRoot?: () => Promise<boolean>,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -193,6 +194,8 @@ export function paletteGit(
       notify(desktopText(locale, 'git_panel.rebasing_onto', { base: action.destination }))
     if (action === 'pull') notify(desktopText(locale, 'git_panel.pulling'))
     try {
+      if (verifyRoot && (!(await verifyRoot()) || !visit.current()))
+        return notify('The terminal checkout changed. Reopen the command palette.')
       if (action === 'push-base') {
         if (!task) return
         const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected, locale, {
@@ -265,7 +268,7 @@ export function paletteGit(
             visit.current, autoResolve ? cwd : undefined, expectedBranch, locale)
           recordOperation(client, task, action === 'push' ? 'push' : 'sync')
           if (result === null && autoResolve && visit.current()) {
-            stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner }, cwd, localStorage)
+            stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner, verifyRoot }, cwd, localStorage)
             if (stopped) return
           }
         }
@@ -354,7 +357,7 @@ export function paletteGit(
   }
   return {
     checkout,
-    syncScope: { client, daemon, cwd, current, remoteOwner },
+    syncScope: { client, daemon, cwd, current, remoteOwner, verifyRoot },
     base: recovering ? null : base,
     client,
     canChange: !recovering && canChange,
@@ -368,6 +371,7 @@ export function paletteGit(
             base,
             checkout,
             current,
+            verifyRoot,
             notify,
             refresh,
             // Recovery may have opened this dialog with a pending receipt.

@@ -163,3 +163,34 @@ test('standalone SSH receipts keep their original scope without bypassing projec
     records.clear()
   }
 })
+
+test('a nested repository replacing the terminal checkout invalidates the open review', async () => {
+  const roots = ['/repo', '/repo', '/repo/sub']
+  const client = {
+    connected: true,
+    subscribeConnectionState(listener: (state: string) => void) {
+      listener('connected')
+      return () => {}
+    },
+    async request() {
+      return {
+        type: 'workspace',
+        result: { type: 'branchMetadata', snapshot: { repository: roots.shift() } },
+      }
+    },
+  } as unknown as WakuClient
+  const visits: TerminalGitRoot[] = []
+  const stop = watchTerminalGitRoot(client, 'pane', '/repo/sub', (value) => {
+    if (value) visits.push(value)
+  })
+  await Bun.sleep(0)
+  const original = visits[0]!
+  expect(await original.verifyRoot()).toBe(true)
+  expect(await original.verifyRoot()).toBe(false)
+  expect(original.current()).toBe(false)
+  expect(visits[1]?.root).toBe('/repo/sub')
+  expect(visits[1]?.current()).toBe(true)
+  expect(await original.verifyRoot()).toBe(false)
+  stop()
+  expect(visits[1]?.current()).toBe(false)
+})
