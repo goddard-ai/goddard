@@ -224,7 +224,7 @@ func runManagedPromptTransaction(t *testing.T, scenario string) {
 			},
 			func(context.Context, string) (string, func(context.Context, *sql.Conn) error, error) {
 				return "stale prefix", func(context.Context, *sql.Conn) error { return ErrAgentQueueRetry }, nil
-			})
+			}, nil)
 		if committed || !errors.Is(err, ErrAgentQueueRetry) || len(owner.actions) != 0 {
 			t.Fatalf("stale roster committed: %v %v", committed, err)
 		}

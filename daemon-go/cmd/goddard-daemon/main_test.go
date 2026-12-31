@@ -102,6 +102,9 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+        elif 'The human approved recommendation ' in text and 'at revision 2.' in text and '<goddard-counsel>' in text:
+            notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'fixture approval received'})
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif text.endswith('fixture counsel question') and '<goddard-counsel>' in text and '<goddard-counsel-recent-sessions>' in text and '<boss-persona>' not in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'fixture counsel reply'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
@@ -1778,6 +1781,22 @@ func testCandidate(t *testing.T, host string) {
 			card := proposals.Result.State.Recommendations[0]
 			if card.Anchor == "" || card.Instruction != "Inspect the first prompt" || card.Status != "proposed" || card.Revision != 1 {
 				t.Fatalf("invalid recommendation: %+v", card)
+			}
+			later := counsel("20000000-0000-4000-8000-000000000982", map[string]any{"type": "decide", "decision": "later", "id": card.ID, "expectedRevision": 1})
+			if !strings.Contains(string(later), `"status":"later"`) {
+				t.Fatal("did not save Counsel recommendation for later")
+			}
+			approved := counsel("20000000-0000-4000-8000-000000000983", map[string]any{"type": "decide", "decision": "approve", "id": card.ID, "expectedRevision": 2})
+			if !strings.Contains(string(approved), `"approvedRevision":2`) || !strings.Contains(string(approved), `"status":"approved"`) {
+				t.Fatal("approval did not bind displayed revision")
+			}
+			waitOutput(adviser, "fixture approval received")
+			var resumes, delivered int
+			if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND role='user' AND hidden=1 AND content LIKE 'The human approved recommendation %'`, adviser).Scan(&resumes); err != nil || resumes != 1 {
+				t.Fatalf("Counsel resumes=%d %v", resumes, err)
+			}
+			if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=?`, firstChat, card.ID).Scan(&delivered); err != nil || delivered != 0 {
+				t.Fatalf("early delivery=%d %v", delivered, err)
 			}
 			disabled["boss_experiment_enabled"] = json.RawMessage("true")
 			disabled["counsel_experiment_enabled"] = json.RawMessage("false")

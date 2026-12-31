@@ -87,6 +87,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}{Boss: true}
 		return err == nil && json.Unmarshal(settings, &flags) == nil && flags.Boss && flags.Counsel
 	}
+	runtime.Start.CounselQueue = func(ctx context.Context, conn *sql.Conn, task string, prompt storage.SubmittedPrompt) (bool, error) {
+		if !counselEnabled() {
+			return false, nil
+		}
+		return boss.AuthorizeCounselQueue(ctx, conn, task, prompt)
+	}
 	runtime.Start.CounselAccess = func(ctx context.Context, task string) (bool, error) {
 		role, err := boss.ReadProjectSubmissionRole(ctx, db, task)
 		if err != nil || !role.Counsel {
@@ -795,8 +801,77 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return state, err
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
+	openBoss := func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
+		raw, err := readState(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		var roster struct {
+			SessionID string
+			Identity  struct{ ID string }
+		}
+		if len(raw) == 0 {
+			return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, "")
+		}
+		if json.Unmarshal(raw, &roster) != nil {
+			return nil, nil, errors.New("Boss chat has not been initialized")
+		}
+		if roster.SessionID == "" {
+			return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, "")
+		}
+		projects, sessions := runtime.Sessions.CatalogSnapshot()
+		for _, entry := range sessions {
+			var id, projectID string
+			if err := json.Unmarshal(entry.Projection["id"], &id); err != nil {
+				return nil, nil, err
+			}
+			if id != roster.SessionID {
+				continue
+			}
+			var workspace struct{ Kind string }
+			if raw := entry.Projection["workspace"]; len(raw) != 0 {
+				if err := json.Unmarshal(raw, &workspace); err != nil {
+					return nil, nil, err
+				}
+			}
+			if err := json.Unmarshal(entry.Projection["project_id"], &projectID); err != nil {
+				return nil, nil, err
+			}
+			archived := entry.Projection["archived_at"]
+			if projectID != roster.Identity.ID || (workspace.Kind != "" && workspace.Kind != "local") ||
+				(len(archived) != 0 && string(archived) != "null") {
+				return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
+			}
+			for _, project := range projects {
+				if project.ID == projectID {
+					return entry.Projection, project, nil
+				}
+			}
+			return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
+		}
+		return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, roster.SessionID)
+	}
 	runtime.Fallback = &backend.BossViewBackend{
 		CounselRecommendation: func(ctx context.Context, caller string, action map[string]json.RawMessage) (json.RawMessage, error) {
+			if string(action["type"]) == `"decide"` {
+				result, err := gate.DecideCounsel(ctx, db, caller, action, func(task string) error {
+					row, err := runtime.Sessions.Hydrate(ctx, task)
+					if err != nil {
+						return err
+					}
+					var provider, mode string
+					var model *string
+					if json.Unmarshal(row["provider"], &provider) != nil || json.Unmarshal(row["runtime_mode"], &mode) != nil || len(row["model"]) > 0 && json.Unmarshal(row["model"], &model) != nil {
+						return errors.New("Counsel chat is unavailable")
+					}
+					_, _, err = openBoss(ctx, provider, model, mode)
+					return err
+				}, runtime.CommitCounselNote)
+				if err == nil {
+					wake()
+				}
+				return result, err
+			}
 			return gate.CounselRecommendation(ctx, db, caller, action, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
 		},
 		InstructionPins: func(ctx context.Context, caller string, action json.RawMessage) (any, error) {
@@ -1015,56 +1090,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		OpenCounsel: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			return openCounselChat(ctx, db, owner, runtime, gate, provider, model, mode)
 		},
-		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
-			raw, err := readState(ctx)
-			if err != nil {
-				return nil, nil, err
-			}
-			var roster struct {
-				SessionID string
-				Identity  struct{ ID string }
-			}
-			if len(raw) == 0 {
-				return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, "")
-			}
-			if json.Unmarshal(raw, &roster) != nil {
-				return nil, nil, errors.New("Boss chat has not been initialized")
-			}
-			if roster.SessionID == "" {
-				return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, "")
-			}
-			projects, sessions := runtime.Sessions.CatalogSnapshot()
-			for _, entry := range sessions {
-				var id, projectID string
-				if err := json.Unmarshal(entry.Projection["id"], &id); err != nil {
-					return nil, nil, err
-				}
-				if id != roster.SessionID {
-					continue
-				}
-				var workspace struct{ Kind string }
-				if raw := entry.Projection["workspace"]; len(raw) != 0 {
-					if err := json.Unmarshal(raw, &workspace); err != nil {
-						return nil, nil, err
-					}
-				}
-				if err := json.Unmarshal(entry.Projection["project_id"], &projectID); err != nil {
-					return nil, nil, err
-				}
-				archived := entry.Projection["archived_at"]
-				if projectID != roster.Identity.ID || (workspace.Kind != "" && workspace.Kind != "local") ||
-					(len(archived) != 0 && string(archived) != "null") {
-					return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
-				}
-				for _, project := range projects {
-					if project.ID == projectID {
-						return entry.Projection, project, nil
-					}
-				}
-				return repairBossChat(ctx, db, owner, runtime, gate, id, roster.Identity.ID)
-			}
-			return createBossChat(ctx, db, owner, runtime, gate, provider, model, mode, roster.SessionID)
-		},
+		Open:     openBoss,
 		Snapshot: readState,
 		Fallback: control,
 	}
@@ -1161,6 +1187,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			if err = gate.DeliverPlanBlockers(ctx, db, raw, runtime.Sessions, runtime.DeliverBossReport); err != nil {
 				fmt.Fprintln(stderr, "Boss plan blocker delivery:", err)
+			}
+			if cfg.ReadSettings != nil && roster.Counsel.SessionID != "" {
+				if err = runtime.ResumeBossReport(ctx, roster.Counsel.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {
+					fmt.Fprintln(stderr, "Counsel approval recovery:", err)
+				}
 			}
 			if cfg.ReadSettings != nil && roster.SessionID != "" {
 				if err = runtime.ResumeBossReport(ctx, roster.SessionID, cfg.ResolveBinary, cfg.ReadSettings); err != nil {

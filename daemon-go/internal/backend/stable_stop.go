@@ -34,6 +34,7 @@ type stableStopRoute struct {
 	queuePump        *runtimeEventPump // guarded by StableRuntimeBackend.mu
 	composer         storage.ComposerAuthority
 	reports          storage.ReportAuthority
+	counselQueue     storage.CounselQueueAuthority
 	bossQueueContext storage.BossQueueContext
 	observePlan      func(string, json.RawMessage) bool
 	planBlocked      bool

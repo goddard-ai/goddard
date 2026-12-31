@@ -452,3 +452,107 @@ func TestCounselChatLifecycle(t *testing.T) {
 	check("claude", 2)
 	check("claude", 2)
 }
+
+func TestCounselDecisionTransaction(t *testing.T) {
+	ctx := t.Context()
+	state, err := OpenState(ctx, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	gate, err := boss.NewPromptAuthorityGate(state.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &backend.StableRuntimeBackend{Hub: hub, Sessions: state.Live}
+	session, _, err := openCounselChat(ctx, state.DB, state.Owner, runtime, gate, "codex", nil, "ask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var advisor, source string
+	if err = json.Unmarshal(session.(map[string]json.RawMessage)["id"], &advisor); err != nil {
+		t.Fatal(err)
+	}
+	coordinator, _, err := createBossChat(ctx, state.DB, state.Owner, runtime, gate, "codex", nil, "ask", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(coordinator.(map[string]json.RawMessage)["id"], &source); err != nil {
+		t.Fatal(err)
+	}
+	var op map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(`{"type":"propose","reason":"Ready","title":"Review","instruction":"Read the plan","sources":["`+source+`"]}`), &op); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := gate.CounselRecommendation(ctx, state.DB, advisor, op, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var roster struct {
+		Counsel struct{ Recommendations []struct{ ID string } }
+	}
+	if err = json.Unmarshal(raw, &roster); err != nil {
+		t.Fatal(err)
+	}
+	card := roster.Counsel.Recommendations[0].ID
+	opened := 0
+	decide := func(caller, decision string, revision int, ok bool) {
+		t.Helper()
+		raw, _ := json.Marshal(map[string]any{"type": "decide", "decision": decision, "id": card, "expectedRevision": revision})
+		var fields map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &fields); err != nil {
+			t.Fatal(err)
+		}
+		_, err := gate.DecideCounsel(ctx, state.DB, caller, fields, func(id string) error {
+			if id != advisor {
+				t.Fatal("wrong approval recipient")
+			}
+			opened++
+			return nil
+		}, runtime.CommitCounselNote)
+		if (err == nil) != ok {
+			t.Fatalf("decision %s with revision %d: %v", decision, revision, err)
+		}
+	}
+	decide(advisor, "approve", 1, false)
+	decide("", "later", 1, true)
+	decide("", "approve", 1, false)
+	if opened != 0 {
+		t.Fatal("stale or agent approval opened Boss")
+	}
+	if _, err = state.DB.Exec(`CREATE TRIGGER reject_decision BEFORE UPDATE ON boss_coordinator BEGIN SELECT RAISE(ABORT,'inject'); END`); err != nil {
+		t.Fatal(err)
+	}
+	decide("", "approve", 2, false)
+	if _, err = state.DB.Exec("DROP TRIGGER reject_decision"); err != nil {
+		t.Fatal(err)
+	}
+	row, err := state.Live.Get(advisor)
+	if err != nil || strings.Contains(string(row["messages"]), "Approved") || strings.Contains(string(row["queued_messages"]), "Deliver") {
+		t.Fatal("failed approval escaped transaction")
+	}
+	decide("", "approve", 2, true)
+	decide("", "dismiss", 3, false)
+	reloaded, err := storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err = reloaded.Hydrate(ctx, advisor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, err := reloaded.CounselQueueReady(ctx, advisor, row, boss.AuthorizeCounselQueue); err != nil || !ready {
+		t.Fatalf("cold approval missing: %v", err)
+	}
+	row["queued_messages"] = json.RawMessage(strings.ReplaceAll(string(row["queued_messages"]), "Deliver", "Rewrite"))
+	if ready, err := reloaded.CounselQueueReady(ctx, advisor, row, boss.AuthorizeCounselQueue); err != nil || ready {
+		t.Fatalf("altered approval accepted: %v", err)
+	}
+	if strings.Count(string(row["messages"]), "Saved for later") != 1 || strings.Count(string(row["messages"]), "Approved") != 1 {
+		t.Fatal("wrong decision history")
+	}
+}

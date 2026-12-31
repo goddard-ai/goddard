@@ -24,6 +24,8 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	}
 	keys := []string{"type"}
 	switch kind {
+	case "decide":
+		keys = append(keys, "id", "expectedRevision", "decision")
 	case "propose":
 		keys = append(keys, "title", "reason", "instruction", "sources", "replaces")
 	case "complete":
@@ -48,6 +50,9 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 	}
 	recommendation := kind == "propose" || kind == "complete"
 	if agent != "" {
+		if kind == "decide" {
+			return nil, errors.New("only the human can approve, defer, or dismiss Counsel recommendations")
+		}
 		if kind == "open" {
 			return nil, errors.New("only the human can open Counsel")
 		}
@@ -75,7 +80,7 @@ func (b *BossViewBackend) handleCounsel(ctx context.Context, agent string, raw j
 		return bossOperationResult(map[string]any{"type": "session", "session": session, "project": project}, err)
 	}
 	var roster json.RawMessage
-	if recommendation {
+	if recommendation || kind == "decide" {
 		if b.CounselRecommendation == nil {
 			return nil, errors.New("Counsel recommendations are unavailable")
 		}

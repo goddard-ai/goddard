@@ -21,6 +21,7 @@ import (
 // StableStartConfig supplies daemon-owned host identity and lifecycle. OnExit
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
+	CounselQueue          storage.CounselQueueAuthority
 	ManagedMCP            func(context.Context, string, string, bool) (storage.ScopedMCP, error)
 	EmployeeAgent         func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error)
 	EmployeeComputer      func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) error, error)
@@ -428,6 +429,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		route.composer = b.Start.AuthorizeComposer
 	}
 	if opts.BossAuthorize != nil || opts.BossCoordinator {
+		if counsel {
+			route.counselQueue = b.Start.CounselQueue
+		}
 		route.reports = b.Start.AuthorizeReport
 		if contextualize := b.Start.BossQueueContext; contextualize != nil {
 			route.bossQueueContext = func(ctx context.Context, task string) (string, func(context.Context, *sql.Conn) error, error) {

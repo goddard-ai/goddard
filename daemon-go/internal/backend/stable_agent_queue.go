@@ -253,7 +253,7 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 		if !ok {
 			return errors.New("Boss report queue owner is unavailable")
 		}
-		_, err = owner.DrainBossQueueOnce(ctx, seconds, millis, newID, notify, expected.composer, expected.reports, expected.bossQueueContext)
+		_, err = owner.DrainBossQueueOnce(ctx, seconds, millis, newID, notify, expected.composer, expected.reports, expected.bossQueueContext, expected.counselQueue)
 	} else if expected.composer != nil {
 		owner, ok := expected.owner.(employeeComposerOwner)
 		if !ok {
@@ -273,8 +273,24 @@ func (b *StableRuntimeBackend) drainAgentQueue(ctx context.Context, task, runtim
 // DeliverBossReport mirrors the report while the caller holds the Boss
 // authority lease. Never wait for an occupied runtime route under that lease.
 func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report storage.BossReport, commit func(context.Context, *sql.Conn) error) error {
+	return b.commitManagedQueue(ctx, report.Target, func(owner *storage.ManagedStableAttachment) ([]json.RawMessage, error) {
+		return b.Sessions.EnqueueBossReport(ctx, owner, report, uint64(time.Now().Unix()), commit)
+	})
+}
+
+func (b *StableRuntimeBackend) CommitCounselNote(ctx context.Context, note storage.CounselNote, commit func(context.Context, *sql.Conn) error) error {
+	err := b.commitManagedQueue(ctx, note.Session, func(owner *storage.ManagedStableAttachment) ([]json.RawMessage, error) {
+		return b.Sessions.CommitCounselNote(ctx, owner, note, commit)
+	})
+	if err == nil {
+		b.Hub.BroadcastTaskStateChanged(nil)
+	}
+	return err
+}
+
+func (b *StableRuntimeBackend) commitManagedQueue(ctx context.Context, task string, write func(*storage.ManagedStableAttachment) ([]json.RawMessage, error)) error {
 	b.mu.Lock()
-	route := b.routes[report.Target]
+	route := b.routes[task]
 	b.mu.Unlock()
 	var owner *storage.ManagedStableAttachment
 	if route != nil {
@@ -283,7 +299,7 @@ func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report sto
 		}
 		defer route.mu.Unlock()
 		b.mu.Lock()
-		current := b.routes[report.Target] == route
+		current := b.routes[task] == route
 		b.mu.Unlock()
 		var ok bool
 		owner, ok = route.owner.(*storage.ManagedStableAttachment)
@@ -291,15 +307,15 @@ func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report sto
 			return storage.ErrAgentPromptScheduleUnavailable
 		}
 	}
-	queue, err := b.Sessions.EnqueueBossReport(ctx, owner, report, uint64(time.Now().Unix()), commit)
+	queue, err := write(owner)
 	if err != nil {
 		return err
 	}
 	if route != nil {
-		// A committed report survives route replacement and drains on reattach.
-		_ = b.publishQueueLocked(report.Target, route, queue)
+		// A committed queue entry survives route replacement and drains on reattach.
+		_ = b.publishQueueLocked(task, route, queue)
 	} else {
-		_ = b.ScheduleAgentPrompt(report.Target)
+		_ = b.ScheduleAgentPrompt(task)
 	}
 	return nil
 }
@@ -339,6 +355,9 @@ func (b *StableRuntimeBackend) ResumeBossReport(ctx context.Context, task string
 		return nil
 	}
 	ready, err := b.Sessions.BossReportReady(ctx, row)
+	if err == nil && !ready && b.Start.CounselQueue != nil {
+		ready, err = b.Sessions.CounselQueueReady(ctx, task, row, b.Start.CounselQueue)
+	}
 	if err != nil || !ready {
 		return err
 	}
