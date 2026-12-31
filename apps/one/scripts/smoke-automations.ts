@@ -53,7 +53,7 @@ export async function stageSshAutomation(client: WakuClient, key: string, identi
       enabled: false,
       workspace: 'existing',
       sessionId: crypto.randomUUID(),
-      precheck: `echo started >> '${marker}'; while [ ! -f '${release}' ]; do sleep 0.05; done; echo paused-check; exit 23`,
+      precheck: `echo started >> '${marker}'; while [ ! -f '${release}' ]; do sleep 0.05; done; printf paused-check; printf ssh-reason >&2; exit 23`,
       timeout: '45',
     },
     null,
@@ -103,6 +103,13 @@ export async function stageSshAutomation(client: WakuClient, key: string, identi
             exit: result?.run.precheck?.exitCode,
           }),
       )
+    if (
+      result.run.error !== 'paused-check\nssh-reason' ||
+      result.run.precheck.detail !== result.run.error ||
+      automationRunRows([current], 'paused-check', 'en')[0]?.run.id !== started.run.id ||
+      automationRunRows([current], 'ssh-reason', 'en')[0]?.run.id !== started.run.id
+    )
+      throw new Error('The SSH precheck diagnostics were incomplete or unsearchable after reconnect.')
     const owner = detailOwner([current], detail)
     const restored = owner?.state.automations.find((row) => row.id === detail.id)
     if (!owner || !restored || restored.name !== automation.name || owner.client === host.client)

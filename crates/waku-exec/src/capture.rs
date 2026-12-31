@@ -1,5 +1,5 @@
 //! Deadline-bound subprocess capture. Exact output either fits or fails;
-//! diagnostic prefixes keep draining so a noisy mutation can finish normally.
+//! diagnostic prefixes and tails keep draining so a noisy mutation can finish normally.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -18,6 +18,8 @@ mod windows;
 pub enum OutputLimit {
     Exact(usize),
     Prefix(usize),
+    /// Keep the last bytes, draining earlier output without buffering it all.
+    Tail(usize),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -496,7 +498,7 @@ fn read_stream(
 ) -> Result<StreamOutput, CaptureError> {
     configure_pipe(&pipe)?;
     let limit = match policy {
-        OutputLimit::Exact(limit) | OutputLimit::Prefix(limit) => limit,
+        OutputLimit::Exact(limit) | OutputLimit::Prefix(limit) | OutputLimit::Tail(limit) => limit,
     };
     let mut output = StreamOutput::default();
     let mut remaining_records = record_limit.map(NonZeroUsize::get);
@@ -516,6 +518,18 @@ fn read_stream(
             }
             Err(error) => return Err(error.into()),
         };
+        if matches!(policy, OutputLimit::Tail(_)) {
+            let overflow = (output.bytes.len() + count).saturating_sub(limit);
+            output.truncated |= overflow != 0;
+            if count >= limit {
+                output.bytes.clear();
+                output.bytes.extend_from_slice(&chunk[count - limit..count]);
+            } else {
+                output.bytes.drain(..overflow);
+                output.bytes.extend_from_slice(&chunk[..count]);
+            }
+            continue;
+        }
         let keep = count.min(limit.saturating_sub(output.bytes.len()));
         if let Some(remaining) = &mut remaining_records {
             for (index, byte) in chunk[..keep].iter().enumerate() {
@@ -613,6 +627,22 @@ mod native_tests {
             }
         ));
         assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn diagnostic_tails_drain_large_streams_and_keep_the_final_bytes() {
+        let mut command = crate::command_env::plain_command("/bin/sh");
+        command.args([
+            "-c",
+            "head -c 131072 /dev/zero; head -c 131072 /dev/zero >&2; printf end; printf last >&2; exit 7",
+        ]);
+        let mut limits = options(OutputLimit::Tail(6));
+        limits.stderr = OutputLimit::Tail(2);
+        let output = capture(&mut command, limits, None).unwrap();
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(output.stdout, b"\0\0\0end");
+        assert_eq!(output.stderr, b"st");
+        assert!(output.stdout_truncated && output.stderr_truncated);
     }
 
     #[test]

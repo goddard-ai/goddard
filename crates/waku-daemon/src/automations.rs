@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex as StdMutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow, bail};
 use chrono::{DateTime, TimeZone, Utc};
@@ -26,6 +26,7 @@ use parking_lot::Mutex;
 use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 
+use waku_exec::capture::{CaptureError, CaptureOptions, OutputLimit, capture};
 use waku_protocol::AgentWorkspace;
 use waku_protocol::automations::{
     Automation, AutomationInput, AutomationPrecheck, AutomationPrecheckResult, AutomationRun,
@@ -1499,64 +1500,40 @@ fn next_occurrence_in<Z: TimeZone>(schedule: &Schedule, after: &DateTime<Z>) -> 
         .map(|occurrence| occurrence.timestamp().max(0) as u64)
 }
 
-/// Run the precheck command through the platform shell with a hard timeout.
-/// Output is capped — the detail only needs enough tail to explain a skip.
+const PRECHECK_DETAIL_BYTES: usize = 500;
+
+/// Drain both streams while the shell runs. A noisy check must not fill a
+/// pipe and time out before it can emit the reason for skipping the run.
 fn run_precheck(precheck: &AutomationPrecheck) -> AutomationPrecheckResult {
     let mut command = crate::command_env::plain_command(shell_program());
     command.args(shell_args(&precheck.command));
     command.current_dir("/");
     let timeout = Duration::from_secs(precheck.timeout_seconds.max(1));
-    let mut child = match command.spawn_bounded() {
-        Ok(child) => child,
-        Err(error) => {
-            return AutomationPrecheckResult {
-                passed: false,
-                exit_code: None,
-                detail: Some(format!("precheck could not start: {error}")),
-            };
-        }
+    let failure = |detail| AutomationPrecheckResult {
+        passed: false,
+        exit_code: None,
+        detail: Some(detail),
     };
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                let output = child.wait_with_output().ok();
-                let status = output.as_ref().map(|output| output.status);
-                let exit_code = status.and_then(|status| status.code());
-                let passed = status.is_some_and(|status| status.success());
-                let detail = output
-                    .as_ref()
-                    .map(|output| tail_output(output))
-                    .filter(|detail| !detail.is_empty());
-                return AutomationPrecheckResult {
-                    passed,
-                    exit_code,
-                    detail: if passed { None } else { detail },
-                };
-            }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return AutomationPrecheckResult {
-                        passed: false,
-                        exit_code: None,
-                        detail: Some(format!(
-                            "precheck timed out after {}s",
-                            precheck.timeout_seconds
-                        )),
-                    };
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => {
-                return AutomationPrecheckResult {
-                    passed: false,
-                    exit_code: None,
-                    detail: Some(format!("precheck could not be waited on: {error}")),
-                };
-            }
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return failure("precheck timeout is too large".into());
+    };
+    let options = CaptureOptions {
+        deadline,
+        stdout: OutputLimit::Tail(PRECHECK_DETAIL_BYTES),
+        stderr: OutputLimit::Tail(PRECHECK_DETAIL_BYTES),
+    };
+    match capture(&mut command, options, None) {
+        Ok(output) => AutomationPrecheckResult {
+            passed: output.status.success(),
+            exit_code: output.status.code(),
+            detail: (!output.status.success())
+                .then(|| tail_output(&output.stdout, &output.stderr))
+                .filter(|text| !text.is_empty()),
+        },
+        Err(CaptureError::Deadline) => {
+            failure(format!("precheck timed out after {}s", timeout.as_secs()))
         }
+        Err(error) => failure(format!("precheck failed: {error}")),
     }
 }
 
@@ -1582,9 +1559,9 @@ fn shell_args(command: &str) -> [&str; 2] {
 
 /// Last ~500 bytes of combined output — the interesting part of a failed
 /// check is almost always its tail.
-fn tail_output(output: &std::process::Output) -> String {
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+fn tail_output(stdout: &[u8], stderr: &[u8]) -> String {
+    let mut text = String::from_utf8_lossy(stdout).into_owned();
+    let stderr = String::from_utf8_lossy(stderr);
     if !stderr.trim().is_empty() {
         if !text.is_empty() {
             text.push('\n');
@@ -1592,11 +1569,8 @@ fn tail_output(output: &std::process::Output) -> String {
         text.push_str(stderr.trim());
     }
     let trimmed = text.trim();
-    if trimmed.len() > 500 {
-        trimmed[trimmed.len() - 500..].to_owned()
-    } else {
-        trimmed.to_owned()
-    }
+    let start = trimmed.len().saturating_sub(PRECHECK_DETAIL_BYTES);
+    trimmed[trimmed.ceil_char_boundary(start)..].to_owned()
 }
 
 fn format_missed_duration(seconds: u64) -> String {
@@ -1614,6 +1588,31 @@ mod tests {
     use super::*;
 
     use waku_protocol::model::ProviderKind;
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_precheck_reports_both_streams_and_success_discards_output() {
+        let check = |command: &str| {
+            run_precheck(&AutomationPrecheck {
+                command: command.into(),
+                timeout_seconds: 5,
+            })
+        };
+        let skipped = check("printf reason; printf diagnostic >&2; exit 23");
+        assert!(!skipped.passed);
+        assert_eq!(skipped.exit_code, Some(23));
+        assert_eq!(skipped.detail.as_deref(), Some("reason\ndiagnostic"));
+        let success = check("printf successful");
+        assert!(success.passed);
+        assert!(success.detail.is_none());
+    }
+
+    #[test]
+    fn precheck_tail_never_splits_a_multibyte_character() {
+        let detail = tail_output("界".repeat(166).as_bytes(), b"end");
+        assert_eq!(detail, format!("{}\nend", "界".repeat(165)));
+        assert!(detail.len() <= PRECHECK_DETAIL_BYTES);
+    }
 
     fn daily_at(hour: u8, minute: u8) -> AutomationSchedule {
         AutomationSchedule::Daily { hour, minute }

@@ -1,0 +1,1 @@
+- Failed automation prechecks now show the last 500 bytes of diagnostic output in run history, even when the command produces a lot of output.
