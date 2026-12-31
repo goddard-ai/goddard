@@ -94,7 +94,7 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if tier := opts.ServiceTier; tier != nil && (opts.Provider != "amp" || (*tier != "fast" && *tier != "default")) {
 		return opts, errors.New("unsupported stable runtime service tier")
 	}
-	if window := opts.ContextWindow; window != nil && (opts.Provider != "claude" || (*window != "1m" && *window != "200k")) {
+	if !storage.ValidStableWindow(opts.Provider, opts.Model, opts.ContextWindow) {
 		return opts, errors.New("unsupported stable runtime context window")
 	}
 	if opts.Provider == "openCode2" {

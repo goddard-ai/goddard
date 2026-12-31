@@ -14,6 +14,7 @@ import (
 )
 
 type copilotSession struct {
+	tier     string
 	resume   string
 	sendID   int
 	in       io.Writer
@@ -27,6 +28,14 @@ type copilotSession struct {
 
 func RunCopilot(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
 	preset, args := bridgePreset(args)
+	tier := ""
+	if len(args) >= 6 && args[4] == "--context-tier" {
+		tier = args[5]
+		if tier != "default" && tier != "long_context" {
+			return errors.New("invalid Copilot context tier")
+		}
+		args = append(args[:4:4], args[6:]...)
+	}
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid Copilot executable")
 	}
@@ -35,7 +44,7 @@ func RunCopilot(ctx context.Context, args []string, stdin io.Reader, stdout io.W
 	default:
 		return errors.New("invalid Copilot permission mode")
 	}
-	c := streamSession{preset: preset, cop: &copilotSession{mode: args[1], calls: make(map[int]string)}, pending: make(map[string]control), out: json.NewEncoder(stdout), model: args[2], effort: args[3]}
+	c := streamSession{preset: preset, cop: &copilotSession{tier: tier, mode: args[1], calls: make(map[int]string)}, pending: make(map[string]control), out: json.NewEncoder(stdout), model: args[2], effort: args[3]}
 	if len(args) == 5 {
 		id, err := wireuuid.Normalize(args[4])
 		if err != nil || id != args[4] {
@@ -91,6 +100,9 @@ func (c *streamSession) copilotOpen() error {
 		return err
 	}
 	params := object{"clientName": "Goddard", "workingDirectory": cwd, "streaming": true, "requestPermission": true, "requestUserInput": true, "requestExitPlanMode": true}
+	if c.cop.tier != "" {
+		params["contextTier"] = c.cop.tier
+	}
 	if c.preset != "" {
 		params["agent"] = c.preset
 	}
@@ -135,19 +147,24 @@ func (c *streamSession) finishNative(failure string) error {
 	return c.reply(id, result)
 }
 
-func (c *streamSession) copilotSwitch(id any, model, effort string) error {
+func (c *streamSession) copilotSwitch(id any, model, effort, tier string) error {
 	if c.cop == nil || id == nil || model == "" || c.change != nil || c.prompt != nil {
 		return errors.New("invalid Copilot model change")
 	}
 	// Creation and resume already sent the launch settings.
-	if model == c.model && effort == c.effort {
+	if model == c.model && effort == c.effort && tier == c.cop.tier {
 		return c.reply(id, object{"modelId": model})
 	}
 	params := object{"sessionId": c.session, "modelId": model, "requireAvailable": true}
 	if effort != "" {
 		params["reasoningEffort"] = effort
 	}
-	c.change = &modelChange{id: id, model: model, effort: effort}
+	if tier != "" {
+		params["contextTier"] = tier
+	} else if c.cop.tier != "" {
+		params["contextTier"] = "default"
+	}
+	c.change = &modelChange{id: id, model: model, effort: effort, tier: tier}
 	return c.copilotCall("session.model.switchTo", params)
 }
 
@@ -190,6 +207,14 @@ func (c *streamSession) copilotResponse(m object) error {
 			(status != nil && status != "completed" && status != "applied" && status != "unchanged") {
 			return errors.New("Copilot model settings deferred or unconfirmed")
 		}
+		expected := change.tier
+		if expected == "" && c.cop.tier != "" {
+			expected = "default"
+		}
+		if actual := obj(result["modelState"])["contextTier"]; expected != "" && actual != nil && actual != expected {
+			return errors.New("Copilot confirmed a different context tier")
+		}
+		c.cop.tier = change.tier
 		c.model, c.effort, c.change = change.model, change.effort, nil
 		return c.reply(change.id, object{"modelId": c.model, "reasoningEffort": c.effort})
 	case "connect", "ping":

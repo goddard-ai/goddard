@@ -63,8 +63,8 @@ type control struct {
 }
 
 type modelChange struct {
-	id                      any
-	nativeID, model, effort string
+	id                            any
+	nativeID, model, effort, tier string
 }
 
 func bridgePreset(args []string) (string, []string) {
@@ -280,7 +280,7 @@ func (c *streamSession) host(m object) error {
 			}
 			return c.reply(m["id"], object{"modelId": model})
 		}
-		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
+		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]), str(obj(params["_meta"])["contextTier"]))
 	case "session/set_config_option":
 		if c.muse != nil {
 			return errors.New("Muse requires a combined model change")

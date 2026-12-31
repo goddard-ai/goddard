@@ -111,7 +111,54 @@ func validStableTier(provider string, tier *string) bool {
 }
 func fastTier(tier *string) bool { return tier != nil && *tier == "fast" }
 
-func validStableWindow(provider string, model, window *string) bool {
+func copilotTier(window *string) string {
+	if window == nil {
+		return ""
+	}
+	switch strings.ToLower(strings.TrimSpace(*window)) {
+	case "long_context", "1m", "long":
+		return "long_context"
+	case "default":
+		return "default"
+	}
+	return ""
+}
+
+func stableNativeOptions(provider string, window *string) any {
+	if provider == "copilot" && window != nil {
+		return map[string]string{"contextTier": copilotTier(window)}
+	}
+	return nil
+}
+
+type stableNativeSettings struct {
+	ContextTier *string `json:"contextTier"`
+}
+
+func matchesNativeWindow(provider string, window *string, raw json.RawMessage) bool {
+	if provider != "copilot" {
+		return true
+	}
+	var cfg struct {
+		Options stableNativeSettings `json:"options"`
+	}
+	return json.Unmarshal(raw, &cfg) == nil && cfg.Options.matches(provider, window)
+}
+
+func (s stableNativeSettings) matches(provider string, window *string) bool {
+	if provider != "copilot" {
+		return true
+	}
+	if s.ContextTier == nil {
+		return window == nil
+	}
+	return window != nil && *s.ContextTier != "" && *s.ContextTier == copilotTier(window)
+}
+
+func ValidStableWindow(provider string, model, window *string) bool {
+	if provider == "copilot" && window != nil {
+		return model != nil && strings.TrimSpace(*model) != "" && copilotTier(window) != ""
+	}
 	return window == nil || (provider == "claude" && oneOf(*window, "200k", "1m") && (*window != "1m" || (model != nil && strings.TrimSpace(*model) != "")))
 }
 
@@ -182,7 +229,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if err != nil {
 		return false, err
 	}
-	if !validStableTier(provider, opts.ServiceTier) || !validStableWindow(provider, opts.Model, opts.ContextWindow) {
+	if !validStableTier(provider, opts.ServiceTier) || !ValidStableWindow(provider, opts.Model, opts.ContextWindow) {
 		return false, nil
 	}
 	if stableACPProvider(provider) && ValidateStableProviderMode(provider, opts.Mode) != nil {
@@ -247,7 +294,7 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if prior != nil {
 		return false, errors.New("runtime configuration command identity was already used")
 	}
-	target := map[string]any{"provider": provider, "options": nil}
+	target := map[string]any{"provider": provider, "options": stableNativeOptions(provider, opts.ContextWindow)}
 	if opts.Model != nil {
 		target["model"] = *opts.Model
 	}
@@ -369,7 +416,7 @@ func stableNextConfiguration(provider string, opts StableSessionOptions, details
 		}
 		effectiveRevision = *r
 	}
-	if stableACPProvider(provider) && requestedRevision > effectiveRevision && requested.Provider != nil && *requested.Provider == provider && (opts.Model == nil || (requested.Model != nil && *requested.Model == *opts.Model)) && (opts.ReasoningEffort == nil || (requested.Effort != nil && *requested.Effort == *opts.ReasoningEffort)) {
+	if stableACPProvider(provider) && matchesNativeWindow(provider, opts.ContextWindow, details.Requested) && requestedRevision > effectiveRevision && requested.Provider != nil && *requested.Provider == provider && (opts.Model == nil || (requested.Model != nil && *requested.Model == *opts.Model)) && (opts.ReasoningEffort == nil || (requested.Effort != nil && *requested.Effort == *opts.ReasoningEffort)) {
 		return 0, false, true, nil
 	}
 	if effectiveRevision > requestedRevision {
@@ -415,7 +462,7 @@ func stableConfigurationConfirmed(provider string, opts StableSessionOptions, de
 	if err != nil {
 		return false, err
 	}
-	if *revision < requestedRevision || actualProvider == nil || *actualProvider != provider {
+	if !matchesNativeWindow(provider, opts.ContextWindow, fields["config"]) || *revision < requestedRevision || actualProvider == nil || *actualProvider != provider {
 		return false, nil
 	}
 	if opts.Model != nil && (model == nil || *model != *opts.Model) {
@@ -566,5 +613,5 @@ func stableEffectiveActivation(provider string, opts StableSessionOptions, raw j
 	if err != nil {
 		return false, false, err
 	}
-	return true, actual != nil && *actual == provider && (opts.Model == nil || (model != nil && *model == *opts.Model)) && (opts.ReasoningEffort == nil || (effort != nil && *effort == *opts.ReasoningEffort)), nil
+	return true, matchesNativeWindow(provider, opts.ContextWindow, fields["config"]) && actual != nil && *actual == provider && (opts.Model == nil || (model != nil && *model == *opts.Model)) && (opts.ReasoningEffort == nil || (effort != nil && *effort == *opts.ReasoningEffort)), nil
 }

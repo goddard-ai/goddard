@@ -132,7 +132,7 @@ func TestStableLaunchClaudeContextWindow(t *testing.T) {
 	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
 		t.Fatal("accepted mismatched window")
 	}
-	if validStableWindow("claude", nil, &long) || validStableWindow("claude", &model, &invalid) || validStableWindow("devin", &model, &long) {
+	if ValidStableWindow("claude", nil, &long) || ValidStableWindow("claude", &model, &invalid) || ValidStableWindow("devin", &model, &long) {
 		t.Fatal("accepted unsupported context selection")
 	}
 }
@@ -262,6 +262,22 @@ func TestStableLaunchSurvivingPreset(t *testing.T) {
 		err := validateStableLaunchWithPreset(inventory, row, "openCode", "ask", false, session)
 		if (err == nil) != (name == `"review"`) {
 			t.Fatalf("surviving preset %s: %v", name, err)
+		}
+	}
+}
+
+func TestStableCopilotTierConfirmation(t *testing.T) {
+	model, window := "model-a", "1m"
+	opts := StableSessionOptions{Model: &model, ContextWindow: &window}
+	for _, tier := range []string{"default", "long_context", ""} {
+		raw, _ := json.Marshal(map[string]any{"revision": 2, "config": map[string]any{"provider": "copilot", "model": model, "options": map[string]string{"contextTier": tier}}})
+		reached, confirmed, err := stableEffectiveActivation("copilot", opts, raw, 2)
+		if err != nil || !reached || confirmed != (tier == "long_context") {
+			t.Fatalf("wrong activation for tier %q: %v %v", tier, confirmed, err)
+		}
+		confirmed, err = stableConfigurationConfirmed("copilot", opts, stableInventoryRequests{Effective: raw})
+		if err != nil || confirmed != (tier == "long_context") {
+			t.Fatalf("wrong inventory match for tier %q", tier)
 		}
 	}
 }

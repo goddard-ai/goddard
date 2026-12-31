@@ -338,15 +338,16 @@ func resolveActivatedStableConfigs(ctx context.Context, conn *sql.Conn, row Stab
 			Op       string `json:"op"`
 			Revision uint64 `json:"revision"`
 			Target   struct {
-				Provider *string `json:"provider"`
-				Model    *string `json:"model"`
-				Effort   *string `json:"effort"`
+				Provider *string              `json:"provider"`
+				Model    *string              `json:"model"`
+				Effort   *string              `json:"effort"`
+				Options  stableNativeSettings `json:"options"`
 			} `json:"target"`
 		}
 		if json.Unmarshal(intent.Action, &action) != nil || action.Op != "reconfigure" || action.Revision != intent.Revision || action.Target.Provider == nil || *action.Target.Provider != provider {
 			return errors.New("invalid runtime configuration intent")
 		}
-		opts := StableSessionOptions{Model: action.Target.Model, ReasoningEffort: action.Target.Effort}
+		opts := StableSessionOptions{Model: action.Target.Model, ReasoningEffort: action.Target.Effort, ContextWindow: action.Target.Options.ContextTier}
 		_, matches, err := stableEffectiveActivation(provider, opts, details.Effective, intent.Revision)
 		if err != nil {
 			return err
@@ -415,12 +416,13 @@ func resolveStableConfigActivation(ctx context.Context, conn *sql.Conn, row Stab
 		Op       string `json:"op"`
 		Revision uint64 `json:"revision"`
 		Target   struct {
-			Provider *string `json:"provider"`
-			Model    *string `json:"model"`
-			Effort   *string `json:"effort"`
+			Provider *string              `json:"provider"`
+			Model    *string              `json:"model"`
+			Effort   *string              `json:"effort"`
+			Options  stableNativeSettings `json:"options"`
 		} `json:"target"`
 	}
-	if json.Unmarshal([]byte(action), &recorded) != nil || recorded.Op != "reconfigure" || recorded.Revision != revision || recorded.Target.Provider == nil || *recorded.Target.Provider != provider || !sameOptionalString(recorded.Target.Model, opts.Model) || !sameOptionalString(recorded.Target.Effort, opts.ReasoningEffort) {
+	if json.Unmarshal([]byte(action), &recorded) != nil || recorded.Op != "reconfigure" || recorded.Revision != revision || recorded.Target.Provider == nil || *recorded.Target.Provider != provider || !sameOptionalString(recorded.Target.Model, opts.Model) || !recorded.Target.Options.matches(provider, opts.ContextWindow) || !sameOptionalString(recorded.Target.Effort, opts.ReasoningEffort) {
 		return errors.New("runtime configuration intent changed")
 	}
 	if !resolved {
@@ -459,12 +461,13 @@ func stablePendingConfiguration(ctx context.Context, conn *sql.Conn, row StableL
 		Op       string `json:"op"`
 		Revision uint64 `json:"revision"`
 		Target   struct {
-			Provider *string `json:"provider"`
-			Model    *string `json:"model"`
-			Effort   *string `json:"effort"`
+			Provider *string              `json:"provider"`
+			Model    *string              `json:"model"`
+			Effort   *string              `json:"effort"`
+			Options  stableNativeSettings `json:"options"`
 		} `json:"target"`
 	}
-	if json.Unmarshal(intent.Action, &action) != nil || action.Op != "reconfigure" || action.Revision != intent.Revision || action.Target.Provider == nil || *action.Target.Provider != provider || !sameOptionalString(action.Target.Model, opts.Model) || !sameOptionalString(action.Target.Effort, opts.ReasoningEffort) {
+	if json.Unmarshal(intent.Action, &action) != nil || action.Op != "reconfigure" || action.Revision != intent.Revision || action.Target.Provider == nil || *action.Target.Provider != provider || !sameOptionalString(action.Target.Model, opts.Model) || !action.Target.Options.matches(provider, opts.ContextWindow) || !sameOptionalString(action.Target.Effort, opts.ReasoningEffort) {
 		return nil, errors.New("earlier runtime configuration requires reconciliation")
 	}
 	return &stableConfigurationWait{revision: intent.Revision, commandID: intent.CommandID}, nil

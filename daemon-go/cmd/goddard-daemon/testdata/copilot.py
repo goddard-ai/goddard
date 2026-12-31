@@ -33,13 +33,13 @@ while True:
     if method=="connect":
         send(id=req["id"],result={"ok":True,"protocolVersion":3,"version":"fixture"})
     elif method in ("session.create","session.resume"):
-        assert params["agent"] == "code review"
+        assert params["agent"] == "code review" and params["contextTier"] == "long_context"
         if method=="session.resume":
             assert params["sessionId"]==session
         assert params["model"]=="model-a" and params["streaming"] and params["requestPermission"] and params["requestUserInput"]
         send(id=req["id"],result={"sessionId":session})
     elif method=="session.model.switchTo":
-        assert not switched and params=={"sessionId":session,"modelId":"model-b","reasoningEffort":"high","requireAvailable":True}
+        assert not switched and params=={"sessionId":session,"modelId":"model-b","reasoningEffort":"high","requireAvailable":True,"contextTier":"default"}
         switched = True
         send(id=req["id"]-1,result={"modelId":"stale"})
         send(id=req["id"],result={"modelId":"model-b","status":"completed"})

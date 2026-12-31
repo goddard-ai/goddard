@@ -389,6 +389,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 	}
 	var windowChoice, serviceTier, preset any
+	if provider == "copilot" {
+		windowChoice = "long_context"
+	}
 	if provider == "openCode" || provider == "copilot" || provider == "deepSeek" {
 		preset = "code review"
 	}

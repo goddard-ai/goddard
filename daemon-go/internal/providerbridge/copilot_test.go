@@ -43,12 +43,13 @@ func TestCopilotSwitchRequiresConfirmation(t *testing.T) {
 		{"modelId": "new", "deferred": true},
 		{"modelId": "new", "confirmation": object{}},
 		{"modelId": "new", "status": "confirmation_required"},
+		{"modelId": "new", "modelState": object{"contextTier": "default"}},
 		{"modelId": "other"},
 		{},
 	} {
 		var child, out bytes.Buffer
 		c := streamSession{model: "old", session: "session", out: json.NewEncoder(&out), cop: &copilotSession{in: &child, calls: map[int]string{}}}
-		if err := c.copilotSwitch("switch", "new", "high"); err != nil {
+		if err := c.copilotSwitch("switch", "new", "high", "long_context"); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.copilotResponse(object{"id": 1.5, "result": object{"modelId": "new"}}); err != nil || out.Len() != 0 {

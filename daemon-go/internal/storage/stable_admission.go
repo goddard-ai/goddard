@@ -88,7 +88,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if saveNonNull(session["context_window"]) && json.Unmarshal(session["context_window"], &savedWindow) != nil {
 		return nil, errors.New("invalid saved context window")
 	}
-	if !validStableWindow(opts.Provider, columns.Model, opts.ContextWindow) || !sameOptionalString(savedWindow, opts.ContextWindow) {
+	if !ValidStableWindow(opts.Provider, columns.Model, opts.ContextWindow) || !sameOptionalString(savedWindow, opts.ContextWindow) {
 		return nil, errors.New("stable runtime context window is unsupported or does not match the task")
 	}
 	var savedTier *string
@@ -481,7 +481,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 		_ = conn.Close()
 		return nil, err
 	}
-	requested := map[string]any{"provider": opts.Provider, "options": nil}
+	requested := map[string]any{"provider": opts.Provider, "options": stableNativeOptions(opts.Provider, opts.ContextWindow)}
 	if columns.Model != nil {
 		requested["model"] = *nativeStableModel(opts.Provider, columns.Model, opts.ContextWindow)
 	}

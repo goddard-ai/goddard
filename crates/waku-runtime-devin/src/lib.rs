@@ -529,10 +529,10 @@ impl AdapterFactory for AcpFactory {
             .provider
             .as_deref()
             .is_some_and(|p| p != self.provider)
-            || !ctx.requested.options.is_null()
+            || !valid_provider_options(self.provider, &ctx.requested)
         {
             return Err(SpawnError(
-                "ACP configuration requires matching provider and null options".into(),
+                "ACP configuration requires matching provider and supported options".into(),
             ));
         }
         let (commands, rx) = smol::channel::bounded(8);
@@ -733,7 +733,7 @@ impl AdapterHandle for AcpHandle {
                 let native = native_target(self.shared.provider, &state.config, target);
                 if config_writes(self.shared.provider, &state.config, &native).is_err() {
                     return refused(
-                        "ACP configuration must use advertised model/effort values and null options",
+                        "ACP configuration must use advertised model/effort values and supported options",
                     );
                 }
                 if self
@@ -951,6 +951,9 @@ async fn run_owned(
             ]);
             if let Some(preset) = &bridge.preset {
                 provider_args.extend(["--agent-preset".into(), preset.clone()]);
+            }
+            if let Some(tier) = requested.options.get("contextTier").and_then(Value::as_str) {
+                provider_args.extend(["--context-tier".into(), tier.into()]);
             }
             if let Some(id) = &bridge.resume {
                 provider_args.push(id.clone());
@@ -1279,12 +1282,29 @@ fn native_target(
     native
 }
 
+fn valid_provider_options(provider: &str, target: &RequestedConfig) -> bool {
+    if target.options.is_null() {
+        return true;
+    }
+    provider == "copilot"
+        && target.model.is_some()
+        && target.options.as_object().is_some_and(|o| {
+            o.len() == 1
+                && matches!(
+                    o.get("contextTier").and_then(Value::as_str),
+                    Some("default" | "long_context")
+                )
+        })
+}
+
 fn config_writes(
     provider: &str,
     options: &[SessionConfigOption],
     target: &RequestedConfig,
 ) -> Result<Vec<(String, String)>, &'static str> {
-    if target.provider.as_deref().is_some_and(|p| p != provider) || !target.options.is_null() {
+    if target.provider.as_deref().is_some_and(|p| p != provider)
+        || !valid_provider_options(provider, target)
+    {
         return Err("unsupported ACP configuration");
     }
     if matches!(
@@ -1379,6 +1399,9 @@ async fn configure(
             let mut params = serde_json::json!({"sessionId":session,"modelId":model});
             if let Some(effort) = target.effort.as_deref() {
                 params["_meta"] = serde_json::json!({"reasoningEffort":effort});
+            }
+            if let Some(tier) = target.options.get("contextTier") {
+                params["_meta"]["contextTier"] = tier.clone();
             }
             let request = UntypedMessage::new("session/set_model", params)?;
             let reply = smol::future::race(connection.send_request(request).block_task(), async {
@@ -1500,6 +1523,9 @@ fn initial_config(
     {
         effective.model = requested.model.clone();
         effective.effort = requested.effort.clone();
+        if let Some(tier) = requested.options.get("contextTier") {
+            effective.options["contextTier"] = tier.clone();
+        }
     }
     if provider == "antigravity"
         && let Some(base) = requested.model.as_deref()
