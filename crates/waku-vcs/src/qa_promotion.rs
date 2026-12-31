@@ -95,6 +95,8 @@ struct Operation {
     local_attempted: bool,
     origin_confirmed: bool,
     local_confirmed: bool,
+    #[serde(default)]
+    superseded: bool,
 }
 
 /// Mark the newly created worktree in Git's admin directory, outside the
@@ -112,6 +114,21 @@ pub fn mark_checkout(project: &Path, checkout: &Path, session_id: Uuid) -> Resul
     marker.sync_all()?;
     waku_base::fs_ext::sync_dir(&dir)?;
     Ok(())
+}
+
+/// Check that the saved session still owns this detached worktree.
+pub fn verify_review_owner(project: &Path, checkout: &QaCheckout) -> Result<()> {
+    let repo = repository(project)?;
+    let path = dunce::canonicalize(&checkout.worktree.path)?;
+    let git_dir = checkout_git_dir(&repo, &path)?;
+    let session = checkout
+        .session_id
+        .context("QA session identity is missing")?;
+    ensure!(
+        fs::read_to_string(git_dir.join(CHECKOUT_SESSION))? == session.to_string(),
+        "QA checkout belongs to a different session"
+    );
+    crate::qa::unchanged(&path, checkout)
 }
 
 /// Capture the destination and replay the exact note blobs used for review.
@@ -189,6 +206,10 @@ pub fn deliver(
     let existing = load(&path, &repo, operation_id)?;
     if let Some(operation) = &existing {
         ensure!(
+            !operation.superseded,
+            "This QA authorization was superseded"
+        );
+        ensure!(
             operation.receipt.candidate == *candidate,
             "This promotion operation is bound to a different review"
         );
@@ -225,6 +246,7 @@ pub fn deliver(
             local_attempted: false,
             origin_confirmed: false,
             local_confirmed: false,
+            superseded: false,
         };
         waku_base::fs_ext::create_private_dir_all(journal_dir)?;
         if let Some(parent) = journal_dir.parent() {
@@ -247,6 +269,22 @@ pub fn receipt(project: &Path, journal_dir: &Path, operation_id: Uuid) -> Result
         operation_id,
     )?
     .map(|operation| operation.receipt))
+}
+
+/// Supersede an authorization only if its journal proves no ref write was attempted.
+pub fn supersede_unstarted(project: &Path, journal_dir: &Path, operation_id: Uuid) -> Result<bool> {
+    let repo = repository(project)?;
+    let _lock = repo.lock()?;
+    let path = journal_path(journal_dir, &repo, operation_id)?;
+    let Some(mut operation) = load(&path, &repo, operation_id)? else {
+        return Ok(true);
+    };
+    if operation.origin_attempted || operation.local_attempted || operation.receipt.verified {
+        return Ok(false);
+    }
+    operation.superseded = true;
+    save(&path, &operation)?;
+    Ok(true)
 }
 
 /// Retry cleanup after delivery. The handler must authorize receipt access

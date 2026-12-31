@@ -1776,3 +1776,37 @@ pub enum WorkspaceResult {
         poll: NotificationPoll,
     },
 }
+
+/// Install and serve in separate shells so a failed installation never starts
+/// the server, including when either editable command contains multiple lines.
+pub fn qa_server_command(config: &QaConfig) -> crate::custom_commands::CustomCommand {
+    #[cfg(not(windows))]
+    let (script, shell) = {
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+        let dev = format!("sh -c {}", quote(&config.dev_command));
+        let script = if config.install_command.is_empty() {
+            dev
+        } else {
+            format!("sh -c {} && {dev}", quote(&config.install_command))
+        };
+        (script, "/bin/sh")
+    };
+    #[cfg(windows)]
+    let (script, shell) = {
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
+        let dev = format!(
+            "powershell.exe -NoProfile -Command {}",
+            quote(&config.dev_command)
+        );
+        let script = if config.install_command.is_empty() {
+            dev
+        } else {
+            let install = quote(&config.install_command);
+            format!("powershell.exe -NoProfile -Command {install}; if ($?) {{ {dev} }}")
+        };
+        (script, "powershell.exe")
+    };
+    let mut command = crate::custom_commands::CustomCommand::new(script);
+    command.shell = Some(shell.into());
+    command
+}

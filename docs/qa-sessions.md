@@ -1,76 +1,84 @@
 # Review pending work with QA sessions
 
 Enable QA Sessions in Settings → Experiments. Use a local repository with an
-`origin` remote. To submit work from agent worktrees, enable project submissions.
-For synchronized sessions the remote must accept atomic pushes and custom Git
-notes refs.
+`origin` remote. Enable project submissions to submit work from agent
+worktrees. With origin sync enabled, the remote must accept atomic pushes and
+Git notes refs.
 
 ## Configure a project
 
 1. Search the command palette for QA and edit the project's QA settings.
-2. Choose a ready branch such as `next` and a personal pending branch such as
-   `dev/alec`. If `dev` already exists, use a different prefix such as
-   `pending/alec`. Use a fresh pending branch when the existing branch has
-   commits without checklist notes. Leave origin sync enabled to share changes.
-3. Enter the install and dev commands that should run in the isolated checkout.
-   For an externally managed server, enter its URL instead. You are responsible
-   for making that server run the tested revision.
-4. Enter Open targets in the order you want them offered. For example,
-   `Open in browser=http://localhost:5173 | Open on iOS=pnpm dev ios`.
-   The first target is the default. A configured external server takes priority.
-5. Save the settings. Both branches are required. Every session tests an
-   isolated worktree.
+2. Choose a ready branch such as `next` and a pending branch such as
+   `pending/alec`. Use a fresh pending branch if the existing one has commits
+   without checklist notes. The ready branch must differ from the default branch.
+3. Enter the install and foreground dev commands for the isolated checkout. For
+   a browser target, have the dev command listen on `GODDARD_QA_PORT` and set
+   the first Open target to something like
+   `Open in browser=http://127.0.0.1:{port}/projects`. Keep `{port}` literal in
+   the Open target. For a native target, use the first Open target to run a
+   foreground command that starts the test app.
+4. Save the settings. Goddard gives the launched processes a separate home,
+   profile and temporary directory. Your test tooling must honor those paths.
+   An external server URL needs an independently verifiable setup and is
+   blocked by the current managed launcher.
 
-If you used single-commit QA, start QA to confirm the branches. Goddard suggests
-`next` for the ready branch and keeps your saved commands. If an earlier session
-is still open, starting QA first closes that session and restores any borrowed
-checkout. Save any local changes before retrying if Git refuses cleanup.
+Starting QA on a saved session that borrowed your regular checkout attempts to
+restore it safely. Keep any local edits before retrying if Git refuses recovery.
 
 ## Submit checks
 
-From the submitting worktree, review the outstanding checks and stage edits
-before submitting the committed changes.
+From the submitting worktree, stage check edits before submitting the commit.
 
 ```sh
 goddard-agent qa list
-goddard-agent qa add --group Uploads --text "Retry a failed upload and verify only one copy arrives." --scenario failed-upload
+goddard-agent qa add --group Uploads --title "Retry an upload" --text "Retry a failed upload and verify only one copy arrives." --scenario failed-upload
 goddard-agent merge submit
 ```
 
-Use `qa update ID --text "…"` to revise a check, `qa retest ID` to request
-another pass without changing the wording, and `qa remove ID` to retire an
-obsolete requirement. To link a repair to a Guided QA report, stage
-`goddard-agent qa retest ID --report REPORT_ID` before submitting. Copy both IDs
-from the Boss Chat report. The repair gives the reviewer a retest to run. Use
-`qa discard` to abandon the worktree's staged edits.
+Use `--requires ID[,ID...]` for prerequisite checks. Use `--scope PATH[,PATH...]`
+only when the paths cover the entire verification, including the scenario and
+fixture. With no scope, changes to the tested revision can require a retest.
 
-Each submission records its checklist changes in a note under
-`refs/notes/goddard/checks/<pending-branch>`. A submission without edits records
-an empty change list. Keep published history append-only. Direct commits without
-notes block checklist reconstruction.
+Use `qa update ID --text "…"` to revise a check, `qa retest ID` to request
+another pass, and `qa remove ID` to retire an obsolete check. To link a repair,
+stage `goddard-agent qa retest ID --report REPORT_ID` before submitting. Copy
+both IDs from the Boss Chat report. Use `qa discard` to abandon staged edits.
+
+Each submission records a note under `refs/notes/goddard/checks/<pending-branch>`,
+even when the checklist stays the same. Keep published history append-only and
+sync the notes. A missing note prevents review of its snapshot.
 
 ## Review a snapshot
 
-1. Start QA from a project's Completed event in Boss Chat or the command palette.
-   Open launches a target. The terminal button shows the dev server.
-2. Check off each passing item. Use Reply to discuss an item in Boss Chat.
-3. After a fix lands, Refresh includes all intervening submissions. Unchanged
-   checks keep their results. Revised checks and retest requests need a new pass.
-4. Promote the reviewed snapshot when all checks pass. Later pending submissions
-   stay queued. The repository controls how ready reaches its default branch.
+1. Start QA from the project's Completed event in Boss Chat or from the command
+   palette. Select a check and choose **Start check**. Reopening a saved session
+   restores progress without launching another check.
+2. Follow the instruction in the test app or QA window and review the result.
+   For a manual check, check the build revision and the required starting state,
+   then confirm **Verify manual setup** in QA.
+3. Use **Done**, **Report issue**, or **Later**. **Undo** is available for three
+   seconds after Done. When the pass finalizes or a report is linked, QA prepares
+   the next runnable check while the window is active. **Later** parks the check.
+   Select a deferred check and choose **Make ready** when you can run it.
+4. Use a text report to tell Boss what happened. QA saves drafts with their
+   observed revision. A linked report blocks the failed check and its dependents. Unrelated checks
+   can still run. After a repair lands, choose **Refresh** and run
+   the retest. A pass transfers only when the declared scope and dependencies
+   prove it still applies. Use **Retest** to invalidate an earlier pass.
+5. In **QA results**, review the tested SHA and destination and choose
+   **Promote** once. Goddard verifies local ready and, with origin sync enabled,
+   origin ready. An empty checklist is eligible only after Git note replay
+   verifies the snapshot. Newer pending commits stay queued for the next review.
+6. If QA reports a cleanup problem after verified promotion, retry cleanup in
+   the same session. Goddard preserves a checkout that contains local changes.
 
-## Optional Run buttons
+## Connect a scenario
 
-A scenario name adds Run to a check. Your app or dev server connects to
-`GODDARD_QA_WS_URL`, supplied to the dev command and Open commands. For browser
-clients, configure the page's origin as a URL target. Your dev tooling must make
-the session URL available to the page.
-
-Goddard broadcasts a request such as
-`{"type":"run","id":"REQUEST_ID","scenario":"failed-upload"}`.
-Ignore unknown scenarios. If your client accepts a request, send
-`{"type":"ack","id":"REQUEST_ID"}` promptly, copying the actual ID.
-Every connected client can respond. Avoid sharing scenario names that contain
-sensitive data. The loopback listener has no client credentials.
-Acknowledgement only means the request was accepted. Verify the behavior
-yourself before checking the item.
+A named check needs a ready receipt from the isolated test target.
+`GODDARD_QA_FIXTURE` points to the private fixture input for the current attempt.
+The browser adapter at `GODDARD_QA_GUIDE_ADAPTER` helps dev-only code seed the
+starting state and signal when the target is visible. Use the actual running
+build's revision in the adapter. Call `connectGuidedQa` with the fixture and
+provide a `prepare` callback that seeds and opens the target state. Return
+an `isReady` callback that verifies the state and visibility. A legacy socket
+acknowledgement alone leaves the check blocked.

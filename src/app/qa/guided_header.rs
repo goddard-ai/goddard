@@ -16,7 +16,10 @@ impl Waku {
         let settings = shell.read(cx).can_edit_settings();
         let open = shell.read(cx).can_open_target();
         let has_terminal = qa.terminal.is_some();
-        let status = self.qa_server_status(cx);
+        let log = self
+            .guided_target_log()
+            .and_then(|path| url::Url::from_file_path(path).ok());
+        let status = self.guided_dev_status().unwrap_or("Stopped");
         let status_label = format!("Dev server · {status}");
         let project = qa.record.project_id;
         let checkout = &qa.record.checkout;
@@ -41,6 +44,12 @@ impl Waku {
                     .iter()
                     .map(|detail| MenuItem::new(detail.clone(), |_, _| {}).disabled(true))
                     .collect();
+                if let Some(log) = &log {
+                    let log = log.clone();
+                    items.push(MenuItem::new("Open target log", move |_, cx| {
+                        cx.open_url(log.as_str())
+                    }));
+                }
                 let sha = sha.clone();
                 items.push(MenuItem::new("Copy tested revision", move |_, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(sha.clone()));

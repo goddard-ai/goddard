@@ -1,7 +1,6 @@
 //! One capability-scoped connection per managed attempt. The existing
 //! scenario socket's acknowledgement never enters this state machine.
 use super::{Binding, Event, Guide, Placement, Readiness, ReadyReceipt};
-use crate::app::qa::scenarios::accept_target;
 use serde::Deserialize;
 use serde_json::json;
 use std::{
@@ -13,7 +12,10 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tungstenite::{Message, WebSocket};
+use tungstenite::{
+    Message, WebSocket,
+    handshake::server::{ErrorResponse, Request, Response},
+};
 use uuid::Uuid;
 
 pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -151,7 +153,7 @@ fn serve(
             Err(TryRecvError::Empty) => {}
         }
         if let Ok((stream, _)) = listener.accept()
-            && let Ok(socket) = accept_target(stream, origins, Some(path))
+            && let Ok(socket) = accept_target(stream, origins, path)
             && socket.get_ref().set_nonblocking(true).is_ok()
         {
             // The capability is consumed at the first successful connection.
@@ -302,6 +304,35 @@ fn session(
 fn send(socket: &mut WebSocket<TcpStream>, data: serde_json::Value) -> anyhow::Result<()> {
     socket.send(Message::text(data.to_string()))?;
     Ok(())
+}
+
+fn accept_target(
+    stream: TcpStream,
+    origins: &[String],
+    capability_path: &str,
+) -> anyhow::Result<WebSocket<TcpStream>> {
+    let timeout = Some(Duration::from_millis(500));
+    stream.set_read_timeout(timeout)?;
+    stream.set_write_timeout(timeout)?;
+    let callback = |req: &Request, res: Response| {
+        let mut headers = req.headers().get_all("origin").iter();
+        let origin_allowed = headers
+            .next()
+            .is_none_or(|origin| origins.iter().any(|s| origin.as_bytes() == s.as_bytes()))
+            && headers.next().is_none();
+        let path_allowed = req.uri().path() == capability_path && req.uri().query().is_none();
+        if origin_allowed && path_allowed {
+            return Ok(res);
+        }
+        let mut rejected = ErrorResponse::new(None);
+        *rejected.status_mut() = tungstenite::http::StatusCode::FORBIDDEN;
+        Err(rejected)
+    };
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(8192))
+        .max_frame_size(Some(8192));
+    tungstenite::accept_hdr_with_config(stream, callback, Some(config))
+        .map_err(|_| anyhow::anyhow!("QA target handshake rejected"))
 }
 
 #[cfg(test)]

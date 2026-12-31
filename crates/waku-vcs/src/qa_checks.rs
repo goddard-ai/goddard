@@ -15,6 +15,12 @@ pub struct Check {
     pub group: String,
     pub text: String,
     pub scenario: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prerequisites: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_paths: Option<Vec<String>>,
     pub version: u64,
     #[serde(skip)]
     pub commits: Vec<String>,
@@ -374,7 +380,7 @@ pub fn clear(cwd: &Path) -> Result<()> {
     Ok(())
 }
 pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
-    const HELP: &str = "qa list | add --text TEXT [--group NAME] [--scenario NAME] | update ID [--text TEXT] [--group NAME] [--scenario NAME] | remove ID | retest ID [--report REPORT_ID] | discard. Edits are staged in this worktree for merge submit.";
+    const HELP: &str = "qa list | add --text TEXT [--group NAME] [--scenario NAME] | update ID [--text TEXT] [--group NAME] [--scenario NAME] | remove ID | retest ID [--report REPORT_ID] | discard. Add/update also accept --title TEXT, --requires ID[,ID...] and --scope PATH[,PATH...]. Edits are staged in this worktree for merge submit.";
     let op = args.first().map(String::as_str).unwrap_or("help");
     if matches!(op, "help" | "--help") {
         return Ok(HELP.into());
@@ -401,6 +407,9 @@ pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
             group: "General".into(),
             text: String::new(),
             scenario: None,
+            title: None,
+            prerequisites: Vec::new(),
+            verification_paths: None,
             version: 0,
             commits: vec![],
         }
@@ -431,6 +440,9 @@ pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
             "--text" => check.text = val,
             "--group" => check.group = val,
             "--scenario" => check.scenario = (!val.is_empty()).then_some(val),
+            "--title" => check.title = (!val.is_empty()).then_some(val),
+            "--requires" => check.prerequisites = comma_values(&val),
+            "--scope" => check.verification_paths = (!val.is_empty()).then(|| comma_values(&val)),
             _ => anyhow::bail!(HELP),
         }
     }
@@ -449,6 +461,15 @@ pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
     fs::write(&tmp, serde_json::to_vec(&changes)?)?;
     fs::rename(tmp, path)?;
     Ok(format!("Staged {op} {id}"))
+}
+
+fn comma_values(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 impl Branches {

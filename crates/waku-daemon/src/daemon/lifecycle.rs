@@ -428,6 +428,7 @@ impl WakuBackend {
                 &data_dir,
             )),
             guided_qa: crate::guided_qa::ReviewStore::new(&data_dir),
+            guided_qa_targets: Default::default(),
             data_dir,
             our_name,
             automations,

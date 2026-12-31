@@ -107,6 +107,10 @@ impl Waku {
     /// The last ⌘W step and the red close button share this gate: hiding
     /// the window while work runs gets the same confirmation quit does.
     pub(super) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.guided_qa_mounted() {
+            self.close_guided_review(window, cx);
+            return;
+        }
         if self.qa_window.is_some() {
             if !self.qa_window_can_close(cx) {
                 return;

@@ -8,7 +8,7 @@ use waku_protocol::{
 };
 
 impl WakuBackend {
-    pub(super) fn handle_qa_report(
+    pub(in crate::daemon) fn handle_qa_report(
         &self,
         caller: Option<Uuid>,
         project_id: Uuid,

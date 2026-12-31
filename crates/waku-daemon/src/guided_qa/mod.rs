@@ -1,6 +1,7 @@
 //! Daemon-owned Guided QA reviews. Call from authenticated, off-frame workers.
 //! The store does not register a transport route or modify Git refs.
 mod manifest;
+pub(crate) mod prepared;
 mod state;
 
 pub use manifest::{CheckMetadata, PreparedReview};

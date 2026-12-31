@@ -1,43 +1,10 @@
 //! Local QA terminal commands, shared by desktop clients.
-use waku_protocol::{custom_commands::CustomCommand, workspace::QaConfig};
-
-/// Install and serve in separate shells so a failed installation never starts
-/// the server, including when either editable command contains multiple lines.
-pub fn server_command(config: &QaConfig) -> CustomCommand {
-    #[cfg(not(windows))]
-    let (script, shell) = {
-        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-        let dev = format!("sh -c {}", quote(&config.dev_command));
-        let script = if config.install_command.is_empty() {
-            dev
-        } else {
-            format!("sh -c {} && {dev}", quote(&config.install_command))
-        };
-        (script, "/bin/sh")
-    };
-    #[cfg(windows)]
-    let (script, shell) = {
-        let quote = |value: &str| format!("'{}'", value.replace('\'', "''"));
-        let dev = format!(
-            "powershell.exe -NoProfile -Command {}",
-            quote(&config.dev_command)
-        );
-        let script = if config.install_command.is_empty() {
-            dev
-        } else {
-            let install = quote(&config.install_command);
-            format!("powershell.exe -NoProfile -Command {install}; if ($?) {{ {dev} }}")
-        };
-        (script, "powershell.exe")
-    };
-    let mut command = CustomCommand::new(script);
-    command.shell = Some(shell.into());
-    command
-}
+pub use waku_protocol::workspace::qa_server_command as server_command;
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use waku_protocol::workspace::QaConfig;
 
     #[test]
     fn qa_server_waits_for_install_and_preserves_shell_input() {

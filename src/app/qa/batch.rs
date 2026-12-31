@@ -18,6 +18,10 @@ pub(super) struct State {
     running: HashSet<String>,
 }
 impl State {
+    pub(super) fn is_terminal(&self) -> bool {
+        self.terminal
+    }
+
     pub(super) fn passed(&self) -> bool {
         self.loaded && self.checks.len() == self.results.len()
     }
@@ -724,6 +728,9 @@ mod tests {
             group: "Uploads".into(),
             text: "Upload".into(),
             scenario: None,
+            title: None,
+            prerequisites: Vec::new(),
+            verification_paths: None,
             version,
             commits: vec![],
         };

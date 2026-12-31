@@ -4065,6 +4065,15 @@ fn handle_connection(
                                     },
                                 });
                             }
+                        } else if matches!(&request.command, Command::GuidedQa { .. }) && !primary {
+                            outgoing.send(ServerMessage::Response {
+                                request_id: request.request_id,
+                                outcome: ResponseOutcome::Error {
+                                    error: RpcError::from(anyhow::anyhow!(
+                                        "Guided QA requires the daemon owner's client"
+                                    )),
+                                },
+                            });
                         } else if let Command::SetDaemonExposure { exposure } = &request.command {
                             // Listener control lives here rather than in the
                             // dispatch path because only this connection knows
@@ -4451,6 +4460,7 @@ fn is_subprocess_heavy(command: &Command) -> bool {
             | Command::ListProviderSessions { .. }
             | Command::LoadProviderSession { .. }
             | Command::ForkProviderSession { .. }
+            | Command::GuidedQa { .. }
             | Command::Workspace { .. }
             | Command::GetProjectSyncInfo { .. }
             | Command::PushProjectSync { .. }
@@ -4878,6 +4888,7 @@ fn handle_request_inner(
 fn command_kind(command: &Command) -> &'static str {
     match command {
         Command::Boss { .. } => "boss",
+        Command::GuidedQa { .. } => "guidedQa",
         Command::EmployeeComposerPrompt { .. } => "employeeComposerPrompt",
         Command::SetTaskView { .. } => "setTaskView",
         Command::AttachSession => "attachSession",

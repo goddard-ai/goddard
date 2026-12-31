@@ -1,12 +1,7 @@
 //! Isolated QA snapshot, checklist, terminal, and Boss Chat composer.
 mod batch;
-// The mount stays empty until the Guided QA controller can verify attempts and promotion.
-#[allow(dead_code)]
+mod controller;
 mod guided_shell;
-// The Guided QA window wires this adapter in a separate integration.
-#[allow(dead_code)]
-pub(super) mod prepared;
-#[allow(dead_code)]
 mod reviewer_flow;
 mod scenarios;
 use super::*;
@@ -33,6 +28,8 @@ pub(super) struct QaWindow {
     pub record: QaSessionRecord,
     batch: batch::State,
     guided: Option<Entity<guided_shell::GuidedShell>>,
+    controller: controller::Controller,
+    restored: bool,
     parent: WeakEntity<Waku>,
     terminal: Option<Uuid>,
     finishing: bool,
@@ -425,7 +422,7 @@ impl Waku {
                         this.state.qa_session_ids.insert(record.session_id);
                         this.save();
                         this.qa_setup = None;
-                        this.open_qa_window(record, connection, cx);
+                        this.open_qa_window(record, connection, false, cx);
                     }
                     Err(error) => {
                         if let Some(setup) = &mut this.qa_setup {
@@ -479,7 +476,7 @@ impl Waku {
             let _ = this.update(cx, |this, cx| {
                 this.qa_pending_projects.remove(&project_id);
                 match result {
-                    Ok(Some(connection)) => this.open_qa_window(record, connection, cx),
+                    Ok(Some(connection)) => this.open_qa_window(record, connection, true, cx),
                     Ok(None) => {
                         this.forget_qa_checkout(record.session_id);
                         this.show_toast(
@@ -498,6 +495,7 @@ impl Waku {
         &mut self,
         record: QaSessionRecord,
         daemon: waku_client::DaemonSupervisor,
+        restored: bool,
         cx: &mut Context<Self>,
     ) {
         let id = record.session_id;
@@ -506,6 +504,8 @@ impl Waku {
         let qa = QaWindow {
             batch: Default::default(),
             guided: None,
+            controller: Default::default(),
+            restored,
             record,
             parent: cx.entity().downgrade(),
             terminal: None,
@@ -545,7 +545,7 @@ impl Waku {
         .detach();
     }
 
-    pub(super) fn initialize_qa_window(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn initialize_qa_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(record) = self.qa_window.as_ref().map(|qa| qa.record.clone()) else {
             return;
         };
@@ -581,9 +581,7 @@ impl Waku {
         self.select_session(record.session_id, cx);
         self.right_panel_surfaces.clear();
         self.right_panel_active_surface = None;
-        if !self.guided_qa_mounted() {
-            self.initialize_batch(cx);
-        }
+        self.mount_guided_review(window, cx);
         self.poll_qa_checkout(cx);
     }
 
