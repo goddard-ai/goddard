@@ -61,13 +61,12 @@ func (b *CandidateSettingsBackend) stableComputerUse(ctx context.Context, reques
 		if !validComputerRun(fields["request"]) {
 			return nil, errors.New("invalid computer use request")
 		}
-		reason := "computer_use_unavailable_for_task"
-		if !cfg.Enabled || !cfg.Experiment {
-			reason = "computer_use_disabled"
-		} else if _, err := b.resolveEvalConfig(ctx, raw, nil); err != nil {
-			reason = "jev_not_configured"
+		var run browserRequest
+		if json.Unmarshal(fields["request"], &run) != nil {
+			return nil, errors.New("invalid computer use request")
 		}
-		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentComputerUseResult", "result": map[string]any{"status": "unavailable", "reason": reason, "actions": []any{}}}})
+		result := b.runComputerBrowser(ctx, request, cfg, raw, run)
+		return json.Marshal(evalFields{"status": "ok", "payload": evalFields{"type": "agentComputerUseResult", "result": result}})
 	}
 	var code, title *string
 	var timeout *uint64
@@ -257,5 +256,58 @@ func (b *StableRuntimeBackend) updateComputerAccess(before, after []byte) {
 		k.gate <- struct{}{}
 		k.disconnect()
 		<-k.gate
+	}
+}
+
+func (b *CandidateSettingsBackend) runComputerBrowser(ctx context.Context, request transport.Request, cfg computerUseSettings, raw []byte, run browserRequest) evalFields {
+	if !cfg.Enabled || !cfg.Experiment {
+		return browserUnavailable("computer_use_disabled")
+	}
+	if _, err := b.resolveEvalConfig(ctx, raw, nil); err != nil {
+		return browserUnavailable("jev_not_configured")
+	}
+	if b.ComputerRuntime == nil {
+		return browserUnavailable("computer_use_unavailable_for_task")
+	}
+	kernel, err := b.ComputerRuntime.computerFor(ctx, request)
+	if err != nil {
+		return browserUnavailable("computer_use_unavailable_for_task")
+	}
+	b.mu.Lock()
+	cfg, raw, err = b.computerSettings()
+	generation := kernel.current()
+	b.mu.Unlock()
+	if err != nil || !cfg.Enabled || !cfg.Experiment {
+		return browserUnavailable("computer_use_disabled")
+	}
+	eval, err := b.resolveEvalConfig(ctx, raw, nil)
+	if err != nil {
+		return browserUnavailable("jev_not_configured")
+	}
+	evaluate := func(ctx context.Context, call evalCall) (*evaluation, error) {
+		return b.evaluateConfigured(ctx, eval, call, false)
+	}
+	return runBrowser(ctx, run, generation, kernel.browserTool(generation), evaluate)
+}
+
+func (k *computerKernel) browserTool(generation <-chan struct{}) browserTool {
+	return func(ctx context.Context, name string, args evalFields, timeout uint64) (json.RawMessage, error) {
+		// Only internal action names are executable. Page content and caller
+		// values are serialized JSON data, never source fragments.
+		switch name {
+		case "start_session", "browser_prepare", "list_windows", "get_browser_state", "browser_navigate", "browser_click", "browser_type", "browser_pointer", "end_session":
+		default:
+			return nil, errors.New("unknown computer tool")
+		}
+		encoded, err := json.Marshal(args)
+		if err != nil {
+			return nil, err
+		}
+		code := "var goddardJevResult = await cua." + name + "(" + string(encoded) + "); jsRepl.write(JSON.stringify({isError: goddardJevResult.isError === true, structuredContent: goddardJevResult.structuredContent ?? null, content: goddardJevResult.content ?? []}));"
+		title := "Jev Computer Use"
+		if name == "end_session" {
+			title = "End Jev Computer Use"
+		}
+		return k.invoke(ctx, generation, &code, &timeout, &title, true)
 	}
 }

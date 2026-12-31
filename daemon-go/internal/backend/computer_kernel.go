@@ -154,6 +154,10 @@ func (c *computerConnection) exchange(request []byte, id string) (json.RawMessag
 // A multi-step run retains its starting generation across all calls. A reset
 // invalidates both outstanding work and any follow-up action from that run.
 func (k *computerKernel) call(ctx context.Context, generation <-chan struct{}, code *string, timeout *uint64, title *string) (json.RawMessage, error) {
+	return k.invoke(ctx, generation, code, timeout, title, false)
+}
+
+func (k *computerKernel) invoke(ctx context.Context, generation <-chan struct{}, code *string, timeout *uint64, title *string, private bool) (json.RawMessage, error) {
 	ms := uint64(300000)
 	if code == nil {
 		generation = k.rotate(generation)
@@ -258,6 +262,17 @@ func (k *computerKernel) call(ctx context.Context, generation <-chan struct{}, c
 		// A lost response can mean an action already ran. Never retry it.
 		k.disconnect()
 		return nil, result.err
+	}
+	if private {
+		// Browser arguments may contain supplied form values. The activity
+		// records the operation without copying page data or generated code.
+		var status struct{ IsError bool }
+		_ = json.Unmarshal(result.value, &status)
+		summary, _ := json.Marshal(map[string]bool{"isError": status.IsError})
+		if _, err := k.finish(id, title, map[string]any{}, summary); err != nil {
+			return nil, err
+		}
+		return result.value, nil
 	}
 	return k.finish(id, title, args, result.value)
 }

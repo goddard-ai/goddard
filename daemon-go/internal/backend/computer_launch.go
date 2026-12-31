@@ -91,7 +91,7 @@ func (b *StableRuntimeBackend) prepareComputer(ctx context.Context, task string,
 	}
 	if opts.AgentLaunch != nil && opts.Provider == "codex" {
 		launch := *opts.AgentLaunch
-		launch.DeveloperInstructions += "\n\nFor direct CUA work, use `goddard-agent computer js` (or the session-specific launcher supplied in the Goddard instructions) and read the Goddard Computer Use skill at " + skill + " before the first call. JavaScript bindings persist per task. Returned image paths must be opened with your image-reading tool."
+		launch.DeveloperInstructions += "\n\nFor a bounded browser task with an explicit URL and goal, use `goddard-agent computer run`; it uses a new isolated browser profile and returns structured completion status. For direct CUA work, use `goddard-agent computer js` (or the session-specific launcher supplied in the Goddard instructions) and read the Goddard Computer Use skill at " + skill + " before the first call. JavaScript bindings persist per task. Returned image paths must be opened with your image-reading tool."
 		opts.AgentLaunch = &launch
 	}
 	return kernel, nil

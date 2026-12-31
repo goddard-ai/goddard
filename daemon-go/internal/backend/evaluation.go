@@ -88,6 +88,14 @@ func (b *CandidateSettingsBackend) evaluate(ctx context.Context, raw json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	result, err := b.evaluateConfigured(ctx, cfg, call, probe)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(evalFields{"status": "ok", "payload": evalFields{"type": "evaluation", "evaluation": result}})
+}
+
+func (b *CandidateSettingsBackend) evaluateConfigured(ctx context.Context, cfg storage.EvaluationConfig, call evalCall, probe bool) (*evaluation, error) {
 	started := time.Now()
 	result, err := b.runEvaluation(ctx, cfg, call)
 	if !probe {
@@ -101,10 +109,7 @@ func (b *CandidateSettingsBackend) evaluate(ctx context.Context, raw json.RawMes
 		}
 		b.logDecision(record)
 	}
-	if err != nil {
-		return nil, err
-	}
-	return json.Marshal(evalFields{"status": "ok", "payload": evalFields{"type": "evaluation", "evaluation": result}})
+	return result, err
 }
 
 func (c evalCall) request(ctx context.Context, cfg storage.EvaluationConfig) (*http.Request, error) {

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +58,16 @@ func TestComputerKernelPeer(t *testing.T) {
 		case "wrong":
 			req.ID = "other"
 		}
-		if json.NewEncoder(os.Stdout).Encode(map[string]any{"id": req.ID, "result": count}) != nil {
+		var result any = count
+		if strings.HasPrefix(req.Params.Arguments.Code, "var goddardJevResult = await cua.") {
+			sequence := []string{"start_session", "browser_prepare", "list_windows", "get_browser_state", "browser_navigate", "get_browser_state", "end_session"}
+			if count > len(sequence) || !strings.Contains(req.Params.Arguments.Code, "cua."+sequence[count-1]+"(") {
+				os.Exit(6)
+			}
+			reply := []string{"{}", `{"prepared_pid":42}`, `{"windows":[{"pid":42,"window_id":2}]}`, `{"target_id":"one","tabs":[{"active":true,"tab_id":"tab"}]}`, "{}", `{"status":"ok","outline":"saved","page":{"url":"https://example.test/?token=fixture"}}`, "{}"}
+			result = browserFixtureReply(reply[count-1])
+		}
+		if json.NewEncoder(os.Stdout).Encode(map[string]any{"id": req.ID, "result": result}) != nil {
 			os.Exit(5)
 		}
 	}
@@ -287,4 +297,38 @@ func TestComputerSettingsRevokeLiveAccess(t *testing.T) {
 	}
 	update(on)
 	check("1")
+}
+
+func TestComputerBrowserThroughSettings(t *testing.T) {
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &StableRuntimeBackend{Hub: hub}
+	if err = b.Bind(fixtureID, fixtureProject, &stopFixture{task: fixtureID}); err != nil {
+		t.Fatal(err)
+	}
+	defer b.Unbind(fixtureID, fixtureProject)
+	b.bindComputer(t.Context(), fixtureID, b.routes[fixtureID], testTextKernel(t))
+	settings := evaluationFixture(t, `{"computer_use_enabled":true,"computer_use_experiment_enabled":true,"eval":{"backend":"typeSafe"}}`)
+	settings.ComputerRuntime = b
+	settings.ComputerUsePrincipal = func(context.Context, string) (bool, error) { return false, nil }
+	calls := 0
+	settings.evalTransport = evalTransportFunc(func(req *http.Request) (*http.Response, error) {
+		calls++
+		var body evalFields
+		if json.NewDecoder(req.Body).Decode(&body) != nil || body["questions"].(evalFields)["action"].(evalFields)["type"] != "choice" {
+			t.Fatal("expected choice")
+		}
+		return evalReply(200, `{"model":"jev","answers":{"action":{"type":"choice","choice":"done","confidence":0.95,"probabilities":{"done":0.95,"abstain":0.03,"reobserve":0.02}}},"usage":{"input_tokens":4,"output_tokens":1}}`)
+	})
+	cmd := transport.Request{SessionID: fixtureID, RuntimeID: fixtureProject, StableIngress: true, DeferredIngress: true, Command: json.RawMessage(`{"type":"agentComputerUseRun","request":{"url":"https://example.test/?token=fixture","goal":"Check status","verify":{"textContains":["saved"]}}}`)}
+	out, err := settings.Handle(t.Context(), cmd, fixtureID)
+	if err != nil || calls != 1 || !strings.Contains(string(out), `"status":"verified"`) || !strings.Contains(string(out), `"cleanup":"ended"`) {
+		t.Fatalf("runner: %s, %v, calls %d", out, err, calls)
+	}
+	log, err := os.ReadFile(settings.EvalLogPath)
+	if err != nil || strings.Contains(string(log), "token=fixture") || strings.Contains(string(log), "saved") || readEvalUsage(settings.EvalLogPath).Features["computer-use"].OutputTokens != 1 {
+		t.Fatal("unexpected evaluation log")
+	}
 }
