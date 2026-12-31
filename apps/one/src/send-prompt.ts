@@ -494,7 +494,7 @@ async function submitPrompt(
       ? {
           content: prompt,
           displayContent: annotations?.bubble ?? text.trim(),
-          atoms: [],
+          atoms: annotations?.atoms ?? [],
           fromDurableQueue: false,
         }
       : null

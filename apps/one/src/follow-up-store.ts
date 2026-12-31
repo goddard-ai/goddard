@@ -870,6 +870,7 @@ export function createFollowUpStore(
       id: crypto.randomUUID(),
       content:
         `${annotations?.providerPrefix ?? ''}${annotations?.providerBody ?? [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')}`.trimEnd(),
+      ...(annotations?.atoms && { atoms: annotations.atoms }),
       display_content: annotations?.bubble ?? text.trim(),
       attachments,
       configuration: promptConfigurationForSession(task),

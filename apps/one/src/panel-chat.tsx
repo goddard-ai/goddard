@@ -7,6 +7,7 @@ import type {
   PendingUserInput,
   PendingPermission,
 } from '@waku/client'
+import type { SentPaste } from './sent-paste'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { SurfaceStrip } from './surface-chooser'
@@ -65,6 +66,7 @@ type Props = Pick<
   prepareSide: NonNullable<Parameters<typeof sendSidePrompt>[8]['prepare']>
   readyQueue(id: string): Promise<RemoteQueue | null>
   current(): boolean
+  onSentPaste(paste: SentPaste): void
   onLinkPress(target: string, resolved?: boolean): void
 }
 
@@ -84,6 +86,7 @@ export function PanelChat({
   notify,
   refresh,
   current,
+  onSentPaste,
   onLinkPress,
   ...composer
 }: Props) {
@@ -267,6 +270,7 @@ export function PanelChat({
                 void paging.moreActivity(client, activity, field)
               }
               referencePath={referencePath}
+              onSentPaste={onSentPaste}
               onLinkPress={onLinkPress}
               revealActivityId={landingActivityId}
               revealActivityRow={landingActivityId ? landingRowKey : undefined}

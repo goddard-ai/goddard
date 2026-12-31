@@ -74,7 +74,8 @@ import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
-import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
+import type { AnnotationSubmission } from './annotation-submission'
+import { prepareComposerSubmission } from './composer-submission'
 import { composerDraftTarget, emptyPushDraft } from './composer-drafts'
 import { IncognitoChip } from './incognito-chip'
 import { parseIncognitoCommand, transitionIncognitoDraft } from './incognito-transition'
@@ -656,7 +657,9 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
-    const allowCommands = !canned && !isSideOpening(openingSidePrompt, version)
+    const leadingPaste = slot.pastes?.[0]
+    const allowCommands = !canned && !isSideOpening(openingSidePrompt, version) &&
+      (!leadingPaste || !!text.slice(0, leadingPaste.start).trim())
     const side = allowCommands && parseSideCommand(text)
     if (side) {
       if (task.side_chat_of || draftProjectId || !openSideChat) {
@@ -758,21 +761,18 @@ function EditableComposer({
         )
       )
         return
-      let annotations = slot.draft.annotations?.length
-        ? prepareAnnotationSubmission(
-            slot.draft.annotations.map((annotation) => ({
-              ...annotation,
-              spans: [...annotation.spans],
-            })),
-            text,
-          )
-        : undefined
+      const submission = prepareComposerSubmission(
+        text,
+        slot.draft.annotations?.map(annotation => ({ ...annotation, spans: [...annotation.spans] })),
+        slot.pastes,
+      )
+      let annotations = submission.annotations
       if (allowCommands && !inChatPanel && !employeeRoute)
         annotations = requestAgentRename(task, text, attachments, annotations)
       const submittedDraft = { text, attachments: [...(slot.draft.attachments ?? [])], annotations: annotations?.draft.annotations }
       const submissionId = employeeRoute
         ? await sendEmployeePrompt(
-            client, employeeRoute, task, text, attachments, steer, annotations,
+            client, employeeRoute, task, submission.text, attachments, steer, annotations,
             store.recordDirectPrompt, (id) => {
               let warning = desktopText(locale, 'transcript.employee_prompt_unconfirmed')
               try {
@@ -786,7 +786,7 @@ function EditableComposer({
               if (mounted.current && currentClient.current === client && taskRef.current.id === task.id) setSendError(warning)
             },
           )
-        : await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
+        : await send(task, submission.text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
       if (!isSideOpening(openingSidePrompt, version) && mounted.current &&
           currentClient.current === client && taskRef.current.id === task.id)
         composerKeys?.submit(inChatPanel ? { taskId: task.id, client } : undefined)

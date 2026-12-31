@@ -195,6 +195,7 @@ export async function sendEmployeePrompt(
     const message: QueuedMessage = {
       id,
       content: prompt,
+      ...(annotations?.atoms && { atoms: annotations.atoms }),
       display_content: annotations?.bubble ?? text.trim(),
       attachments,
       created_at: Math.floor(Date.now() / 1000),

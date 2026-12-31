@@ -1,4 +1,4 @@
-import type { ComposerDraftAnnotation, ComposerDraftAnnotationSpan } from '@waku/client'
+import type { ComposerDraftAnnotation, ComposerDraftAnnotationSpan, Message } from '@waku/client'
 
 const instruction =
   'When responding, refer to the annotations above by their label (e.g. "Annotation 1") when appropriate.\n\n'
@@ -7,6 +7,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export type AnnotationSubmission = {
   providerPrefix: string
   bubble: string
+  atoms?: Message['atoms']
   human: string
   providerBody?: string
   requestAgentRename?: true

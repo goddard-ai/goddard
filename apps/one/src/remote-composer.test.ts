@@ -1,5 +1,6 @@
 import { existingCheckoutReply } from './existing-checkout.fixture'
 import { continuePrompt } from './continue-turn'
+import { prepareComposerSubmission } from './composer-submission'
 import { prepareAnnotationSubmission } from './annotation-submission'
 import { createFollowUpStore } from './follow-up-store'
 import { expect, test } from 'bun:test'
@@ -222,6 +223,22 @@ test('remote direct and queued command and annotation delivery preserves separat
   expect(calls.find((c) => c.type === 'promptWithConfiguration')).toMatchObject({
     prompt: 'Inspect changes',
     presentation: { displayContent: '/review changes' },
+  })
+  const payload = 'remote log\n'.repeat(20).trim()
+  const text = 'review ' + payload
+  const paste = prepareComposerSubmission(text, [], [{ start: 7, end: text.length, revision: 'local' }])
+  const atoms = [{ label: 'Pasted text (20 lines)', payload }]
+  const bubble = 'review \uFFF9Pasted text (20 lines)\uFFFA'
+  calls.length = 0
+  await actions.send(task, paste.text, [], false, paste.annotations)
+  expect(calls.find(c => c.type === 'promptWithConfiguration')).toMatchObject({
+    prompt: text, presentation: { content: text, displayContent: bubble, atoms },
+  })
+  working = true
+  await actions.send(task, paste.text, [], false, paste.annotations)
+  const savedPaste = calls.find(c => c.type === 'setDesktopQueuedPrompt').message
+  expect(JSON.parse(JSON.stringify(savedPaste))).toMatchObject({
+    content: text, display_content: bubble, atoms,
   })
   queue.setClient(null)
 })

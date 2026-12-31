@@ -11133,6 +11133,10 @@ function DesktopWorkspace() {
           }}
           onLand={landFromComposer}
           referencePath={checkout?.editor.cwd}
+          onSentPaste={paste => {
+            if (currentPanelChat())
+              openPastedTextPanel(panelClient, paste, chatParentCurrent, focusPanelTask)
+          }}
           onLinkPress={followPanelChatLink}
         />
         </ModelCommandHost.Provider>

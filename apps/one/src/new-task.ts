@@ -62,6 +62,7 @@ export function prepareNewTask(
         role: 'user',
         content:
           `${annotations?.providerPrefix ?? ''}${annotations?.providerBody ?? [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')}`.trimEnd(),
+        ...(annotations?.atoms && { atoms: annotations.atoms }),
         display_content: annotations?.bubble ?? (attachments.length ? text.trim() : null),
         attachments,
         created_at: now,

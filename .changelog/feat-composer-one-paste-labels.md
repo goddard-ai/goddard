@@ -1,0 +1,1 @@
+- In the One desktop app, long pastes in sent messages appear as labels you can open to read the full text.

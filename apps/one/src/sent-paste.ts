@@ -9,6 +9,33 @@ export const sentPasteScheme = 'goddard-paste:'
 // Keep the text used for copy, search, and bubble sizing separate from the
 // Markdown link projection. Payloads never enter a URL or Markdown source.
 export function sentPasteLinks(messageId: string, source: string, atoms: Message['atoms']) {
+  const links = pasteMarkdown(source, atoms)
+  if (!links) return
+  const targets = new Map<string, SentPaste>()
+  for (const [target, index] of links.targets)
+    targets.set(target, { messageId, index, text: atoms![index].payload })
+  return { markdown: links.markdown, targets }
+}
+
+// Check the rendered Markdown too. A literal ! or backslash immediately
+// before an atom can turn a generated link into an image or escaped text.
+export function canOpenAllPastes(source: string, atoms: NonNullable<Message['atoms']>) {
+  const links = pasteMarkdown(source, atoms)
+  if (!links || links.targets.size !== atoms.length) return false
+  const tree = fromMarkdown(links.markdown, {
+    extensions: [gfm()],
+    mdastExtensions: [gfmFromMarkdown()],
+  })
+  type Node = { type: string; url?: string; children?: readonly Node[] }
+  function visit(node: Node) {
+    if (node.type === 'link' && node.url) links!.targets.delete(node.url)
+    node.children?.forEach(visit)
+  }
+  visit(tree)
+  return !links.targets.size
+}
+
+function pasteMarkdown(source: string, atoms: Message['atoms']) {
   if (!atoms?.length || !source.includes('\uFFF9') || source.includes(sentPasteScheme)) return
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
   const prose: { start: number; end: number }[] = []
@@ -22,7 +49,7 @@ export function sentPasteLinks(messageId: string, source: string, atoms: Message
     } else node.children?.forEach(visit)
   }
   visit(tree)
-  const targets = new Map<string, SentPaste>()
+  const targets = new Map<string, number>()
   let index = 0
   let range = 0
   const markdown = source.replace(
@@ -46,7 +73,7 @@ export function sentPasteLinks(messageId: string, source: string, atoms: Message
       )
         return label
       const target = sentPasteScheme + atomIndex
-      targets.set(target, { messageId, index: atomIndex, text: atom.payload })
+      targets.set(target, atomIndex)
       return '[' + label.replace(/[\\[\]*_`<>~]/g, '\\$&') + '](' + target + ')'
     },
   )
