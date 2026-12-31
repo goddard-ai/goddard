@@ -243,7 +243,7 @@ func TestBossAvatarStyleHumanOnly(t *testing.T) {
 }
 
 func TestBossPlanApprovalHumanOnly(t *testing.T) {
-	b := BossViewBackend{FinalizePlan: func(context.Context, map[string]json.RawMessage) (any, error) {
+	b := BossViewBackend{Enabled: func(context.Context) bool { return true }, FinalizePlan: func(context.Context, map[string]json.RawMessage) (any, error) {
 		t.Fatal("scoped approval reached storage")
 		return nil, nil
 	}}

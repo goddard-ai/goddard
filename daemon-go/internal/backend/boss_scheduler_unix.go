@@ -19,6 +19,7 @@ import (
 // resolves daemon-owned provider executables. Validate rechecks the policy
 // and candidate under the lifecycle locks before admission and submission.
 type BossSchedulerConfig struct {
+	Enabled   func(context.Context) bool
 	DB        *sql.DB
 	Gate      *boss.PromptAuthorityGate
 	Broker    *resourcebroker.Broker
@@ -65,7 +66,7 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 			return false, err
 		}
 		queued, err := boss.QueuedEmployeeCandidates(raw)
-		if err != nil || len(queued) == 0 {
+		if err != nil || len(queued) == 0 || (cfg.Enabled != nil && !cfg.Enabled(ctx)) {
 			return false, err
 		}
 		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, b.prepareBossCandidate(cfg))
@@ -92,6 +93,9 @@ func (b *StableRuntimeBackend) prepareBossCandidate(cfg BossSchedulerConfig) fun
 // DispatchComposerEmployee attempts the addressed employee immediately.
 // Admission still goes through the broker, including its hardware wait order.
 func (b *StableRuntimeBackend) DispatchComposerEmployee(ctx context.Context, cfg BossSchedulerConfig, task string) error {
+	if cfg.Enabled != nil && !cfg.Enabled(ctx) {
+		return nil
+	}
 	raw, _, err := boss.ReadSnapshot(ctx, cfg.DB)
 	if err != nil {
 		return err

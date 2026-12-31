@@ -54,6 +54,11 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	if err = json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
+	// The same gate must cover operations delegated to the control and
+	// summon backends, including the separate desktop composer command.
+	if (kind == "boss" || kind == "employeeComposerPrompt") && (b.Enabled == nil || !b.Enabled(ctx)) {
+		return nil, errors.New("Boss is disabled by the experiment setting")
+	}
 	if kind != "boss" {
 		return b.forward(ctx, request, agent)
 	}
@@ -109,7 +114,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "session", "session": session, "project": project}}})
 	case "instructionPin":
-		if b.Enabled == nil || !b.Enabled(ctx) || b.InstructionPins == nil {
+		if b.InstructionPins == nil {
 			return nil, errors.New("instruction pins are unavailable")
 		}
 		op, err := bossOperationFields(fields["operation"], "type", "action")
@@ -128,7 +133,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if agent == "" {
 			return nil, errors.New("only a Boss employee can report a blocker")
 		}
-		if b.Enabled == nil || !b.Enabled(ctx) || b.ReportBlocker == nil {
+		if b.ReportBlocker == nil {
 			return nil, errors.New("Boss reporting is unavailable")
 		}
 		op, err := bossOperationFields(fields["operation"], "type", "message")
@@ -147,7 +152,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
 	case "personaDefault", "upsertPersona", "deletePersona", "setEmployeeIcon", "rename", "renameEmployee", "regenerateAvatar", "setAvatarStyle", "updatePlanItems", "setPlanItemState", "setPlanOutcome", "createOutcome", "setOutcomeWaiting", "attachPlan", "setOutcomeState", "resolveHandoff":
-		if b.Enabled == nil || !b.Enabled(ctx) || b.EditRoster == nil {
+		if b.EditRoster == nil {
 			return nil, errors.New("Boss edits are unavailable")
 		}
 		keys := []string{"type", "plan"}
@@ -220,7 +225,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}
 		return bossViewOutcome(state, agent)
 	case "writeFile", "readFile", "listFiles", "createFolder", "previewPlan":
-		if b.Enabled == nil || !b.Enabled(ctx) || b.FileOperation == nil {
+		if b.FileOperation == nil {
 			return nil, errors.New("Boss files are unavailable")
 		}
 		key := "path"
@@ -255,7 +260,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if _, err = bossOperationFields(fields["operation"], "type", "expectedRevision", "modelLimits", "host"); err != nil {
 			return nil, err
 		}
-		if b.Enabled == nil || !b.Enabled(ctx) || b.SetResourcePolicy == nil {
+		if b.SetResourcePolicy == nil {
 			return nil, errors.New("Boss policy service is unavailable")
 		}
 		if _, err = b.enabledSettings(); err != nil {
@@ -289,9 +294,6 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 				return nil, err
 			}
 		}
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		if agent != "" {
 			return nil, errors.New("only a human can manage host resources")
 		}
@@ -308,7 +310,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "resources", "status": status}}})
 	}
 	if (kind == "transcript" || kind == "historySearch") && b.History != nil {
-		if b.Enabled == nil || !b.Enabled(ctx) || b.ReadSettings == nil || b.Activate == nil || b.History.DB == nil {
+		if b.ReadSettings == nil || b.Activate == nil || b.History.DB == nil {
 			return nil, errors.New("Boss history service is unavailable")
 		}
 		raw, err := b.ReadSettings()
@@ -354,9 +356,6 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		if agent != "" {
 			return nil, errors.New("only the human can open the boss")
 		}
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		fields, err := bossOperationFields(fields["operation"], "type", "provider", "model", "mode")
 		if err != nil {
 			return nil, err
@@ -383,9 +382,6 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}})
 	}
 	if kind == "automation" && b.ListAutomations != nil {
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		operation, err := bossOperationFields(fields["operation"], "type", "action")
 		if err != nil {
 			return nil, err
@@ -439,9 +435,6 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}})
 	}
 	if kind == "context" && b.Context != nil || kind == "roster" && b.Roster != nil {
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		if _, err := bossOperationFields(fields["operation"], "type"); err != nil {
 			return nil, err
 		}
@@ -461,15 +454,9 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		}})
 	}
 	if (kind == "setProjectSubmissions" || kind == "setProjectQaBranch") && b.ConfigureProjectSubmission != nil {
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		return b.projectSubmissionOperation(ctx, agent, kind, fields["operation"])
 	}
 	if kind == "projects" && b.ListProjects != nil {
-		if b.Enabled == nil || !b.Enabled(ctx) {
-			return nil, errors.New("Boss is disabled by the experiment setting")
-		}
 		operation, err := bossOperationFields(fields["operation"], "type", "action")
 		if err != nil {
 			return nil, err
@@ -507,9 +494,6 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if _, err = bossOperationFields(fields["operation"], "type"); err != nil {
 		return nil, err
-	}
-	if b.Enabled == nil || !b.Enabled(ctx) {
-		return nil, errors.New("Boss is disabled by the experiment setting")
 	}
 	if b.Activate == nil || b.Snapshot == nil {
 		return nil, errors.New("Boss service is unavailable")

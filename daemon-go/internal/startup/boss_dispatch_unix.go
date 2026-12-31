@@ -335,6 +335,20 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	workerCtx, stop := context.WithCancel(ctx)
 	var worker *boss.QueueWorker
 	wake := func() { worker.Wake() }
+	// Dispatch may also have been explicitly enabled at startup without a
+	// settings key. An explicit disable takes effect on subsequent requests.
+	enabled := func(context.Context) bool {
+		if cfg.ReadSettings == nil {
+			return false
+		}
+		raw, err := cfg.ReadSettings()
+		var settings map[string]json.RawMessage
+		if err != nil || json.Unmarshal(raw, &settings) != nil || settings == nil {
+			return false
+		}
+		flag, ok := settings["boss_experiment_enabled"]
+		return !ok || string(flag) == "true"
+	}
 	summon := cfg.Summon(gate, wake)
 	summon.Fallback = runtime.Fallback
 	type stopRecord struct {
@@ -767,7 +781,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		Hub: runtime.Hub, WithBossState: withBossState,
 		ReadSettings: cfg.ReadSettings,
 		History:      &backend.AgentHistoryBackend{DB: db, Sessions: runtime.Sessions},
-		Enabled:      func(context.Context) bool { return true },
+		Enabled:      enabled,
 		Activate:     func(context.Context) error { wake(); return nil },
 		ConfigureProjectSubmission: func(ctx context.Context, caller, reference string, enabled *bool, branch *string) error {
 			var authorize func(context.Context, *sql.Conn) error
@@ -941,7 +955,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		Fallback: control,
 	}
 	scheduler = backend.BossSchedulerConfig{
-		DB: db, Gate: gate, Broker: broker,
+		Enabled: enabled,
+		DB:      db, Gate: gate, Broker: broker,
 		Select: func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (string, bool, error) {
 			ticket, err := checkTicket(candidate.Record)
 			if err != nil {

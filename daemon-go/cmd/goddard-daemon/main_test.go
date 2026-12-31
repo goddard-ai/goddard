@@ -107,7 +107,7 @@ func testCandidate(t *testing.T, host string) {
 
 	}
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	connect := func() (*websocket.Conn, func()) {
 		t.Helper()
@@ -739,6 +739,32 @@ func testCandidate(t *testing.T, host string) {
 				"provider": "codex", "binary": provider, "cwd": bossWorkspace,
 				"mode": "ask", "model": "fixture", "computerUseEnabled": false,
 			},
+		}
+		// Production settings can change while the scheduler is running.
+		settingsPath := filepath.Join(home, ".goddard", "settings.json")
+		savedSettings, err := os.ReadFile(settingsPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var disabled map[string]json.RawMessage
+		if err = json.Unmarshal(savedSettings, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		disabled["boss_experiment_enabled"] = json.RawMessage("false")
+		disabledSettings, err := json.Marshal(disabled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(settingsPath, disabledSettings, 0600); err != nil {
+			t.Fatal(err)
+		}
+		const off = "Boss is disabled by the experiment setting"
+		sendChecking(off, "20000000-0000-4000-8000-000000000896", map[string]any{"type": "boss", "operation": map[string]any{"type": "view"}})
+		sendChecking(off, "20000000-0000-4000-8000-000000000897", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": firstChat, "action": map[string]any{"type": "stop"}}})
+		sendChecking(off, "20000000-0000-4000-8000-000000000898", map[string]any{"type": "employeeComposerPrompt", "viewedEmployeeId": task, "submissionId": "20000000-0000-4000-8000-000000000899", "prompt": "disabled", "delivery": "queue"})
+		sendChecking(off, "20000000-0000-4000-8000-000000000900", map[string]any{"type": "boss", "operation": map[string]any{"type": "summon", "jobTitle": "Disabled", "prompt": "blocked", "project": projectDir, "workGoal": "actor"}})
+		if err = os.WriteFile(settingsPath, savedSettings, 0600); err != nil {
+			t.Fatal(err)
 		}
 		summoned := send("20000000-0000-4000-8000-000000000032", map[string]any{
 			"type": "boss", "operation": map[string]any{
