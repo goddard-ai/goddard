@@ -57,6 +57,12 @@ func TestCandidateGooseACP(t *testing.T) {
 
 func TestCandidateAntigravityACP(t *testing.T) { testNativeACP(t, "antigravity") }
 func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
+func TestCandidatePiACP(t *testing.T) {
+	for _, provider := range []string{"pi", "ohMyPi"} {
+		t.Run(provider, func(t *testing.T) { testACP(t, provider, "fullAccess", false) })
+	}
+}
+
 func TestCandidateAmpACP(t *testing.T) {
 	t.Run("fresh", func(t *testing.T) { testACP(t, "amp", "fullAccess", false) })
 	t.Run("resume", func(t *testing.T) {
@@ -83,7 +89,15 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the Rust runtime host")
 	}
 	root, home, repo := t.TempDir(), t.TempDir(), t.TempDir()
+	pi := provider == "pi" || provider == "ohMyPi"
+	model := "model-a"
+	if pi {
+		model = "vendor/model-a"
+	}
 	executable := provider
+	if provider == "ohMyPi" {
+		executable = "omp"
+	}
 	if provider == "cursor" {
 		executable = "cursor-agent"
 	}
@@ -95,13 +109,17 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" || provider == "amp" {
+	if provider == "claude" || provider == "amp" || pi {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv("WAKU_RUNTIME_GO_BRIDGE", bridge)
-		raw, err = os.ReadFile("testdata/" + provider + ".py")
+		fixture := provider
+		if pi {
+			fixture = "pi"
+		}
+		raw, err = os.ReadFile("testdata/" + fixture + ".py")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +353,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		savedCursor = map[string]string{"provider": "claude", "sessionId": "41111111-0000-4000-8000-000000000001"}
 	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "service_tier": serviceTier, "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "provider_cursor": savedCursor, "service_tier": serviceTier, "context_window": windowChoice, "provider": provider, "model": model, "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
@@ -343,21 +361,21 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"sessionId": task, "provider": provider, "enabled": false,
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
 	send(start)
-	if provider == "amp" {
+	if provider == "amp" || pi {
 		for i, prompt := range []string{"first", "second", "failure"} {
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
 			for finished <= i {
 				read()
 			}
 			if i < 2 && (!settlement.Success || tokens != 42 || !failedRead) {
-				t.Fatalf("Amp stopped before end_turn: %+v %d %v %s", settlement, tokens, failedRead, providerError)
+				t.Fatalf("provider stopped before settlement: %+v %d %v %s", settlement, tokens, failedRead, providerError)
 			}
 			tokens, failedRead, startedRead = 0, false, false
 		}
 		if settlement.Success || providerError != "fixture quota exhausted" {
-			t.Fatalf("missing Amp failure: %+v %q", settlement, providerError)
+			t.Fatalf("missing provider failure: %+v %q", settlement, providerError)
 		}
 		return
 	}

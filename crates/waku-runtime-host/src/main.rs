@@ -145,18 +145,26 @@ mod unix {
                     .filter(|p| p.is_absolute() && p.is_file())
                     .and_then(|p| fs::canonicalize(p).ok())
                 {
-                    for (provider, key, factory) in [
+                    for (provider, name, key, factory) in [
                         (
+                            "claude",
                             "claude",
                             "WAKU_RUNTIME_CLAUDE_BINARY",
                             AcpFactory::claude as fn(PathBuf, PathBuf) -> AcpFactory,
                         ),
-                        ("amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
+                        ("amp", "amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
+                        ("pi", "pi", "WAKU_RUNTIME_PI_BINARY", AcpFactory::pi),
+                        (
+                            "ohMyPi",
+                            "omp",
+                            "WAKU_RUNTIME_OHMYPI_BINARY",
+                            AcpFactory::oh_my_pi,
+                        ),
                     ] {
                         let binary = std::env::var_os(key).map(PathBuf::from).or_else(|| {
                             std::env::split_paths(&std::env::var_os("PATH")?)
                                 .filter(|dir| dir.is_absolute())
-                                .map(|dir| dir.join(provider))
+                                .map(|dir| dir.join(name))
                                 .find(|p| p.is_file())
                         });
                         if let Some(binary) = binary

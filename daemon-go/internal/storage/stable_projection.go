@@ -1257,7 +1257,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					hasSummary = true
 				case map[string]any:
 					success = result["status"] == "done" || result["stopReason"] == "end_turn"
-					if oneOf(columns.Provider, "kimi", "grok", "claude", "amp") && result["status"] == "failed" {
+					if oneOf(columns.Provider, "kimi", "grok", "claude", "amp", "pi", "ohMyPi") && result["status"] == "failed" {
 						detail, ok := result["nativeFailure"].(string)
 						if !ok || detail == "" {
 							return columns, nil, errors.New("missing native turn failure")

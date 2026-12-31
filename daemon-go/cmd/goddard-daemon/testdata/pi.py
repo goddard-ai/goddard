@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+import base64
+import json
+import os
+from pathlib import Path
+import sys
+
+omp = Path(sys.argv[0]).name == "omp"
+assert sys.argv[1:] == ["--mode","rpc","--yolo" if omp else "--approve"]
+assert omp or os.environ["PI_SKIP_VERSION_CHECK"]=="1"
+assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)
+
+def send(kind, **fields):
+    print(json.dumps(dict(type=kind, **fields)),flush=True)
+
+setup = (["negotiate_protocol"] if omp else []) + ["get_state","set_model","get_state"]
+prompts = ["first","second","failure"]
+for line in sys.stdin:
+    req = json.loads(line)
+    cmd = req["type"]
+    if setup:
+        assert cmd == setup.pop(0)
+        if cmd == "set_model":
+            assert req["provider"]=="vendor" and req["modelId"]=="model-a"
+        if cmd == "negotiate_protocol":
+            assert req["protocolVersion"]==2
+        send("response", id="unrelated", command=cmd, success=False)
+        send("response", id=req["id"], command=cmd, success=True, data={"sessionId":"pi-fixture"})
+        continue
+    assert cmd == "prompt" and req["message"]==prompts.pop(0)
+    if req["message"]=="failure":
+        send("response",id=req["id"],command=cmd,success=False,error="fixture quota exhausted")
+        continue
+    send("response",id=req["id"],command=cmd,success=True)
+    send("agent_start")
+    send("tool_execution_start",toolCallId="read-fixture",toolName="Read",args={"path":"fixture.txt"})
+    send("agent_end",isTerminal=False)
+    if omp:
+        data=json.dumps(dict(type="tool_execution_end",toolCallId="read-fixture",isError=True,result="fixture missing")).encode()
+        for i, part in enumerate((data[:17],data[17:])):
+            send("rpc_chunk",index=i,count=2,byteLength=len(data),chunkId="chunks",data=base64.b64encode(part).decode())
+    else:
+        send("tool_execution_end",toolCallId="read-fixture",isError=True,result="fixture missing")
+    send("message_start",message={"role":"assistant"})
+    send("message_update",assistantMessageEvent={"type":"text_delta","delta":"done"})
+    send("message_end",message={"role":"assistant","content":[{"type":"text","text":"done"}],"usage":{"totalTokens":42}})
+    send("agent_end",isTerminal=True)
+    if not omp:
+        send("agent_settled")

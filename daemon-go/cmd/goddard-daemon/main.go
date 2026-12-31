@@ -61,6 +61,9 @@ func daemonDataRoot(debug bool) (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "--provider-bridge" {
+		if len(args) >= 2 && (args[1] == "pi" || args[1] == "ohMyPi") {
+			return providerbridge.RunPi(ctx, args[1], args[2:], os.Stdin, stdout)
+		}
 		if len(args) >= 2 && args[1] == "amp" {
 			return providerbridge.RunAmp(ctx, args[2:], os.Stdin, stdout)
 		}
@@ -628,14 +631,15 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 	return runtimeipc.HostExecutables{
 		Antigravity: resolve("antigravity"),
 		Amp:         resolve("amp"),
-		Claude:      resolve("claude"),
-		Grok:        resolve("grok"),
-		Cursor:      resolve("cursor"),
-		Devin:       resolve("devin"),
-		Goose:       resolve("goose"),
-		Droid:       resolve("droid"),
-		Fx:          resolve("fx"),
-		Kimi:        resolve("kimi"),
+		Pi:          resolve("pi"), OhMyPi: resolve("ohMyPi"),
+		Claude: resolve("claude"),
+		Grok:   resolve("grok"),
+		Cursor: resolve("cursor"),
+		Devin:  resolve("devin"),
+		Goose:  resolve("goose"),
+		Droid:  resolve("droid"),
+		Fx:     resolve("fx"),
+		Kimi:   resolve("kimi"),
 	}
 }
 

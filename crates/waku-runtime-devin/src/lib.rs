@@ -51,6 +51,20 @@ impl AcpFactory {
             bridge: None,
         }
     }
+    pub fn pi(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "pi",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
+    pub fn oh_my_pi(binary: PathBuf, bridge: PathBuf) -> Self {
+        Self {
+            provider: "ohMyPi",
+            binary,
+            bridge: Some(bridge),
+        }
+    }
     pub fn amp(binary: PathBuf, bridge: PathBuf) -> Self {
         Self {
             provider: "amp",
@@ -317,8 +331,8 @@ impl AdapterFactory for AcpFactory {
             else {
                 return Err(SpawnError("missing bridge permission mode".into()));
             };
-            if self.provider == "amp" && mode != "fullAccess" {
-                return Err(SpawnError("Amp requires Full Access".into()));
+            if self.provider != "claude" && mode != "fullAccess" {
+                return Err(SpawnError("provider requires Full Access".into()));
             }
             if !executable.is_absolute() || !executable.is_file() {
                 return Err(SpawnError("missing Go provider bridge".into()));
@@ -331,7 +345,7 @@ impl AdapterFactory for AcpFactory {
                     .transpose()
                     .map_err(|_| SpawnError("invalid Claude resume session".into()))?
                     .map(|id| id.to_string())
-            } else {
+            } else if self.provider == "amp" {
                 payload
                     .as_object_mut()
                     .and_then(|obj| obj.remove("resumeThreadId"))
@@ -342,6 +356,8 @@ impl AdapterFactory for AcpFactory {
                             .ok_or_else(|| SpawnError("invalid Amp thread".into()))
                     })
                     .transpose()?
+            } else {
+                None
             };
             let fast = if self.provider == "amp" {
                 match payload
@@ -820,7 +836,7 @@ async fn run_owned(
     }
     provider_args.push(binary.to_string_lossy().into_owned());
     match shared.provider {
-        "claude" | "amp" => {
+        "claude" | "amp" | "pi" | "ohMyPi" => {
             let Some(bridge) = &shared.bridge else {
                 return Err(config_error("missing Go provider bridge"));
             };
@@ -1587,7 +1603,7 @@ async fn connection(
                                 _ if turn.grok_stop.is_some()=>callback.finish_grok(turn, None),
                                 Ok(response) if response.stop_reason == StopReason::Cancelled && turn.cancel_requested => callback.emit(ProviderEvent::TurnCancelled { turn_id }),
                                 Ok(response) if response.stop_reason == StopReason::EndTurn => {
-                                    let failure = if matches!(callback.provider, "claude" | "amp") {
+                                    let failure = if matches!(callback.provider, "claude" | "amp" | "pi" | "ohMyPi") {
                                         response.meta.as_ref().and_then(|meta| meta.get("goddardFailure"))
                                             .and_then(serde_json::Value::as_str).map(str::to_owned)
                                     } else {

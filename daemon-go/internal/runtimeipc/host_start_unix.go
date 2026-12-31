@@ -109,15 +109,16 @@ func EnsureHost(ctx context.Context, root, namespace, binary string, providers H
 	for key, path := range map[string]string{
 		"WAKU_RUNTIME_ANTIGRAVITY_BINARY": providers.Antigravity,
 		"WAKU_RUNTIME_AMP_BINARY":         providers.Amp,
-		"WAKU_RUNTIME_CLAUDE_BINARY":      providers.Claude,
-		"WAKU_RUNTIME_GO_BRIDGE":          providers.Bridge,
-		"WAKU_RUNTIME_GROK_BINARY":        providers.Grok,
-		"WAKU_RUNTIME_CURSOR_BINARY":      providers.Cursor,
-		"WAKU_RUNTIME_DEVIN_BINARY":       providers.Devin,
-		"WAKU_RUNTIME_GOOSE_BINARY":       providers.Goose,
-		"WAKU_RUNTIME_DROID_BINARY":       providers.Droid,
-		"WAKU_RUNTIME_FX_BINARY":          providers.Fx,
-		"WAKU_RUNTIME_KIMI_BINARY":        providers.Kimi,
+		"WAKU_RUNTIME_PI_BINARY":          providers.Pi, "WAKU_RUNTIME_OHMYPI_BINARY": providers.OhMyPi,
+		"WAKU_RUNTIME_CLAUDE_BINARY": providers.Claude,
+		"WAKU_RUNTIME_GO_BRIDGE":     providers.Bridge,
+		"WAKU_RUNTIME_GROK_BINARY":   providers.Grok,
+		"WAKU_RUNTIME_CURSOR_BINARY": providers.Cursor,
+		"WAKU_RUNTIME_DEVIN_BINARY":  providers.Devin,
+		"WAKU_RUNTIME_GOOSE_BINARY":  providers.Goose,
+		"WAKU_RUNTIME_DROID_BINARY":  providers.Droid,
+		"WAKU_RUNTIME_FX_BINARY":     providers.Fx,
+		"WAKU_RUNTIME_KIMI_BINARY":   providers.Kimi,
 	} {
 		if _, explicit := os.LookupEnv(key); !explicit && path != "" {
 			cmd.Env = append(cmd.Env, key+"="+path)

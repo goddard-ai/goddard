@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -65,6 +66,7 @@ type modelChange struct {
 }
 
 type streamSession struct {
+	pi                    *piSession
 	amp                   *ampSession
 	transcript            claudesession.Transcript
 	lastTitle, checkpoint string
@@ -84,6 +86,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, flags...)
+	if c.pi != nil && !c.pi.omp {
+		cmd.Env = append(os.Environ(), "PI_SKIP_VERSION_CHECK=1")
+	}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -113,7 +118,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				return e.err
 			}
 			if e.native {
-				if c.amp != nil {
+				if c.pi != nil {
+					err = c.piMessage(e.msg)
+				} else if c.amp != nil {
 					err = c.ampMessage(e.msg)
 				} else {
 					err = c.native(e.msg)
@@ -123,7 +130,12 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{}, "authMethods": []any{}})
 			} else if initialized && !opened && e.msg["method"] == "session/new" {
 				opened = true
-				err = c.reply(e.msg["id"], object{"sessionId": c.session, "configOptions": c.options()})
+				if c.pi != nil {
+					c.pi.open = e.msg["id"]
+					err = c.nextPiCommand()
+				} else {
+					err = c.reply(e.msg["id"], object{"sessionId": c.session, "configOptions": c.options()})
+				}
 			} else if opened {
 				if c.amp != nil && e.msg["method"] == "session/cancel" && c.prompt != nil && obj(e.msg["params"])["sessionId"] == c.session {
 					// Amp does not support an in-band interrupt. End the child
@@ -183,8 +195,8 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_config_option":
-		if c.amp != nil {
-			return errors.New("Amp changes require a new session")
+		if c.amp != nil || c.pi != nil {
+			return errors.New("provider changes require a new session")
 		}
 		model := str(params["value"])
 		if c.change != nil || c.prompt != nil || params["configId"] != "model" || strings.TrimSpace(model) == "" || m["id"] == nil {
@@ -206,6 +218,9 @@ func (c *streamSession) host(m object) error {
 		c.streamed.Reset()
 		c.wroteText = false
 		c.lastAssistantModel = ""
+		if c.pi != nil {
+			return c.piPrompt(str(obj(blocks[0])["text"]))
+		}
 		if c.amp != nil {
 			return c.child.Encode(object{"type": "user", "message": object{"role": "user", "content": blocks}})
 		}
@@ -215,6 +230,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		c.interrupted = true
+		if c.pi != nil {
+			return c.child.Encode(object{"type": "abort", "id": "abort-" + c.pi.request})
+		}
 		id, err := wireuuid.New()
 		if err != nil {
 			return err

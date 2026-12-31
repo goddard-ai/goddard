@@ -179,7 +179,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -240,7 +240,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -250,9 +250,9 @@ func ValidateStableProviderMode(provider, mode string) error {
 	case "codex":
 		_, _, err := stableCodexPolicy(mode)
 		return err
-	case "amp":
+	case "amp", "pi", "ohMyPi":
 		if mode != "fullAccess" {
-			return errors.New("Amp requires Full Access")
+			return errors.New("provider requires Full Access")
 		}
 		return nil
 	case "fx", "antigravity", "claude":
