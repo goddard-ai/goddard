@@ -270,10 +270,19 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 			t.Fatal(err)
 		}
 	}
-	if mode == "ask" || named {
+	bridgeMCP := (provider == "deepSeek" || provider == "openCode") && (mode == "ask" || mode == "auto")
+	if mode == "ask" || named || bridgeMCP {
 		doc := map[string]any{"subagents_enabled": named,
 			"provider_route_classes":  map[string]any{provider: map[string]any{"easy": map[string]string{"model": "fixture-fast", "effort": "low"}}},
 			"boss_experiment_enabled": !readonly, "provider_binary_overrides": map[string]string{provider: binary}}
+		if bridgeMCP {
+			doc["integrations_enabled"] = true
+			servers := []map[string]any{{"id": "remote", "providers": []string{provider}, "transport": "http", "url": "https://example.invalid", "headers": map[string]string{"Authorization": "upstream-only"}}}
+			if provider == "deepSeek" {
+				servers = append(servers, map[string]any{"id": "probe", "providers": []string{provider}, "transport": "stdio", "command": "/mock/command", "args": []string{"two words"}, "env": map[string]string{"PARAM": "value"}})
+			}
+			doc["mcp_servers"] = servers
+		}
 		if provider == "copilot" {
 			doc["integrations_enabled"] = true
 			doc["mcp_servers"] = []map[string]any{

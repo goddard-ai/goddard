@@ -34,6 +34,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registered := false
 	hintPath := ""
 	connected := false
 	emit := func(kind string, d object) {
@@ -111,6 +112,20 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 		}
 		base := "/api/session/" + session
 		switch r.URL.Path {
+		case "/api/experimental/mcp/goddard_remote":
+			config, _ := p["config"].(object)
+			endpoint, _ := config["url"].(string)
+			headers, _ := config["headers"].(object)
+			auth, _ := headers["Authorization"].(string)
+			if registered || r.Method != "PUT" || r.URL.Query().Get("location[directory]") != cwd || config["type"] != "remote" || config["enabled"] != true || !strings.HasPrefix(endpoint, "http://127.0.0.1:") || !strings.HasSuffix(endpoint, "/mcp/remote") || !strings.HasPrefix(auth, "Bearer ") || strings.Contains(auth, "upstream-only") {
+				t.Error("invalid directory MCP registration")
+			}
+			registered = true
+			if mode == "auto" {
+				w.WriteHeader(503)
+			} else {
+				w.WriteHeader(204)
+			}
 		case "/api/agent":
 			if r.URL.Query().Get("location[directory]") != cwd {
 				t.Error("wrong agent catalog location")
@@ -158,6 +173,9 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 			}
 			w.WriteHeader(204)
 		case base + "/prompt":
+			if registered != (mode == "ask" || mode == "auto") {
+				t.Error("wrong OpenCode registration state")
+			}
 			if (hintPath != "") != (mode == "auto") {
 				t.Error("unexpected subagent instruction state")
 			}

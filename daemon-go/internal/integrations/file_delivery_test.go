@@ -135,3 +135,25 @@ func TestACPHTTPFallbackTracksRestartsAndDowngrades(t *testing.T) {
 	d.HTTP = OpenCapabilities(cache)
 	check(true)
 }
+
+func TestMCPBridgeTransportSelection(t *testing.T) {
+	current := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"remote","transport":"http","url":"https://example.invalid","providers":["openCode2","deepSeek"]},{"id":"local","transport":"stdio","command":"/fixture/mcp","providers":["deepSeek"]}]}`)
+	d := &FileDelivery{Read: func() ([]byte, error) { return current, nil }, Address: "127.0.0.1:12345", Token: "fixture"}
+	if d.Validate([]byte(`{}`), current, false) == nil {
+		t.Fatal("legacy host accepted bridge assignments")
+	}
+	d.Bridge = true
+	if err := d.Validate([]byte(`{}`), current, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []string{"openCode", "deepSeek"} {
+		m, err := d.LaunchBridge(provider)
+		if err != nil || len(m.HTTP) != 1 || (len(m.Stdio) > 0) != (provider == "deepSeek") {
+			t.Fatalf("unexpected delivery for %s: %v", provider, err)
+		}
+	}
+	unsupported := bytes.ReplaceAll(current, []byte("deepSeek"), []byte("openCode"))
+	if d.Validate(current, unsupported, false) == nil {
+		t.Fatal("OpenCode accepted a stdio server")
+	}
+}

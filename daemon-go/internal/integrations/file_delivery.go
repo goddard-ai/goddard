@@ -15,11 +15,27 @@ import (
 var fileProviders = []string{"claude", "copilot", "amp", "antigravity", "ohMyPi", "muse"}
 
 type FileDelivery struct {
+	Bridge               bool
 	HTTP                 *Capabilities
 	ACPStdio             bool
 	Home, Address, Token string
 	Read                 func() ([]byte, error)
 	mu                   sync.Mutex
+}
+
+func (d *FileDelivery) SupportsBridge(provider string) bool {
+	return d != nil && d.Bridge && (provider == "deepSeek" || provider == "openCode" || provider == "openCode2")
+}
+
+func (d *FileDelivery) LaunchBridge(provider string) (storage.MCPLaunch, error) {
+	if !d.SupportsBridge(provider) {
+		return storage.MCPLaunch{}, errors.New("bridge MCP delivery is unavailable")
+	}
+	raw, err := d.snapshot()
+	if err != nil {
+		return storage.MCPLaunch{}, err
+	}
+	return selectMCPServers(raw, provider, provider == "deepSeek", true, d.Address, d.Token)
 }
 
 func (d *FileDelivery) SupportsStdio(provider string) bool {
@@ -149,6 +165,13 @@ func (d *FileDelivery) Validate(current, proposed []byte, codexStdio bool) error
 		}
 		if _, err := ProviderFileEntries(proposed, provider, d.Address, d.Token, false); err != nil {
 			return err
+		}
+	}
+	if d.Bridge {
+		for _, provider := range []string{"deepSeek", "openCode"} {
+			if _, err := selectMCPServers(proposed, provider, provider == "deepSeek", true, d.Address, d.Token); err != nil {
+				return err
+			}
 		}
 	}
 	return validateStableMCPUpdate(current, proposed, codexStdio, d.Address, d.Token, d)

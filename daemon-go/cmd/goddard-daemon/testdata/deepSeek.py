@@ -11,6 +11,18 @@ mode = "EXPECTED_MODE"
 if sys.argv[1:] == ["web", "--help"]:
     print("--no-open" if mode != "auto" else "web")
     sys.exit()
+if mode in ("ask", "auto"):
+    assert sys.argv[-2]=="--patch"
+    assert os.stat(sys.argv[-1]).st_mode & 0o077 == 0
+    with open(sys.argv[-1]) as f:
+        rows = json.load(f)
+    assert "upstream-only" not in json.dumps(rows)
+    assert all(row["name"]=="@deepseek-ai/dsh-mcp-client" and row["id"]==row["config"]["serverName"] for row in rows)
+    remote, local = [row["config"] for row in rows]
+    assert remote["transport"]=="streamable-http" and remote["url"].startswith("http://127.0.0.1:") and remote["url"].endswith("/mcp/remote")
+    assert remote["headers"]["Authorization"].startswith("Bearer ")
+    assert local=={"serverName":"goddard_probe","transport":"stdio","command":"/mock/command","args":["two words"],"env":{"PARAM":"value"}}
+    del sys.argv[-2:]
 assert sys.argv[1:] == ["web", "--host", "127.0.0.1", "--port", "0"] + ([] if mode == "auto" else ["--no-open"])
 assert not any(key.startswith(("GODDARD_", "WAKU_")) for key in os.environ)
 streams = {}

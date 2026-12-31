@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/subagents"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type openCodeSession struct {
+	mcp        storage.MCPLaunch
 	named      bool
 	hintPath   string
 	detach     func()
@@ -48,6 +50,13 @@ func newOpenCodeID() (string, error) {
 }
 
 func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	mcp, args, err := bridgeMCP(args, stdin)
+	if err != nil {
+		return err
+	}
+	if len(mcp.Stdio) > 0 {
+		return errors.New("OpenCode requires HTTP integrations")
+	}
 	choices, args, err := bridgeSubagents(args)
 	if err != nil {
 		return err
@@ -78,7 +87,7 @@ func RunOpenCode(ctx context.Context, args []string, stdin io.Reader, stdout io.
 		return errors.New("no verified OpenCode service")
 	}
 	defer client.Close()
-	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{named: choices != nil, client: client, mode: args[1], resume: len(args) == 5}}
+	c := streamSession{preset: preset, session: id, model: args[2], effort: args[3], pending: map[string]control{}, out: json.NewEncoder(stdout), oc: &openCodeSession{mcp: mcp, named: choices != nil, client: client, mode: args[1], resume: len(args) == 5}}
 	// The shared service may publish events before the create request returns.
 	// Wait for server.connected, and never forward other sessions to ACP.
 	events := make(chan event, 32)
@@ -243,6 +252,7 @@ func (c *streamSession) openCodeOpen() error {
 	if err != nil {
 		return err
 	}
+	c.registerOpenCodeMCP(cwd)
 	if err := c.openCodeAgent(); err != nil {
 		return err
 	}

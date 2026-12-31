@@ -202,7 +202,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	switch {
 	case stableACPProvider(opts.Provider):
 		launch = map[string]any{"cwd": opts.CWD}
-		if opts.MCP.Configured() {
+		if opts.MCP.Configured() && oneOf(opts.Provider, "deepSeek", "openCode") {
+			if opts.Provider == "openCode" && len(opts.MCP.Stdio) > 0 {
+				return nil, errors.New("OpenCode requires HTTP integrations")
+			}
+			launch["bridgeMcp"] = opts.MCP
+		} else if opts.MCP.Configured() {
 			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi") {
 				return nil, errors.New("unsupported ACP integration delivery")
 			}
@@ -499,11 +504,16 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	if err != nil {
 		return nil, err
 	}
-	if opts.Provider != "codex" && opts.MCP.Configured() && !stream.SupportsCapability("acp-stdio-mcp-v1") {
+	bridgeMCP := oneOf(opts.Provider, "deepSeek", "openCode")
+	if bridgeMCP && opts.MCP.Configured() && !stream.SupportsCapability("bridge-mcp-stdin-v1") {
+		_ = stream.Close()
+		return nil, errors.New("bridge integrations require a newer runtime host")
+	}
+	if !bridgeMCP && opts.Provider != "codex" && opts.MCP.Configured() && !stream.SupportsCapability("acp-stdio-mcp-v1") {
 		_ = stream.Close()
 		return nil, errors.New("ACP stdio integrations require a newer runtime host")
 	}
-	if opts.Provider != "codex" && len(opts.MCP.HTTP) > 0 && !stream.SupportsCapability("acp-http-mcp-v1") {
+	if !bridgeMCP && opts.Provider != "codex" && len(opts.MCP.HTTP) > 0 && !stream.SupportsCapability("acp-http-mcp-v1") {
 		_ = stream.Close()
 		return nil, errors.New("ACP HTTP integrations require a newer runtime host")
 	}

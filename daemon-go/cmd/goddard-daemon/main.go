@@ -425,7 +425,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			defer listener.Close()
 			defer proxy.Close()
 			integrationAddress, integrationToken = listener.Addr().String(), token
-			files = &integrations.FileDelivery{ACPStdio: slices.Contains(capabilities.Capabilities, "acp-stdio-mcp-v1"), Home: home, Address: integrationAddress, Token: token, Read: readSettings}
+			files = &integrations.FileDelivery{
+				Bridge:   slices.Contains(capabilities.Capabilities, "bridge-mcp-stdin-v1"),
+				ACPStdio: slices.Contains(capabilities.Capabilities, "acp-stdio-mcp-v1"),
+				Home:     home, Address: integrationAddress, Token: token, Read: readSettings,
+			}
 			if slices.Contains(capabilities.Capabilities, "acp-http-mcp-v1") {
 				files.HTTP = integrations.OpenCapabilities(filepath.Join(state.Owner.Root(), "integration-http-capable-providers.json"))
 			}
@@ -486,6 +490,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return storage.SubagentChoices(raw, provider)
 			},
 			LaunchMCP: func(provider string, managed bool) (storage.MCPLaunch, error) {
+				if files.SupportsBridge(provider) {
+					return files.LaunchBridge(provider)
+				}
 				if files.SupportsStdio(provider) {
 					return files.LaunchACP(provider, managed)
 				}

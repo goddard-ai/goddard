@@ -31,6 +31,10 @@ type deepSeekSession struct {
 }
 
 func RunDeepSeek(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer) error {
+	mcp, args, err := bridgeMCP(args, stdin)
+	if err != nil {
+		return err
+	}
 	preset, args := bridgePreset(args)
 	if (len(args) != 4 && len(args) != 5) || !filepath.IsAbs(args[0]) {
 		return errors.New("invalid DeepSeek executable")
@@ -70,6 +74,14 @@ func RunDeepSeek(ctx context.Context, args []string, stdin io.Reader, stdout io.
 	}
 	if strings.Contains(string(help), "--no-open") {
 		flags = append(flags, "--no-open")
+	}
+	if mcp.Configured() {
+		path, cleanup, err := deepSeekPatch(mcp)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		flags = append(flags, "--patch", path)
 	}
 	return c.run(ctx, stdin, args[0], flags)
 }

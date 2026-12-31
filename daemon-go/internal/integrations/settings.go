@@ -109,7 +109,7 @@ func selectMCPServers(snapshot []byte, provider string, stdio, httpEnabled bool,
 			}
 			continue
 		}
-		if !stdio || (provider != "codex" && !slices.Contains(acpProviders, provider)) || server.Transport != "stdio" {
+		if !stdio || (provider != "codex" && provider != "deepSeek" && !slices.Contains(acpProviders, provider)) || server.Transport != "stdio" {
 			return storage.MCPLaunch{}, errors.New("stable runtime integration delivery is not yet supported")
 		}
 		if server.ID == "" || server.Command == nil || *server.Command == "" {
@@ -159,14 +159,14 @@ func otherProviderMCPSettings(snapshot []byte, files *FileDelivery) (enabledMCPS
 	}
 	for _, server := range settings.Servers {
 		server.Providers = slices.DeleteFunc(server.Providers, func(id string) bool {
-			return id == "codex" || files.Handles(id) || (server.Transport == "stdio" && files.SupportsStdio(id))
+			return id == "codex" || files.Handles(id) || files.SupportsBridge(id) || (server.Transport == "stdio" && files.SupportsStdio(id))
 		})
 		if len(server.Providers) != 0 {
 			configured.Servers = append(configured.Servers, server)
 		}
 	}
 	for _, integration := range settings.Integrations {
-		integration.Providers = slices.DeleteFunc(integration.Providers, func(id string) bool { return id == "codex" || files.Handles(id) })
+		integration.Providers = slices.DeleteFunc(integration.Providers, func(id string) bool { return id == "codex" || files.Handles(id) || files.SupportsBridge(id) })
 		if len(integration.Providers) != 0 {
 			configured.Integrations = append(configured.Integrations, integration)
 		}

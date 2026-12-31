@@ -223,6 +223,7 @@ struct State {
     configuring: bool,
 }
 struct Bridge {
+    mcp: Option<Vec<u8>>,
     subagents: Option<String>,
     executable: PathBuf,
     mode: String,
@@ -564,7 +565,26 @@ impl AdapterFactory for AcpFactory {
             } else {
                 None
             };
+            let mcp = if matches!(self.provider, "openCode" | "deepSeek") {
+                payload
+                    .as_object_mut()
+                    .and_then(|obj| obj.remove("bridgeMcp"))
+                    .map(|value| {
+                        if !value.as_object().is_some_and(|m| !m.is_empty()) {
+                            return Err(SpawnError("invalid bridge MCP configuration".into()));
+                        }
+                        let data = value.to_string().into_bytes();
+                        if data.len() > 1024 * 1024 {
+                            return Err(SpawnError("oversized bridge MCP configuration".into()));
+                        }
+                        Ok(data)
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
             Some(Bridge {
+                mcp,
                 subagents,
                 preset,
                 resume_detail,
@@ -1153,6 +1173,9 @@ async fn run_owned(
             "--provider-bridge".into(),
             shared.provider.into(),
         ]);
+        if bridge.mcp.is_some() {
+            provider_args.push("--mcp-stdin".into());
+        }
         if let Some(choices) = &bridge.subagents {
             provider_args.extend(["--subagents".into(), choices.clone()]);
         }
@@ -1209,10 +1232,25 @@ async fn run_owned(
     #[cfg(not(unix))]
     let config = AcpAgentConfig::new("/usr/bin/env").args(provider_args);
     let agent = AcpAgent::new(config);
-    let (stdin, stdout, mut stderr, mut child) = agent.spawn_process()?;
+    let (mut stdin, stdout, mut stderr, mut child) = agent.spawn_process()?;
     let pid = child.id();
     shared.owned_pid.store(pid, Ordering::Release);
     let mut cleanup = GroupGuard(Some(pid));
+    // Keep MCP secrets off argv and out of the provider environment.
+    // The pinned bridge consumes this bounded frame before the ACP handshake.
+    if let Some(data) = shared
+        .bridge
+        .as_ref()
+        .and_then(|bridge| bridge.mcp.as_ref())
+    {
+        let send = async {
+            stdin.write_all(&(data.len() as u32).to_be_bytes()).await?;
+            stdin.write_all(data).await?;
+            stdin.flush().await
+        };
+        send.await
+            .map_err(agent_client_protocol::Error::into_internal_error)?;
+    }
     let outgoing = futures::sink::unfold(stdin, |mut stdin, line: String| async move {
         stdin.write_all(line.as_bytes()).await?;
         stdin.write_all(b"\n").await?;

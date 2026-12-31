@@ -248,7 +248,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		if err != nil {
 			return nil, err
 		}
-		if opts.BossAuthorize != nil && opts.MCP.Configured() {
+		if (opts.BossAuthorize != nil || opts.BossCoordinator) && opts.MCP.Configured() {
 			return nil, errors.New("stable runtime Boss integration delivery is not yet supported")
 		}
 	}
