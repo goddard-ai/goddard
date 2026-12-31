@@ -727,13 +727,17 @@ func testCandidate(t *testing.T, host string) {
 		}
 		waitOutput(bossReply.Result.SessionID, "waiting")
 		helper := os.Getenv("GODDARD_TEST_BOSS_AGENT_HELPER")
+		employeeCommand := func(args ...string) ([]byte, error) {
+			employee := bossReply.Result.SessionID
+			command := exec.CommandContext(ctx, helper, args...)
+			command.Dir = projectDir
+			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
+			return command.CombinedOutput()
+		}
 		reportBlocker := func(message, output string, want int) {
 			t.Helper()
 			employee := bossReply.Result.SessionID
-			command := exec.CommandContext(ctx, helper, "boss", "report-blocker", "--text", message)
-			command.Dir = projectDir
-			command.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + employee, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", employee, "ingress.json")}
-			if output, err := command.CombinedOutput(); err != nil {
+			if output, err := employeeCommand("boss", "report-blocker", "--text", message); err != nil {
 				t.Fatalf("scoped report: %v %s", err, output)
 			}
 			waitOutput(firstChat, output)
@@ -744,6 +748,17 @@ func testCandidate(t *testing.T, host string) {
 		}
 
 		if helper != "" {
+			const plan = "plans/candidate.md"
+			send("20000000-0000-4000-8000-000000000835", map[string]any{"type": "boss", "operation": map[string]any{"type": "writeFile", "path": plan, "content": "candidate plan body"}})
+			if out, err := employeeCommand("boss", "file", "list", "plans"); err != nil || !strings.Contains(string(out), "candidate.md") {
+				t.Fatalf("employee list: %v %s", err, out)
+			}
+			if out, err := employeeCommand("boss", "file", "write", plan, "--text", "unexpected"); err == nil {
+				t.Fatalf("employee write succeeded: %s", out)
+			}
+			if out, err := employeeCommand("boss", "file", "read", plan); err != nil || !strings.Contains(string(out), "candidate plan body") {
+				t.Fatalf("employee read: %v %s", err, out)
+			}
 			reportBlocker("cold-fixture-blocker", "cold blocker received", 1)
 			runtime = "00000000-0000-0000-0000-000000000000"
 			send("20000000-0000-4000-8000-000000000836", map[string]any{"type": "closeSession"}, firstChat)

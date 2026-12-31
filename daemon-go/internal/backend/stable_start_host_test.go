@@ -1590,7 +1590,7 @@ func testBossSchedulerRuntime(t *testing.T, ctx context.Context, db *sql.DB, dat
 			t.Fatal("missing employee computer kernel")
 		}
 		request := transport.Request{SessionID: fixtureID, RuntimeID: route.runtime, Command: json.RawMessage(`{"type":"agentComputerUse","code":"fixture"}`), StableIngress: true, DeferredIngress: true}
-		ingress := employeeComputerIngress{backend: backend, task: fixtureID, runtime: route.runtime, authorize: route.computer.authorize}
+		ingress := employeeAgentIngress{backend: backend, task: fixtureID, runtime: route.runtime, authorize: route.computer.authorize}
 		if out, err := ingress.Handle(ctx, request, fixtureID); err != nil || !strings.Contains(string(out), `"result":1`) {
 			t.Fatalf("employee computer request %s %v", out, err)
 		}

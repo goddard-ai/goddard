@@ -159,8 +159,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		return validate, release, nil
 	}
 	if helper != "" {
-		runtime.Start.EmployeeReport = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error) {
-			check, err := boss.EmployeeReportAuthority(ctx, db, task)
+		runtime.Start.EmployeeAgent = func(ctx context.Context, task string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error) {
+			check, err := boss.EmployeeAgentAuthority(ctx, db, task)
 			if err != nil || check == nil {
 				return nil, nil, err
 			}

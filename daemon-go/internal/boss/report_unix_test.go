@@ -67,7 +67,7 @@ func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	live.ReplaceProjects([]storage.Project{{ID: project, Path: "/fixture"}})
-	grant, err := EmployeeReportAuthority(ctx, db, employee)
+	grant, err := EmployeeAgentAuthority(ctx, db, employee)
 	if err != nil || grant == nil {
 		t.Fatal(err)
 	}
@@ -133,6 +133,9 @@ func TestBossReportBlockerCommitsWithQueue(t *testing.T) {
 	}
 	replacement := strings.Replace(string(raw), `"generation":1`, `"generation":2`, 1)
 	if _, err = SaveSnapshot(ctx, db, &rev, json.RawMessage(replacement)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = gate.FileOperation(ctx, db, employee, "readFile", "plans/test.md", "", nil); err == nil || !strings.Contains(err.Error(), "grant expired") {
 		t.Fatal(err)
 	}
 	if err = gate.ReportBlocker(ctx, db, employee, "stale", live, deliver); err == nil || !strings.Contains(err.Error(), "grant expired") {

@@ -98,11 +98,8 @@ func (g *PromptAuthorityGate) ReportBlocker(ctx context.Context, db *sql.DB, cal
 	if err != nil {
 		return err
 	}
-	if expected, ok := ctx.Value(reportAssignmentKey{}).(employeeAssignment); ok {
-		current, err := activeEmployeeAssignment(employee)
-		if err != nil || current == nil || *current != expected {
-			return errors.New("employee reporting grant expired")
-		}
+	if err := verifyEmployeeGrant(ctx, employee); err != nil {
+		return err
 	}
 	chain, err := FindChainBinding(raw, caller)
 	if err != nil {
@@ -275,12 +272,21 @@ func blockerTarget(ctx context.Context, db *sql.DB, raw json.RawMessage, employe
 	return optionalPlanUUID(state, "sessionId")
 }
 
-type reportAssignmentKey struct{}
+type employeeAssignmentKey struct{}
 
-// EmployeeReportAuthority binds the scoped command to the launch ticket.
-// ReportBlocker checks this identity under the roster lease, so a new
-// assignment cannot inherit the previous provider's reporting grant.
-func EmployeeReportAuthority(ctx context.Context, db *sql.DB, task string) (func(context.Context) context.Context, error) {
+func verifyEmployeeGrant(ctx context.Context, employee map[string]json.RawMessage) error {
+	if expected, ok := ctx.Value(employeeAssignmentKey{}).(employeeAssignment); ok {
+		current, err := activeEmployeeAssignment(employee)
+		if err != nil || current == nil || *current != expected {
+			return errors.New("employee assignment grant expired")
+		}
+	}
+	return nil
+}
+
+// EmployeeAgentAuthority binds scoped commands to the launch ticket.
+// Recheck it under the roster lease before accessing assignment data.
+func EmployeeAgentAuthority(ctx context.Context, db *sql.DB, task string) (func(context.Context) context.Context, error) {
 	raw, _, err := ReadSnapshot(ctx, db)
 	if err != nil {
 		return nil, err
@@ -302,6 +308,6 @@ func EmployeeReportAuthority(ctx context.Context, db *sql.DB, task string) (func
 		return nil, err
 	}
 	return func(ctx context.Context) context.Context {
-		return context.WithValue(ctx, reportAssignmentKey{}, *expected)
+		return context.WithValue(ctx, employeeAssignmentKey{}, *expected)
 	}, nil
 }

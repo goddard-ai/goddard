@@ -195,9 +195,9 @@ func TestBossTerminalRouting(t *testing.T) {
 	check(replay, "bossTerminalIntent")
 }
 
-func TestEmployeeReportScope(t *testing.T) {
+func TestEmployeeAgentScope(t *testing.T) {
 	target := &fallbackBackend{}
-	ingress := employeeComputerIngress{backend: target, task: "actor", runtime: "runtime", report: func(ctx context.Context) context.Context { return ctx }}
+	ingress := employeeAgentIngress{backend: target, task: "actor", runtime: "runtime", grant: func(ctx context.Context) context.Context { return ctx }}
 	request := transport.Request{StableIngress: true, SessionID: "actor", RuntimeID: "runtime"}
 	for _, bad := range []string{`{"type":"agentReadSession"}`, `{"type":"agentComputerUse"}`, `{"type":"boss","operation":{"type":"terminal"}}`, `{"type":"boss","operation":{"type":"reportBlocker","command":"x"}}`} {
 		request.Command = json.RawMessage(bad)
@@ -205,11 +205,14 @@ func TestEmployeeReportScope(t *testing.T) {
 			t.Fatal(bad)
 		}
 	}
-	request.Command = json.RawMessage(`{"type":"boss","operation":{"type":"reportBlocker","message":"blocked"}}`)
-	if _, err := ingress.Handle(t.Context(), request, "other"); err == nil || target.called {
-		t.Fatal("wrong agent accepted")
-	}
-	if _, err := ingress.Handle(t.Context(), request, "actor"); err != nil || !target.called {
-		t.Fatal(err)
+	for _, good := range []string{`{"type":"reportBlocker","message":"blocked"}`, `{"type":"previewPlan","plan":"id"}`, `{"type":"readFile","path":"plans/example.md"}`, `{"type":"listFiles","path":"plans"}`} {
+		target.called = false
+		request.Command = json.RawMessage(`{"type":"boss","operation":` + good + `}`)
+		if _, err := ingress.Handle(t.Context(), request, "other"); err == nil || target.called {
+			t.Fatal("wrong agent accepted")
+		}
+		if _, err := ingress.Handle(t.Context(), request, "actor"); err != nil || !target.called {
+			t.Fatal(err)
+		}
 	}
 }

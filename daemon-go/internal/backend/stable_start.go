@@ -21,7 +21,7 @@ import (
 // must reconcile failed pumps; a successful termination is already retired.
 type StableStartConfig struct {
 	ManagedMCP            func(context.Context, string, string, bool) (storage.ScopedMCP, error)
-	EmployeeReport        func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error)
+	EmployeeAgent         func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) context.Context, error)
 	EmployeeComputer      func(context.Context, string) (*storage.StableAgentLaunch, func(context.Context) error, error)
 	launchComputer        func(context.Context, string) (*computerKernel, string, error)
 	LaunchSubagents       func(string) (subagents.Choices, error)
@@ -316,9 +316,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 			opts.Agent, opts.AgentLaunch = true, launch
 		}
 	}
-	var reportGrant func(context.Context) context.Context
-	if employee && cfg.EmployeeReport != nil {
-		launch, authorize, err := cfg.EmployeeReport(ctx, task)
+	var agentGrant func(context.Context) context.Context
+	if employee && cfg.EmployeeAgent != nil {
+		launch, authorize, err := cfg.EmployeeAgent(ctx, task)
 		if err != nil {
 			return nil, err
 		}
@@ -334,7 +334,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 				combined.DeveloperInstructions += " " + launch.DeveloperInstructions
 				opts.AgentLaunch = &combined
 			}
-			reportGrant = authorize
+			agentGrant = authorize
 		}
 	}
 	computer, computerErr := b.prepareComputer(ctx, task, &opts, computerGrant)
@@ -416,8 +416,8 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	if cfg.IngressBackend != nil {
 		ingressBackend := cfg.IngressBackend
-		if employee && (cfg.EmployeeComputer != nil || cfg.EmployeeReport != nil) {
-			ingressBackend = employeeComputerIngress{backend: ingressBackend, task: task, runtime: runtime, authorize: computerGrant, report: reportGrant}
+		if employee && (cfg.EmployeeComputer != nil || cfg.EmployeeAgent != nil) {
+			ingressBackend = employeeAgentIngress{backend: ingressBackend, task: task, runtime: runtime, authorize: computerGrant, grant: agentGrant}
 		}
 		ingress, err := owner.StartIngressService(cfg.Context, runtime, func(ctx context.Context, task, runtime string, forwarded runtimeipc.ForwardedRequest) json.RawMessage {
 			if forwarded.DeferredExecution {

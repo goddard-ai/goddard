@@ -138,6 +138,15 @@ func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, cal
 		}
 		grant := fileGrant{owner: true}
 		if caller != "" {
+			if ctx.Value(employeeAssignmentKey{}) != nil {
+				employee, err := lookupAssignmentEmployee(state, caller, false)
+				if err != nil {
+					return err
+				}
+				if err = verifyEmployeeGrant(ctx, employee); err != nil {
+					return err
+				}
+			}
 			denied := errors.New("only the boss or a human can change personas and Boss files")
 			if err = lease.ensureBossAuthority(ctx, conn, caller, denied); err != nil {
 				if write || !errors.Is(err, denied) {
