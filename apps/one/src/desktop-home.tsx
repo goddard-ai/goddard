@@ -175,6 +175,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
+import { terminalGitDirectory, watchTerminalGitRoot, type TerminalGitRoot } from './terminal-git'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
@@ -3529,12 +3530,25 @@ function DesktopWorkspace() {
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
     const navigation = navigationVersion.current
     if (!fromComposer && ambientGit) {
-      const { cwd, scope } = ambientGit
-      const remote = terminals.find(item => item.id === ambientGit.pane)?.remote
+      const { scope } = ambientGit
+      const remote = ambientPane?.remote
       const client = remote ? terminalHosts.client(remote) : connectedClient
       const owner = remote ? standaloneScope(remote) : undefined
-      return paletteGit(null, client, owner ?? daemonIdentity, cwd,
+      const daemon = owner ?? daemonIdentity
+      let cwd: string | null = ambientGit.cwd
+      if (ambientGit.pane) {
+        if (!terminalGitRoot || terminalGitRoot.client !== client || terminalGitRoot.scope !== scope ||
+            !terminalGitRoot.current()) return null
+        try {
+          cwd = terminalGitDirectory(localStorage, daemon, cwd, terminalGitRoot.root)
+        } catch {
+          return null
+        }
+        if (!cwd) return null
+      }
+      return paletteGit(null, client, daemon, cwd,
         () => navigation === navigationVersion.current && ambientGitRef.current === scope &&
+          (!ambientGit.pane || !!terminalGitRoot?.current()) &&
           (remote ? terminalHosts.client(remote) : connectedClientRef.current) === client,
         notify, () => {
           if (remote) void remoteWorkspace?.remotes.connect(remote.hostId).catch(() => {})
@@ -7014,6 +7028,16 @@ function DesktopWorkspace() {
       : undefined,
   )
   ambientGitRef.current = ambientGit?.scope ?? null
+  const ambientPane = ambientGit?.pane ? terminals.find(item => item.id === ambientGit.pane) : undefined
+  const ambientClient = ambientPane?.remote ? terminalHosts.client(ambientPane.remote) : connectedClient
+  const [terminalGitRoot, setTerminalGitRoot] = useState<TerminalGitRoot | null>(null)
+  useEffect(() => {
+    if (!ambientGit?.pane || !ambientClient) {
+      setTerminalGitRoot(null)
+      return
+    }
+    return watchTerminalGitRoot(ambientClient, ambientGit.scope, ambientGit.cwd, setTerminalGitRoot)
+  }, [ambientClient, ambientGit?.scope, ambientGit?.cwd, ambientGit?.pane])
   const split = frames.size > 1
   // Imported sidebar records do not own a PTY until first shown. Once
   // mounted, keep the shell alive while another surface is selected.

@@ -1,0 +1,1 @@
+- Git commands from a standalone terminal use the checkout root even when the shell is in a subdirectory.
