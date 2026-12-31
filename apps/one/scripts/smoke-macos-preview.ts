@@ -1,6 +1,6 @@
 import { codeFaces, fontResources } from './bundled-fonts'
 import { checkDistributionSignature, distributionOptions } from './preview-distribution'
-import { checkMacOSMinimum, previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
+import { checkMacOSMinimum, checkPreviewLibraries, previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
@@ -156,6 +156,9 @@ async function verifyPreview(archive: string) {
     const build = Bun.spawnSync(['/usr/bin/xcrun', 'vtool', '-arch', architecture, '-show-build', path])
     if (build.exitCode !== 0) throw new Error(`Could not inspect the deployment target for ${executable}.`)
     checkMacOSMinimum(executable, build.stdout.toString(), declared)
+    const commands = Bun.spawnSync(['/usr/bin/otool', '-arch', architecture, '-l', path])
+    if (commands.exitCode !== 0) throw new Error('Could not inspect libraries for ' + executable)
+    checkPreviewLibraries(executable, commands.stdout.toString())
     if (team) checkDistributionSignature(path, team)
     else await run('/usr/bin/codesign', '--verify', '--strict', path)
   }

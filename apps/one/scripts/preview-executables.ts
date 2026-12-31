@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { accessSync, constants, existsSync, lstatSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, normalize } from 'node:path'
 
 const helper = 'Helpers/One Computer Use.app/Contents'
 export const previewSwiftLibrary = 'Frameworks/OneSwiftPackages.dylib'
@@ -60,4 +60,54 @@ export function checkMacOSMinimum(executable: string, build: string, declared: s
   // Keep the oldest system promised in the preview installation instructions.
   if (Bun.semver.order(version(declared), '26.0.0') > 0)
     throw new Error(`The preview declares macOS ${declared} and must still run on macOS 26.0.`)
+}
+
+// A build-machine library can make a signed archive work locally but fail
+// before startup on another Mac. Resolve paths relative to the relocated
+// Contents directory, including the nested Computer Use app's own executable.
+export function checkPreviewLibraries(executable: string, commands: string) {
+  const loader = dirname(executable)
+  const main = executable.startsWith(helper + '/') ? helper + '/MacOS' : 'MacOS'
+  const system = (path: string) => /^\/(usr\/lib|System\/Library)\//.test(normalize(path))
+  function local(path: string) {
+    const match = /^@(loader_path|executable_path)(?:\/(.*))?$/.exec(path)
+    if (!match) return null
+    const relative = join(match[1] === 'loader_path' ? loader : main, match[2] ?? '')
+    return relative === '..' || relative.startsWith('../') ? null : relative
+  }
+  const roots: string[] = []
+  const links: string[] = []
+  for (const block of commands.split(/^Load command \d+$/m)) {
+    const cmd = /^\s*cmd (LC_\w+)/m.exec(block)?.[1]
+    if (
+      !cmd ||
+      ![
+        'LC_RPATH',
+        'LC_LOAD_DYLIB',
+        'LC_LOAD_WEAK_DYLIB',
+        'LC_REEXPORT_DYLIB',
+        'LC_LOAD_UPWARD_DYLIB',
+        'LC_LAZY_LOAD_DYLIB',
+      ].includes(cmd)
+    )
+      continue
+    const path = /^\s*(?:name|path) (.+) \(offset \d+\)/m.exec(block)?.[1]
+    if (!path) throw Error('Unreadable library command in ' + executable)
+    if (cmd === 'LC_RPATH') {
+      if (system(path)) continue
+      const root = local(path)
+      if (!root) throw Error('Non-portable library search path in ' + executable + ': ' + path)
+      roots.push(root)
+    } else links.push(path)
+  }
+  if (!links.length) throw Error('Missing library commands for ' + executable)
+  const bundled = new Set([previewDriver, previewSwiftLibrary])
+  for (const path of links) {
+    if (system(path)) continue
+    const candidates = path.startsWith('@rpath/')
+      ? roots.map((root) => join(root, path.slice(7)))
+      : [local(path)]
+    if (!candidates.some((candidate) => candidate && bundled.has(candidate)))
+      throw Error('Unresolved library in ' + executable + ': ' + path)
+  }
 }

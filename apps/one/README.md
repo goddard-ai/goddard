@@ -139,6 +139,9 @@ Every **One desktop** workflow run unpacks the macOS archive and checks
 the app signature, deployment targets, profile-specific app icon, WebKit
 terminal, runtime host, and bundled daemon. The check fails if a bundled
 executable or library requires a newer macOS version than the app declares.
+It also checks linked libraries and their search paths after relocation.
+If a dependency points to a build directory or a Homebrew installation,
+bundle the library with the app or link against a macOS system library.
 To download the zip, run the workflow manually. Only manual runs upload
 the verified archive as a macOS artifact.
 

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkMacOSMinimum, previewExecutables } from './preview-executables'
+import { checkMacOSMinimum, checkPreviewLibraries, previewExecutables } from './preview-executables'
 
 test.skipIf(process.platform !== 'darwin')(
   'relocated preview requires runnable programs and correct app entry points',
@@ -70,4 +70,35 @@ test('a matching plist and client cannot silently drop macOS 26.0 support', () =
     expect(() => checkMacOSMinimum('One', build, target)).toThrow('must still run on macOS 26.0')
   }
   expect(() => checkMacOSMinimum('One', 'platform MACOS\nminos 13.0', '13.0')).not.toThrow()
+})
+
+test('relocated libraries resolve in the owning app and reject build-machine dependencies', () => {
+  const helper = 'Helpers/One Computer Use.app/Contents/MacOS/One Computer Use'
+  const fixture = (link: string, root = '@executable_path/../Frameworks') => `Load command 1
+   cmd LC_LOAD_DYLIB
+  name /usr/lib/libSystem.B.dylib (offset 24)
+Load command 2
+   cmd LC_LOAD_WEAK_DYLIB
+  name ${link} (offset 24)
+Load command 3
+   cmd LC_RPATH
+  path ${root} (offset 12)
+`
+  const check = (file: string, link: string, root?: string) =>
+    checkPreviewLibraries(file, fixture(link, root))
+  check(helper, '@rpath/libcua_driver_sdk.dylib')
+  check('MacOS/One', '@loader_path/../Frameworks/OneSwiftPackages.dylib')
+  check('MacOS/One', '/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation')
+  for (const path of [
+    '@rpath/libcua_driver_sdk.dylib',
+    '@rpath/missing.dylib',
+    '/opt/homebrew/lib/liblocal.dylib',
+    '/usr/lib/../../tmp/private.dylib',
+    '../outside.dylib',
+  ]) {
+    expect(() => check('MacOS/One', path)).toThrow('Unresolved library')
+  }
+  for (const root of ['/Users/build/Frameworks', '@loader_path/../../../../../outside', 'relative'])
+    expect(() => check(helper, '@rpath/libcua_driver_sdk.dylib', root)).toThrow('search path')
+  expect(() => checkPreviewLibraries('MacOS/One', '')).toThrow('Missing library commands')
 })
