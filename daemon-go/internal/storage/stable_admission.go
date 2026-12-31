@@ -17,7 +17,7 @@ import (
 // runtime ownership paths are ported.
 type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
-	Model, ReasoningEffort                                                        *string
+	Model, ReasoningEffort, ContextWindow                                         *string
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
 	ResumeCursor                                                                  json.RawMessage
@@ -77,7 +77,14 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if columns.BossManaged != (opts.BossAuthorize != nil) || metadataBool(session, "boss_managed") != columns.BossManaged {
 		return nil, errors.New("runtime launch does not match the task's Boss authority")
 	}
-	for _, name := range []string{"agent_preset", "service_tier", "context_window"} {
+	var savedWindow *string
+	if saveNonNull(session["context_window"]) && json.Unmarshal(session["context_window"], &savedWindow) != nil {
+		return nil, errors.New("invalid saved context window")
+	}
+	if !validStableWindow(opts.Provider, columns.Model, opts.ContextWindow) || !sameOptionalString(savedWindow, opts.ContextWindow) {
+		return nil, errors.New("stable runtime context window is unsupported or does not match the task")
+	}
+	for _, name := range []string{"agent_preset", "service_tier"} {
 		if raw := bytes.TrimSpace(session[name]); len(raw) > 0 && !bytes.Equal(raw, []byte("null")) {
 			return nil, errors.New("stable runtime launch feature is not yet supported")
 		}
@@ -394,7 +401,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	}
 	requested := map[string]any{"provider": opts.Provider, "options": nil}
 	if columns.Model != nil {
-		requested["model"] = *columns.Model
+		requested["model"] = *nativeStableModel(opts.Provider, columns.Model, opts.ContextWindow)
 	}
 	if columns.ReasoningEffort != nil {
 		requested["effort"] = *columns.ReasoningEffort
@@ -482,7 +489,7 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	_ = stream.Close()
 	stream = owner.TaskStream()
 	attachment.host = stream
-	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort})
+	initial := cloneStableSessionOptions(StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow})
 	handle := &ManagedStableAttachment{manager: m, taskID: id, stream: stream, attachment: attachment, owner: owner, appliedOptions: &initial, freshAdmission: true}
 	m.attachments[id] = handle
 	return handle, nil

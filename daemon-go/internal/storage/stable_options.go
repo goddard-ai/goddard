@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
@@ -95,6 +96,20 @@ func sameStableSessionOptions(a, b StableSessionOptions) bool {
 		sameOptionalString(a.ServiceTier, b.ServiceTier) && sameOptionalString(a.ContextWindow, b.ContextWindow)
 }
 
+// Keep the catalog selection in the task. Only the native configuration
+// and its reconciliation records use Claude Code's long-context suffix.
+func nativeStableModel(provider string, model, window *string) *string {
+	if provider == "claude" && model != nil && window != nil && *window == "1m" && !strings.HasSuffix(*model, "[1m]") {
+		wire := *model + "[1m]"
+		return &wire
+	}
+	return model
+}
+
+func validStableWindow(provider string, model, window *string) bool {
+	return window == nil || (provider == "claude" && oneOf(*window, "200k", "1m") && (*window != "1m" || (model != nil && strings.TrimSpace(*model) != "")))
+}
+
 type stableConfigurationWait struct {
 	revision  uint64
 	commandID string
@@ -162,12 +177,13 @@ func (a *ManagedStableAttachment) beginStableOptions(ctx context.Context, opts S
 	if err != nil {
 		return false, err
 	}
-	if opts.ServiceTier != nil || opts.ContextWindow != nil {
+	if opts.ServiceTier != nil || !validStableWindow(provider, opts.Model, opts.ContextWindow) {
 		return false, nil
 	}
 	if stableACPProvider(provider) && ValidateStableProviderMode(provider, opts.Mode) != nil {
 		return false, nil
 	}
+	opts.Model = nativeStableModel(provider, opts.Model, opts.ContextWindow)
 	inventory, err := a.stream.Reconcile(ctx, attachment.epoch)
 	if err != nil {
 		return false, err
@@ -475,6 +491,7 @@ func (a *ManagedStableAttachment) checkStableActivation(ctx context.Context, opt
 	if provider == "" {
 		return false, false, errors.New("stable runtime task is unavailable")
 	}
+	opts.Model = nativeStableModel(provider, opts.Model, opts.ContextWindow)
 	inventory, err := a.stream.Reconcile(ctx, attachment.epoch)
 	if err != nil {
 		return false, false, err

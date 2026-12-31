@@ -128,7 +128,8 @@ func (s *LiveSessions) reattachStableRuntimeForRecovery(ctx context.Context, hos
 	}
 	initialConfirmed := false
 	if opts != nil {
-		initial := StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort}
+		initial := StableSessionOptions{Provider: opts.Provider, Mode: opts.Mode, Model: opts.Model, ReasoningEffort: opts.ReasoningEffort, ContextWindow: opts.ContextWindow}
+		initial.Model = nativeStableModel(columns.Provider, initial.Model, initial.ContextWindow)
 		initialConfirmed, err = stableConfigurationConfirmed(columns.Provider, initial, details)
 		if err != nil {
 			return nil, err

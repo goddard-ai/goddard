@@ -92,6 +92,9 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	}
 	for _, name := range []string{"serviceTier", "contextWindow"} {
 		if v, ok := fields[name]; ok && !bytes.Equal(bytes.TrimSpace(v), []byte("null")) {
+			if name == "contextWindow" && opts.Provider == "claude" && json.Unmarshal(v, &opts.ContextWindow) == nil && opts.ContextWindow != nil && (*opts.ContextWindow == "1m" || *opts.ContextWindow == "200k") {
+				continue
+			}
 			return opts, errors.New("stable runtime service tier/context window options are not supported")
 		}
 	}

@@ -853,6 +853,10 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				columns.UpdatedAt = nowSeconds
 				candidate["updated_at"], _ = json.Marshal(nowSeconds)
 			}
+			if columns.Provider == "claude" && model != nil {
+				catalogID := strings.TrimSuffix(*model, "[1m]")
+				model = &catalogID
+			}
 			emit("configActivated", map[string]any{"generation": *generation, "revision": *revision, "boundary": boundary, "provider": provider, "model": model, "reasoningEffort": effort}, true)
 		case "requestOpened":
 			if projection != nil {

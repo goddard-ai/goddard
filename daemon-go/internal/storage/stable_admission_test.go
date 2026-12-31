@@ -115,3 +115,24 @@ func TestNativeACPLaunchPermissionsSurviveReattachment(t *testing.T) {
 		}
 	}
 }
+
+func TestStableLaunchClaudeContextWindow(t *testing.T) {
+	model, long, standard, invalid := "opus", "1m", "200k", "2m"
+	session := map[string]json.RawMessage{"runtime_mode": json.RawMessage(`"ask"`), "context_window": json.RawMessage(`"1m"`)}
+	opts := StableAdmissionOptions{Provider: "claude", Mode: "ask", CWD: "/tmp", Binary: "/tmp/claude", Model: &model, ContextWindow: &long, ValidateConfiguration: true}
+	columns := SessionColumns{Provider: "claude", Model: &model}
+	if _, err := stableLaunchPayload(opts, session, columns); err != nil {
+		t.Fatal(err)
+	}
+	wire := nativeStableModel("claude", &model, &long)
+	if model != "opus" || *wire != "opus[1m]" || *nativeStableModel("claude", wire, &long) != *wire {
+		t.Fatalf("catalog %q, wire %q", model, *wire)
+	}
+	opts.ContextWindow = &standard
+	if _, err := stableLaunchPayload(opts, session, columns); err == nil {
+		t.Fatal("accepted mismatched window")
+	}
+	if validStableWindow("claude", nil, &long) || validStableWindow("claude", &model, &invalid) || validStableWindow("devin", &model, &long) {
+		t.Fatal("accepted unsupported context selection")
+	}
+}

@@ -97,6 +97,12 @@ func testACP(t *testing.T, provider, mode string, readonly bool) {
 		}
 		native := map[string]string{"ask": "default", "autoAcceptEdits": "acceptEdits", "auto": "auto", "fullAccess": "bypassPermissions"}[mode]
 		raw = bytes.Replace(raw, []byte("EXPECTED_MODE"), []byte(native), 1)
+		if mode == "auto" {
+			raw = bytes.ReplaceAll(raw, []byte("model-a"), []byte("model-a[1m]"))
+		}
+		if mode == "fullAccess" {
+			raw = bytes.ReplaceAll(raw, []byte("model-b"), []byte("model-b[1m]"))
+		}
 		if readonly {
 			raw = bytes.Replace(raw, []byte("fixture command"), []byte("goddard-agent read task"), 1)
 		}
@@ -297,8 +303,12 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		for read() != id {
 		}
 	}
+	var windowChoice any
+	if provider == "claude" && mode == "auto" {
+		windowChoice = "1m"
+	}
 	send(map[string]any{"type": "saveTaskState", "liveSessionIds": []string{}, "projects": []map[string]any{{"id": project, "name": "Devin", "path": repo}}, "sessions": []map[string]any{{
-		"id": task, "project_id": project, "title": "ACP", "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
+		"id": task, "project_id": project, "title": "ACP", "context_window": windowChoice, "provider": provider, "model": "model-a", "runtime_mode": mode, "status": "idle", "created_at": 1, "updated_at": 2,
 		"messages": []map[string]any{{"id": "40000000-0000-4000-8000-000000000004", "role": "user", "content": "Fixture", "created_at": 2, "streaming": false}}, "turns": []any{}, "transcript_blocks": []any{},
 	}}})
 	send(map[string]any{"type": "upsertAutomation", "input": map[string]any{
@@ -306,7 +316,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		"sessionId": task, "provider": provider, "enabled": false,
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
-	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a"}}
+	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": "model-a", "contextWindow": windowChoice}}
 	send(start)
 	for i, text := range []string{"approval", "input"} {
 		permission = ""
@@ -317,6 +327,11 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			opts := map[string]any{"mode": mode, "model": nextModel, "reasoningEffort": "high"}
 			if provider == "claude" {
 				delete(opts, "reasoningEffort")
+				if mode == "fullAccess" {
+					opts["contextWindow"] = "1m"
+				} else if mode == "auto" {
+					opts["contextWindow"] = "200k"
+				}
 			}
 			send(map[string]any{"type": "applyOptions", "options": opts})
 			cmd["type"] = "promptWithConfiguration"
@@ -392,6 +407,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	want := map[string]string{"model": nextModel, effortID: "high"}
 	if provider == "claude" {
 		delete(want, effortID)
+		if mode == "fullAccess" {
+			want["model"] += "[1m]"
+		}
 	}
 	if provider == "fx" {
 		want["provider"] = "gateway"
