@@ -190,6 +190,12 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 	if err := applyChildTraits(selection, &child, models); err != nil {
 		return nil, err
 	}
+	if b.Start == nil || b.ResolveForkBinary == nil {
+		return nil, errors.New("agent runtime unavailable")
+	}
+	if err := storage.ValidateStableProviderMode(child.Provider, child.Mode); err != nil {
+		return nil, err
+	}
 	if b.Start.ValidateLaunch != nil {
 		if err := b.Start.ValidateLaunch(child.Provider); err != nil {
 			return nil, err

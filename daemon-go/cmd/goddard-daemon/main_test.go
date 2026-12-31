@@ -320,6 +320,9 @@ func testCandidate(t *testing.T, host string) {
 			})
 			send("21000000-0000-4000-8000-000000000005", save)
 		}
+		sendChecking("the runtime host has no adapter for this provider", "21000000-0000-4000-8000-000000000118", map[string]any{
+			"type": "start", "options": map[string]any{"provider": "claude", "mode": "ask", "cwd": projectDir, "binary": "fixture", "computerUseEnabled": false},
+		})
 		send("20000000-0000-4000-8000-000000000816", map[string]any{"type": "indexSession"})
 		matches := send("20000000-0000-4000-8000-000000000817", map[string]any{"type": "searchSessionMessages", "query": "first prompt", "limit": 1, "sessionIds": []string{task}})
 		if !strings.Contains(string(matches), `"message_id":"20000000-0000-4000-8000-000000000016"`) {
@@ -561,6 +564,15 @@ func testCandidate(t *testing.T, host string) {
 			if err != nil || !strings.Contains(string(env), "GODDARD_PARENT_TASK_ID") {
 				t.Fatalf("side chat missing its parent task: %s %v", env, err)
 			}
+		}
+		// A senderless child inherits autoAcceptEdits. Reject this before
+		// allocating a worktree or saving an unlaunchable Devin task.
+		sendChecking("stable Devin requires supervised mode", "21000000-0000-4000-8000-000000000117", map[string]any{
+			"type": "agentCreateSession", "project": projectDir, "workspace": "worktree", "baseBranch": "main", "prompt": "unlaunchable child", "provider": "devin",
+		}, "00000000-0000-0000-0000-000000000000")
+		var orphanCount int
+		if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE provider='devin'`).Scan(&orphanCount); err != nil || orphanCount != 0 {
+			t.Fatalf("unexpected Devin tasks after refused creation: %d %v", orphanCount, err)
 		}
 		for _, tc := range []struct {
 			requestID, promptID, sender, mode string

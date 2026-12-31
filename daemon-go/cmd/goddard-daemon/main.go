@@ -414,6 +414,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime, ComputerUseExperiment: settings.ComputerUseExperiment, PersistentCodex: persistentCodex,
+			ValidateLaunch: func(provider string) error {
+				// Unversioned hosts do not advertise their registry. Leave those
+				// launches to host admission, as before.
+				if len(capabilities.AdapterVersions) > 0 {
+					if _, ok := capabilities.AdapterVersions[provider]; !ok {
+						return errors.New("the runtime host has no adapter for this provider")
+					}
+				}
+				return nil
+			},
 			LaunchMCP: func(provider string) (storage.CodexMCPLaunch, error) {
 				return providerLaunchMCP(home, state.Owner.Root(), provider, codexStdio, integrationAddress, integrationToken)
 			},
