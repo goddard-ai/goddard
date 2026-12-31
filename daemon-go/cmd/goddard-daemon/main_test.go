@@ -86,6 +86,9 @@ func testCandidate(t *testing.T, host string) {
 		script = []byte(strings.Replace(string(script), "request(77,'item/tool/call')", `notice('item/started',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'inProgress'}})
             notice('item/completed',{'threadId':thread,'turnId':turn,'item':{'type':'dynamicToolCall','id':'native-probe','tool':'probe','status':'completed','success':True,'contentItems':[]}})
             request(77,'item/tool/call')`, 1))
+		script = []byte(strings.Replace(string(script), "    elif method=='turn/interrupt':", `        if v['params']['input'][0]['text']=='finish reporting':
+            notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
+    elif method=='turn/interrupt':`, 1))
 		script = []byte(strings.Replace(string(script), "if text=='oversize':", `if 'fixture-blocker' in text:
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
@@ -867,10 +870,29 @@ func testCandidate(t *testing.T, host string) {
 			if output, err := employeeCommand("boss", "report-blocker", "--text", message); err != nil {
 				t.Fatalf("scoped report: %v %s", err, output)
 			}
+			var queued int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM session_details d,json_each(d.data,'$.queued_messages') q
+				WHERE d.session_id=? AND json_extract(q.value,'$.report_trigger.employee')=?`, firstChat, employee).Scan(&queued); err != nil || queued != 1 {
+				t.Fatal("employee report did not wait for sender settlement", queued, err)
+			}
+			send(fmt.Sprintf("20000000-0000-4000-8000-%012d", 920+want), map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": employee, "action": map[string]string{"type": "steer", "prompt": "finish reporting"}}})
 			waitOutput(firstChat, output)
 			var count int
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND hidden=1 AND sent_by_task=? AND json_extract(report_trigger,'$.kind')='blocker' AND json_extract(report_trigger,'$.eventId')=id`, firstChat, employee).Scan(&count); err != nil || count != want {
 				t.Fatalf("Boss report count %d: %v", count, err)
+			}
+			send(fmt.Sprintf("20000000-0000-4000-8000-%012d", 930+want), map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": employee, "action": map[string]string{"type": "prompt", "delivery": "queue", "prompt": "cancel"}}})
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(25 * time.Millisecond) {
+				var running bool
+				if err := db.QueryRowContext(ctx, `SELECT json_extract(data,'$.turns[#-1].status')='running' FROM session_details WHERE session_id=?`, employee).Scan(&running); err != nil {
+					t.Fatal(err)
+				}
+				if running {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("employee did not start another turn")
+				}
 			}
 		}
 

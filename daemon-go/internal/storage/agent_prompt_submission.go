@@ -73,6 +73,7 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		return false, err
 	}
 	var prompt SubmittedPrompt
+	var reportKind string
 	for _, item := range queue {
 		value, ok := decodeQueuedMessage(item.raw)
 		if !ok {
@@ -91,6 +92,8 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 			prompt.SentByTask = &sender
 		}
 		if report != nil && value["report_trigger"] != nil {
+			trigger, _ := value["report_trigger"].(map[string]any)
+			reportKind, _ = trigger["kind"].(string)
 			prompt.Hidden, _ = value["hidden"].(bool)
 			prompt.ReportTrigger, err = json.Marshal(value["report_trigger"])
 			if err != nil {
@@ -140,6 +143,23 @@ func (a *ManagedStableAttachment) drainQueue(ctx context.Context, nowSeconds, no
 		}
 		if check == nil {
 			return false, errors.New("Boss report authority is unavailable")
+		}
+		if prompt.SentByTask == nil {
+			return false, errors.New("employee report has no sender")
+		}
+		authorizeReport := check
+		check = func(ctx context.Context, conn *sql.Conn) error {
+			if err := authorizeReport(ctx, conn); err != nil {
+				return err
+			}
+			settled, err := reportSenderSettled(ctx, conn, *prompt.SentByTask, reportKind)
+			if err != nil {
+				return err
+			}
+			if !settled {
+				return ErrAgentQueueRetry
+			}
+			return nil
 		}
 	} else if authorize != nil {
 		check = func(ctx context.Context, conn *sql.Conn) error {

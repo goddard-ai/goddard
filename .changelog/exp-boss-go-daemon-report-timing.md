@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, blocker reports wait for the employee to finish its turn so the supervisor can read the complete transcript.

@@ -335,8 +335,12 @@ func (b *StableRuntimeBackend) ResumeBossReport(ctx context.Context, task string
 	if err != nil {
 		return err
 	}
-	if !columns.BossManaged || columns.Status != "idle" || columns.ArchivedAt != nil || columns.FriendPeerID != nil || !storage.BossReportReady(row) {
+	if !columns.BossManaged || columns.Status != "idle" || columns.ArchivedAt != nil || columns.FriendPeerID != nil {
 		return nil
+	}
+	ready, err := b.Sessions.BossReportReady(ctx, row)
+	if err != nil || !ready {
+		return err
 	}
 	raw, err := readSettings()
 	if err != nil {

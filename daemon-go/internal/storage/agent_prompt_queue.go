@@ -175,31 +175,31 @@ func HasLocalPrompt(row map[string]json.RawMessage, source, id string) bool {
 	return false
 }
 
-// BossReportReady only considers the oldest daemon prompt. Never launch for
+// readyBossReport only considers the oldest daemon prompt. Never launch for
 // a later report behind a held message, a running turn or an explicit Stop.
-func BossReportReady(row sessionFields) bool {
+func readyBossReport(row sessionFields) (string, string) {
 	if !metadataBool(row, "boss_managed") || metadataBool(row, "incognito") || metadataBool(row, "quarantined") {
-		return false
+		return "", ""
 	}
 	var turns []sessionFields
 	if json.Unmarshal(row["turns"], &turns) != nil {
-		return false
+		return "", ""
 	}
 	if n := len(turns); n > 0 {
 		last := turns[n-1]
 		status := jsonString(last["status"])
 		if status == "running" || status == "interrupted" && jsonString(last["interruption"]) == "you" {
-			return false
+			return "", ""
 		}
 	}
 	items, err := savedQueue(row)
 	if err != nil {
-		return false
+		return "", ""
 	}
 	for _, item := range items {
 		entry, ok := decodeQueuedMessage(item.raw)
 		if !ok {
-			return false
+			return "", ""
 		}
 		if entry["source"] == nil {
 			continue
@@ -207,9 +207,41 @@ func BossReportReady(row sessionFields) bool {
 		origin, _ := entry["source"].(map[string]any)
 		agent, _ := origin["agent"].(map[string]any)
 		trigger, _ := entry["report_trigger"].(map[string]any)
-		return entry["hidden"] == true && agent["sentBy"] != nil && trigger["employee"] == agent["sentBy"] && trigger["eventId"] == item.id && trigger["boundary"] == "opening"
+		sender, _ := agent["sentBy"].(string)
+		kind, _ := trigger["kind"].(string)
+		if entry["hidden"] == true && sender != "" && trigger["employee"] == sender && trigger["eventId"] == item.id && trigger["boundary"] == "opening" {
+			return sender, kind
+		}
+		return "", ""
 	}
-	return false
+	return "", ""
+}
+
+// Check before launching an offline recipient. The attached queue also
+// checks in the transaction that starts the supervisor turn.
+func (s *LiveSessions) BossReportReady(ctx context.Context, row sessionFields) (bool, error) {
+	sender, kind := readyBossReport(row)
+	if sender == "" {
+		return false, nil
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer conn.Close()
+	return reportSenderSettled(ctx, conn, sender, kind)
+}
+
+// The supervisor must be able to read the complete employee transcript.
+// Finalized plans hand off immediately, even during the author's turn.
+func reportSenderSettled(ctx context.Context, conn *sql.Conn, sender, kind string) (bool, error) {
+	if kind == "planFinalized" {
+		return true, nil
+	}
+	var running bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sessions s JOIN session_details d ON d.session_id=s.id
+	WHERE s.id=? AND s.boss_managed=1 AND json_extract(d.data,'$.turns[#-1].status')='running')`, sender).Scan(&running)
+	return !running, err
 }
 
 // Check the managed chat's queue without cloning a resident transcript.

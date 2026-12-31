@@ -53,13 +53,13 @@ func TestBossReportQueuePreservesTrigger(t *testing.T) {
 	if err = json.Unmarshal(raw, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if !BossReportReady(snapshot) {
+	if id, kind := readyBossReport(snapshot); id != sender || kind != "blocker" {
 		t.Fatal("idle coordinator did not qualify for report recovery")
 	}
 	for _, turns := range []string{`[{"status":"running"}]`, `[{"status":"interrupted","interruption":"you"}]`} {
 		held := cloneSession(snapshot)
 		held["turns"] = json.RawMessage(turns)
-		if BossReportReady(held) {
+		if id, _ := readyBossReport(held); id != "" {
 			t.Fatal("held coordinator restarted", turns)
 		}
 	}
@@ -86,6 +86,26 @@ func TestBossReportQueuePreservesTrigger(t *testing.T) {
 		prompt.ReportTrigger, _ = json.Marshal(changed)
 		if _, _, err = projectPromptSubmission(columns, snapshot, prompt, 3, 3000); err == nil {
 			t.Fatal("accepted changed report", key)
+		}
+	}
+}
+
+func TestBossReportWaitsForSenderTranscript(t *testing.T) {
+	ctx := t.Context()
+	f := newSavedTranscript(t, 1)
+	f.save(t)
+	if _, err := f.reader.ExecContext(ctx, "UPDATE sessions SET boss_managed=1 WHERE id=?", transcriptTask); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"running", "completed", "interrupted"} {
+		if _, err := f.reader.ExecContext(ctx, `UPDATE session_details SET data=json_set(data,'$.turns[#-1].status',?) WHERE session_id=?`, status, transcriptTask); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"blocker", "finished", "planFinalized"} {
+			ready, err := reportSenderSettled(ctx, f.reader, transcriptTask, kind)
+			if err != nil || ready != (status != "running" || kind == "planFinalized") {
+				t.Fatal(status, kind, ready, err)
+			}
 		}
 	}
 }
