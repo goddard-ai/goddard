@@ -2,6 +2,7 @@ import type { AgentSession, ReviewDiffData, WakuClient } from '@waku/client'
 import {
   readSelectedFileReview,
   readWorkspaceReview,
+  reviewPath,
   type ReviewTarget,
   type WorkspaceReviewSource,
 } from './workspace-review-data'
@@ -101,8 +102,9 @@ export async function loadReviewPatch(
   previous: ReviewedPatch | undefined,
   active: () => boolean,
 ): Promise<{ reviewed: ReviewedPatch; notice?: string }> {
+  let data: ReviewDiffData
   try {
-    return { reviewed: { data: await readWorkspaceReview(client, cwd, source) } }
+    data = await readWorkspaceReview(client, cwd, source)
   } catch (cause) {
     if (!active() || !target || source !== target.source || (previous && !previous.file))
       throw cause
@@ -116,6 +118,16 @@ export async function loadReviewPatch(
       throw new Error(notice + ' ' + detail)
     }
   }
+  // Git status spans the checkout, but unstaged review follows the project.
+  // A successful project diff may omit the file the user actually opened.
+  if (source === 'unstaged' && target?.source === source && (!previous || previous.file) && active()) {
+    for (const [header] of data.patch.matchAll(/^diff --git .*$/gm)) {
+      if (reviewPath(header) === target.path) return { reviewed: { data } }
+    }
+    const selected = await readSelectedFileReview(client, cwd, target)
+    return { reviewed: { data: selected, file: target } }
+  }
+  return { reviewed: { data } }
 }
 
 // Compare the same daemon projection the user saw, including single-file fallback reviews.

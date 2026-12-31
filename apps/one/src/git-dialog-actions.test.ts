@@ -494,6 +494,21 @@ function mixedChanges() {
   return f
 }
 
+test('an empty project patch blocks Commit All before generation or journal writes', async () => {
+  const f = mixedChanges()
+  f.state.staged = false
+  f.state.next = { ...f.state.next, staged: [] }
+  const review = await loadCommitReview(f.context)
+  const data = { ...review.workingPatch!.data, patch: '', numstat: '' }
+  for (const message of ['', 'Commit project']) {
+    await expect(runCommitAction(
+      f.context, { ...review, workingPatch: { data } }, 'commit', message, true, f.storage,
+    )).rejects.toThrow('There are no changes to commit')
+  }
+  expect(f.calls.some(op => ['generateCommitMessage', 'commit'].includes(op.type))).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
 test('same-count edits prevent generation, commit and commit-and-push without a receipt', async () => {
   for (const action of ['generate', 'commit', 'both'] as const) {
     const f = mixedChanges()

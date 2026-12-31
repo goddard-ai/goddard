@@ -81,6 +81,34 @@ test('a mismatched daemon range cannot confirm reviewed changes', async () => {
   )
 })
 
+test('a nested file link keeps the project review only when it contains the exact path', async () => {
+  const source = 'unstaged'
+  const path = 'file [1].ts'
+  const project = {
+    ...data,
+    source,
+    patch: `diff --git a/src/${path} b/src/${path}\n-old\n+inside\n`,
+  } as const
+  const selected = {
+    ...project,
+    patch: `diff --git a/${path} b/${path}\n-old\n+outside\n`,
+  }
+  const calls: unknown[] = []
+  const client = {
+    request: async ({ operation }: { operation: { type: string } }) => {
+      calls.push(operation)
+      const data = operation.type === 'fileDiff' ? selected : project
+      return { type: 'workspace', result: { type: 'reviewDiff', data } }
+    },
+  } as unknown as WakuClient
+  const open = (path: string) =>
+    loadReviewPatch(client, '/repo/src', source, { source, path }, undefined, () => true)
+  expect((await open('src/' + path)).reviewed).toEqual({ data: project })
+  expect(calls).toHaveLength(1)
+  expect((await open(path)).reviewed).toEqual({ data: selected, file: { source, path } })
+  expect(calls.at(-1)).toEqual({ type: 'fileDiff', cwd: '/repo/src', path, staged: false })
+})
+
 test('a failed workspace refresh cannot narrow the commit check to the original file link', async () => {
   const calls: string[] = []
   const target = { source: 'staged', path: 'a.ts' } as const

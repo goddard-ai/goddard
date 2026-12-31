@@ -52,7 +52,7 @@ import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
-import { verifyReviewedPatch } from '../src/git-reviewed-patch'
+import { loadReviewPatch, verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { includeStoppedTargets, pickerConflict, preparePickerResolution, reviewBaseSync, syncCheckout } from '../src/palette-sync'
 import {
   checkLandingQueue, landingResolutionPrompt, mergeLandingInstead, pendingLandingConflict, verifyLandingCheckout,
@@ -772,15 +772,23 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   git(root, 'config', 'diff.noprefix', 'true')
   await writeFile(selected, 'selected edit\n')
   await writeFile(sibling, 'keep sibling\n')
-  await writeFile(nested, 'keep nested\n')
   const current = () => client.connected
   const context = { client, cwd, base: null, task: null, checkout: root, current }
+  const outside = await loadCommitReview(context)
+  const storage = fixtureStorage()
+  await rejects(
+    runCommitAction(context, outside, 'commit', 'Outside only', true, storage),
+    /There are no changes to commit/,
+  )
+  if (storage.length) throw new Error('An empty project commit left a pending receipt.')
+  await writeFile(nested, 'keep nested\n')
   const mutate = async (type: 'stageFile' | 'unstageFile') => {
     const result = await client.request({ type: 'workspace', operation: { type, cwd, path } })
     if (result.type !== 'workspace' || result.result.type !== 'ack')
       throw new Error('The nested project file action failed.')
   }
-  const preview = await readSelectedFileReview(client, cwd, reviewTarget(path, false))
+  const target = reviewTarget(path, false)
+  const { reviewed: { data: preview } } = await loadReviewPatch(client, cwd, target.source, target, undefined, current)
   if (reviewPath(preview.patch) !== path || !preview.patch.includes('+selected edit') ||
       preview.patch.includes('+keep'))
     throw new Error('The nested project preview did not isolate the selected file.')

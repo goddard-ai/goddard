@@ -1,0 +1,1 @@
+- Opening an unstaged file outside a nested project now shows that file’s changes. Commit All skips an empty commit when every edit is outside the project.

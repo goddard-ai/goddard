@@ -189,6 +189,7 @@ async function inspectCommitReview(
   include: boolean,
   reviews: readonly ReviewedPatch[],
   generating: boolean,
+  locale: DesktopLocale,
 ) {
   const { client, cwd, current } = context
   const { reviewed, workingPatch } = review
@@ -203,6 +204,8 @@ async function inspectCommitReview(
       throw new Error(
         'Could not verify unstaged changes. Reopen the dialog or commit staged changes only.',
       )
+    if (!reviewed.staged.length && !workingPatch.data.patch && !workingPatch.data.numstat)
+      throw new Error(desktopText(locale, 'commit.no_changes'))
     await verifyReviewedPatch(client, cwd, workingPatch, true, true)
     if (!current()) throw new Error('The selected checkout changed.')
   }
@@ -235,6 +238,7 @@ export async function preparePanelCommit(
       include,
       reviews,
       generating,
+      locale,
     )
     if (!current()) throw new Error('The selected checkout changed.')
     if (
@@ -351,6 +355,7 @@ export async function runCommitAction(
         include,
         reviews ?? [],
         action === 'generate',
+        locale,
       )
       if (!reviewCurrent() || !matchesCommitScope(reviewed, checked.next, include))
         throw new Error('The checkout changed after review. Reopen the dialog before committing.')

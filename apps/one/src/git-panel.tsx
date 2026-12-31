@@ -752,6 +752,7 @@ function ReadyGitPanel({
       try {
         const data = await readWorkspaceReview(client, cwd, 'unstaged')
         if (!visit.current()) return
+        if (!data.patch && !data.numstat) throw new Error(desktopText(locale, 'commit.no_changes'))
         if (baseline) setConfirmAll({ ...baseline, workingPatch: { data } })
       } catch (cause) {
         if (activeCheckout())
