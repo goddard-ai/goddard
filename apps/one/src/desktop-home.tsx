@@ -349,8 +349,8 @@ import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { ReclaimSpaceDialog, type ReclaimSource } from './reclaim-space-dialog'
 import { reclaimCandidate } from './reclaim-space'
-import { restoredTask, type RestoredTask } from './archived-settings'
-import type { ArchivedSettings } from './archived-settings-page'
+import { restoredTask, type RestoredTask, type ArchivedRow } from './archived-settings'
+import { resolvePaletteArchive, type PaletteArchive } from './palette-unarchive'
 import { archivableTask, removeArchivedTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
@@ -4702,7 +4702,19 @@ function DesktopWorkspace() {
     () => daemonSettings ? connectedTaskCatalogs() : [],
     [daemonSettings, connectedClient, taskState?.sessions, remoteWorkspace, allRemoteRows, remoteProjectCatalogs],
   )
-  const changeArchived: ArchivedSettings['change'] = async ({ source, task }, action) => {
+  async function unarchiveFromPalette(row: PaletteArchive) {
+    try {
+      const target = await resolvePaletteArchive(row, connectedTaskCatalogs, remoteWorkspace?.remotes)
+      await changeArchived(target, 'restore')
+    } catch (cause) {
+      if (connectedClientRef.current === connectedClient)
+        setWorkspaceError(cause instanceof Error ? cause.message : 'Could not restore the archived task.')
+    }
+  }
+  async function changeArchived(
+    { source, task }: Pick<ArchivedRow, 'source' | 'task'>,
+    action: 'restore' | 'remove',
+  ) {
     if (!source.current()) throw new Error('The archive connection changed.')
     const host = source.hostId
     const identity = host ? remoteWorkspace?.catalogs.identityFor(host) : undefined
@@ -10767,7 +10779,8 @@ function DesktopWorkspace() {
           }}
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? () => openProjects(paletteTerminalId ?? undefined) : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
-          onUndoArchive={archive.undo}
+          onUnarchive={row => void unarchiveFromPalette(row)}
+          undoArchive={archive.undo && { receipts: archive.receipts, run: archive.undo }}
           terminalBindings={terminalKeys.current?.bindings}
           onSplitTerminal={(down) => {
             if (remoteSelected && !selectedTerminalId) {

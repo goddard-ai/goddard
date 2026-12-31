@@ -654,6 +654,16 @@
     "ja": "エージェント CLI スレッド ID をコピーしました",
     "zh-CN": "已复制智能体 CLI 线程 ID"
   },
+  "command_palette.undo_archive": {
+    "en": "Undo last archive",
+    "ja": "直前のアーカイブを元に戻す",
+    "zh-CN": "撤销上次归档"
+  },
+  "command_palette.undo_archive_count": {
+    "en": "%{count} tasks",
+    "ja": "%{count} 件のタスク",
+    "zh-CN": "%{count} 个任务"
+  },
   "command_palette.current": {
     "en": "Current",
     "ja": "現在",
@@ -7743,6 +7753,11 @@
     "en": "Stop rushing current task",
     "ja": "現在のタスクの優先モードを解除",
     "zh-CN": "取消当前任务的加急"
+  },
+  "command_palette.unarchive": {
+    "en": "Unarchive...",
+    "ja": "アーカイブを解除…",
+    "zh-CN": "取消归档…"
   },
   "command_palette.unarchive_placeholder": {
     "en": "Search archived chats to restore…",

@@ -146,6 +146,7 @@ export function useTaskArchive(
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
     sweep: (task: AgentSession, days: number | null) =>
       void run([task], false, undefined, { days }),
+    receipts,
     undo:
       receipts.length && !working && client
         ? () => {

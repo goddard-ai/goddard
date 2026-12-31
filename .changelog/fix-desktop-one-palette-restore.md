@@ -1,0 +1,1 @@
+- In One, Unarchive in the command palette keeps your current task open and offers View now. Undo last archive shows the task title or batch size.

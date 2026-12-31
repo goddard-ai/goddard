@@ -41,7 +41,7 @@ import {
   paletteTaskTitle,
 } from './palette-task-search'
 import { paletteSettings, type PaletteSettings } from './palette-settings'
-import { unarchiveResults } from './palette-unarchive'
+import { unarchiveResults, undoArchiveDetail, type PaletteArchive } from './palette-unarchive'
 import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
 import type { AgentSession, ComposerDraft, CustomCommand, Project, SlashCommand, SessionMessageMatch, WakuClient } from '@waku/client'
@@ -93,7 +93,8 @@ export function CommandPalette({
   onClose,
   onSelectTask,
   onFocusProject,
-  onUndoArchive,
+  onUnarchive,
+  undoArchive,
   onNextUnread,
   onMarkAllRead,
   onNewTask,
@@ -154,7 +155,8 @@ export function CommandPalette({
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
-  onUndoArchive?: () => void
+  onUnarchive: (row: PaletteArchive) => void
+  undoArchive?: { receipts: readonly AgentSession[]; run: () => void }
   onNextUnread?: () => void
   onMarkAllRead?: () => void
   onNewTask: () => void
@@ -460,9 +462,8 @@ export function CommandPalette({
       return unarchiveResults(query, titleTasks, allProjects, remoteTasks, projectName).map((row) => ({
         ...row,
         run: () => {
-          if (row.remote) onSelectRemote(row.remote.target)
-          else onSelectTask(row.id)
           onClose()
+          onUnarchive(row)
         },
       }))
     }
@@ -884,17 +885,18 @@ export function CommandPalette({
           },
           'add remote host daemon ssh server connection',
         )
-      if (onUndoArchive)
+      if (undoArchive)
         add(
           'undo-archive',
-          'Undo last archive',
-          undefined,
+          desktopText(locale, 'command_palette.undo_archive'),
+          undoArchiveDetail(undoArchive.receipts, locale),
           0,
           () => {
             onClose()
-            onUndoArchive()
+            undoArchive.run()
           },
           'undo last archive restore unarchive task session bring back',
+          undefined, 'archive',
         )
       if (onNextUnread)
         add(
@@ -927,7 +929,7 @@ export function CommandPalette({
         }, item.keywords)
       add(
         'unarchive',
-        'Unarchive...',
+        desktopText(locale, 'command_palette.unarchive'),
         undefined,
         0,
         () => {
@@ -937,6 +939,7 @@ export function CommandPalette({
           setSelectedId(null)
         },
         'unarchive restore archived chats tasks sessions conversations',
+        undefined, 'archive',
       )
       add('focus-project', 'Focus project…', undefined, 0, () => {
         setMode('focus')
@@ -1036,7 +1039,8 @@ export function CommandPalette({
     onClose,
     onSelectTask,
     onFocusProject,
-    onUndoArchive,
+    onUnarchive,
+    undoArchive,
     onNextUnread,
     onMarkAllRead,
     onNewTask,

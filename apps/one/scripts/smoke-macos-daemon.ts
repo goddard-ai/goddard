@@ -63,6 +63,7 @@ import { pushReviewedBranch } from '../src/git-push'
 import { retryBasePush } from '../src/base-push-recovery'
 import { BasePushFailure, pushLandedBase } from '../src/landed-push-action'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
+import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
 import { archiveTask, removeArchivedTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
@@ -3376,10 +3377,19 @@ async function checkArchivedSettings(client: WakuClient, project: Project) {
   await rejects(removeArchivedTask(context, row.task), /changed elsewhere/)
   const archived = await archiveTask(context, restored)
   if (!archived) throw new Error('Could not archive the recovered settings task.')
-  await removeArchivedTask(context, archived)
+  const current = await catalog()
+  const sources = () => [{ ...row.source, tasks: current }]
+  await rejects(resolvePaletteArchive(row, sources), /changed/)
+  const [choice] = unarchiveResults('Fixture', current, [project], new Map())
+  if (!choice || choice.id !== task.id) throw new Error('Palette lost the rearchived task.')
+  const target = await resolvePaletteArchive(choice, sources)
+  const fromPalette = await undoTaskArchive(context, target.task)
+  const final = await archiveTask(context, fromPalette)
+  if (!final) throw new Error('Could not rearchive the palette task.')
+  await removeArchivedTask(context, final)
   if ((await catalog()).some(item => item.id === task.id))
     throw new Error('Removed task remained in the archive.')
-  console.log('Bundled daemon passed archived transcript search, restore, stale removal rejection and removal.')
+  console.log('Bundled daemon passed archived transcript search, Settings and palette restore, stale receipt rejection and removal.')
 }
 
 async function checkSshPrompts(directory: string, reconnect: () => Promise<WakuClient>) {

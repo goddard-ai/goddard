@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import type { AgentSession, Project } from '@waku/client'
-import { unarchiveResults } from './palette-unarchive'
+import type { AgentSession, Project, WakuClient } from '@waku/client'
+import { resolvePaletteArchive, unarchiveResults, undoArchiveDetail } from './palette-unarchive'
 import type { RemotePaletteTask } from './remote-palette'
 
 function task(at: number, overrides: Partial<AgentSession> = {}) {
@@ -62,4 +62,60 @@ test('unarchive searches project and checkout metadata while preserving remote o
   }
   expect(search('Desktop')[0]?.id).toBe('1')
   expect(search('Restore tests').map((row) => row.id)).toEqual(['scoped', '1'])
+})
+
+test('palette undo describes the last task or localized batch size', () => {
+  expect(undoArchiveDetail([task(1)], 'en')).toBe('Restore tests')
+  expect(undoArchiveDetail([task(1), task(2)], 'en')).toBe('2 tasks')
+  expect(undoArchiveDetail([task(1), task(2)], 'ja')).toBe('2 件のタスク')
+  expect(undoArchiveDetail([task(1), task(2)], 'zh-CN')).toBe('2 个任务')
+})
+
+test('palette restores the original task after remote authentication without selecting a namesake', async () => {
+  const archived = task(42, { metadata_revision: 3 })
+  const local = {
+    tasks: [task(42, { metadata_revision: 3 })], client: {} as WakuClient,
+    current: () => true, selected: () => 'active',
+  }
+  const source = { ...local, hostId: 'east', tasks: [archived], client: {} as WakuClient }
+  const identity = {}
+  const remote: RemotePaletteTask = {
+    client: null, task: { ...archived, id: 'scoped', project_id: 'scoped-project' },
+    detail: 'East',
+    target: {
+      hostId: 'east', identity, sessionId: archived.id, projectId: 'p',
+      archive: { at: 42, revision: 3 },
+    },
+  }
+  const [row] = unarchiveResults('', [remote.task], [], new Map([['scoped', remote]]))
+  let connected = false
+  const remotes = {
+    identityFor: () => identity,
+    async connect(host: string, interactive = false) {
+      expect(host).toBe('east')
+      expect(interactive).toBeTrue()
+      connected = true
+    },
+  }
+  const sources = () => connected ? [local, source] : [local]
+  const result = await resolvePaletteArchive(row!, sources, remotes)
+  expect(result.task).toBe(archived)
+  expect(result.source).toBe(source)
+  expect((await resolvePaletteArchive({ task: local.tasks[0]! }, sources)).source).toBe(local)
+  await expect(resolvePaletteArchive(row!, () => [local], remotes)).rejects.toThrow('connection')
+  await expect(resolvePaletteArchive(row!, sources, {
+    identityFor: () => connected ? identity : {},
+    async connect() { connected = false },
+  })).rejects.toThrow('changed')
+})
+
+test('a stale palette result cannot undo a subsequent archive of the same task', async () => {
+  const original = task(8, { metadata_revision: 2 })
+  for (const change of [{ archived_at: null }, { archived_at: 9 }, { metadata_revision: 3 }, { project_id: 'other' }]) {
+    const source = {
+      tasks: [{ ...original, ...change }], client: {} as WakuClient,
+      current: () => true, selected: () => null,
+    }
+    await expect(resolvePaletteArchive({ task: original }, () => [source])).rejects.toThrow('changed')
+  }
 })
