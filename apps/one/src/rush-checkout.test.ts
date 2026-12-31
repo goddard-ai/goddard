@@ -34,6 +34,8 @@ test('Rush invalidates stale edits on disconnect, transfer, archive or checkout 
     { ...task, workspace, archived_at: 1 },
     { ...task, workspace: { ...workspace, adoptedBy: 'other' } },
     { ...task, workspace: { ...workspace, baseBranch: 'main' } },
+    { ...task, workspace: { ...workspace, branch: 'other' } },
+    { ...task, workspace: { ...workspace, borrowed: true } },
     { ...task, workspace: { ...workspace, path: '/moved' } },
     { ...task, workspace, incognito: true },
     { ...task, workspace, project_id: 'other' },

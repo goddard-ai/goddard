@@ -3,7 +3,7 @@ import { readComposerPreferences, type AgentSession, type WakuClient } from '@wa
 import type { OwnerDelivery } from './auto-resolve-landing'
 import { automaticResolution, startSyncResolution, type ResolutionTask } from './auto-resolve-sync'
 import { pickerConflict, type SyncResolution } from './palette-sync'
-import { capturePaletteCheckout } from './palette-git'
+import { captureTaskCheckout } from './palette-git'
 import { claimRemoteGitOwner } from './remote-git-owner'
 import { pendingGitOperation } from './git-operation'
 
@@ -52,7 +52,7 @@ function fixture(kind: 'merge' | 'rebase' = 'rebase', remote = false, destinatio
         workspace: { kind: 'worktree', branch: 'main', path: '/base', baseBranch: 'old' },
       }) as AgentSession,
   )
-  const matches = capturePaletteCheckout(linked[0]!, '/project')
+  const { matches } = captureTaskCheckout(linked[0]!, '/project')
   let expectedBase: string | undefined
   const edits: string[] = []
   let saved: AgentSession | undefined

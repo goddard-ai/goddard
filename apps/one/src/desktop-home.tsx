@@ -356,7 +356,7 @@ import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
-import { ambientGitCheckout, capturePaletteCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { ambientGitCheckout, captureTaskCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
@@ -3240,7 +3240,7 @@ function DesktopWorkspace() {
     if (!remoteSelected) {
       const initialTask = viewedTask && { id: viewedTask.id, incognito: Boolean(viewedTask.incognito) }
       const projectPath = allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null
-      const matches = capturePaletteCheckout(viewedTask, projectPath)
+      const { matches } = captureTaskCheckout(viewedTask, projectPath)
       return paletteGit(viewedTask, connectedClient, daemonIdentity,
         projectPath,
         (destination) => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
@@ -3266,7 +3266,7 @@ function DesktopWorkspace() {
     const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
     const initialTask = { id: sessionId, incognito: Boolean(remoteRow.task.incognito) }
     const projectPath = catalogs.hosts[hostId]?.catalog?.projects.find((project) => project.id === projectId)?.path ?? null
-    const matches = capturePaletteCheckout(remoteRow.task as AgentSession, projectPath)
+    const { matches } = captureTaskCheckout(remoteRow.task as AgentSession, projectPath)
     return paletteGit(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
       projectPath,
       (destination) => {
@@ -3312,6 +3312,11 @@ function DesktopWorkspace() {
       : selectedTask?.workspace?.kind === 'newWorktree'
         ? null
         : (taskProjectPath ?? null)
+  // Review state belongs to the task's current checkout. Pending Git receipts
+  // still use the daemon and path so a branch change cannot hide recovery.
+  const localReview = selectedTask && gitCwd && taskPanel
+    ? captureTaskCheckout(selectedTask, taskProjectPath ?? null)
+    : null
   const openProjectPath = projectOpenPath(
     daemonConfig.kind === 'unconfigured' && !!connectedClient && !remoteSelected && !selectedTerminalId,
     selectedTask,
@@ -9848,7 +9853,12 @@ function DesktopWorkspace() {
       )}
       {!githubPageOpen && !projectFile && !bossDocument && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
-          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel, activeTab?.id])}
+          key={JSON.stringify([daemonIdentity, localReview?.key ?? [selectedTask.id, gitCwd], taskPanel, activeTab?.id])}
+          checkoutCurrent={destination => {
+            const task = selectedTaskRef.current
+            return connectedClientRef.current === connectedClient && !!task && !!localReview &&
+              localReview.matches(task, projectsRef.current.get(task.project_id)?.path ?? null, destination)
+          }}
           onBackgroundWarning={reportGitWarning}
           rightPanel={rightPanelOpen(taskPanel)}
           initialFiles={taskPanel === 'files'}

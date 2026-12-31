@@ -49,6 +49,7 @@ import { commitBranchWarning, confirmedPanelDraft } from '../src/git-commit-jour
 import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
 import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
+import { captureTaskCheckout } from '../src/palette-git'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
@@ -536,6 +537,31 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
   const branch = review.reviewed.branch
   const before = git(cwd, 'rev-parse', 'HEAD')
   const status = git(cwd, 'status', '--porcelain')
+  // Change only the catalog owner while a real review read is outstanding.
+  // Git cannot detect this change by comparing HEAD, branch or patch bytes.
+  const workspace = { kind: 'worktree' as const, name: 'fixture', path: cwd, branch, borrowed: false }
+  const task = { ...owner.task, workspace }
+  const reviewOwner = captureTaskCheckout(task, cwd)
+  const changedOwner = {
+    get connected() { return client.connected },
+    subscribeConnectionState: client.subscribeConnectionState.bind(client),
+    async request(...args: Parameters<WakuClient['request']>) {
+      if (args[0].type === 'workspace' && args[0].operation.type === 'commit')
+        throw new Error('A stale review dispatched a commit.')
+      const response = await client.request(...args)
+      workspace.borrowed = true
+      return response
+    },
+  } as WakuClient
+  await rejects(
+    runCommitAction({
+      ...owner, task, client: changedOwner, current: () => owner.current() && reviewOwner.matches(task, cwd),
+    }, review, 'commit', 'Stale checkout ownership', true, storage),
+    /changed/,
+  )
+  if (!workspace.borrowed || storage.length || git(cwd, 'rev-parse', 'HEAD') !== before ||
+      git(cwd, 'status', '--porcelain') !== status)
+    throw new Error('A change of checkout ownership did not preserve review state.')
   const interrupted = {
     get connected() { return client.connected },
     subscribeConnectionState: client.subscribeConnectionState.bind(client),

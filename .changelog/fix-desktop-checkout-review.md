@@ -1,0 +1,1 @@
+- Git review now resets when a task switches branches or worktree ownership at the same path. Pending commit recovery stays available.

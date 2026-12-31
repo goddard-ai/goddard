@@ -104,3 +104,15 @@ test('chat resolution can follow its own base edit only on the original remote w
   expect(remoteCheckoutCurrent(original, { ...live!, cwd: '/moved' }, 'release')).toBe(false)
   expect(remoteCheckoutCurrent(original, { ...live!, incognito: true }, 'release')).toBe(false)
 })
+
+test('changing branch or worktree ownership resets review but keeps path-based recovery', () => {
+  const workspace = { ...worktree, name: 'linked', branch: 'topic' }
+  const original = remoteGitTarget('east', { ...task, workspace }, projects)!
+  for (const edit of [{ branch: null }, { branch: 'different' }, { borrowed: true }]) {
+    const next = remoteGitTarget('east', { ...task, workspace: { ...workspace, ...edit } }, projects)!
+    expect(remoteCheckoutCurrent(original, next)).toBe(false)
+    expect(remoteCheckoutCurrent(original, { ...next, base: 'release' }, 'release')).toBe(false)
+    expect(remoteGitPanelKey(original, 'task')).not.toBe(remoteGitPanelKey(next, 'task'))
+    expect([next.daemon, next.cwd]).toEqual([original.daemon, original.cwd])
+  }
+})

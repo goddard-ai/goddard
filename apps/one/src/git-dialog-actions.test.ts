@@ -5,7 +5,7 @@ import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, ProviderModel, WakuClient } from '@waku/client'
-import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { captureTaskCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { generationCatalog } from './generation-invocation'
 import {
   generationLabel,
@@ -1200,4 +1200,21 @@ test('typed panel commits validate once and generated commits reject stale revie
   await expect(preparePanelCommit(f.context, review, [], false, '', () => {})).rejects.toThrow(
     'Could not confirm',
   )
+})
+
+test('changing a linked checkout in place during review prevents commit and push', async () => {
+  for (const edit of [{ branch: 'other' }, { branch: null }, { borrowed: true }]) {
+    const f = fixture()
+    const workspace = { kind: 'worktree' as const, name: 'linked', path: '/remote', branch: 'topic', baseBranch: 'main' }
+    const task = { id: 'task', project_id: 'p', workspace } as AgentSession
+    const { matches } = captureTaskCheckout(task, '/repo')
+    f.context.task = task
+    f.context.current = () => matches(task, '/repo')
+    f.state.afterHead = () => { Object.assign(workspace, edit) }
+    await expect(f.run('both')).rejects.toThrow('changed')
+    expect(f.calls.some(operation => operation.type === 'commit' || operation.type === 'push')).toBe(false)
+    expect(f.values.size).toBe(0)
+    workspace.baseBranch = 'release'
+    expect(matches(task, '/repo', 'release')).toBe(false)
+  }
 })

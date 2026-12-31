@@ -17,6 +17,8 @@ export function remoteGitTarget(
     // review if its parent project moves or the task changes workspace kind.
     projectPath: project.path,
     linked: !!worktree,
+    branch: worktree?.branch ?? null,
+    borrowed: !!worktree?.borrowed,
     incognito: !!task.incognito,
     cwd,
     base: worktree?.baseBranch ?? null,
@@ -34,6 +36,8 @@ export function remoteCheckoutCurrent(
     live.daemon === target.daemon &&
     live.projectPath === target.projectPath &&
     live.linked === target.linked &&
+    live.branch === target.branch &&
+    live.borrowed === target.borrowed &&
     live.incognito === target.incognito &&
     live.cwd === target.cwd &&
     (live.base === target.base || (target.linked && live.base === expectedBase))
@@ -49,6 +53,8 @@ export function remoteGitPanelKey(
     taskId,
     target.projectPath,
     target.linked,
+    target.branch,
+    target.borrowed,
     target.cwd,
     target.base,
     target.incognito,

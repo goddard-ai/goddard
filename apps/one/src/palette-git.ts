@@ -49,6 +49,8 @@ export function paletteTaskCheckout(
     task.workspace?.kind ?? null,
     projectPath,
     cwd,
+    workspace?.branch ?? null,
+    Boolean(workspace?.borrowed),
     workspace?.baseBranch ?? null,
     Boolean(task.incognito),
   ])
@@ -56,16 +58,17 @@ export function paletteTaskCheckout(
 
 // A linked-task metadata update can arrive while the remaining tasks are
 // still being saved. Only the destination of this exact rebase may differ.
-export function capturePaletteCheckout(task: AgentSession | null, path: string | null) {
+export function captureTaskCheckout(task: AgentSession | null, path: string | null) {
   const checkout = paletteTaskCheckout(task, path)
   const original = task?.workspace?.kind === 'worktree' ? task.workspace.baseBranch : undefined
-  return (live: AgentSession | undefined, project: string | null, destination?: string) => {
+  const matches = (live: AgentSession | undefined, project: string | null, destination?: string) => {
     if (!checkout || !live) return false
     const workspace = live.workspace
     if (destination && workspace?.kind === 'worktree' && workspace.baseBranch === destination)
       return checkout === paletteTaskCheckout({ ...live, workspace: { ...workspace, baseBranch: original } }, project)
     return checkout === paletteTaskCheckout(live, project)
   }
+  return { key: checkout, matches }
 }
 
 export function paletteGit(

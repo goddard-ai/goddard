@@ -542,7 +542,7 @@ function ReadyGitPanel({
     try {
       await resolveSyncInChat(
         client, cwd, localStorage, syncKey, syncState,
-        // A remote base edit remounts the panel. Only the expected new base
+        // A base edit remounts the panel. Only the expected new base
         // can finish this handoff, on the original task and connection.
         (destination) => destination && checkoutCurrent
           ? !visit.interrupted() && checkoutCurrent(destination)
