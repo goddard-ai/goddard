@@ -7,6 +7,7 @@ import {
   workspaceGitBindings,
   workspaceShortcutHint,
   type WorkspaceShortcut,
+  type ServerShortcut,
 } from './terminal-shortcuts'
 import { FileHandle, FileManager, NSURL } from 'one/macos/Foundation'
 import {
@@ -17,7 +18,7 @@ import {
 } from './composer-shortcuts'
 
 export const AvailableShortcuts = createContext({
-  inbox: false, projects: false, issue: false, restored: false,
+  inbox: false, projects: false, issue: false, restored: false, server: false,
 })
 
 let cached:
@@ -80,7 +81,7 @@ export function desktopTerminalShortcuts() {
   return profile().terminal
 }
 
-export function useWorkspaceShortcutHint(action: WorkspaceShortcut) {
+export function useWorkspaceShortcutHint(action: WorkspaceShortcut | ServerShortcut) {
   const [hint, setHint] = useState<string>()
   useEffect(() => setHint(workspaceShortcutHint(desktopTerminalShortcuts(), action)), [action])
   return hint

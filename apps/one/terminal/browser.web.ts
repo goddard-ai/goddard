@@ -3,7 +3,7 @@ import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
 import { availableBindings, type ShortcutAvailability } from '../src/terminal-shortcuts'
 import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
-import { ServerDetector, openServerKey } from '../src/terminal-localhost'
+import { ServerDetector } from '../src/terminal-localhost'
 import { isFontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
@@ -55,7 +55,6 @@ declare global {
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const escape = createTerminalEscape()
-let localTerminal = false
 let taskOwned = false
 let dockedTerminal = false
 let floatingTerminal = false
@@ -181,10 +180,10 @@ document.addEventListener(
       return
     }
     const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
-    if (!action && localTerminal && openServerKey(event)) {
+    if (action === 'openServer' || action === 'openServerTab') {
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (!event.repeat) send({ type: 'openServer', inTab: event.shiftKey })
+      send({ type: 'openServer', inTab: action === 'openServerTab' })
       return
     }
     if (taskOwned && event.key === 'Escape' && event.altKey && !event.metaKey &&
@@ -433,7 +432,6 @@ void (async () => {
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       terminal.write(bytes)
       commandModes.refresh()
-      localTerminal = local
       if (local && scanTimer === undefined) {
         scanTimer = window.setTimeout(() => {
           scanTimer = undefined

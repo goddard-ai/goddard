@@ -89,7 +89,7 @@ import {
 } from './panel-tabs'
 import { NSApplication, NSWorkspace } from 'one/macos/AppKit'
 import { restoreDesktopWindow } from './app-close'
-import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
+import { queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
@@ -6228,6 +6228,8 @@ function DesktopWorkspace() {
     const timer = setTimeout(dismiss, 2500)
     return () => clearTimeout(timer)
   }, [toastTerminal, taskToast.runId, taskToast.version, taskToastVisible])
+  const openHint = useWorkspaceShortcutHint('openServer')
+  const tabHint = useWorkspaceShortcutHint('openServerTab')
   const restoreHint = useWorkspaceShortcutHint('viewRestored')
   const restored = !archive.failure && !archive.working && !recoveryWarnings.length && taskToastVisible
     ? taskToast.restored : undefined
@@ -7438,12 +7440,14 @@ function DesktopWorkspace() {
     allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
   ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
   const [lastIssue, setLastIssue] = useState<CreatedIssue>()
+  const hasServer = !!server
   const availableShortcuts = useMemo(() => ({
     inbox: desktopPreferences.githubInbox,
     projects: desktopPreferences.projectsPage && browserProjects.length > 0,
     issue: !!lastIssue,
     restored: !!restored,
-  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored])
+    server: hasServer,
+  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored, hasServer])
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   // Never finish a Close chord on a different surface.
   useLayoutEffect(() => terminalKeys.current?.reset(), [
@@ -7499,11 +7503,6 @@ function DesktopWorkspace() {
       const overlay = fontsOnly ? 'fonts' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
         ? 'finder' : commandPaletteOpen ? 'palette' : undefined
       const action = terminalKeys.current?.match(event, !!terminalScope, overlay)
-      if (!action && server && openServerKey(event)) {
-        event.preventDefault()
-        if (!event.repeat) openServer(event.shiftKey)
-        return
-      }
       if (isFontAction(action)) {
         event.preventDefault()
         event.stopPropagation()
@@ -7530,6 +7529,10 @@ function DesktopWorkspace() {
       if (overlay) {
         if (action === 'prefix') event.preventDefault()
         return
+      }
+      if (action === 'openServer' || action === 'openServerTab') {
+        event.preventDefault()
+        return openServer(action === 'openServerTab')
       }
       if (action === 'close') {
         event.preventDefault()
@@ -10604,8 +10607,12 @@ function DesktopWorkspace() {
       {serverVisible && server && (
         <TaskToast
           key={JSON.stringify(server)}
-          message={`${server.url} is live`}
-          onOpen={() => openServer()}
+          message={desktopText(desktopPreferences.locale, 'terminal.localhost_detected', { url: server.url })}
+          action={{
+            label: [desktopText(desktopPreferences.locale, 'terminal.localhost_open'), openHint].filter(Boolean).join(' '),
+            tooltip: tabHint && desktopText(desktopPreferences.locale, 'terminal.localhost_open_in_tab', { keys: tabHint }),
+            run: () => openServer(),
+          }}
           onDismiss={dismissServer}
         />
       )}

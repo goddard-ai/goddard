@@ -108,7 +108,10 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
   )
 }
 
+export type ServerShortcut = 'openServer' | 'openServerTab'
+
 export type TerminalShortcut =
+  | ServerShortcut
   | WorkspaceShortcut
   | FontAction
   | 'close'
@@ -168,18 +171,27 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
   add('toggleProjects', 'app.projects_page', ['secondary', 'shift', 'p'])
+  add('openServer', 'app.open_localhost', ['secondary', 'alt', 'o'])
+  add('openServerTab', 'app.open_localhost_tab', ['secondary', 'alt', 'shift', 'o'])
   add('viewRestored', 'app.view_unarchived_task', ['secondary', 'alt', 'o'])
   add('viewIssue', 'app.open_created_issue', ['secondary', 'alt', 'i'])
   return bindings
 }
 
-export type ShortcutAvailability = { inbox: boolean; projects: boolean; issue: boolean; restored?: boolean }
+export type ShortcutAvailability = { inbox: boolean; projects: boolean; issue: boolean; restored?: boolean; server?: boolean }
 
-export function availableBindings<T extends { action: string }>(
+export function availableBindings<T extends Binding<string>>(
   bindings: T[],
   scope: ShortcutAvailability,
 ) {
-  return bindings.filter(({ action }) => {
+  // GPUI lets View now shadow the same localhost sequence while the
+  // restore notice is visible. Independently remapped keys remain usable.
+  const restored = scope.restored && scope.server
+    ? new Set(bindings.filter(row => row.action === 'viewRestored').map(row => JSON.stringify(row.keys)))
+    : undefined
+  return bindings.filter(({ action, keys }) => {
+    if (action === 'openServer') return scope.server && !restored?.has(JSON.stringify(keys))
+    if (action === 'openServerTab') return scope.server
     if (action === 'viewRestored') return scope.restored
     if (action === 'inbox') return scope.inbox
     if (action === 'toggleProjects') return scope.projects
@@ -190,12 +202,13 @@ export function availableBindings<T extends { action: string }>(
 
 export function workspaceShortcutHint(
   bindings: Binding<TerminalShortcut>[] | undefined,
-  action: WorkspaceShortcut,
+  action: WorkspaceShortcut | ServerShortcut,
 ) {
   const keys = bindings?.findLast((binding) => binding.action === action)?.keys
   if (!keys) return undefined
   // Preserve the existing order of the modifiers in the panel controls.
-  return shortcutLabel(keys).replaceAll('⌥⌘', '⌘⌥')
+  const hint = shortcutLabel(keys).replaceAll('⌥⌘', '⌘⌥')
+  return action === 'openServerTab' ? hint.replaceAll('⌥⇧⌘', '⌘⌥⇧') : hint
 }
 
 type WorkspaceGitAction = 'push-base' | 'land-changes'

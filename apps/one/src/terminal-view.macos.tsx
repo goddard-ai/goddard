@@ -270,8 +270,9 @@ export function TerminalView({
 
   useEffect(() => {
     if (!view || !rendererReady) return
-    void view.evaluateJavaScript(`window.terminalAvailableShortcuts?.(${JSON.stringify(availableShortcuts)})`).catch(() => {})
-  }, [view, rendererReady, availableShortcuts])
+    const scope = { ...availableShortcuts, server: availableShortcuts.server && !remote }
+    void view.evaluateJavaScript(`window.terminalAvailableShortcuts?.(${JSON.stringify(scope)})`).catch(() => {})
+  }, [view, rendererReady, availableShortcuts, remote])
 
   useEffect(() => {
     if (!view || !rendererReady) return

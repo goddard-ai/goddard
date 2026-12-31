@@ -51,13 +51,3 @@ export function queueServer(queue: ServerNotice[], next: ServerNotice) {
   if (existing.url === next.url || rank(existing.url) > rank(next.url)) return queue
   return queue.map((item) => (item === existing ? next : item))
 }
-
-export function openServerKey(event: KeyboardEvent) {
-  return (
-    event.metaKey &&
-    event.altKey &&
-    !event.ctrlKey &&
-    !event.isComposing &&
-    event.code === 'KeyO'
-  )
-}

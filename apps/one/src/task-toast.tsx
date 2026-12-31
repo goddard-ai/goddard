@@ -11,7 +11,6 @@ export function TaskToast({
   onDismiss,
   onUndo,
   action,
-  onOpen,
   error,
   pending,
   persistent,
@@ -19,9 +18,8 @@ export function TaskToast({
 }: {
   message: string
   onDismiss?: () => void
-  onOpen?: () => void
   onUndo?: () => void
-  action?: { label: string; run: () => void }
+  action?: { label: string; tooltip?: string; run: () => void }
   error?: boolean
   pending?: boolean
   persistent?: boolean
@@ -84,22 +82,21 @@ export function TaskToast({
           <span role="status" className={styles.message}>
             {message}
           </span>
-          {onOpen && (
+          {action?.tooltip ? (
             <Tooltip.Root>
               <Tooltip.Trigger
                 className={styles.undo}
                 onFocus={() => setFocused(true)}
                 onBlur={() => setFocused(false)}
-                onClick={onOpen}
+                onClick={action.run}
               >
-                Open ⌘⌥O
+                {action.label}
               </Tooltip.Trigger>
               <Tooltip.Popup side="bottom" sideOffset={6} className={styles.tooltip}>
-                ⌘⌥⇧O opens it in a browser tab
+                {action.tooltip}
               </Tooltip.Popup>
             </Tooltip.Root>
-          )}
-          {(action || onUndo) && (
+          ) : (action || onUndo) && (
             <button
               type="button"
               className={styles.undo}

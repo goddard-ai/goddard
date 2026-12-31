@@ -1,0 +1,1 @@
+- In One, localhost notifications show your configured shortcuts for opening the URL externally or in a browser tab. Both commands respect remapping and unbinding.

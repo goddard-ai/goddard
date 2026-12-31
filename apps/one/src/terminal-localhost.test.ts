@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { localServerURL, openServerKey, queueServer, ServerDetector } from './terminal-localhost'
+import { localServerURL, queueServer, ServerDetector } from './terminal-localhost'
 
 test('terminal links normalize bind addresses and keep balanced paths', () => {
   const detector = new ServerDetector()
@@ -54,11 +54,4 @@ test('server notices coalesce per terminal while preserving queue order', () => 
   expect(queue).toEqual([named, second])
   expect(queueServer(queue, first)).toBe(queue)
   expect(queueServer(queue, named)).toBe(queue)
-})
-
-test('Cmd-Option-O uses the physical key and allows Shift and excludes composition', () => {
-  const event = { metaKey: true, altKey: true, code: 'KeyO', key: 'ø' } as KeyboardEvent
-  expect(openServerKey(event)).toBe(true)
-  expect(openServerKey({ ...event, shiftKey: true } as KeyboardEvent)).toBe(true)
-  expect(openServerKey({ ...event, isComposing: true } as KeyboardEvent)).toBe(false)
 })

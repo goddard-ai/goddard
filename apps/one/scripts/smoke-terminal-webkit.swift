@@ -15,6 +15,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     var pastes: [String] = []
     var checkingInput = false
     var shortcuts: [String] = []
+    var serverTabs: [Bool] = []
     var fontActions: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
     var expectedFind = [("Recovered", 0), ("covered", 1), ("covered", 0), ("covered", 1)]
@@ -55,6 +56,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         if body["type"] as? String == "error" {
             failure = body["message"] as? String ?? "Terminal startup failed."
             finished = true
+        }
+        if body["type"] as? String == "openServer", let inTab = body["inTab"] as? Bool {
+            serverTabs.append(inTab)
         }
         if body["type"] as? String == "shortcut", let shortcut = body["shortcut"] as? String {
             shortcuts.append(shortcut)
@@ -342,7 +346,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     const issue = () => press('i', 'KeyI', {altKey: true});
                     if (!projects() || !issue()) return 'Unavailable project commands intercepted input.';
                     const restored = () => press('ø', 'KeyO', {altKey: true});
-                    window.terminalAvailableShortcuts({inbox:true, projects:true, issue:true, restored:true});
+                    window.terminalAvailableShortcuts({inbox:true, projects:true, issue:true, restored:true, server:true});
                     if (restored()) return 'View now reached the standalone shell.';
                     if (projects() || issue()) return 'Project command reached the standalone shell.';
                     if (inbox()) return 'Inbox shortcut reached the standalone shell.';
@@ -353,7 +357,12 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     if (inbox()) return 'Inbox shortcut reached the docked shell.';
                     if (projects() || issue()) return 'Project command reached the docked shell.';
                     if (restored()) return 'View now reached the docked shell.';
+                    const serverTab = () => press('Ø', 'KeyO', {altKey: true, shiftKey: true});
+                    if (serverTab()) return 'Browser tab shortcut reached the docked shell.';
+                    window.terminalAvailableShortcuts({inbox:false, projects:false, issue:false, server:true});
+                    if (restored()) return 'Localhost shortcut did not return after dismissing View now.';
                     window.terminalAvailableShortcuts({inbox:false, projects:false, issue:false});
+                    if (!restored() || !serverTab()) return 'Inactive localhost shortcuts intercepted shell input.';
                     if (!projects() || !issue()) return 'Disabled project commands intercepted input.';
                     if (!inbox()) return 'Disabling Inbox did not release its shortcut.';
                     const control = {metaKey: false, ctrlKey: true};
@@ -514,6 +523,10 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     }
     guard smoke.commandModes == [false, true, false] else {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
+        exit(1)
+    }
+    guard smoke.serverTabs == [true, false] else {
+        FileHandle.standardError.write(Data("Unexpected localhost shortcut routing.\n".utf8))
         exit(1)
     }
     guard smoke.commandRequests == 1, smoke.shortcuts == ["viewRestored", "toggleProjects", "viewIssue", "inbox", "newTask", "newTaskIn", "newProject", "inbox", "toggleProjects", "viewIssue", "viewRestored", "branch-cycle", "branch-cycle", "branch-release", "workspace-cycle", "workspace-cancel", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "close-docked", "copy-directory", "split", "maximize"] else {

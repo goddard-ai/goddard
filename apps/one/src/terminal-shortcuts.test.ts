@@ -2,6 +2,7 @@ import { closeBindings, closeMatcher } from './close-shortcuts'
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
 import {
+  availableBindings,
   workspaceShortcutHint,
   terminalShortcutMatcher,
   terminalShortcuts,
@@ -443,15 +444,57 @@ test('Projects and last issue global bindings support replacements, hints and un
 test('View now follows the configured shortcut and hint for restored tasks', () => {
   const key = { ...cmd('ø'), code: 'KeyO', altKey: true }
   const command_id = 'app.view_unarchived_task'
-  const defaults = terminalShortcuts()
+  const visible = (keys: ReturnType<typeof terminalShortcuts>) =>
+    availableBindings(keys, { inbox: false, issue: false, projects: false, restored: true })
+  const defaults = visible(terminalShortcuts())
   expect(terminalShortcutMatcher(defaults).match(key, false)).toBe('viewRestored')
   expect(workspaceShortcutHint(defaults, 'viewRestored')).toBe('⌘⌥O')
   const custom = profile({ command_id, operation: 'replace', sequence: [['cmd', 'u'], ['cmd', 'o']] })
-  const matcher = terminalShortcutMatcher(custom)
+  const matcher = terminalShortcutMatcher(visible(custom))
   expect(matcher.match(key, false)).toBeNull()
   expect(matcher.match(cmd('u'), false)).toBe('prefix')
   expect(matcher.match(cmd('o'), false)).toBe('viewRestored')
   const disabled = profile({ command_id, operation: 'unbind' })
-  expect(terminalShortcutMatcher(disabled).match(key, false)).toBeNull()
+  expect(terminalShortcutMatcher(visible(disabled)).match(key, false)).toBeNull()
   expect(workspaceShortcutHint(disabled, 'viewRestored')).toBeUndefined()
+})
+
+test('localhost bindings follow the notice, including physical Option-O and the tab hint', () => {
+  const key = { ...cmd('ø'), code: 'KeyO', altKey: true }
+  const tab = { ...key, key: 'Ø', shiftKey: true }
+  const bindings = terminalShortcuts()
+  expect(workspaceShortcutHint(bindings, 'openServer')).toBe('⌘⌥O')
+  expect(workspaceShortcutHint(bindings, 'openServerTab')).toBe('⌘⌥⇧O')
+  for (const server of [false, true]) {
+    for (const restored of [false, true]) {
+      const matcher = terminalShortcutMatcher(availableBindings(bindings, {
+        projects: false, inbox: false, issue: false, server, restored,
+      }))
+      expect(matcher.match(key, false)).toBe(restored ? 'viewRestored' : server ? 'openServer' : null)
+      expect(matcher.match(tab, false)).toBe(server ? 'openServerTab' : null)
+      expect(matcher.match({ ...key, isComposing: true }, false)).toBeNull()
+      expect(matcher.match({ ...tab, repeat: true }, false)).toBe(server ? 'prefix' : null)
+    }
+  }
+})
+
+test('a restore notice shadows only identical localhost bindings, including custom sequences', () => {
+  const sequence = [['cmd', 'u'], ['cmd', 'o']]
+  const keys = profile(
+    { command_id: 'app.view_unarchived_task', operation: 'replace', sequence },
+    { command_id: 'app.open_localhost', operation: 'add', sequence },
+    { command_id: 'app.open_localhost_tab', operation: 'unbind' },
+  )
+  const open = { ...cmd('o'), altKey: true }
+  for (const restored of [false, true]) {
+    const matcher = terminalShortcutMatcher(availableBindings(keys, {
+      projects: false, inbox: false, issue: false, server: true, restored,
+    }))
+    expect(matcher.match(open, false)).toBe('openServer')
+    expect(matcher.match({ ...open, shiftKey: true }, false)).toBeNull()
+    expect(matcher.match(cmd('u'), false)).toBe('prefix')
+    expect(matcher.match(cmd('o'), false)).toBe(restored ? 'viewRestored' : 'openServer')
+  }
+  expect(workspaceShortcutHint(keys, 'openServerTab')).toBeUndefined()
+  expect(workspaceShortcutHint(keys, 'openServer')).toBe('⌘U ⌘O')
 })
