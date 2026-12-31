@@ -24,6 +24,10 @@ prompt_count = 0
 for line in sys.stdin:
     msg = json.loads(line)
     if msg["type"] == "user":
+        if msg["message"]["content"][0]["text"] in ("early steer", "late steer"):
+            assert prompt_count == 1 and msg["parent_tool_use_id"] is None and "steer" not in msg
+            send("user", isReplay=True, message=msg["message"])
+            continue
         prompt_count += 1
         Path("prompts").write_text(f"{prompt_count}\n")
         send("user", isReplay=True, message=msg["message"])

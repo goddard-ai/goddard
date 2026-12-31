@@ -751,6 +751,14 @@ impl RuntimeHost {
             "antigravity",
             "kimi",
             "grok",
+            "amp",
+            "claude",
+            "pi",
+            "ohMyPi",
+            "deepSeek",
+            "openCode",
+            "copilot",
+            "muse",
         ] {
             if adapter_versions.contains_key(provider) {
                 capabilities.push(format!("{provider}-user-steer-v1"));

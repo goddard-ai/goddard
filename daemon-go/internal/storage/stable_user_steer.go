@@ -10,7 +10,7 @@ import (
 )
 
 func userSteerProvider(provider string) bool {
-	return oneOf(provider, "codex", "devin", "goose", "cursor", "antigravity", "kimi", "grok")
+	return oneOf(provider, "codex", "devin", "goose", "cursor", "antigravity", "kimi", "grok", "amp", "claude", "pi", "ohMyPi", "deepSeek", "openCode", "copilot", "muse")
 }
 
 func (a *ManagedStableAttachment) SupportsUserSteer(provider string) bool {

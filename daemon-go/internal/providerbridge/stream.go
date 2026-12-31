@@ -90,6 +90,7 @@ type streamSession struct {
 	out, child            *json.Encoder
 	session               string
 	pending               map[string]control
+	steers                map[int]any
 	prompt                any
 	interrupted           bool
 	streamed              strings.Builder
@@ -166,7 +167,7 @@ func (c *streamSession) loop(ctx context.Context, events <-chan event) error {
 				}
 			} else if !initialized && e.msg["method"] == "initialize" {
 				initialized = true
-				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{}, "authMethods": []any{}})
+				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{"_meta": object{"goddardUserSteer": true}}, "authMethods": []any{}})
 			} else if initialized && !opened && e.msg["method"] == "session/new" {
 				opened = true
 				if c.oc != nil {
@@ -220,6 +221,86 @@ func (c *streamSession) options() []object {
 
 func (c *streamSession) reply(id any, result object) error {
 	return c.out.Encode(object{"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+// A transport failure leaves delivery unknown. Only a definite refusal
+// lets the daemon report rejection while keeping the queued message.
+func (c *streamSession) steerReply(id any, accepted any) error {
+	return c.reply(id, object{"stopReason": "end_turn", "_meta": object{"goddardSteerAccepted": accepted}})
+}
+
+func (c *streamSession) trackSteer(native int, id any) {
+	if c.steers == nil {
+		c.steers = make(map[int]any)
+	}
+	c.steers[native] = id
+}
+
+func (c *streamSession) finishSteer(native int, response object) error {
+	id := c.steers[native]
+	delete(c.steers, native)
+	if response["error"] != nil {
+		return c.steerReply(id, false)
+	}
+	if _, ok := response["result"]; !ok {
+		return c.steerReply(id, nil)
+	}
+	return c.steerReply(id, true)
+}
+
+// Only the original prompt owns stream state and terminal events.
+func (c *streamSession) steer(id any, text string) error {
+	if c.prompt == nil || c.interrupted {
+		return c.steerReply(id, false)
+	}
+	switch {
+	case c.cop != nil:
+		if !c.cop.active {
+			return c.steerReply(id, false)
+		}
+		if err := c.copilotCall("session.send", object{"sessionId": c.session, "prompt": text, "mode": "immediate"}); err != nil {
+			return err
+		}
+		c.trackSteer(c.cop.next, id)
+		return nil
+	case c.muse != nil:
+		if !c.muse.started || c.muse.turn == "" || c.muse.queued {
+			return c.steerReply(id, false)
+		}
+		params := c.museInput(text)
+		params["expectedTurnId"] = c.muse.turn
+		if err := c.museCall("turn/steer", params); err != nil {
+			return err
+		}
+		c.trackSteer(c.muse.next, id)
+		return nil
+	case c.ds != nil:
+		if _, err := c.deepSeekCall("session.prompt", object{"mode": "steer", "content": []object{{"type": "text", "text": text}}}); err != nil {
+			return c.steerReply(id, nil)
+		}
+		return c.steerReply(id, true)
+	case c.oc != nil:
+		return c.openCodeSteer(id, text)
+	}
+	var msg object
+	if c.pi != nil {
+		request, err := wireuuid.New()
+		if err != nil {
+			return err
+		}
+		msg = object{"type": "steer", "id": request, "message": text}
+	} else {
+		msg = object{"type": "user", "message": object{"role": "user", "content": []object{{"type": "text", "text": text}}}}
+		if c.amp != nil {
+			msg["steer"] = true
+		} else {
+			msg["parent_tool_use_id"] = nil
+		}
+	}
+	if err := c.child.Encode(msg); err != nil {
+		return err
+	}
+	return c.steerReply(id, true)
 }
 
 func (c *streamSession) host(m object) error {
@@ -312,7 +393,15 @@ func (c *streamSession) host(m object) error {
 		return c.child.Encode(object{"type": "control_request", "request_id": id, "request": object{"subtype": "set_model", "model": model}})
 	case "session/prompt":
 		blocks := list(params["prompt"])
-		compact := obj(params["_meta"])["goddardCompact"] == true
+		meta := obj(params["_meta"])
+		compact := meta["goddardCompact"] == true
+		if note, ok := meta["goddardUserSteer"]; ok {
+			text, ok := note.(string)
+			if !ok || compact || len(blocks) != 0 || m["id"] == nil {
+				return errors.New("invalid provider steer")
+			}
+			return c.steer(m["id"], text)
+		}
 		if compact && (c.oc == nil || len(blocks) != 0) {
 			return errors.New("invalid provider compaction")
 		}

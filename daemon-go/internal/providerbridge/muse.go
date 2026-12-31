@@ -118,12 +118,18 @@ func (c *streamSession) museSwitch(id any, model, effort string) error {
 	return c.museCall("session/setModel", object{"model": object{"modelId": model}})
 }
 
-func (c *streamSession) musePrompt(text string) error {
-	p := object{"input": []object{{"type": "text", "text": text}}, "displayText": text, "ifBusy": "queue"}
+func (c *streamSession) museInput(text string) object {
+	p := object{"input": []object{{"type": "text", "text": text}}}
 	switch c.effort {
 	case "none", "minimal", "low", "medium", "high", "xhigh", "ultra":
 		p["reasoningEffort"] = c.effort
 	}
+	return p
+}
+
+func (c *streamSession) musePrompt(text string) error {
+	p := c.museInput(text)
+	p["displayText"], p["ifBusy"] = text, "queue"
 	s := c.muse
 	s.turn, s.started, s.queued = "", false, false
 	clear(s.items)
@@ -168,6 +174,9 @@ func (c *streamSession) museResponse(m object) error {
 		return nil
 	}
 	delete(s.calls, id)
+	if _, ok := c.steers[id]; ok {
+		return c.finishSteer(id, m)
+	}
 	if method == "turn/start" && (id != s.startID || c.prompt == nil) {
 		return nil
 	}

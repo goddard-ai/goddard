@@ -44,6 +44,10 @@ while True:
         send(id=req["id"]-1,result={"modelId":"stale"})
         send(id=req["id"],result={"modelId":"model-b","status":"completed"})
     elif method=="session.send":
+        if params.get("mode") == "immediate":
+            assert switched and params["prompt"] == "bridge note" and params["sessionId"] == session
+            send(id=req["id"],result={"messageId":"steered"})
+            continue
         assert switched == (params["prompt"]!="first")
         assert params["sessionId"]==session
         send(id=req["id"],result={"messageId":"sent"})

@@ -27,6 +27,9 @@ for n, line in enumerate(sys.stdin):
     send("assistant", message={"content":[{"type":"thinking","thinking":"Looking"},
         {"type":"tool_use","id":"read-fixture","name":"Read","input":{"file_path":"fixture.txt"}}],
         "stop_reason":"tool_use"})
+    if n == 0:
+        note = json.loads(next(sys.stdin))
+        assert note == {"type":"user","steer":True,"message":{"role":"user","content":[{"type":"text","text":"bridge note"}]}}
     send("user", message={"content":[{"type":"tool_result","tool_use_id":"read-fixture",
         "is_error":True,"content":"fixture missing"}]})
     send("assistant", message={"content":[{"type":"text","text":"done"}],

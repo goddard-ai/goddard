@@ -74,7 +74,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 			t.Error("request before subscription")
 		}
 		var p object
-		if r.Method == "POST" {
+		if r.Method == "POST" || r.Method == "PATCH" {
 			_ = json.NewDecoder(r.Body).Decode(&p)
 		}
 		if r.URL.Path == "/api/session" {
@@ -129,7 +129,19 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 				emit("session.compaction.failed", object{"error": object{"message": "fixture compaction rejected"}})
 			}
 			w.WriteHeader(204)
+		case base + "/inbox/queued":
+			if r.Method != "PATCH" || p["delivery"] != "steer" {
+				t.Error("missing inbox promotion")
+			}
+			w.WriteHeader(204)
 		case base + "/prompt":
+			if p["delivery"] == "steer" {
+				if !switched || p["text"] != "bridge note" {
+					t.Error("unexpected steer")
+				}
+				_ = json.NewEncoder(w).Encode(object{"data": object{"id": "queued", "sessionID": session, "delivery": "queue"}})
+				return
+			}
 			if switched != (p["text"] != "first") {
 				t.Error("model switch missing")
 			}

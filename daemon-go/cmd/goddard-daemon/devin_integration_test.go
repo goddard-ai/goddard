@@ -317,7 +317,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		Success bool
 		Summary string
 	}
-	steering := provider == "devin" || provider == "goose" || provider == "cursor" || provider == "antigravity" || provider == "kimi" || provider == "grok"
+	steering := provider != "fx" && provider != "droid"
 	var accepted []string
 	read := func() string {
 		t.Helper()
@@ -503,6 +503,15 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 					}
 					read()
 				}
+				if i == 1 {
+					send(map[string]any{"type": "steer", "prompt": "bridge note"})
+					for len(accepted) == 0 && finished == i {
+						read()
+					}
+					if finished != i || len(accepted) != 1 || accepted[0] != "bridge note" {
+						t.Fatalf("steer lost pending question: %v, finished=%d", accepted, finished)
+					}
+				}
 				if i == 0 {
 					send(map[string]any{"type": "respond", "requestId": permission, "optionId": "allow"})
 				} else if provider == "muse" && mode == "auto" {
@@ -554,8 +563,20 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": "vendor/model-b", "reasoningEffort": "high"}})
 			}
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
+			if i == 0 {
+				for !startedRead && finished == 0 {
+					read()
+				}
+				if !startedRead || finished != 0 {
+					t.Fatal("provider did not pause mid-turn")
+				}
+				send(map[string]any{"type": "steer", "prompt": "bridge note"})
+			}
 			for finished <= i {
 				read()
+			}
+			if i == 0 && (len(accepted) != 1 || accepted[0] != "bridge note") {
+				t.Fatalf("missing steer before turn settlement: %v", accepted)
 			}
 			if i < 2 && (!settlement.Success || tokens != 42 || !failedRead) {
 				t.Fatalf("provider stopped before settlement: %+v %d %v %s", settlement, tokens, failedRead, providerError)

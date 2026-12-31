@@ -70,6 +70,9 @@ for line in sys.stdin:
         assert p["mode"] == policy
     elif method == "session/setModel":
         model = p["model"]["modelId"]
+    elif method == "turn/steer":
+        assert p["expectedTurnId"] == "second" and p["input"] == [dict(type="text", text="bridge note")]
+        assert "ifBusy" not in p and p["reasoningEffort"] == "high"
     elif method == "turn/start":
         turn = p["displayText"]
         assert p["ifBusy"] == "queue" and p["input"] == [dict(type="text", text=turn)]

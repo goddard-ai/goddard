@@ -246,6 +246,30 @@ func (c *streamSession) openCodeSwitch(id any, model, effort string) error {
 	return c.reply(id, object{"modelId": model})
 }
 
+func (c *streamSession) openCodeSteer(id any, text string) error {
+	if c.oc.compacting {
+		return c.steerReply(id, false)
+	}
+	response, err := c.openCodePost("/prompt", object{"text": text, "delivery": "steer"})
+	if err != nil {
+		return c.steerReply(id, nil)
+	}
+	if response["data"] != nil {
+		inbox := obj(response["data"])
+		key := str(inbox["id"])
+		if inbox["sessionID"] != c.session || key == "" || key == "." || key == ".." {
+			return c.steerReply(id, nil)
+		}
+		if inbox["delivery"] != "steer" {
+			path := "/api/session/" + c.session + "/inbox/" + url.PathEscape(key)
+			if _, ok := c.oc.client.Request(http.MethodPatch, path, []byte(`{"delivery":"steer"}`), 4<<20); !ok {
+				return c.steerReply(id, nil)
+			}
+		}
+	}
+	return c.steerReply(id, true)
+}
+
 func (c *streamSession) openCodePrompt(prompt string) error {
 	response, err := c.openCodePost("/prompt", object{"text": prompt})
 	inbox := obj(response["data"])

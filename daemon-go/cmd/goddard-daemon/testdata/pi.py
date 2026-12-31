@@ -53,6 +53,10 @@ for line in sys.stdin:
     send("response",id=req["id"],command=cmd,success=True)
     send("agent_start")
     send("tool_execution_start",toolCallId="read-fixture",toolName="Read",args={"path":"fixture.txt"})
+    if req["message"] == "first":
+        note = json.loads(next(sys.stdin))
+        assert note["type"] == "steer" and note["id"] != req["id"] and note["message"] == "bridge note"
+        send("response", id=note["id"], command="steer", success=True)
     send("agent_end",isTerminal=False)
     if omp:
         data=json.dumps(dict(type="tool_execution_end",toolCallId="read-fixture",isError=True,result="fixture missing")).encode()

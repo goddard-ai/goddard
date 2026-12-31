@@ -85,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
             permission = "danger-full-access" if mode == "fullAccess" else "workspace-write"
             assert p["args"] == dict(agentId=session, line="/permission " + permission, images=[])
             result = dict(result=dict(kind="success"))
+        elif method == "session.prompt" and p["mode"] == "steer":
+            assert switched and p["sessionId"] == session and p["content"] == [dict(type="text", text="bridge note")]
         elif method == "session.prompt":
             assert p["sessionId"] == session and p["mode"] == "queue"
             prompt = p["content"][0]["text"]

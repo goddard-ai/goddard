@@ -740,7 +740,20 @@ impl AdapterHandle for AcpHandle {
                 };
                 if !matches!(
                     self.shared.provider,
-                    "devin" | "goose" | "cursor" | "antigravity" | "kimi" | "grok"
+                    "devin"
+                        | "goose"
+                        | "cursor"
+                        | "antigravity"
+                        | "kimi"
+                        | "grok"
+                        | "amp"
+                        | "claude"
+                        | "pi"
+                        | "ohMyPi"
+                        | "deepSeek"
+                        | "openCode"
+                        | "copilot"
+                        | "muse"
                 ) || delivery_id.is_nil()
                     || message.len() > 256 * 1024
                     || turn.id != *turn_id
@@ -1875,6 +1888,7 @@ async fn connection(
             }
             let initialized = connection.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(capabilities).client_info(Implementation::new("goddard-runtime", env!("CARGO_PKG_VERSION")))).block_task().await?;
             let caps = initialized.agent_capabilities;
+            let bridge_steer = caps.meta.as_ref().and_then(|m| m.get("goddardUserSteer")).and_then(Value::as_bool)==Some(true);
             let session = establish_session(&connection, cwd, shared.resume_session.as_deref(), caps.session_capabilities.resume.is_some(), caps.load_session).await?;
             if shared.provider=="cursor" && let Some(modes)=session.modes.as_ref()
                 && modes.current_mode_id.to_string().eq_ignore_ascii_case("plan")
@@ -1909,6 +1923,33 @@ async fn connection(
             while let Ok(command) = commands.recv().await {
                 if shared.stopping.load(Ordering::Acquire) || shared.overflow.load(Ordering::Acquire) { break; }
                 match command {
+                    Command::Prompt { turn_id, delivery_id, text, steer: Some(steer), .. }
+                        if matches!(shared.provider, "claude" | "amp" | "pi" | "ohMyPi" | "deepSeek" | "openCode" | "copilot" | "muse") => {
+                        let state = shared.state.lock().unwrap();
+                        if !bridge_steer || state.turn.as_ref().is_none_or(|t| t.id != turn_id || t.delivery != delivery_id || t.cancel_requested) {
+                            let _ = steer.registered.try_send(false);
+                            continue;
+                        }
+                        // Older bridges must never interpret a steer as a new prompt.
+                        let mut meta = serde_json::Map::new();
+                        meta.insert("goddardUserSteer".into(), Value::String(text.clone()));
+                        let request = PromptRequest::new(session_id.clone(), vec![]).meta(meta);
+                        let callback = shared.clone();
+                        connection.send_request(request).on_receiving_result(async move |result| {
+                            let Some(accepted) = result.ok().and_then(|r| r.meta)
+                                .and_then(|m| m.get("goddardSteerAccepted").and_then(Value::as_bool)) else {
+                                return Ok(());
+                            };
+                            let _state = callback.state.lock().unwrap();
+                            if accepted {
+                                callback.emit(ProviderEvent::UserSteerAccepted { turn_id, delivery_id:steer.delivery, message:text, hidden:steer.hidden });
+                            }
+                            if !callback.overflow.load(Ordering::Acquire) {
+                                let _ = steer.registered.try_send(accepted);
+                            }
+                            Ok(())
+                        })?;
+                    }
                     Command::Prompt { turn_id, delivery_id, text, compact, steer } => {
                         let kimi_session = (shared.provider == "kimi").then(|| session_id.to_string());
                         let wire = if let Some(native) = kimi_session {

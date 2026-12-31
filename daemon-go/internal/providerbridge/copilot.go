@@ -180,6 +180,9 @@ func (c *streamSession) copilotResponse(m object) error {
 		return nil
 	}
 	delete(s.calls, id)
+	if _, ok := c.steers[id]; ok {
+		return c.finishSteer(id, m)
+	}
 	if method == "session.send" && (id != s.sendID || c.prompt == nil) {
 		return nil
 	}
