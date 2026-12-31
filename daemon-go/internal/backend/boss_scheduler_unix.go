@@ -82,6 +82,10 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 
 func (b *StableRuntimeBackend) prepareBossCandidate(cfg BossSchedulerConfig) func(context.Context, boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
 	return func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
+		// Keep a paused ticket queued without reserving resources.
+		if err := b.MemoryRecovery.CheckAdmission(candidate.SessionID); err != nil {
+			return nil, nil
+		}
 		binary, chain, err := cfg.Select(ctx, candidate)
 		if err != nil {
 			return nil, err

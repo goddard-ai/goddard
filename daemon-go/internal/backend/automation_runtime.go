@@ -18,6 +18,9 @@ import (
 // holding its route while verifying the task is idle and still matches.
 func (b *StableRuntimeBackend) DispatchExistingAutomation(ctx context.Context, run storage.ExistingAutomationRun, resolve func(context.Context, string) (string, error)) error {
 	task := run.SessionID
+	if err := b.MemoryRecovery.CheckAdmission(task); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()

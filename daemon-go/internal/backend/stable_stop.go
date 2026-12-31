@@ -50,6 +50,7 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
+	MemoryRecovery       *storage.MemoryRecovery
 	Maps                 *ProjectMaps
 	localPromptWake      chan localPromptWake
 	createAgentTask      *agentTaskCreator
@@ -352,6 +353,11 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 	}
 	if agent != "" {
 		return nil, errors.New("an agent credential may only run agent commands")
+	}
+	if kind == "prompt" || kind == "steer" || kind == "promptWithConfiguration" {
+		if err := b.MemoryRecovery.CheckAdmission(request.SessionID); err != nil {
+			return nil, err
+		}
 	}
 	if b.Hub == nil {
 		return nil, errors.New("stable stop backend is unavailable")

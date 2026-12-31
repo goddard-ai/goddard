@@ -325,9 +325,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	settings.PlanProviders = probe
 	workspaceFiles.CommandProbe = probe
+	memory, err := storage.OpenMemoryRecovery(state.Owner.Root())
+	if err != nil {
+		return fmt.Errorf("load memory recovery: %w", err)
+	}
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
+	memory.WatchPressure(runtimeCtx)
 	runtime := &backend.StableRuntimeBackend{
-		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
+		MemoryRecovery: memory,
+		Hub:            hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
 		Scratch: scratch, Plans: plans, AgentAskEnabled: toolsEnabled,
 		Maps: &backend.ProjectMaps{DB: state.DB, Settings: settings},
 	}

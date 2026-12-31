@@ -179,6 +179,9 @@ func (b *StableRuntimeBackend) handleStart(ctx context.Context, request transpor
 			opts.BossCoordinator = true
 		}
 	}
+	if err = b.MemoryRecovery.UserResume(request.SessionID); err != nil {
+		return nil, err
+	}
 	return b.startRuntime(ctx, request.SessionID, request.RuntimeID, opts, false)
 }
 
@@ -230,6 +233,9 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	}
 	runtime, err := wireuuid.Normalize(runtimeID)
 	if err != nil {
+		return nil, err
+	}
+	if err := b.MemoryRecovery.CheckAdmission(task); err != nil {
 		return nil, err
 	}
 	if err := b.ensureSessionNotRemoved(task); err != nil {

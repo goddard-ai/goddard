@@ -43,6 +43,16 @@ func TestCandidateRecoversActiveProviderAfterCrash(t *testing.T) {
 func testCandidate(t *testing.T, host string) {
 	t.Helper()
 	root, projectDir := t.TempDir(), t.TempDir()
+	const task = "20000000-0000-4000-8000-000000000014"
+	recovery := filepath.Join(root, "memory-guard", "recovery.json")
+	if host != "" {
+		if err := os.Mkdir(filepath.Dir(recovery), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(recovery, []byte(`{"`+task+`":{"paused":true,"restarted":true}}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -229,7 +239,7 @@ func testCandidate(t *testing.T, host string) {
 	}
 	checkStats(false)
 	const project = "20000000-0000-4000-8000-000000000013"
-	const task = "20000000-0000-4000-8000-000000000014"
+
 	const request = "20000000-0000-4000-8000-000000000015"
 	save := map[string]any{
 		"type": "saveTaskState", "liveSessionIds": []string{},
@@ -343,6 +353,7 @@ func testCandidate(t *testing.T, host string) {
 			})
 			send("21000000-0000-4000-8000-000000000005", save)
 		}
+		sendChecking("task paused by the memory guard; continue it explicitly after reviewing its interrupted work", "21000000-0000-4000-8000-000000000958", map[string]any{"type": "steer", "prompt": "held"})
 		sendChecking("the runtime host has no adapter for this provider", "21000000-0000-4000-8000-000000000118", map[string]any{
 			"type": "start", "options": map[string]any{"provider": "claude", "mode": "ask", "cwd": projectDir, "binary": "fixture", "computerUseEnabled": false},
 		})
@@ -403,6 +414,9 @@ func testCandidate(t *testing.T, host string) {
 		unavailable := send("21000000-0000-4000-8000-000000000013", map[string]any{"type": "agentComputerUseRun", "request": map[string]any{"url": "https://example.invalid", "goal": "fixture"}})
 		if !strings.Contains(string(unavailable), `"reason":"computer_use_disabled"`) {
 			t.Fatalf("disabled computer use: %s", unavailable)
+		}
+		if raw, err := os.ReadFile(recovery); err != nil || !bytes.Contains(raw, []byte(`"paused":false`)) || !bytes.Contains(raw, []byte(`"restarted":true`)) {
+			t.Fatal("human start did not release the saved pause", err)
 		}
 		startCommand := map[string]any{
 			"type": "start", "options": map[string]any{

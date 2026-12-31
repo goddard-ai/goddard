@@ -575,6 +575,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			defer release()
+			if caller == "" && !retryPlan {
+				if err = runtime.MemoryRecovery.UserResume(task); err != nil {
+					return err
+				}
+			}
 			stale, err := gate.ResumeEmployee(ctx, db, caller, task, retryPlan)
 			if err != nil {
 				return err
@@ -1256,6 +1261,9 @@ func BossStartNow(ctx context.Context, db *sql.DB, runtime *backend.StableRuntim
 	result, err = BossSummonView(raw, task)
 	lease.Close()
 	if flagged {
+		if err := runtime.MemoryRecovery.UserResume(task); err != nil {
+			return result, err
+		}
 		wake()
 	}
 	return result, err
