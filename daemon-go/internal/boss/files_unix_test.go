@@ -135,3 +135,49 @@ func TestBossFilePreview(t *testing.T) {
 	latest["content"] = "altered"
 	check(plan, "", "")
 }
+
+func TestMigratePlanDocuments(t *testing.T) {
+	root := t.TempDir()
+	files := filepath.Join(root, "boss/files")
+	legacy := filepath.Join(files, "memory/plans")
+	plans := filepath.Join(files, "plans")
+	put := func(dir, name, body string) {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(dir, name, want string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil || string(raw) != want {
+			t.Fatal(name, string(raw), err)
+		}
+	}
+	put(legacy, "deep/a.md", "current")
+	MigratePlanDocuments(root)
+	check(plans, "deep/a.md", "current")
+	if _, err := os.Lstat(legacy); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	put(legacy, "deep/a.md", "older")
+	put(legacy, "deep/b.md", "missing")
+	put(legacy, "escape/c.md", "private")
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(plans, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	MigratePlanDocuments(root)
+	MigratePlanDocuments(root)
+	check(plans, "deep/a.md", "current")
+	check(legacy, "deep/a.md", "older")
+	check(plans, "deep/b.md", "missing")
+	check(legacy, "escape/c.md", "private")
+	if _, err := os.Lstat(filepath.Join(outside, "c.md")); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}

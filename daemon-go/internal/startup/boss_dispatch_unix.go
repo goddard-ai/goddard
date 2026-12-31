@@ -60,6 +60,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	err = lease.ImportLegacyRoster(ctx, conn, filepath.Join(owner.Root(), "boss"))
 	err = errors.Join(err, conn.Close())
+	if err == nil {
+		boss.MigratePlanDocuments(owner.Root())
+	}
 	lease.Close()
 	if err != nil {
 		return nil, fmt.Errorf("import Boss roster: %w", err)
