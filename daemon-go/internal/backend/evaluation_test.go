@@ -139,3 +139,26 @@ func TestEvaluationFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluationInstructionCandidate(t *testing.T) {
+	b := evaluationFixture(t, `{"eval":{"backend":"typeSafe"}}`)
+	for _, value := range []string{"0.84", "0.85", "1.0"} {
+		b.evalTransport = evalTransportFunc(func(req *http.Request) (*http.Response, error) {
+			var body struct {
+				State     struct{ HumanMessage string }
+				Questions evalItems
+			}
+			if json.NewDecoder(req.Body).Decode(&body) != nil || body.State.HumanMessage != "fixture" || body.Questions["pin"]["type"] != "noul" {
+				t.Fatal("wrong instruction question")
+			}
+			return evalReply(200, `{"model":"jev","answers":{"pin":{"type":"noul","noul":`+value+`}},"usage":{"input_tokens":4,"output_tokens":1}}`)
+		})
+		if b.InstructionCandidate(t.Context(), "fixture") != (value != "0.84") {
+			t.Fatal(value)
+		}
+	}
+	data, err := os.ReadFile(b.EvalLogPath)
+	if err != nil || strings.Count(string(data), "boss-instruction-pins") != 3 {
+		t.Fatal("missing evaluation feature", err)
+	}
+}

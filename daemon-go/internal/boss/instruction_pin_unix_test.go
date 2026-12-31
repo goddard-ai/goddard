@@ -3,6 +3,7 @@
 package boss
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -99,11 +100,42 @@ func TestBossInstructionPins(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "UPDATE messages SET sent_by_task=NULL WHERE id=?", message); err != nil {
 		t.Fatal(err)
 	}
+	// A classification arriving after the original message disappears
+	// must not restore it as a candidate.
+	late := func(ctx context.Context, _ string) bool {
+		if _, err := db.ExecContext(ctx, "UPDATE messages SET hidden=1 WHERE id=?", message); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+	if err = gate.CaptureInstructionCandidate(ctx, db, coordinator, message, quote, late); err == nil {
+		t.Fatal("accepted hidden source")
+	}
+	if len(call("", map[string]any{"type": "list"}, true)) != 0 {
+		t.Fatal("hidden source restored")
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE messages SET hidden=0 WHERE id=?", message); err != nil {
+		t.Fatal(err)
+	}
+	classify := func(context.Context, string) bool { return true }
+	if err = gate.CaptureInstructionCandidate(ctx, db, coordinator, message, quote, classify); err != nil {
+		t.Fatal(err)
+	}
+	if err = gate.CaptureInstructionCandidate(ctx, db, coordinator, message, quote, classify); err != nil {
+		t.Fatal(err)
+	}
+	candidates := call("", map[string]any{"type": "list"}, true)
+	if len(candidates) != 1 || candidates[0].State != "candidate" || candidates[0].RetireWhen != "" {
+		t.Fatal("unreviewed suggestion became active")
+	}
 	created := call(coordinator, pin, true)[0]
+	if created.ID != candidates[0].ID || created.State != "active" {
+		t.Fatal("did not promote suggestion")
+	}
 	if !created.Source.QuoteTruncated || !strings.HasSuffix(created.Source.Quote, " […]") || created.Instruction != "Keep fixture" {
 		t.Fatal("bad source")
 	}
-	if replay := call(coordinator, pin, true)[0]; replay.ID != created.ID || replay.Revision != 1 {
+	if replay := call(coordinator, pin, true)[0]; replay.ID != created.ID || replay.Revision != 2 {
 		t.Fatal("pin was duplicated")
 	}
 	if _, err = db.ExecContext(ctx, "DELETE FROM messages WHERE id=?", message); err != nil {
@@ -112,31 +144,39 @@ func TestBossInstructionPins(t *testing.T) {
 	if show := call("", map[string]any{"type": "show", "id": created.ID}, true)[0]; show.Source.Quote != quote || show.Source.QuoteTruncated {
 		t.Fatal("full quote lost")
 	}
-	edit := map[string]any{"type": "edit", "id": created.ID, "expectedRevision": 1, "instruction": "new", "retireWhen": "done"}
+	edit := map[string]any{"type": "edit", "id": created.ID, "expectedRevision": 2, "instruction": "new", "retireWhen": "done"}
 	edit["projectId"] = employee
 	call("", edit, false)
 	delete(edit, "projectId")
 	edit["retireOn"] = map[string]any{"type": "outcomeCompleted", "outcomeId": employee}
 	call("", edit, false)
 	delete(edit, "retireOn")
-	if updated := call("", edit, true)[0]; updated.Revision != 2 || updated.Instruction != "new" {
+	if updated := call("", edit, true)[0]; updated.Revision != 3 || updated.Instruction != "new" {
 		t.Fatal(updated)
 	}
 	call("", edit, false)
-	retire := map[string]any{"type": "retire", "id": created.ID, "expectedRevision": 2, "evidence": "done", "supersededBy": created.ID}
+	retire := map[string]any{"type": "retire", "id": created.ID, "expectedRevision": 3, "evidence": "done", "supersededBy": created.ID}
 	call("", retire, false)
 	delete(retire, "supersededBy")
 	for range 2 {
-		if final := call("", retire, true)[0]; final.State != "retired" || final.Revision != 3 {
+		if final := call("", retire, true)[0]; final.State != "retired" || final.Revision != 4 {
 			t.Fatal(final)
 		}
 	}
-	edit["expectedRevision"] = 3
+	edit["expectedRevision"] = 4
 	call("", edit, false)
 	if len(call("", map[string]any{"type": "list"}, true)) != 0 || len(call("", map[string]any{"type": "list", "includeRetired": true}, true)) != 1 {
 		t.Fatal("retired listing")
 	}
 	for i := range 4 {
 		call("", map[string]any{"type": "pin", "instruction": strings.Repeat("界", 2000), "retireWhen": "done"}, i < 3)
+	}
+}
+
+func TestBossInstructionHints(t *testing.T) {
+	for prompt, want := range map[string]bool{"Please wait until release": true, "Always keep this": true, "> Never touch this": false, "~~~go\nnever do this\n~~~": false, "just do this once": false} {
+		if candidateHint(prompt) != want {
+			t.Fatal(prompt)
+		}
 	}
 }

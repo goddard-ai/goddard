@@ -581,6 +581,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if runtime.Start == nil {
 			return errors.New("Boss dispatch requires the stable runtime host")
 		}
+		runtime.Start.ClassifyInstruction = settings.InstructionCandidate
 		stop, err := startBoss(runtimeCtx, state, runtime, probe, home, *bossAgentHelper, readSettings, stderr)
 		if err != nil {
 			return err

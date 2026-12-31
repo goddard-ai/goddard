@@ -191,6 +191,9 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		event := transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}
 		if authorize != nil && !parsed.prompt.Hidden && !stopped {
 			b.Hub.EmitBossPrompt(task, runtime, event, transport.SubscriptionFromContext(ctx))
+			if parsed.prompt.SentByTask == nil && b.Start.CaptureInstruction != nil {
+				b.Start.CaptureInstruction(task, parsed.prompt.MessageID, parsed.prompt.Message)
+			}
 		} else {
 			b.Hub.Emit(task, runtime, event, true)
 		}

@@ -240,3 +240,21 @@ func (b *CandidateSettingsBackend) evalOnce(ctx context.Context, cfg storage.Eva
 	result.Latency = elapsed.Milliseconds()
 	return result, nil
 }
+
+// InstructionCandidate asks Jev only when the deterministic hint missed.
+// A positive answer creates a review candidate, never an active instruction.
+func (b *CandidateSettingsBackend) InstructionCandidate(ctx context.Context, prompt string) bool {
+	cfg, err := b.evalConfig(ctx, nil)
+	if err != nil {
+		return false
+	}
+	state, _ := json.Marshal(map[string]string{"humanMessage": prompt})
+	call := evalCall{feature: "boss-instruction-pins", seconds: defaultEvalSeconds, state: state, questions: evalItems{"pin": {"type": "noul", "instructions": "Does the human message directly impose an ongoing user obligation or restriction that must remain visible over multiple future turns or a session rotation? Consider temporary holds and instructions with release conditions. Ordinary one-off tasks, questions, quoted material, pasted code, and annotations quoting someone else's proposal are not obligations. Only propose a review candidate; never infer that its condition is already satisfied."}}}
+	result, err := b.evaluateConfigured(ctx, cfg, call, false)
+	if err != nil {
+		return false
+	}
+	answer := result.Answers["pin"]
+	score, ok := answer["noul"].(float64)
+	return ok && answer["type"] == "noul" && score >= 0.85 && score <= 1
+}

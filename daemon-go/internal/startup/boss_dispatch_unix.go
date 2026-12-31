@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
@@ -891,12 +892,50 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		NextCheck: func(context.Context) time.Duration { return time.Second },
 		Report:    func(err error) { fmt.Fprintln(stderr, "Boss scheduler:", err) },
 	}
+	// The notification runs after the transcript commit and may still hold
+	// the Boss lease. Capture off that path and join all work on shutdown.
+	var captureMu sync.Mutex
+	var captures sync.WaitGroup
+	slots := make(chan struct{}, 32)
+	runtime.Start.CaptureInstruction = func(task, message, text string) {
+		captureMu.Lock()
+		defer captureMu.Unlock()
+		if workerCtx.Err() != nil {
+			return
+		}
+		select {
+		case slots <- struct{}{}:
+		default:
+			return
+		}
+		leave, err := runtime.IdleGate.Enter()
+		if err != nil {
+			<-slots
+			return
+		}
+		captures.Add(1)
+		go func() {
+			defer captures.Done()
+			defer leave()
+			defer func() { <-slots }()
+			err := gate.CaptureInstructionCandidate(workerCtx, db, task, message, text, runtime.Start.ClassifyInstruction)
+			if err != nil && workerCtx.Err() == nil {
+				fmt.Fprintln(stderr, "Boss instruction candidate:", err)
+			}
+		}()
+	}
 	worker, err = runtime.StartBossDispatchScheduler(workerCtx, scheduler)
 	if err != nil {
 		stop()
 		return nil, err
 	}
-	return func() { stop(); <-worker.Done() }, nil
+	return func() {
+		captureMu.Lock()
+		stop()
+		captureMu.Unlock()
+		captures.Wait()
+		<-worker.Done()
+	}, nil
 }
 
 func BossStartNow(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, wake func(), caller, task string) (backend.BossSummonResult, error) {

@@ -90,6 +90,7 @@ func testCandidate(t *testing.T, host string) {
             notice('item/agentMessage/delta',{'threadId':thread,'turnId':turn,'delta':'cold blocker received' if 'cold-fixture-blocker' in text else 'blocker received'})
             notice('turn/completed',{'threadId':thread,'turn':{'id':turn,'status':'completed'}})
         elif text=='oversize':`, 1))
+		script = []byte(strings.Replace(string(script), "elif text=='abandon':", "elif text in ('abandon', 'Always preserve fixture notes until review'):", 1))
 		if err := os.WriteFile(provider, script, 0700); err != nil {
 			t.Fatal(err)
 		}
@@ -840,14 +841,14 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Boss employee was not settled: %s, %v", snapshot, err)
 		}
 		send("20000000-0000-4000-8000-000000000041", map[string]any{
-			"type": "promptWithConfiguration", "prompt": "abandon",
+			"type": "promptWithConfiguration", "prompt": "Always preserve fixture notes until review",
 			"configuration": map[string]any{"provider": "codex", "options": map[string]any{"mode": "ask", "model": "fixture-updated"}},
 			"turnId":        "20000000-0000-4000-8000-000000000042", "messageId": "20000000-0000-4000-8000-000000000043",
 		}, firstChat)
 		waitOutput(firstChat, "abandoned")
 		var humanPrompt string
 		err = db.QueryRowContext(ctx, `SELECT content FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, firstChat).Scan(&humanPrompt)
-		if err != nil || humanPrompt != "abandon" {
+		if err != nil || humanPrompt != "Always preserve fixture notes until review" {
 			t.Fatalf("Boss transcript did not preserve the original human prompt: content=%q, err=%v", humanPrompt, err)
 		}
 		bossReceived, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl"))
@@ -876,7 +877,7 @@ func testCandidate(t *testing.T, host string) {
 			if call.Method == "turn/start" && call.Params.Model == "fixture-updated" {
 				configuredTurns++
 				if len(call.Params.Input) != 1 || !strings.Contains(call.Params.Input[0].Text, "<boss-persona>\n") ||
-					!strings.HasSuffix(call.Params.Input[0].Text, "</boss-persona>\n\nabandon") {
+					!strings.HasSuffix(call.Params.Input[0].Text, "</boss-persona>\n\nAlways preserve fixture notes until review") {
 					t.Fatal("provider input is missing the Boss persona or the human prompt")
 				}
 				input := call.Params.Input[0].Text
@@ -894,10 +895,32 @@ func testCandidate(t *testing.T, host string) {
 		}
 
 		if helper != "" {
+			var candidateID string
+			deadline := time.Now().Add(5 * time.Second)
+			for candidateID == "" {
+				raw, _, err := boss.ReadSnapshot(ctx, db)
+				var state struct {
+					InstructionPins []struct{ ID, State, Instruction string }
+				}
+				if err != nil || json.Unmarshal(raw, &state) != nil {
+					t.Fatal("cannot load instruction candidates", err)
+				}
+				for _, item := range state.InstructionPins {
+					if item.State == "candidate" && item.Instruction == humanPrompt {
+						candidateID = item.ID
+					}
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("human instruction was not proposed for review")
+				}
+				if candidateID == "" {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
 			pin := exec.CommandContext(ctx, helper, "boss", "instructions", "pin", "--text", "Preserve fixture notes", "--retire-when", "After review", "--source-session", firstChat, "--source-message", "20000000-0000-4000-8000-000000000043", "--output", "json")
 			pin.Dir = bossWorkspace
 			pin.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "GODDARD_TASK_ID=" + firstChat, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "boss", "agent-ingress", firstChat, "ingress.json")}
-			if out, err := pin.CombinedOutput(); err != nil || !strings.Contains(string(out), "Preserve fixture notes") || !strings.Contains(string(out), "abandon") {
+			if out, err := pin.CombinedOutput(); err != nil || !strings.Contains(string(out), candidateID) || !strings.Contains(string(out), "Preserve fixture notes") || !strings.Contains(string(out), "Always preserve fixture notes until review") {
 				t.Fatalf("scoped instruction pin: %v %s", err, out)
 			}
 		}
