@@ -399,7 +399,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, panelShortcutAvailable, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
-import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
+import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, GitPanelToggle, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
@@ -3536,7 +3536,7 @@ function DesktopWorkspace() {
       const standalone = remote ? standaloneScope(remote) : daemonIdentity
       let target = { daemon: standalone, cwd: ambientGit.cwd }
       if (ambientGit.pane) {
-        if (!terminalGitRoot || terminalGitRoot.client !== client || terminalGitRoot.scope !== scope ||
+        if (!terminalGitRoot?.root || terminalGitRoot.client !== client || terminalGitRoot.scope !== scope ||
             !terminalGitRoot.current() || ambientProject === null ||
             (ambientProject && (ambientOwner.state !== 'ready' || !ambientOwner.current()))) return null
         try {
@@ -7047,6 +7047,7 @@ function DesktopWorkspace() {
     if (!ambientHost) return undefined
     if (!terminalGitRoot || terminalGitRoot.client !== ambientClient ||
         terminalGitRoot.scope !== ambientGit?.scope || !terminalGitRoot.current()) return null
+    if (!terminalGitRoot.root) return undefined
     const host = remoteWorkspace?.remotes.state.hosts[ambientHost.hostId]
     const catalog = host?.catalog
     if (host?.phase !== 'connected' || !catalog || !('type' in catalog)) return null
@@ -7060,6 +7061,45 @@ function DesktopWorkspace() {
     ambientProject && terminalGitRoot ? JSON.stringify([ambientProject, terminalGitRoot.root]) : null,
     ambientOwnerScope,
   )
+  const terminalGitAvailable = desktopPreferences.gitPanel && !!selectedTerminalId && !githubPageOpen && !projectFile &&
+    !!ambientGit?.pane && !!terminalGitRoot && terminalGitRoot.client === ambientClient &&
+    terminalGitRoot.scope === ambientGit.scope && terminalGitRoot.current() &&
+    ambientProject !== null && (!ambientProject || (ambientOwner.state === 'ready' && ambientOwner.current()))
+  const standaloneGit = ambientHost ? standaloneScope(ambientHost) : daemonIdentity
+  const [terminalPanelTarget, setTerminalPanelTarget] = useState<{
+    visit: TerminalGitRoot; project?: string; daemon: string; cwd: string
+  } | null>(null)
+  useEffect(() => {
+    if (!terminalGitAvailable || taskPanel !== 'git' || !terminalGitRoot || !ambientGit?.pane ||
+        ambientProject === null) {
+      setTerminalPanelTarget(null)
+      return
+    }
+    try {
+      // Only a confirmed non-repository may use the shell directory for the empty panel.
+      const target = terminalGitRoot.root
+        ? terminalGitTarget(localStorage, standaloneGit, ambientGit.cwd, terminalGitRoot.root, ambientProject)
+        : { daemon: standaloneGit, cwd: ambientGit.cwd }
+      if (!target) throw new Error()
+      setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject })
+    } catch {
+      setTerminalPanelTarget(null)
+      setMode(null)
+      setWorkspaceError('Another Git operation needs attention.')
+    }
+  }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit])
+  const terminalPanel = terminalGitAvailable && taskPanel === 'git' && terminalPanelTarget &&
+    terminalPanelTarget.visit === terminalGitRoot && terminalPanelTarget.project === ambientProject
+    ? terminalPanelTarget : null
+  useEffect(() => {
+    if (!terminalPanel || !panelShortcutFocus.current) return
+    // A later cd or split change must not take focus from the shell.
+    panelShortcutFocus.current = null
+    taskPanelElement()?.focus()
+  }, [terminalPanel])
+  function focusStandaloneTerminal() {
+    if (ambientGit?.pane) terminalActions.current.get(ambientGit.pane)?.restoreFocus()
+  }
   const split = frames.size > 1
   // Imported sidebar records do not own a PTY until first shown. Once
   // mounted, keep the shell alive while another surface is selected.
@@ -7618,7 +7658,7 @@ function DesktopWorkspace() {
       if (action === 'sync-branch') return openSync()
       return routeSaveShortcut(openSync, { plan: planVisible, terminal: !!terminalId, report: pushNotice })
     }
-    if (panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length))
+    if (panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable || (action === 'git' && terminalGitAvailable), pageTabs.length))
       toggleTaskPanel(action)
   }
 
@@ -7642,7 +7682,8 @@ function DesktopWorkspace() {
     if (taskPanel === next || (next === 'right' && (activeTab || rightPanelOpen(taskPanel)))) {
       if (focused) {
         const previous = panelShortcutFocus.current?.previous
-        if (previous && document.body?.contains(previous)) previous.focus()
+        if (selectedTerminalId) focusStandaloneTerminal()
+        else if (previous && document.body?.contains(previous)) previous.focus()
         else if (remoteSelected) remoteFocus.current?.()
         else if (selectedTask) setComposerFocus((current) => ({
           taskId: selectedTask.id,
@@ -7897,7 +7938,7 @@ function DesktopWorkspace() {
     panelShortcutAvailable('right', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
     () => workspaceShortcut('right'))
   useDesktopMenuCommand('gitPanel', viewAvailable &&
-    panelShortcutAvailable('git', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
+    panelShortcutAvailable('git', desktopPreferences.gitPanel, taskPanelAvailable || terminalGitAvailable, pageTabs.length),
     () => workspaceShortcut('git'))
   useDesktopMenuCommand('focusComposer', menuAvailable && !commandPaletteOpen &&
     !selectedTerminalId && !githubPageOpen && !!(remoteSelected || selectedTask), focusComposerCommand)
@@ -7939,7 +7980,10 @@ function DesktopWorkspace() {
       case 'main':
         if (selectedTerminalId) requestCloseGroup(selectedTerminalId)
         return
-      case 'hide': setMode(null); break
+      case 'hide':
+        setMode(null)
+        if (selectedTerminalId) return focusStandaloneTerminal()
+        break
       case 'tab':
         if (!selectedTab || selectedTab.kind === 'plan') return
         if (pinnedBossTab(selectedTab)) { setMode(null); break }
@@ -9558,9 +9602,11 @@ function DesktopWorkspace() {
       ))}
       <FrameRateProvider enabled={fpsVisible && !rightVisible && !taskPanel}>
       <TaskOrCommit
-        checkout={{ client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
+        checkout={terminalPanel && ambientGit?.pane
+          ? { client: terminalPanel.visit.client, cwd: terminalPanel.cwd, taskId: 'terminal:' + ambientGit.pane }
+          : { client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
-        focusTask={focusPanelTask}
+        focusTask={selectedTerminalId ? focusStandaloneTerminal : focusPanelTask}
         panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !backgroundVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
           ? <><FpsCounter /><TaskPanelToggles panel={null} toggle={toggleTaskPanel} /></> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
@@ -9803,6 +9849,9 @@ function DesktopWorkspace() {
                 ) : (
                   terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
                   terminal.shell.workingDirectory
+                )}
+                {terminalGitAvailable && ambientGit?.pane === terminal.id && (
+                  <GitPanelToggle open={taskPanel === 'git'} toggle={() => toggleTaskPanel('git')} />
                 )}
                 {selectedTerminalId && !split && terminalIsVisible(terminal) && <><FpsCounter />{paneMenu(terminal)}</>}
               </header>
@@ -11036,6 +11085,34 @@ function DesktopWorkspace() {
             onClose={closeWorkspacePanel}
           />
         </DesktopSidePanel>
+      )}
+      {terminalPanel && ambientGit?.pane && (
+        <GitPanel
+          key={JSON.stringify([terminalPanel.daemon, terminalPanel.cwd, terminalPanel.visit.root, ambientGit.scope])}
+          client={terminalPanel.visit.client}
+          cwd={terminalPanel.cwd}
+          daemon={terminalPanel.daemon}
+          base={null}
+          task={null}
+          terminal={{ pane: ambientGit.pane, verifyRoot: terminalPanel.visit.verifyRoot }}
+          checkoutCurrent={() => terminalPanel.visit.current() && ambientGitRef.current === ambientGit.scope &&
+            (ambientHost ? terminalHosts.client(ambientHost) : connectedClientRef.current) === terminalPanel.visit.client &&
+            readAmbientProject() === terminalPanel.project && (!terminalPanel.project || ambientOwner.current())}
+          treeScope={ambientHost ? ambientOwnerScope : selectionScope}
+          remoteRecoveryScope={ambientHost
+            ? terminalPanel.project === terminalPanel.daemon ? ambientOwnerScope ?? undefined : standaloneGit
+            : undefined}
+          rightPanel={false}
+          onBackgroundWarning={reportGitWarning}
+          onWorkspaceChanged={() => {
+            if (ambientHost) void remoteWorkspace?.remotes.connect(ambientHost.hostId).catch(() => {})
+            else refreshWorkspace.current?.()
+          }}
+          onClose={() => {
+            setMode(null)
+            focusStandaloneTerminal()
+          }}
+        />
       )}
       {!githubPageOpen && !projectFile && !bossDocument && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel

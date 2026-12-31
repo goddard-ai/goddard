@@ -95,7 +95,6 @@ type GitPanelProps = {
   treeScope?: string | null
   treeOwner?: string
   remoteRecoveryScope?: string
-  task: AgentSession
   openFile?: { id: string; target: GitFileTarget; finder?: boolean } | null
   rightPanel: boolean
   initialFiles?: boolean
@@ -105,10 +104,17 @@ type GitPanelProps = {
   onFileOpenConsumed?: () => void
   onBackgroundWarning: (message: string) => void
   onWorkspaceChanged: () => void
-  onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
   fileAnnotations?: FileAnnotations
   onClose: () => void
-}
+} & ({
+  task: AgentSession
+  terminal?: never
+  onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
+} | {
+  task: null
+  terminal: { pane: string; verifyRoot: () => Promise<boolean> }
+  onResolveConflict?: never
+})
 
 // Only a newly opened panel waits. The initiating panel keeps its draft and progress UI.
 export function GitPanel(props: GitPanelProps) {
@@ -125,7 +131,7 @@ export function GitPanel(props: GitPanelProps) {
       active = false
     }
   }, [waiting, checkout])
-  const focusScope = JSON.stringify([checkout, props.task.id])
+  const focusScope = JSON.stringify([checkout, props.task ? props.task.id : `terminal:${props.terminal.pane}`])
   const focus = useTaskPanelHandoff(focusScope, !!waiting)
   if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} enabled={enabled} />
   if (!enabled && !props.rightPanel) return null
@@ -169,6 +175,7 @@ function ReadyGitPanel({
   treeOwner = treeScope ?? daemon,
   remoteRecoveryScope,
   task,
+  terminal,
   openFile,
   rightPanel,
   initialFiles,
@@ -184,7 +191,10 @@ function ReadyGitPanel({
 }: GitPanelProps & { checkout: string; enabled: boolean }) {
   const locale = useContext(DesktopLanguage)
   const { view, dispatch, dismiss, historySearch } = useCommitOverview()
-  const overview = commitForCheckout(view, { client, cwd, taskId: task.id })
+  // Terminal IDs scope panel state only. Daemon task fields stay absent.
+  const surfaceId = task ? task.id : `terminal:${terminal.pane}`
+  const verifyRoot = terminal?.verifyRoot
+  const overview = commitForCheckout(view, { client, cwd, taskId: surfaceId })
   const treeState = overview && commitDisplay(overview)
   const [baseline, setBaseline] = useState<CommitBaseline | null>(null)
   const snapshot = baseline?.reviewed ?? null
@@ -216,8 +226,8 @@ function ReadyGitPanel({
     setRevision((value) => value + 1)
   }, [reader, enabled])
   useLayoutEffect(
-    () => subscribeWorkspaceInvalidation(client, task.id, refreshPanel, cwd),
-    [client, task.id, refreshPanel, cwd],
+    () => subscribeWorkspaceInvalidation(client, surfaceId, refreshPanel, cwd),
+    [client, surfaceId, refreshPanel, cwd],
   )
   const [pending, setPending] = useState(false)
   const [landingVersion, setLandingVersion] = useState(0)
@@ -232,8 +242,12 @@ function ReadyGitPanel({
     panelScope.current.daemon === daemon &&
     (checkoutCurrent?.() ?? true)
   const activeCheckout = () => mounted.current && ownsCheckout()
-  const incognito = useRef(Boolean(task.incognito))
-  incognito.current = Boolean(task.incognito)
+  async function checkTerminalRoot() {
+    if (verifyRoot && (!(await verifyRoot()) || !activeCheckout()))
+      throw new Error('The terminal checkout changed. Reopen the Git panel.')
+  }
+  const incognito = useRef(Boolean(task?.incognito))
+  incognito.current = Boolean(task?.incognito)
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
@@ -262,7 +276,7 @@ function ReadyGitPanel({
     setActionError(null)
     try {
       const review = await acknowledgePanelSync(
-        { client, daemon, cwd, current: activeCheckout, remoteOwner: remoteRecoveryScope },
+        { client, daemon, cwd, current: activeCheckout, remoteOwner: remoteRecoveryScope, verifyRoot },
         syncState,
         localStorage,
         checkedSync ?? undefined,
@@ -281,7 +295,7 @@ function ReadyGitPanel({
       }
     }
   }
-  const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task.id
+  const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task?.id
   const resolutionPrompt = syncResolutionPrompt(syncState, locale)
   const prepareDraft = useContext(PrepareSyncDraft)
   const autoResolve = useContext(AutoResolveSync)
@@ -289,7 +303,7 @@ function ReadyGitPanel({
     try {
       const scope = {
         client, daemon, cwd, current: activeCheckout,
-        remoteOwner: remoteRecoveryScope,
+        remoteOwner: remoteRecoveryScope, verifyRoot,
       }
       const stopped = pickerConflict(scope, cwd, localStorage)
       if (!stopped || stopped.record !== syncState)
@@ -341,8 +355,8 @@ function ReadyGitPanel({
     [enabled, checkout, landingBusy, pending, uncertain, syncState],
   )
   const commitIntent = useMemo(
-    () => (task.id && !task.incognito ? parseCommitIntent(pendingCommit, task.id) : null),
-    [task.id, task.incognito, pendingCommit],
+    () => (task && !task.incognito ? parseCommitIntent(pendingCommit, task.id) : null),
+    [surfaceId, task?.incognito, pendingCommit],
   )
   // A user edit (including clearing the input) always wins over receipt text.
   const [draft, setMessage] = useState<string | typeof commitIntent>(null)
@@ -363,7 +377,7 @@ function ReadyGitPanel({
   const blocked = pending || landingBusy || loading || uncertain || !!syncState
   const primaryDisabled = blocked || !primary || !!confirmAll
   const shortcuts = useGitReviewShortcuts(
-    'GitPanel', client, checkout, task.id, enabled && !primaryDisabled && !overview ? baseline : null,
+    'GitPanel', client, checkout, surfaceId, enabled && !primaryDisabled && !overview ? baseline : null,
   )
 
   // A confirmation opened on the old socket must not survive a same-client
@@ -381,7 +395,7 @@ function ReadyGitPanel({
     return client.subscribeConnectionState(state => {
       if (state !== 'connected') invalidate()
     })
-  }, [client, checkout, task.id])
+  }, [client, checkout, surfaceId])
   const discard = discardTarget && discardPrompt(locale, discardTarget.scope)
   const commitAllKeys = useGitModalKeys(confirmAll, () => setConfirmAll(null), () => {
     if (!blocked && confirmAll) void commit(true)
@@ -405,7 +419,7 @@ function ReadyGitPanel({
       const root = await gitRoot(client, cwd)
       if (!current()) return
       const target: GitFileTarget = { path, source: 'worktree' }
-      const tree = workspaceTreeState(treeOwner, task.id, root)
+      const tree = workspaceTreeState(treeOwner, surfaceId, root)
       tree.reveal(path, fileTreeParents(root, root, target), true)
       setFiles({ root, target, reveal: request })
     } catch (cause) {
@@ -414,7 +428,7 @@ function ReadyGitPanel({
     }
   }
   const surfaces = useContext(SurfaceActions)
-  const fileOwner = panelFileOwner(treeScope ?? treeOwner, task.id, cwd, !!task.incognito)
+  const fileOwner = panelFileOwner(treeScope ?? treeOwner, surfaceId, cwd, !!task?.incognito)
   const reviewTab = rightPanel ? surfaces?.tabs.find(tab => tab.kind === 'review' && tab.id === surfaces.active) : undefined
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
   const [localTarget, setFileTarget] = useState<GitFileTarget | null>(null)
@@ -437,7 +451,7 @@ function ReadyGitPanel({
   function selectFile(target: GitFileTarget) {
     fileRequest.current++
     if (fileTab && surfaces) {
-      const scope = { daemon: editorOwner ?? daemon, cwd, taskId: task.id, privateTask: !!task.incognito }
+      const scope = { daemon: editorOwner ?? daemon, cwd, taskId: surfaceId, privateTask: !!task?.incognito }
       const dirty = !!fileTarget && fileEditors.pending(editorKey(scope, fileTarget))
       surfaces.rememberFile(fileTab.id, fileOwner, target, dirty)
       return
@@ -446,7 +460,7 @@ function ReadyGitPanel({
   }
   const commitReviews = useMemo<{ current: readonly ReviewedPatch[] }>(
     () => ({ current: [] }),
-    [client, checkout, task.id, task.incognito],
+    [client, checkout, surfaceId, task?.incognito],
   )
   useLayoutEffect(
     () => registerCommitReviews({ client, checkout, task }, commitReviews),
@@ -455,7 +469,7 @@ function ReadyGitPanel({
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
     commitReviews.current = rememberCommitReview(commitReviews.current, reviewed)
   }, [commitReviews])
-  const requestedReview = reviewRequest && matchesTaskReview(reviewRequest, client, cwd, task.id)
+  const requestedReview = reviewRequest && matchesTaskReview(reviewRequest, client, cwd, surfaceId)
     ? reviewRequest : null
   const [reviewOpen, setReviewOpen] = useState<{
     target: ReviewTarget | null
@@ -473,7 +487,7 @@ function ReadyGitPanel({
     setFileTarget(null)
     setReviewOpen({ target: null, request: reviewRequest })
     onReviewConsumed?.(reviewRequest.id)
-  }, [reviewRequest, client, cwd, task.id])
+  }, [reviewRequest, client, cwd, surfaceId])
   useEffect(() => {
     if (!openFile) {
       // A request invalidated by a checkout change must not strand an empty strip.
@@ -484,7 +498,7 @@ function ReadyGitPanel({
     resolveFile(openFile.target, target => {
       if (!initialFiles) setFiles(null)
       if (target.source === 'worktree')
-        workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
+        workspaceTreeState(treeOwner, surfaceId, cwd).setVisible(false)
       setReviewOpen(null)
       if (initialFiles && !fileTab && surfaces)
         surfaces.openDocument(fileOwner, target, !!openFile.finder)
@@ -504,7 +518,7 @@ function ReadyGitPanel({
       panelScope.current.cwd === cwd && panelScope.current.daemon === daemon
     if (samePanel && detail) setActionError(detail)
     if (samePanel && showingChanges.current) return
-    const owner = { title: task.title, incognito: task.incognito || incognito.current }
+    const owner = task && { title: task.title, incognito: task.incognito || incognito.current }
     onBackgroundWarning(gitRecoveryWarning(issue, owner, daemon !== 'local'))
   }
 
@@ -535,6 +549,7 @@ function ReadyGitPanel({
     let stopped: ReturnType<typeof pickerConflict> = null
     const visit = watchGitCheckout(client, () => mutationCurrent('sync'))
     try {
+      if (verifyRoot) await checkTerminalRoot()
       const result = await runGitSync(
         client,
         cwd,
@@ -549,7 +564,7 @@ function ReadyGitPanel({
       setNotice(result)
       if (result === null && kind === 'sync' && autoResolve && visit.current())
         stopped = pickerConflict({ client, daemon, cwd, current: activeCheckout,
-          remoteOwner: remoteRecoveryScope }, cwd, localStorage)
+          remoteOwner: remoteRecoveryScope, verifyRoot }, cwd, localStorage)
       if (result === null && !stopped && recoveryOnly !== 'sync') reportGitIssue('conflict')
       if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
         onWorkspaceChanged()
@@ -565,12 +580,13 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
     if (stopped) autoResolve?.(stopped)
   }
 
   async function resolveInChat() {
+    if (!onResolveConflict) return
     if (!syncState || !resolutionPrompt || !activeCheckout() || busy.current || landingBusy) return
     if (conflict?.picker) return recoverPicker('resolve')
     const finish = beginGitOperation(checkout)
@@ -626,6 +642,7 @@ function ReadyGitPanel({
     setNotice(null)
     const visit = watchGitCheckout(client, mutationCurrent)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       await pushReviewedBranch(client, cwd, base, baseline, visit.current)
       recordOperation(client, task, 'push')
       setNotice(desktopText(locale, 'commit.pushed'))
@@ -642,7 +659,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -656,6 +673,7 @@ function ReadyGitPanel({
     setActionError(null)
     setNotice(null)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       const response = await client.request({
         type: 'workspace',
         operation: { type: 'fetchUpstream', cwd, base: snapshot.branch },
@@ -669,7 +687,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -707,11 +725,12 @@ function ReadyGitPanel({
         throw new Error('The daemon connection changed. Review the changes before committing.')
       if (commitReviews.current !== reviews)
         throw new Error('The review changed. Check the changes before committing.')
-      if (incognito.current !== Boolean(task.incognito))
+      if (incognito.current !== Boolean(task?.incognito))
         throw new Error('Task privacy changed. Review the commit and try again.')
       return mutationCurrent()
     }
     try {
+      if (verifyRoot) await checkTerminalRoot()
       if (!current()) throw new Error('The selected checkout changed.')
       const { subject: commitMessage, headBefore } = await preparePanelCommit(
         { client, cwd, base, checkout, task, current },
@@ -733,10 +752,10 @@ function ReadyGitPanel({
           commitKey,
           commitMessage,
           includeUnstaged,
-          Boolean(task.incognito),
+          !task || Boolean(task.incognito),
           headBefore,
           false,
-          task.id,
+          task?.id,
           reviewed.branch,
         )
       } catch {
@@ -777,7 +796,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      if (receipt) invalidateCheckout(client, cwd, task.id)
+      if (receipt) invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -868,9 +887,10 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       const refreshed = await resumePanelCommitReview({
         client, cwd, base, task, checkout,
-        current: () => activeCheckout() && incognito.current === Boolean(task.incognito),
+        current: () => activeCheckout() && incognito.current === Boolean(task?.incognito),
       }, baseline, localStorage, pendingCommit, syncState)
       if (!activeCheckout()) return
       setBaseline(refreshed)
@@ -908,6 +928,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       if (!mutationCurrent()) return
       const response = await client.request({
         type: 'workspace',
@@ -921,7 +942,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -963,6 +984,7 @@ function ReadyGitPanel({
     setActionError(null)
     setDiscardTarget(null)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       await discardGitFile(client, cwd, base, target, () =>
         target.connection === discardConnection.current && mutationCurrent(),
       )
@@ -973,7 +995,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -987,6 +1009,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      if (verifyRoot) await checkTerminalRoot()
       if (!mutationCurrent()) return
       const response = await client.request({
         type: 'workspace',
@@ -1004,7 +1027,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      invalidateCheckout(client, cwd, task.id)
+      invalidateCheckout(client, cwd, task?.id)
     }
   }
 
@@ -1027,15 +1050,16 @@ function ReadyGitPanel({
       <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
         {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
-          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.request?.id])}
-          tree={workspaceTreeState(treeOwner, task.id, cwd)}
-          navigation={reviewNavigation(treeOwner, task.id, cwd, !!task.incognito)}
+          key={JSON.stringify([treeOwner, surfaceId, cwd, !!task?.incognito, reviewOpen.request?.id])}
+          tree={workspaceTreeState(treeOwner, surfaceId, cwd)}
+          navigation={reviewNavigation(treeOwner, surfaceId, cwd, !!task?.incognito)}
           treeScope={treeScope}
-          privateTask={!!task.incognito}
+          privateTask={!!task?.incognito}
           local={daemon === 'local'}
           client={client}
           cwd={cwd}
-          taskId={task.id}
+          taskId={surfaceId}
+          standalone={!!terminal}
           target={reviewOpen.target}
           request={reviewOpen.request}
           initialSource={reviewTab?.reviewSource}
@@ -1058,8 +1082,8 @@ function ReadyGitPanel({
           daemon={editorOwner ?? daemon}
           treeScope={treeScope}
           treeOwner={treeOwner}
-          privateTask={!!task.incognito}
-          taskId={task.id}
+          privateTask={!!task?.incognito}
+          taskId={surfaceId}
           workspaceRevision={revision}
           target={fileTarget}
           fileAnnotations={fileAnnotations && {
@@ -1077,14 +1101,14 @@ function ReadyGitPanel({
       </DesktopSidePanel>
     )
 
-  const landing = task.workspace?.kind === 'worktree' && (
+  const landing = onResolveConflict && task?.workspace?.kind === 'worktree' && (
     <GitLanding
       key={landingVersion}
       current={activeCheckout}
       client={client}
-      taskId={task.id}
+      taskId={surfaceId}
       historyGeneration={task.history_generation ?? 0}
-      incognito={!!task.incognito}
+      incognito={!!task?.incognito}
       cwd={cwd}
       daemon={daemon}
       remoteScope={remoteRecoveryScope}
@@ -1154,13 +1178,13 @@ function ReadyGitPanel({
         </header>}
         <WorkspaceTree
           projectName={projectName}
-          key={JSON.stringify([treeOwner, task.id, files.root])}
+          key={JSON.stringify([treeOwner, surfaceId, files.root])}
           client={client}
           root={files.root}
           repository={initialFiles ? null : files.root}
           target={files.target}
-          tree={workspaceTreeState(treeOwner, task.id, files.root)}
-          persistence={{ scope: treeScope, task: task.id, privateTask: !!task.incognito }}
+          tree={workspaceTreeState(treeOwner, surfaceId, files.root)}
+          persistence={{ scope: treeScope, task: surfaceId, privateTask: !!task?.incognito }}
           workspaceRevision={revision}
           panelWidth={0}
           local={daemon === 'local'}
@@ -1249,7 +1273,7 @@ function ReadyGitPanel({
           {error && <p role="alert">{error}</p>}
           {actionError && <p role="alert">{actionError}</p>}
           {notice && <p role="status">{notice}</p>}
-          <GitBranchPicker
+          {task && <GitBranchPicker
             client={client}
             cwd={cwd}
             checkoutKey={checkout}
@@ -1261,10 +1285,10 @@ function ReadyGitPanel({
               setPending(value)
             }}
             onChanged={() => {
-              invalidateCheckout(client, cwd, task.id)
+              invalidateCheckout(client, cwd, task?.id)
               onWorkspaceChanged()
             }}
-          />
+          />}
           {syncDialog}
           {syncState && !ownsSync && (
             <p role="alert">Open the task that started the base change to recover it.</p>
@@ -1284,7 +1308,7 @@ function ReadyGitPanel({
               {conflict?.resolvingBase && (
                 <p>{retryBaseDraft[locale]}</p>
               )}
-              {resolutionPrompt && (
+              {resolutionPrompt && onResolveConflict && (
                 <button type="button" disabled={pending} onClick={() => void resolveInChat()}>
                   {desktopText(locale, 'git_panel.resolve_in_chat')}
                 </button>
@@ -1334,7 +1358,7 @@ function ReadyGitPanel({
               </button>
             </div>
           )}
-          <GitLandingQueue client={client} cwd={cwd} taskId={task.id} current={activeCheckout} />
+          {task && <GitLandingQueue client={client} cwd={cwd} taskId={task.id} current={activeCheckout} />}
           <div className={styles.commitArea}>
             {snapshot && <>
               <TextArea
@@ -1468,7 +1492,7 @@ function ReadyGitPanel({
                         onReview={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
                         onStage={() => void changeStage(file.path, staged)}
                         onOpen={(source) => {
-                          workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
+                          workspaceTreeState(treeOwner, surfaceId, cwd).setVisible(false)
                           setFileTarget({ path: file.path, source })
                         }}
                         onDiscard={() => void requestDiscard(file.path)}
@@ -1513,7 +1537,7 @@ function ReadyGitPanel({
         </div>
       </GitPanelTop>
       <GitHistory
-        taskId={task.id}
+        taskId={surfaceId}
         local={daemon === 'local'}
         origin={snapshot?.origin_url ?? null}
         client={client}
@@ -1524,13 +1548,13 @@ function ReadyGitPanel({
         upstream={snapshot?.upstream ?? null}
         mergeBase={snapshot?.merge_base ?? null}
         baseBranch={
-          task.workspace?.kind === 'newWorktree' || task.workspace?.kind === 'worktree'
+          task?.workspace?.kind === 'newWorktree' || task?.workspace?.kind === 'worktree'
             ? (task.workspace.baseBranch ?? null)
             : null
         }
         searchBase={
-          task.workspace?.kind === 'newWorktree' ||
-          (task.workspace?.kind === 'worktree' &&
+          task?.workspace?.kind === 'newWorktree' ||
+          (task?.workspace?.kind === 'worktree' &&
             !task.workspace.borrowed &&
             task.detail_loaded !== false &&
             !task.turns.length &&

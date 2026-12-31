@@ -44,6 +44,8 @@ test('commit progress survives dialog dismissal and stays on its own checkout', 
 
 test('late Git failures distinguish remote tasks without disclosing private titles', () => {
   const task = { title: 'Release candidate' }
+  expect(gitRecoveryWarning('push', null, true)).toStartWith('Remote terminal — ')
+  expect(gitRecoveryWarning('commit', null, false)).toStartWith('Terminal — ')
   const rejected = gitRecoveryWarning('push', task, true)
   expect(rejected).toContain('Remote task “Release candidate”')
   expect(rejected).toContain('Check the remote before retrying')

@@ -1,0 +1,1 @@
+- Open the Git panel from a standalone terminal in One to review, stage and commit changes in the active checkout.

@@ -1367,3 +1367,35 @@ test('terminal checkout drift blocks review, commit, push and recovery without t
   expect(f.values.get('goddard.one.pending-commit:remote')).toBe('receipt')
   expect(f.calls).toEqual([])
 })
+
+test('standalone Git accepts typed messages without borrowing a task for generation', async () => {
+  const f = fixture()
+  const context = { ...f.context, task: null, base: null }
+  const review = await loadCommitReview(context)
+  expect(await preparePanelCommit(context, review, [], false, '  typed  ', () => {})).toEqual({
+    subject: 'typed',
+    headBefore: 'abc',
+  })
+  await expect(preparePanelCommit(context, review, [], false, '', () => {})).rejects.toThrow()
+  expect(f.calls.some((op) => op.type === 'generateCommitMessage')).toBe(false)
+})
+
+test('standalone panel reviews protect palette commits without leaking to a task', async () => {
+  const f = fixture()
+  const context = { ...f.context, task: null, base: null }
+  const owner = { current: [panelPatch('staged', 'stale')] }
+  const remove = registerCommitReviews(context, owner)
+  try {
+    expect(mountedCommitReviews(context)).toBe(owner)
+    expect(mountedCommitReviews({ ...context, task: { id: 'task' } })).toBeUndefined()
+    const review = await loadCommitReview(context)
+    await expect(
+      runCommitAction(context, review, 'commit', 'typed', false, f.storage),
+    ).rejects.toThrow('since review')
+    expect(f.calls.some((op) => op.type === 'commit')).toBe(false)
+    expect(f.values.size).toBe(0)
+  } finally {
+    remove()
+  }
+  expect(mountedCommitReviews(context)).toBeUndefined()
+})

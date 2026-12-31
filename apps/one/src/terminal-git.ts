@@ -1,11 +1,11 @@
 import type { AgentSession, WakuClient } from '@waku/client'
-import { gitRoot } from './git-file-content'
+import { inspectGitRoot } from './git-file-content'
 import { gitPanelFor, pendingGitOperation } from './git-operation'
 
 export type TerminalGitRoot = {
   client: WakuClient
   scope: string
-  root: string
+  root: string | null
   current: () => boolean
   verifyRoot: () => Promise<boolean>
 }
@@ -19,16 +19,16 @@ export function watchTerminalGitRoot(
   publish: (value: TerminalGitRoot | null) => void,
 ) {
   let generation = 0
-  function resolved(root: string, visit: number) {
+  function resolved(root: string | null, visit: number) {
     const current = () => visit === generation && client.connected
     if (!current()) return
     // The directory can become a nested repository without a shell cd.
     // Update future commands, but never retarget an already open dialog.
     async function verifyRoot() {
       if (!current()) return false
-      const latest = await gitRoot(client, directory)
+      const latest = await inspectGitRoot(client, directory)
       if (!current()) return false
-      if (latest === root) return true
+      if (latest === root) return root !== null
       resolved(latest, ++generation)
       return false
     }
@@ -38,7 +38,7 @@ export function watchTerminalGitRoot(
     const visit = ++generation
     publish(null)
     if (state !== 'connected') return
-    void gitRoot(client, directory)
+    void inspectGitRoot(client, directory)
       .then((root) => resolved(root, visit))
       .catch(() => {
         // A failed lookup cannot authorize operations against another task.

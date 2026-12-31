@@ -30,6 +30,7 @@ export function WorkspaceReview({
   client,
   cwd,
   taskId,
+  standalone = false,
   target,
   request,
   revision,
@@ -46,6 +47,7 @@ export function WorkspaceReview({
   client: WakuClient
   cwd: string
   taskId: string
+  standalone?: boolean
   target?: ReviewTarget | null
   request?: { source: LastTurnReviewSource | 'uncommitted' | 'branch'; path?: string }
   initialSource?: SavedReviewSource
@@ -108,6 +110,7 @@ export function WorkspaceReview({
   } | null>(null)
   const latest = checkpoint?.scope === turnScope ? checkpoint : null
   useEffect(() => {
+    if (standalone) return
     let active = true
     void readLatestReviewTurn(turnScope.client, turnScope.taskId, () => active).then(
       (turn) => {
@@ -125,7 +128,7 @@ export function WorkspaceReview({
     return () => {
       active = false
     }
-  }, [turnScope])
+  }, [turnScope, standalone])
   const current =
     data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
       ? data

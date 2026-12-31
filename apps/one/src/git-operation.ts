@@ -103,9 +103,10 @@ export type GitRecoveryIssue = keyof typeof recoveryHints
 
 export function gitRecoveryWarning(
   issue: GitRecoveryIssue,
-  task: { title: string; incognito?: boolean | null },
+  task: { title: string; incognito?: boolean | null } | null,
   remote: boolean,
 ) {
+  if (!task) return `${remote ? 'Remote terminal' : 'Terminal'} — ${recoveryHints[issue]}`
   const title = task.incognito ? null : task.title.trim()
   const owner = remote ? 'Remote task' : 'Task'
   return `${title ? `${owner} “${title}”` : owner} — ${recoveryHints[issue]}`

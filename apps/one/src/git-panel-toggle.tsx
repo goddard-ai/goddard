@@ -63,7 +63,7 @@ export function TaskPanelToggles({
   )
 }
 
-function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
+export function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
   if (!useContext(GitPanelEnabled)) return null
   return (
     <button type="button" aria-label="Git" aria-expanded={open} onClick={toggle}>

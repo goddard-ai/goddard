@@ -35,7 +35,7 @@ export function registerCommitReviews(owner: ReviewOwner, reviews: PanelReviews)
 }
 
 export function mountedCommitReviews(owner: ReviewOwner) {
-  return owner.task ? panels.get(owner.client)?.get(reviewKey(owner)) : undefined
+  return panels.get(owner.client)?.get(reviewKey(owner))
 }
 
 // A staged-only commit leaves the working tree relative to the index intact.

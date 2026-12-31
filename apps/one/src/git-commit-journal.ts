@@ -40,7 +40,7 @@ export function recoverCommitDraft(
 export function confirmedPanelDraft(
   previous: string | CommitIntent | null,
   intent: CommitIntent | null,
-  task: Pick<AgentSession, 'id' | 'incognito'>,
+  task: Pick<AgentSession, 'id' | 'incognito'> | null,
   head: string | null | undefined,
   branch: string | undefined,
 ) {

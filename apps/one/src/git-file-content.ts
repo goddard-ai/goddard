@@ -13,16 +13,20 @@ export type GitFileTarget = {
 }
 
 export async function gitRoot(client: WakuClient, cwd: string): Promise<string> {
+  const root = await inspectGitRoot(client, cwd)
+  if (!root) throw new Error('Could not find the Git checkout.')
+  return root
+}
+
+export async function inspectGitRoot(client: WakuClient, cwd: string): Promise<string | null> {
   const identity = await client.request({
     type: 'workspace',
     operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
   })
-  if (
-    identity.type !== 'workspace' ||
-    identity.result.type !== 'branchMetadata' ||
-    !identity.result.snapshot?.repository
-  )
+  if (identity.type !== 'workspace' || identity.result.type !== 'branchMetadata')
     throw new Error('Could not find the Git checkout.')
+  if (identity.result.snapshot === null) return null
+  if (!identity.result.snapshot?.repository) throw new Error('Could not find the Git checkout.')
   return identity.result.snapshot.repository
 }
 
