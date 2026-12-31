@@ -79,6 +79,7 @@ export async function resolveAnnotatedCommand(
   attachments: readonly MessageAttachment[],
   annotations: AnnotationSubmission,
 ): Promise<AnnotationSubmission> {
+  if (annotations.requestAgentRename) return annotations
   const body = [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
     .filter(Boolean)
     .join(' ')

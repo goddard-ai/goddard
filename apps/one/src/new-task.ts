@@ -51,6 +51,7 @@ export function prepareNewTask(
   const messageId = crypto.randomUUID()
   const prepared: AgentSession = {
     ...draft,
+    ...(annotations?.requestAgentRename ? { agent_rename_allowed: true } : {}),
     status: 'connecting',
     updated_at: now,
     last_reply_at: now,
@@ -127,7 +128,10 @@ export async function activateNewTask(
   })
   if (
     result.type !== 'taskStateSaved' ||
-    !result.sessions.some((session) => session.id === prepared.task.id)
+    !result.sessions.some((session) =>
+      session.id === prepared.task.id &&
+      (!prepared.annotations?.requestAgentRename || session.agent_rename_allowed),
+    )
   )
     throw new Error('The daemon did not save the new task.')
 }

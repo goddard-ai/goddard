@@ -39,7 +39,7 @@ import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
 import { fastCommand, toggleFast } from './fast-mode'
-import { renameTitle } from './rename-submission'
+import { renameTitle, requestAgentRename } from './rename-submission'
 import styles from './composer.style'
 import type { AgentSession, ComposerDraft, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { useCommandPicker } from './composer-command-picker'
@@ -717,7 +717,7 @@ function EditableComposer({
         )
       )
         return
-      const annotations = slot.draft.annotations?.length
+      let annotations = slot.draft.annotations?.length
         ? prepareAnnotationSubmission(
             slot.draft.annotations.map((annotation) => ({
               ...annotation,
@@ -726,6 +726,8 @@ function EditableComposer({
             text,
           )
         : undefined
+      if (allowCommands && !inChatPanel && !employeeRoute)
+        annotations = requestAgentRename(task, text, attachments, annotations)
       const submittedDraft = { text, attachments: [...(slot.draft.attachments ?? [])], annotations: annotations?.draft.annotations }
       const submissionId = employeeRoute
         ? await sendEmployeePrompt(

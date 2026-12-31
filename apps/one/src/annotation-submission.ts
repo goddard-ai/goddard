@@ -9,6 +9,7 @@ export type AnnotationSubmission = {
   bubble: string
   human: string
   providerBody?: string
+  requestAgentRename?: true
   draft: { text: string; annotations: ComposerDraftAnnotation[] }
 }
 

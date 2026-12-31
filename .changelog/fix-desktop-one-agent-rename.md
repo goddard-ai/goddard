@@ -1,0 +1,1 @@
+- Submit `/rename` without a title in One to let the agent rename the task once.

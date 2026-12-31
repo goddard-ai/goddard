@@ -1,3 +1,4 @@
+import { grantAgentRename } from './rename-submission'
 import { managedProject } from './managed-chats'
 import type { BackgroundWork } from './background-work'
 import type { PendingSubmission, remoteSubmission } from './remote-submission'
@@ -86,11 +87,14 @@ export function remoteComposerActions(
           attachments,
           annotations,
         )
+        if (annotations.requestAgentRename) await grantAgentRename(activeSend(), session)
         // Direct sends hydrate again in submitPrompt. Queued sends need the
         // same check after command discovery, including the original steer turn.
-        if (needsFollowUpQueue(session)) {
+        if (annotations.requestAgentRename || needsFollowUpQueue(session)) {
           session = await loadComposerTarget(activeSend(), session, steer)
           activeSend()
+          if (annotations.requestAgentRename && !session.agent_rename_allowed)
+            throw new Error('Rename permission changed.')
         }
       }
       if (needsFollowUpQueue(session)) {

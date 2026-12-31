@@ -159,7 +159,7 @@ import { createRushAttention, type RushTarget } from './rush-attention'
 import { RushModal } from './rush-modal'
 import { partitionRush, promoteRush } from './rush'
 import { saveModelSettings } from './model-settings'
-import { renameDraft } from './rename-submission'
+import { grantAgentRename, renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
 import { readMacDraftHosts } from './remote-hosts.macos'
 import { DraftsNavigation, DraftsPage, type DraftSource } from './saved-draft-control'
@@ -10557,8 +10557,15 @@ function DesktopWorkspace() {
                   throw new Error('Wait for task recovery before sending.')
               }
               checkTarget()
-              const current = await loadComposerTarget(connectedClient, task, steer)
+              let current = await loadComposerTarget(connectedClient, task, steer)
               checkTarget()
+              if (annotations?.requestAgentRename) {
+                await grantAgentRename(connectedClient, current)
+                checkTarget()
+                current = await loadComposerTarget(connectedClient, current, steer)
+                checkTarget()
+                if (!current.agent_rename_allowed) throw new Error('Rename permission changed.')
+              }
               if (needsFollowUpQueue(current)) {
                 if (source === 'continue') throw new Error('The task already resumed.')
                 const id = steer
