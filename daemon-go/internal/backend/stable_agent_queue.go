@@ -90,14 +90,45 @@ type employeeComposerOwner interface {
 	DrainComposerQueueOnce(context.Context, uint64, uint64, func() (string, error), func(storage.SubmittedPrompt), storage.ComposerAuthority) (bool, error)
 }
 
+// A runtime can publish its first output while the event pump still
+// holds the route. Wait briefly for that critical section, before recording
+// any delivery intent. Bound the wait since the caller holds Boss authority.
+func lockEmployeeInput(ctx context.Context, route *stableStopRoute) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if route.mu.TryLock() {
+		return nil
+	}
+	timeout := time.NewTimer(500 * time.Millisecond)
+	defer timeout.Stop()
+	retry := time.NewTicker(5 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout.C:
+			return storage.ErrAgentPromptScheduleUnavailable
+		case <-retry.C:
+			if route.mu.TryLock() {
+				return nil
+			}
+		}
+	}
+}
+
 // EnqueueEmployeeComposer serializes receipt, queue publication and wakeup
 // with prompt submission and stop on the current employee route.
 func (b *StableRuntimeBackend) EnqueueEmployeeComposer(ctx context.Context, task, id, prompt string, input storage.EmployeeInput, receipt func(context.Context, *sql.Conn) error) error {
 	b.mu.Lock()
 	route := b.routes[task]
 	b.mu.Unlock()
-	if route == nil || !route.mu.TryLock() {
+	if route == nil {
 		return storage.ErrAgentPromptScheduleUnavailable
+	}
+	if err := lockEmployeeInput(ctx, route); err != nil {
+		return err
 	}
 	defer route.mu.Unlock()
 	b.mu.Lock()
@@ -247,8 +278,8 @@ func (b *StableRuntimeBackend) DeliverBossReport(ctx context.Context, report sto
 	b.mu.Unlock()
 	var owner *storage.ManagedStableAttachment
 	if route != nil {
-		if !route.mu.TryLock() {
-			return storage.ErrAgentPromptScheduleUnavailable
+		if err := lockEmployeeInput(ctx, route); err != nil {
+			return err
 		}
 		defer route.mu.Unlock()
 		b.mu.Lock()
@@ -399,8 +430,8 @@ func (b *StableRuntimeBackend) SteerEmployeeComposer(ctx context.Context, task, 
 	if route == nil {
 		return ErrNoEmployeeTurn
 	}
-	if !route.mu.TryLock() {
-		return storage.ErrAgentPromptScheduleUnavailable
+	if err := lockEmployeeInput(ctx, route); err != nil {
+		return err
 	}
 	defer route.mu.Unlock()
 	b.mu.Lock()

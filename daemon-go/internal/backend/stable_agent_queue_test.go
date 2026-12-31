@@ -230,3 +230,25 @@ func TestEmployeeComposerRequiresActiveRouteAndWakesAfterCommit(t *testing.T) {
 		}
 	}
 }
+
+func TestEmployeeInputWaitsForPublishingRoute(t *testing.T) {
+	route := new(stableStopRoute)
+	route.mu.Lock()
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		route.mu.Unlock()
+		close(released)
+	}()
+	err := lockEmployeeInput(t.Context(), route)
+	<-released
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer route.mu.Unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+	defer cancel()
+	if err := lockEmployeeInput(ctx, route); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("lost caller deadline", err)
+	}
+}
