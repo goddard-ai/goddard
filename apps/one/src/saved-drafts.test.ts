@@ -6,6 +6,7 @@ import {
   forgetProjectDrafts,
   mergeLegacyDrafts,
   projectDrafts,
+  workspaceDrafts,
   restoreProjectDraft,
   restoreRecentPrompt,
   draftDestinations,
@@ -444,4 +445,64 @@ test('new task draft labels follow the desktop language without changing the des
   expect(ja?.label).toBe('Example で新しいタスク')
   expect(ja?.target.id).toBe('new:project')
   expect(draftDestinations(directory, 'project', 'zh-CN')('task')?.label).toBe('Previous task')
+})
+
+test('workspace drafts merge only cataloged owners and keep the project badge local', async () => {
+  const { storage, records } = await fixture()
+  const remote = JSON.stringify(['remote', 'server'])
+  const keys = [
+    key,
+    savedDraftKey(remote, 'project', 'task'),
+    savedDraftKey('local', 'second', 'task'),
+  ]
+  keys.forEach((k, i) =>
+    records.set(
+      k,
+      JSON.stringify([{ id: 'same', created_at: i, draft: { text: k }, hidden: i === 1 }]),
+    ),
+  )
+  records.set(savedDraftKey('offline', 'project', 'task'), 'unreadable')
+  records.set(savedDraftKey('local', 'removed', 'task'), 'unreadable')
+  const scopes = new Set([
+    savedDraftKey('local', 'project', ''),
+    savedDraftKey(remote, 'project', ''),
+    savedDraftKey('local', 'second', ''),
+  ])
+  const rows = workspaceDrafts(storage, scopes)
+  expect(rows.map((r) => r.key)).toEqual([...keys].reverse())
+  expect(rows[1].scope).toBe(savedDraftKey(remote, 'project', ''))
+  expect(rows[1].saved.hidden).toBe(true)
+  expect(projectDrafts(storage, key).map((r) => r.key)).toEqual([key])
+  scopes.delete(rows[1].scope)
+  expect(workspaceDrafts(storage, scopes).map((r) => r.key)).toEqual([keys[2], key])
+})
+
+test('page restore must navigate even when task IDs coincide and recheck the destination', async () => {
+  const { storage, store } = await fixture()
+  await parkDraft(storage, key, store, target)
+  const scope = savedDraftKey('local', 'project', '')
+  const [entry] = workspaceDrafts(storage, new Set([scope]))
+  const opened: (string | null)[] = []
+  await expect(
+    restoreProjectDraft(
+      storage,
+      store,
+      entry,
+      {
+        ...directory,
+        open: async (id) => {
+          opened.push(id)
+          store.edit(target, 'arrived during activation')
+          return true
+        },
+      },
+      scope,
+    ),
+  ).rejects.toThrow('Save the current draft first')
+  expect(opened).toEqual(['task'])
+  expect(readSaved(storage, key)).toEqual([entry.saved])
+  expect(store.drafts.task?.draft.text).toBe('arrived during activation')
+  await expect(
+    restoreProjectDraft(storage, store, entry, directory, savedDraftKey('remote', 'project', '')),
+  ).rejects.toThrow('destination changed')
 })

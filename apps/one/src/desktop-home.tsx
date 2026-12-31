@@ -154,6 +154,8 @@ import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
 import { readMacDraftHosts } from './remote-hosts.macos'
+import { DraftsNavigation, DraftsPage, type DraftSource } from './saved-draft-control'
+import { savedDraftKey } from './saved-drafts'
 import { importLegacySavedDrafts } from './legacy-saved-drafts'
 import { seedWindowPlacement } from './window-placement.macos'
 import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-state.macos'
@@ -482,7 +484,7 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const turnHandle = useRef<TurnNavigation['handle']['current']>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
-  const [githubPage, setGithubPage] = useState<'inbox' | 'projects' | 'automations' | null>(null)
+  const [githubPage, setGithubPage] = useState<'inbox' | 'projects' | 'automations' | 'drafts' | null>(null)
   const githubPageOpen = githubPage !== null
   const [browserProjectId, setBrowserProjectId] = useState<string>()
   const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
@@ -7754,6 +7756,61 @@ function DesktopWorkspace() {
     githubReturnFocus.current = null
     if (previous) queueMicrotask(previous)
   }
+  function openDrafts(terminalId?: string) {
+    if (githubPage === 'drafts') return
+    navigationVersion.current++
+    if (!githubPage) githubReturnFocus.current = captureShortcutFocus(terminalId)
+    setDaemonSettings(null)
+    setSelectedTerminalId(null)
+    setGithubPage('drafts')
+  }
+  const draftsNavigation = useRef(openDrafts)
+  draftsNavigation.current = openDrafts
+  const viewDrafts = useCallback(() => draftsNavigation.current(), [])
+  function draftSources() {
+    const sources = new Map<string, DraftSource>()
+    function add(catalog: {
+      projects: readonly Pick<Project, 'id' | 'name'>[]
+      sessions: readonly (Parameters<typeof remoteTaskVisit>[2] & DraftSource['directory']['sessions'][number])[]
+    }, host?: RemoteChatHost) {
+      const owner = host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity
+      const store = host ? remoteDraftStore(host.identity) : drafts$
+      for (const project of catalog.projects) {
+        const storageKey = savedDraftKey(owner, project.id, '')
+        sources.set(storageKey, {
+          storageKey, store, project: project.id,
+          directory: {
+            name: projectName(project.id, host?.hostId) ?? project.name,
+            sessions: catalog.sessions,
+            canStart: true,
+            open: async id => {
+              if (host) {
+                if (!remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)) return false
+                if (!id) {
+                  if (!startRemoteProjectDraft(host.hostId, host.identity, project.id)) return false
+                  setGithubPage(null)
+                  return true
+                }
+                const task = catalog.sessions.find(row => row.id === id && row.project_id === project.id)
+                return !!task && openRemoteTask(remoteTaskVisit(host.hostId, host.identity, task))
+              }
+              if (!connectedClient || connectedClientRef.current !== connectedClient) return false
+              if (id) return (await openTaskVisit(id)) === true
+              startDraft(project.id, true)
+              return true
+            },
+          },
+        })
+      }
+    }
+    if (connectedClient && taskState) add(taskState)
+    if (remoteWorkspace) for (const host of chatHosts) {
+      if (!ownsChatHost(remoteWorkspace.remotes, host)) continue
+      const catalog = remoteWorkspace.catalogs.hosts[host.hostId]?.catalog
+      if (catalog && 'type' in catalog) add(catalog, host)
+    }
+    return sources
+  }
   function openAutomations(terminalId?: string) {
     if (!desktopPreferences.automationsEnabled || githubPage === 'automations') return
     navigationVersion.current++
@@ -7942,7 +7999,8 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
     let entry: DesktopLocation | null = null
-    if (githubPage === 'automations' && desktopPreferences.automationsEnabled) entry = { kind: 'automations' }
+    if (githubPage === 'drafts') entry = { kind: 'drafts' }
+    else if (githubPage === 'automations' && desktopPreferences.automationsEnabled) entry = { kind: 'automations' }
     else if (githubPage === 'inbox' && desktopPreferences.githubInbox) entry = { kind: 'inbox' }
     else if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
     else if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
@@ -7980,6 +8038,7 @@ function DesktopWorkspace() {
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, historyRemoteId, inspection?.receipt, taskState])
 
   function historyTarget(entry: DesktopLocation) {
+    if (entry.kind === 'drafts') return true
     if (entry.kind === 'automations') return desktopPreferences.automationsEnabled
     if (entry.kind === 'inbox') return desktopPreferences.githubInbox
     if (entry.kind === 'projects')
@@ -7999,6 +8058,7 @@ function DesktopWorkspace() {
     }
     const entry = taskHistory.begin(direction, (target) => !!historyTarget(target))
     if (!entry) return
+    if (entry.kind === 'drafts') return openDrafts()
     if (entry.kind === 'automations') return openAutomations()
     if (entry.kind === 'inbox') return openInbox()
     if (entry.kind === 'projects') {
@@ -8214,6 +8274,7 @@ function DesktopWorkspace() {
     !error
   return (
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
+    <DraftsNavigation.Provider value={viewDrafts}>
     <PromptPosition.Provider value={desktopPreferences}>
     <ResponseSpeed.Provider value={desktopPreferences.showResponseTokenSpeed}>
     <DesktopFavorites.Provider value={favorites}>
@@ -8731,6 +8792,14 @@ function DesktopWorkspace() {
         </aside>
       </SidebarOptionProvider>}
 
+      {githubPage === 'drafts' && (
+        <DraftsPage sources={draftSources()} report={pushNotice} close={() => {
+          if (!remoteSelected && !selectedTask) return closeGithubPage()
+          githubReturnFocus.current = null
+          setGithubPage(null)
+          focusPanelTask()
+        }} />
+      )}
       {githubPage === 'automations' && desktopPreferences.automationsEnabled && (
         <AutomationsPage
           view={automationsView}
@@ -10923,6 +10992,7 @@ function DesktopWorkspace() {
             created: issueCreated,
             notify: pushNotice,
           }}
+          onViewDrafts={rushPage ? undefined : () => draftsNavigation.current(paletteTerminalId ?? undefined)}
           onGoToAutomations={desktopPreferences.automationsEnabled ? () => openAutomations(paletteTerminalId ?? undefined) : undefined}
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? () => openProjects(paletteTerminalId ?? undefined) : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
@@ -11174,7 +11244,7 @@ function DesktopWorkspace() {
         panel={overlayPanelWidth}
         focusComposer={focusPanelTask}
       />
-      {renderRushPage()}
+      <DraftsNavigation.Provider value={null}>{renderRushPage()}</DraftsNavigation.Provider>
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
@@ -11197,6 +11267,7 @@ function DesktopWorkspace() {
     </DesktopFavorites.Provider>
     </ResponseSpeed.Provider>
     </PromptPosition.Provider>
+    </DraftsNavigation.Provider>
     </DesktopLanguage.Provider>
   )
 }

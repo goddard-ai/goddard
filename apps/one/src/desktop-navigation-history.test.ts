@@ -227,3 +227,16 @@ test('Automations visits return from a run task and skip disabled pages without 
   history.visit(task('run'))
   expect(history.begin(-1, row => row.kind !== 'automations')).toEqual(task('start'))
 })
+
+test('Drafts is a distinct visit between projects, excluded from persisted task IDs', () => {
+  const history = createDesktopNavigationHistory()
+  const page = { kind: 'drafts' } as const
+  history.visit(task('start'))
+  history.visit(page)
+  history.visit(page)
+  history.visit(task('destination'))
+  expect(history.snapshot(available)).toEqual({ back: ['start'], forward: [] })
+  expect(history.begin(-1, available)).toEqual(page)
+  history.visit(page)
+  expect(history.begin(1, available)).toEqual(task('destination'))
+})

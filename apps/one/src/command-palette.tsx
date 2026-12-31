@@ -126,6 +126,7 @@ export function CommandPalette({
   onAddRemoteHost,
   settings,
   issues,
+  onViewDrafts,
   onGoToAutomations,
   onGoToProjects,
   onGoToInbox,
@@ -194,6 +195,7 @@ export function CommandPalette({
     created(item: CreatedIssue): void
     notify(message: string): void
   }
+  onViewDrafts?: () => void
   onGoToAutomations?: () => void
   onGoToProjects?: () => void
   onGoToInbox?: () => void
@@ -538,6 +540,8 @@ export function CommandPalette({
           },
           'create save draft park stash composer message text',
         )
+      }
+      if (onViewDrafts || drafts) {
         add(
           'view-drafts',
           desktopText(locale, 'command_palette.view_drafts'),
@@ -545,7 +549,8 @@ export function CommandPalette({
           0,
           () => {
             onClose()
-            drafts.view()
+            if (onViewDrafts) onViewDrafts()
+            else drafts?.view()
           },
           'view open drafts list page saved hidden',
         )
@@ -1081,6 +1086,7 @@ export function CommandPalette({
     settings,
     issues,
     templates,
+    onViewDrafts,
     onGoToAutomations,
     onGoToProjects,
     onGoToInbox,

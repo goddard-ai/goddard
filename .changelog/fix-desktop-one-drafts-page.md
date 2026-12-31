@@ -1,0 +1,1 @@
+- View Drafts opens a workspace page for saved drafts across local and connected remote projects. Use Back and Forward to revisit it.

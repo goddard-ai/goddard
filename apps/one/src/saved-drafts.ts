@@ -25,20 +25,37 @@ export type ProjectEntry = { key: string; slot: string; saved: SavedDraft }
 
 export function projectDrafts(storage: Storage, activeKey: string, onUnreadable?: () => void) {
   const [owner, project] = JSON.parse(activeKey.slice(prefix.length))
-  const start = prefix + JSON.stringify([owner, project]).slice(0, -1) + ','
-  const result: ProjectEntry[] = []
+  return workspaceDrafts(storage, new Set([savedDraftKey(owner, project, '')]), onUnreadable)
+}
+
+// Scan storage once, regardless of project count. Only read payloads for
+// owner/project pairs present in this window's catalogs.
+export function workspaceDrafts(
+  storage: Storage,
+  scopes: ReadonlySet<string>,
+  onUnreadable?: () => void,
+) {
+  const result: (ProjectEntry & { scope: string })[] = []
   for (let i = 0, length = storage.length; i < length; i++) {
     const key = storage.key(i)
-    if (!key?.startsWith(start)) continue
-    let slot
+    if (!key?.startsWith(prefix)) continue
+    let parts
     try {
-      slot = JSON.parse(key.slice(prefix.length))[2]
+      parts = JSON.parse(key.slice(prefix.length))
     } catch {
       continue
     }
-    if (typeof slot !== 'string' || !slot || key !== savedDraftKey(owner, project, slot)) continue
+    if (
+      !Array.isArray(parts) ||
+      parts.length !== 3 ||
+      !parts.every((part) => typeof part === 'string')
+    )
+      continue
+    const [owner, project, slot] = parts
+    const scope = savedDraftKey(owner, project, '')
+    if (!slot || !scopes.has(scope) || key !== savedDraftKey(owner, project, slot)) continue
     try {
-      for (const saved of readSaved(storage, key)) result.push({ key, slot, saved })
+      for (const saved of readSaved(storage, key)) result.push({ key, slot, saved, scope })
     } catch (error) {
       if (!onUnreadable) throw error
       onUnreadable()
@@ -47,12 +64,16 @@ export function projectDrafts(storage: Storage, activeKey: string, onUnreadable?
   return result.sort((a, b) => b.saved.created_at - a.saved.created_at)
 }
 
+export function draftSessionIndex(sessions: DraftDirectory['sessions']) {
+  return new Map(sessions.map((task) => [task.id, task]))
+}
+
 export function draftDestinations(
   directory: DraftDirectory,
   project: string,
   locale: DesktopLocale = 'en',
+  sessions = draftSessionIndex(directory.sessions),
 ) {
-  const sessions = new Map(directory.sessions.map((task) => [task.id, task]))
   return (slot: string) => {
     const session = sessions.get(slot)
     if (session) {

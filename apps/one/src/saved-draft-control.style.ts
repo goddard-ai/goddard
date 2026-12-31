@@ -39,6 +39,7 @@ export default {
   }),
   search: css({ ...field, width: '220px', maxWidth: '100%' }),
   status: css({
+    flex: 1,
     ...line,
     flexDirection: 'column',
     justifyContent: 'center',
@@ -49,6 +50,16 @@ export default {
     textAlign: 'center',
   }),
   hint: css({ fontSize: '12px', color: 'var(--text-tertiary)' }),
+  pageList: css({
+    display: 'flex',
+    flexDirection: 'column',
+    width: '100%',
+    maxWidth: '768px',
+    marginInline: 'auto',
+    flex: 1,
+    minHeight: 0,
+  }),
+  pageRow: css({ padding: '0 24px 8px' }),
   list: css({ display: 'flex', flexDirection: 'column', gap: '8px', padding: '0 24px 8px' }),
   draft: css({
     ...card,
