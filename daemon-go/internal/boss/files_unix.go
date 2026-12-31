@@ -95,10 +95,13 @@ func (g fileGrant) allows(name string, dir bool) bool {
 
 func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, caller, kind, name, content string, fresh func() (json.RawMessage, error)) (any, error) {
 	list, write := kind == "listFiles", kind == "writeFile" || kind == "createFolder"
-	if !list && !write && kind != "readFile" {
+	if !list && !write && kind != "readFile" && kind != "previewPlan" {
 		return nil, errors.New("invalid Boss file operation")
 	}
-	name, err := bossFilePath(name, list)
+	var err error
+	if kind != "previewPlan" {
+		name, err = bossFilePath(name, list)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -145,6 +148,10 @@ func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, cal
 					return err
 				}
 			}
+		}
+		if kind == "previewPlan" {
+			result, err = grant.previewPlan(g.owner.Root(), state, name)
+			return err
 		}
 		if !grant.allows(name, list) {
 			return errors.New("persona does not grant access to this Boss file")
@@ -263,30 +270,11 @@ func (g fileGrant) operate(root, kind, name, content string) (any, error) {
 		})
 		return map[string]any{"type": "files", "files": files}, nil
 	case "readFile":
-		n, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		data, err := readBossFile(fd, base)
 		if err != nil {
 			return nil, err
 		}
-		f := os.NewFile(uintptr(n), base)
-		defer f.Close()
-		info, err := f.Stat()
-		if err != nil {
-			return nil, err
-		}
-		if !info.Mode().IsRegular() {
-			return nil, errors.New("expected a regular Boss file")
-		}
-		data, err := io.ReadAll(io.LimitReader(f, maxBossFileBytes+1))
-		if err != nil {
-			return nil, err
-		}
-		if len(data) > maxBossFileBytes {
-			return nil, errors.New("Boss file is too large")
-		}
-		if !utf8.Valid(data) {
-			return nil, errors.New("invalid UTF-8 in Boss file")
-		}
-		return map[string]any{"type": "file", "path": name, "content": string(data)}, nil
+		return map[string]any{"type": "file", "path": name, "content": data}, nil
 	case "writeFile":
 		var st unix.Stat_t
 		if err = unix.Fstatat(fd, base, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil && st.Mode&unix.S_IFMT != unix.S_IFREG {
@@ -319,4 +307,32 @@ func (g fileGrant) operate(root, kind, name, content string) (any, error) {
 		}
 	}
 	return map[string]any{"type": "saved"}, nil
+}
+
+func readBossFile(fd int, base string) (string, error) {
+	n, err := unix.Openat(fd, base, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return "", err
+	}
+	f := os.NewFile(uintptr(n), base)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("expected a regular Boss file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBossFileBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxBossFileBytes {
+		return "", errors.New("Boss file is too large")
+	}
+	if !utf8.Valid(data) {
+		return "", errors.New("invalid UTF-8 in Boss file")
+	}
+
+	return string(data), nil
 }

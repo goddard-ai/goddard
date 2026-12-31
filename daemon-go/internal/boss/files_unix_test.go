@@ -82,3 +82,56 @@ func TestBossFiles(t *testing.T) {
 		t.Fatalf("revision %d -> %d: %v", rev, next, err)
 	}
 }
+
+func TestBossFilePreview(t *testing.T) {
+	const plan = "40000000-0000-4000-8000-000000000001"
+	const session = "50000000-0000-4000-8000-000000000001"
+	const owner = "60000000-0000-4000-8000-000000000001"
+	const approved = "2687f86ed6784b8a5fca36e6c468e12aa44dc3c7e8137e3160d1a95079bdcd02"
+	const draft = "4294aa88a857d65f5ffbf6396094e5df9442499c3fab183e87abdbd9937e3ac3"
+	root := t.TempDir()
+	grant := fileGrant{}
+	state := map[string]json.RawMessage{"identity": json.RawMessage(`{"id":"` + owner + `"}`)}
+	record := map[string]any{"id": plan, "sessionId": session, "planFile": "plans/demo.md"}
+	check := func(ref, content, digest string) {
+		t.Helper()
+		var err error
+		state["planning"], err = json.Marshal([]any{record})
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := grant.previewPlan(root, state, ref)
+		if digest == "" {
+			if err == nil {
+				t.Fatal("accepted invalid preview", ref)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := result.(map[string]any)
+		review := data["reviewed"].(map[string]string)
+		if data["type"] != "planPreview" || data["content"] != content || review["contentDigest"] != digest || review["ownerId"] != owner || review["planId"] != plan {
+			t.Fatal(data)
+		}
+	}
+	check("demo.md", "", "")
+	if _, err := (fileGrant{owner: true}).operate(root, "writeFile", "plans/demo.md", "draft\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{session, plan, "demo.md", " workspace/plans/demo.md ", "memory/plans/demo.md", "plans/demo.md"} {
+		check(ref, "draft\r\n", draft)
+	}
+	check("../demo.md", "", "")
+	latest := map[string]any{"id": "70000000-0000-4000-8000-000000000001", "content": "approved", "actor": "user", "review": map[string]string{"ownerId": owner, "planId": plan, "contentDigest": approved}}
+	record["approvedRevisions"] = []any{latest}
+	check(plan, "", "")
+	record["finalizedAt"] = 1
+	check(plan, "approved", approved)
+	latest["actor"] = "boss"
+	check(plan, "", "")
+	latest["actor"] = "user"
+	latest["content"] = "altered"
+	check(plan, "", "")
+}

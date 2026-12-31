@@ -204,62 +204,8 @@ func ValidateEmployeePlanBinding(rawState, rawEmployee json.RawMessage, revival 
 		return errors.New("invalid plan assignment kind")
 	}
 	if kind == "implementation" || revisionID != "" {
-		if !continuityPresent(plan["finalizedAt"]) {
-			return planFailure("unapproved", "plan is unapproved; obtain human approval or explicitly assign read-only research")
-		}
-		revisions, err := continuityArray(plan, "approvedRevisions")
-		if err != nil {
-			return err
-		}
-		if len(revisions) == 0 {
-			return planFailure("legacyApproval", "legacy approval has no verified content; human reconfirmation must capture a new revision")
-		}
-		var revision map[string]json.RawMessage
-		for _, raw := range revisions {
-			entry, err := continuityObject(raw)
-			if err != nil {
-				return err
-			}
-			id, err := continuityUUID(entry, "id")
-			if err != nil {
-				return err
-			}
-			if revisionID != "" && id == revisionID {
-				revision = entry
-				break
-			}
-		}
-		if revision == nil {
-			return planFailure("integrity", "bound approved revision is missing; restore the exact revision")
-		}
-		review, err := continuityObject(revision["review"])
-		if err != nil {
-			return err
-		}
-		reviewOwner, err := continuityUUID(review, "ownerId")
-		if err != nil {
-			return err
-		}
-		reviewPlan, err := continuityUUID(review, "planId")
-		if err != nil {
-			return err
-		}
-		reviewDigest, err := continuityRequired[string](review, "contentDigest")
-		if err != nil {
-			return err
-		}
-		content, err := continuityRequired[string](revision, "content")
-		if err != nil {
-			return err
-		}
-		actor, err := continuityRequired[string](revision, "actor")
-		if err != nil {
-			return err
-		}
-		sum := sha256.Sum256([]byte(content))
-		if reviewOwner != stateOwner || reviewPlan != bindingPlan || digest == nil || *digest != reviewDigest || hex.EncodeToString(sum[:]) != reviewDigest || actor != "user" {
-			return planFailure("integrity", "approved revision identity or digest failed; restore the exact approved copy")
-		}
+		_, err = approvedPlanContent(plan, stateOwner, bindingPlan, revisionID, digest)
+		return err
 	} else if digest != nil {
 		return planFailure("integrity", "draft research binding has an unexpected approved digest")
 	}
@@ -287,4 +233,66 @@ func planStringDefault(object map[string]json.RawMessage, key, fallback string) 
 		return fallback, nil
 	}
 	return continuityRequired[string](object, key)
+}
+
+// Preview and dispatch verify the same immutable, human-approved snapshot.
+func approvedPlanContent(plan map[string]json.RawMessage, stateOwner, bindingPlan, revisionID string, digest *string) (string, error) {
+	if !continuityPresent(plan["finalizedAt"]) {
+		return "", planFailure("unapproved", "plan is unapproved; obtain human approval or explicitly assign read-only research")
+	}
+	revisions, err := continuityArray(plan, "approvedRevisions")
+	if err != nil {
+		return "", err
+	}
+	if len(revisions) == 0 {
+		return "", planFailure("legacyApproval", "legacy approval has no verified content; human reconfirmation must capture a new revision")
+	}
+	var revision map[string]json.RawMessage
+	for _, raw := range revisions {
+		entry, err := continuityObject(raw)
+		if err != nil {
+			return "", err
+		}
+		id, err := continuityUUID(entry, "id")
+		if err != nil {
+			return "", err
+		}
+		if revisionID != "" && id == revisionID {
+			revision = entry
+			break
+		}
+	}
+	if revision == nil {
+		return "", planFailure("integrity", "bound approved revision is missing; restore the exact revision")
+	}
+	review, err := continuityObject(revision["review"])
+	if err != nil {
+		return "", err
+	}
+	reviewOwner, err := continuityUUID(review, "ownerId")
+	if err != nil {
+		return "", err
+	}
+	reviewPlan, err := continuityUUID(review, "planId")
+	if err != nil {
+		return "", err
+	}
+	reviewDigest, err := continuityRequired[string](review, "contentDigest")
+	if err != nil {
+		return "", err
+	}
+	content, err := continuityRequired[string](revision, "content")
+	if err != nil {
+		return "", err
+	}
+	actor, err := continuityRequired[string](revision, "actor")
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(content))
+	if reviewOwner != stateOwner || reviewPlan != bindingPlan || digest == nil || *digest != reviewDigest || hex.EncodeToString(sum[:]) != reviewDigest || actor != "user" {
+		return "", planFailure("integrity", "approved revision identity or digest failed; restore the exact approved copy")
+	}
+
+	return content, nil
 }

@@ -63,11 +63,15 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
-	case "writeFile", "readFile", "listFiles", "createFolder":
+	case "writeFile", "readFile", "listFiles", "createFolder", "previewPlan":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.FileOperation == nil {
 			return nil, errors.New("Boss files are unavailable")
 		}
-		names := []string{"type", "path"}
+		key := "path"
+		if kind == "previewPlan" {
+			key = "plan"
+		}
+		names := []string{"type", key}
 		if kind == "writeFile" {
 			names = append(names, "content")
 		}
@@ -76,7 +80,7 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return nil, err
 		}
 		var name, content *string
-		if json.Unmarshal(op["path"], &name) != nil || name == nil {
+		if json.Unmarshal(op[key], &name) != nil || name == nil {
 			return nil, errors.New("invalid Boss file path")
 		}
 		body := ""
