@@ -23,6 +23,10 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 }
 
 func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode, missingChat, caller string, plan *boss.PlanRequest, resolve func(context.Context, string) (string, error)) (any, any, error) {
+	return createManagedSession(ctx, db, owner, runtime, gate, provider, model, mode, missingChat, caller, plan, resolve, false)
+}
+
+func createManagedSession(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode, missingChat, caller string, plan *boss.PlanRequest, resolve func(context.Context, string) (string, error), counsel bool) (any, any, error) {
 	switch mode {
 	case "ask", "autoAcceptEdits", "auto", "fullAccess":
 	default:
@@ -74,6 +78,9 @@ func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		path := filepath.Join(owner.Root(), "boss", "workspace")
 		project = storage.Project{ID: projectID, Name: "Boss", Path: path, CreatedAt: now}
 		title := roster.Identity.Name
+		if counsel {
+			title = "Counsel"
+		}
 		var marker, effort *string
 		options := map[string]any{"mode": mode, "model": model}
 		if plan != nil {
@@ -169,6 +176,8 @@ func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			if plan != nil {
 				err = lease.CreatePlan(ctx, conn, caller, task, *plan, raw, expected, write)
+			} else if counsel {
+				err = lease.CreateCounselChat(ctx, conn, projectID, task, missingChat, initial, write)
 			} else {
 				err = lease.CreateChat(ctx, conn, projectID, task, missingChat, initial, write)
 			}
@@ -200,6 +209,10 @@ func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 }
 
 func repairBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task, projectID string) (any, any, error) {
+	return repairManagedChat(ctx, db, owner, runtime, gate, task, projectID, false)
+}
+
+func repairManagedChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, task, projectID string, counsel bool) (any, any, error) {
 	var project storage.Project
 	err := runtime.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
 		if _, exists := active[task]; exists {
@@ -240,7 +253,11 @@ func repairBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 					SessionID string
 					Identity  struct{ ID string }
 				}
-				if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task || roster.Identity.ID != projectID {
+				if counsel {
+					if err := lease.BindCounselInTransaction(ctx, conn, projectID, task, task, nil); err != nil {
+						return err
+					}
+				} else if err := json.Unmarshal(raw, &roster); err != nil || roster.SessionID != task || roster.Identity.ID != projectID {
 					return errors.New("Boss chat identity changed before workspace repair")
 				}
 				link, err := storage.LoadStableLink(ctx, conn, task)
@@ -351,4 +368,56 @@ func archiveGracedPlans(ctx context.Context, db *sql.DB, runtime *backend.Stable
 		runtime.Hub.BroadcastTaskStateChanged(nil)
 	}
 	return err
+}
+
+func openCounselChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode string) (any, any, error) {
+	raw, _, err := boss.ReadSnapshot(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	var roster struct {
+		SessionID string
+		Identity  struct{ ID string }
+		Counsel   struct {
+			SessionID string
+			Identity  json.RawMessage
+		}
+	}
+	if len(raw) != 0 {
+		if err = json.Unmarshal(raw, &roster); err != nil {
+			return nil, nil, err
+		}
+	}
+	task := roster.Counsel.SessionID
+	if task != "" {
+		if task == roster.SessionID {
+			return nil, nil, errors.New("Counsel cannot share the Boss conversation")
+		}
+		row, err := runtime.Sessions.Hydrate(ctx, task)
+		if err != nil {
+			return nil, nil, err
+		}
+		if row != nil {
+			var projectID string
+			present := func(key string) bool { return len(row[key]) > 0 && string(row[key]) != "null" }
+			if json.Unmarshal(row["project_id"], &projectID) != nil || projectID != roster.Identity.ID || string(row["boss_managed"]) != "true" || present("planning") || present("side_chat_of") {
+				return nil, nil, errors.New("invalid Counsel conversation")
+			}
+			if !present("archived_at") && len(roster.Counsel.Identity) > 0 && string(roster.Counsel.Identity) != "null" {
+				projects, _ := runtime.Sessions.CatalogSnapshot()
+				for _, project := range projects {
+					if project.ID == projectID && project.FriendPeerID == nil && project.Path == filepath.Join(owner.Root(), "boss", "workspace") {
+						return row, project, nil
+					}
+				}
+			}
+			_, project, err := repairManagedChat(ctx, db, owner, runtime, gate, task, projectID, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			session, err := runtime.Sessions.Hydrate(ctx, task)
+			return session, project, err
+		}
+	}
+	return createManagedSession(ctx, db, owner, runtime, gate, provider, model, mode, task, "", nil, nil, true)
 }

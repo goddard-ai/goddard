@@ -40,6 +40,7 @@ type BossViewBackend struct {
 	ListAutomations            func(context.Context, string) (AutomationDocument, error)
 	ConfigureProjectSubmission func(context.Context, string, string, *bool, *string) error
 	ListProjects               func(context.Context, string) ([]CanonicalBossProject, error)
+	OpenCounsel                func(context.Context, string, *string, string) (any, any, error)
 	Open                       func(context.Context, string, *string, string) (any, any, error)
 	// FenceCaller checks the scoped runtime against retired Boss generations.
 	FenceCaller func(context.Context, string) error

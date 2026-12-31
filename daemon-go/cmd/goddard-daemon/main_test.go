@@ -113,7 +113,7 @@ func testCandidate(t *testing.T, host string) {
 		settings, _ := json.Marshal(map[string]any{
 			"subagents_enabled":      true,
 			"provider_route_classes": map[string]any{"codex": map[string]any{"easy": map[string]any{"model": "fixture-fast", "effort": "low"}}},
-			"agent_tools_enabled":    true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
+			"agent_tools_enabled":    true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true, "counsel_experiment_enabled": true,
 			"provider_binary_overrides": map[string]string{"codex": provider, "pi": provider},
 			"disabled_providers":        []string{"antigravity", "amp", "claude", "copilot", "cursor", "deepSeek", "devin", "droid", "fx", "openCode", "goose", "grok", "kimi", "muse", "ohMyPi"},
 		})
@@ -721,6 +721,23 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal("missing persona defaults")
 		}
 		firstChat := openChat("20000000-0000-4000-8000-000000000034")
+		counsel := func(id string, action map[string]any) json.RawMessage {
+			t.Helper()
+			return send(id, map[string]any{"type": "boss", "operation": map[string]any{"type": "counsel", "action": action}})
+		}
+		opened := counsel("20000000-0000-4000-8000-000000000971", openCommand["operation"].(map[string]any))
+		var advice struct {
+			Result struct{ Session struct{ ID, Title string } }
+		}
+		if err := json.Unmarshal(opened, &advice); err != nil || advice.Result.Session.ID == "" || advice.Result.Session.ID == firstChat || advice.Result.Session.Title != "Counsel" {
+			t.Fatalf("Counsel open: %v %s", err, opened)
+		}
+		counsel("20000000-0000-4000-8000-000000000972", map[string]any{"type": "rename", "name": "Test advisor"})
+		counsel("20000000-0000-4000-8000-000000000973", map[string]any{"type": "regenerateAvatar"})
+		viewed := counsel("20000000-0000-4000-8000-000000000974", map[string]any{"type": "view"})
+		if !strings.Contains(string(viewed), advice.Result.Session.ID) || !strings.Contains(string(viewed), `"name":"Test advisor"`) {
+			t.Fatalf("Counsel state: %s", viewed)
+		}
 		afterOpen := send("20000000-0000-4000-8000-000000000844", map[string]any{"type": "boss", "operation": map[string]any{"type": "personaDefault", "action": map[string]any{"type": "inspect"}}})
 		if string(defaults) != string(afterOpen) {
 			t.Fatal("opening Boss replaced the initial persona defaults")

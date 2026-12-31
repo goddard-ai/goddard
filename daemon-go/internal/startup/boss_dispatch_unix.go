@@ -953,6 +953,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			return createBossSession(ctx, db, owner, runtime, gate, *p.Provider, p.Model, "autoAcceptEdits", "", caller, &p, cfg.ResolveBinary)
 		},
+		OpenCounsel: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
+			return openCounselChat(ctx, db, owner, runtime, gate, provider, model, mode)
+		},
 		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			raw, err := readState(ctx)
 			if err != nil {

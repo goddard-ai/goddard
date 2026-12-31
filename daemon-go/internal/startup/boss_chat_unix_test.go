@@ -364,3 +364,91 @@ func TestEmployeeInputWaitsForAuthorityWithoutHoldingLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCounselChatLifecycle(t *testing.T) {
+	ctx := t.Context()
+	state, err := OpenState(ctx, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+	gate, err := boss.NewPromptAuthorityGate(state.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, err := transport.NewHub()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &backend.StableRuntimeBackend{Hub: hub, Sessions: state.Live}
+	open := func(provider string) (any, any, error) {
+		return openCounselChat(ctx, state.DB, state.Owner, runtime, gate, provider, nil, "ask")
+	}
+	if _, err = state.DB.ExecContext(ctx, `CREATE TRIGGER reject_counsel BEFORE INSERT ON sessions BEGIN SELECT RAISE(ABORT,'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = open("codex"); err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("fault injection: %v", err)
+	}
+	if raw, _, err := boss.ReadSnapshot(ctx, state.DB); err != nil || len(raw) != 0 {
+		t.Fatalf("orphaned Counsel state: %v %d", err, len(raw))
+	}
+	if _, err = state.DB.ExecContext(ctx, "DROP TRIGGER reject_counsel"); err != nil {
+		t.Fatal(err)
+	}
+	var task string
+	check := func(provider string, revision int) {
+		t.Helper()
+		result, project, err := open(provider)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := result.(map[string]json.RawMessage)
+		var id string
+		if json.Unmarshal(row["id"], &id) != nil || id == "" || string(row["title"]) != `"Counsel"` || string(row["provider"]) != `"codex"` || string(row["boss_managed"]) != "true" || string(row["agent_rename_allowed"]) == "true" || len(row["archived_at"]) > 0 {
+			t.Fatalf("invalid chat %s %s %s", id, row["provider"], row["archived_at"])
+		}
+		if task != "" && task != id {
+			t.Fatal("Counsel replaced on reopen")
+		}
+		task = id
+		raw, _, err := boss.ReadSnapshot(ctx, state.DB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			SessionID string
+			Identity  boss.EmployeeIdentity
+			Counsel   struct {
+				SessionID string
+				Identity  boss.EmployeeIdentity
+				Revision  int
+			}
+		}
+		if err = json.Unmarshal(raw, &doc); err != nil || doc.SessionID != "" || doc.Counsel.SessionID != task || doc.Identity.ID != project.(storage.Project).ID || doc.Counsel.Identity.ID == "" || doc.Counsel.Identity.Name == doc.Identity.Name || doc.Counsel.Revision != revision {
+			t.Fatalf("roster: %+v %v", doc, err)
+		}
+	}
+	check("codex", 1)
+	check("claude", 1)
+	current, columns, err := state.Live.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := make(map[string]json.RawMessage)
+	for key, value := range current {
+		candidate[key] = value
+	}
+	archived := columns.UpdatedAt
+	columns.ArchivedAt = &archived
+	candidate["archived_at"], _ = json.Marshal(archived)
+	if err = state.Live.ApplySessionUpdates(ctx, []storage.LiveSessionChange{{Expected: current, Candidate: candidate, Columns: columns}}); err != nil {
+		t.Fatal(err)
+	}
+	runtime.Sessions, err = storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("claude", 2)
+	check("claude", 2)
+}

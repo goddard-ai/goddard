@@ -24,6 +24,13 @@ func editCounselIdentity(state planFields, raw json.RawMessage, caller string) e
 	if err != nil {
 		return err
 	}
+	if kind != "rename" && kind != "regenerateAvatar" {
+		return errors.New("unknown Counsel identity action")
+	}
+	return updateCounselIdentity(state, action, kind, "")
+}
+
+func updateCounselIdentity(state, action planFields, kind, task string) error {
 	counsel, err := counselFields(state)
 	if err != nil {
 		return err
@@ -64,8 +71,13 @@ func editCounselIdentity(state planFields, raw json.RawMessage, caller string) e
 		identity["id"], _ = json.Marshal(id)
 		identity["avatarSeed"] = identity["id"]
 		identity["name"], _ = json.Marshal(name)
+		if kind == "open" && roster.Identity.AvatarStyle != "" {
+			identity["avatarStyle"], _ = json.Marshal(roster.Identity.AvatarStyle)
+		}
 	}
 	switch kind {
+	case "open":
+		counsel["sessionId"], _ = json.Marshal(task)
 	case "rename":
 		name, err := continuityRequired[string](action, "name")
 		if err != nil || strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 100 {
