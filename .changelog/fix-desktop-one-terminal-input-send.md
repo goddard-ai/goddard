@@ -1,0 +1,1 @@
+- In One, if the terminal fails to send part of a command, it drops queued keystrokes including Enter so the shell does not run an incomplete command.

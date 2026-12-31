@@ -931,6 +931,7 @@ test('terminal context includes queued writes at Enter, excludes later writes an
 async function reconnectScreen(
   pasteMode?: (screen: string) => Promise<unknown>,
   beforeWrite?: () => Promise<void>,
+  beforeNotify?: () => Promise<void>,
 ) {
   const resizes: number[] = []
   const pasted: string[] = []
@@ -984,6 +985,7 @@ async function reconnectScreen(
     },
     notify: async ({ data, cols }: { data?: string; cols?: number }) => {
       if (cols) resizes.push(cols)
+      if (data && beforeNotify) await beforeNotify()
       if (data) writes.push(Buffer.from(data, 'base64').toString('utf8'))
     },
   } as unknown as WakuClient
@@ -1294,6 +1296,43 @@ for (const reconnect of [false, true]) {
     if (!reconnect) f.bridge.receive({ type: 'input', data: 'fresh' })
     await Bun.sleep(0)
     expect(f.writes).toEqual(['fresh'])
+    await f.bridge.close()
+  })
+}
+
+for (const reconnect of [false, true]) {
+  test(`failed typing drops queued Enter and preserves fresh input ${reconnect ? 'after reconnect' : 'on the same PTY'}`, async () => {
+    let rejectWrite!: (cause: Error) => void
+    let first = true
+    const f = await reconnectScreen(async () => false, undefined, async () => {
+      if (!first) return
+      first = false
+      return new Promise<void>((_, reject) => { rejectWrite = reject })
+    })
+    f.claim()
+    f.releaseReset()
+    f.bridge.receive({ type: 'input', data: 'partial' })
+    f.bridge.receive({ type: 'input', data: ' suffix' })
+    f.bridge.receive({ type: 'input', data: '\r' })
+    f.bridge.receive({ type: 'paste', data: 'queued' })
+    f.bridge.receive({ type: 'resize', cols: 111, rows: 30 })
+    await Bun.sleep(0)
+    const old = f.bridge.inputEpoch
+    if (reconnect) {
+      f.reconnect()
+      f.claim()
+      f.bridge.receive({ type: 'input', data: 'fresh' })
+    }
+    rejectWrite(new Error('send failed'))
+    await Bun.sleep(0)
+    expect(f.bridge.inputEpoch).not.toBe(old)
+    f.bridge.receive({ type: 'input', data: '\r' }, old)
+    if (!reconnect) f.bridge.receive({ type: 'input', data: 'fresh' })
+    await Bun.sleep(0)
+    expect(f.errors).toEqual(reconnect ? [] : ['send failed'])
+    expect(f.writes).toEqual(['fresh'])
+    expect(f.resizes).toEqual([111])
+    expect(f.pasted).toEqual([])
     await f.bridge.close()
   })
 }

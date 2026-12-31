@@ -432,12 +432,13 @@ export class TerminalBridge {
       typeof message.data === 'string'
     ) {
       if (epoch === null || epoch !== this.inputEpoch) return
-      this.inputRevision++
       // Mouse coordinates in X10 mode are single bytes, including 128..255.
       const data = message.type === 'mouse'
         ? Uint8Array.from(message.data, (byte) => byte.charCodeAt(0))
         : encodeUtf8(message.data)
-      this.enqueue(() => this.session.write(data, epoch))
+      // Keep keystrokes fire-and-forget, but a failed socket send must
+      // discard the rest of the queued command, especially Enter.
+      void this.enqueueInsertion(epoch, () => this.session.write(data, epoch)).catch(cause => this.fail(cause))
     } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
       this.enqueue(() => this.session.resize(message.cols as number, message.rows as number))
     }

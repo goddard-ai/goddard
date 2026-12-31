@@ -203,7 +203,7 @@ export class TerminalSession {
     this.inputToken = Symbol()
   }
 
-  // A failed paste invalidates queued keys (including Enter) without
+  // A failed input write invalidates queued keys (including Enter) without
   // disturbing the PTY claim or forcing another replay.
   invalidateInput(epoch: symbol) {
     if (this.inputEpoch === epoch) this.inputToken = Symbol()
