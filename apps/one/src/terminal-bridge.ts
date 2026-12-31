@@ -44,6 +44,7 @@ export class TerminalBridge {
       error: (message: string) => void
       shortcut?: (shortcut: TerminalBridgeShortcut) => void
       focus?: (focused: boolean) => void
+      openServer?: (inTab: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
       recovered?: (message: string) => void
@@ -339,6 +340,16 @@ export class TerminalBridge {
   receive(value: unknown, epoch = this.inputEpoch): void {
     if (this.disposed || !value || typeof value !== 'object') return
     const message = value as Record<string, unknown>
+    // Reading a WKScriptMessage can finish on a different connection. Keep
+    // renderer lifecycle messages, but never dispatch an old task gesture.
+    if (
+      (message.type === 'shortcut' || message.type === 'escape' || message.type === 'openServer') &&
+      epoch !== this.inputEpoch
+    ) return
+    if (message.type === 'openServer') {
+      if (epoch !== null) this.events.openServer?.(message.inTab === true)
+      return
+    }
     if (
       message.type === 'escape' &&
       (message.action === 'arm' || message.action === 'clear' || message.action === 'hide')
@@ -445,9 +456,17 @@ export class TerminalBridge {
   }
 
   private enqueue(action: () => Promise<void>): void {
-    this.operations = this.operations
-      .then(() => (this.disposed ? undefined : action()))
-      .catch((cause) => this.fail(cause))
+    this.operations = this.operations.then(async () => {
+      if (this.disposed) return
+      const epoch = this.inputEpoch
+      try {
+        await action()
+      } catch (cause) {
+        // The reconnect claim reports its own outcome. A late failure on
+        // the old socket must not replace it or leave a healthy pane in error.
+        if (epoch === this.inputEpoch) this.fail(cause)
+      }
+    })
   }
 
   private fail(cause: unknown): void {

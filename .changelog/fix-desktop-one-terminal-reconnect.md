@@ -1,0 +1,1 @@
+- Reconnecting a terminal now discards delayed shortcuts and server-open requests from the old connection. Late startup errors no longer cover a successful reconnection.

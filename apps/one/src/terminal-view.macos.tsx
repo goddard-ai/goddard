@@ -416,6 +416,9 @@ export function TerminalView({
           error: (message) => callbacks.current.onError(message),
           recovered: (message) => callbacks.current.onRecovered?.(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
+          openServer: (inTab) => {
+            if (commandOwner.current.active) callbacks.current.onOpenServer?.(inTab)
+          },
           focus: (focused) => callbacks.current.onFocusChange(focused),
           escape: (action, deadline) => callbacks.current.onEscape(action, deadline),
           reset: async () => {
@@ -482,10 +485,6 @@ export function TerminalView({
                   if (body.type === 'server' && 'url' in body && typeof body.url === 'string') {
                     const url = localServerURL(body.url)
                     if (url) callbacks.current.onServer?.(url)
-                    return
-                  }
-                  if (body.type === 'openServer') {
-                    callbacks.current.onOpenServer?.('inTab' in body && body.inTab === true)
                     return
                   }
                   if (body.type === 'fontSize' && 'action' in body) {

@@ -1297,3 +1297,94 @@ for (const reconnect of [false, true]) {
     await f.bridge.close()
   })
 }
+
+test('old WebKit gestures cannot act on a reconnected terminal while focus and size stay current', async () => {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    subscribe: () => () => {},
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      return () => {}
+    },
+    async request() { return { type: 'ack' } },
+    async notify({ type }: { type: string }) { calls.push(type) },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: message => calls.push(message),
+    shortcut: key => calls.push(key),
+    openServer: tab => calls.push(tab ? 'tab' : 'browser'),
+    escape: action => calls.push(action),
+    focus: focused => calls.push(String(focused)),
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  const before = bridge.inputEpoch
+  connection('disconnected')
+  const offline = bridge.inputEpoch
+  connection('connected')
+  for (const token of [before, offline]) {
+    for (const shortcut of ['stop-task', 'branch-release', 'workspace-confirm', 'run-script', 'archive', 'close'])
+      bridge.receive({ type: 'shortcut', shortcut }, token)
+    bridge.receive({ type: 'escape', action: 'arm', deadline: 1000 }, token)
+    bridge.receive({ type: 'escape', action: 'hide' }, token)
+    bridge.receive({ type: 'openServer', inTab: true }, token)
+  }
+  bridge.receive({ type: 'focus', focused: false }, before)
+  bridge.receive({ type: 'resize', cols: 120, rows: 35 }, offline)
+  bridge.receive({ type: 'openServer', inTab: true })
+  bridge.receive({ type: 'shortcut', shortcut: 'branch-open' })
+  bridge.receive({ type: 'escape', action: 'arm', deadline: 2000 })
+  await Bun.sleep(0)
+  expect(calls).toEqual(['false', 'tab', 'branch-open', 'arm', 'resizeTerminal'])
+  await bridge.close()
+})
+
+test('an obsolete startup rejection cannot cover a newer PTY claim result', async () => {
+  for (const outcome of ['success', 'failed', 'same socket']) {
+    const start = Promise.withResolvers<{ type: 'ack' }>()
+    let connection!: (state: 'connected' | 'disconnected') => void
+    const calls: string[] = []
+    const errors: string[] = []
+    const client = {
+      connected: true,
+      subscribe: () => () => {},
+      subscribeConnectionState(listener: typeof connection) {
+        connection = listener
+        return () => {}
+      },
+      async request({ type }: { type: string }) {
+        calls.push(type)
+        if (type === 'openTerminal') return start.promise
+        if (type === 'resizeTerminal' && outcome === 'failed') throw new Error('current claim failed')
+        return { type: 'ack' }
+      },
+      async notify({ type }: { type: string }) { calls.push(type) },
+    } as unknown as WakuClient
+    const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+      write: async () => {},
+      title() {},
+      exit() {},
+      error: message => errors.push(message),
+    })
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await Bun.sleep(0)
+    if (outcome !== 'same socket') {
+      connection('disconnected')
+      connection('connected')
+      await Bun.sleep(0)
+    }
+    start.reject(new Error('startup lost'))
+    if (outcome === 'success') bridge.receive({ type: 'input', data: 'a' })
+    await Bun.sleep(0)
+    expect(errors).toEqual(outcome === 'success' ? [] :
+      [outcome === 'failed' ? 'current claim failed' : 'startup lost'])
+    expect(calls).toEqual(outcome === 'same socket' ? ['openTerminal', 'closeTerminal'] :
+      ['openTerminal', 'resizeTerminal', ...(outcome === 'success' ? ['writeTerminal'] : [])])
+    await bridge.close()
+  }
+})
