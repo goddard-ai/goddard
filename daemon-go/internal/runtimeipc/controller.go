@@ -117,6 +117,12 @@ func (r *ControllerRegistry) Get(ctx context.Context, root, credential string, h
 func (c *SharedController) Identity() (string, string) { return c.namespace, c.instance }
 func (c *SharedController) Grant() ControlGrant        { return c.grant }
 
+// AgentSteering requires an explicit opt-in on the controller and support
+// on the service stream that is about to handle or recover the request.
+func (c *SharedController) AgentSteering(service *Client) bool {
+	return c.RequiresCapability(AgentSteerFenceCapability) && c.RequiresCapability(AgentSteerCapability) && service != nil && service.SupportsCapability(AgentSteerCapability)
+}
+
 // RequiresCapability reports what this controller requested at acquisition.
 // A host advertising a capability does not mean the controller negotiated it.
 func (c *SharedController) RequiresCapability(capability string) bool {

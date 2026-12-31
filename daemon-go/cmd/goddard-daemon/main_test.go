@@ -517,6 +517,24 @@ func testCandidate(t *testing.T, host string) {
 			if err := db.QueryRowContext(ctx, `SELECT daemon_runtime_id FROM go_stable_daemon_routes WHERE task_id=?`, recipient).Scan(&runtime); err != nil {
 				t.Fatal(err)
 			}
+			const steerID = "21000000-0000-4000-8000-000000000921"
+			steerCtx, stopSteer := context.WithTimeout(ctx, 10*time.Second)
+			defer stopSteer()
+			// Retry the exact CLI request after the first process exits.
+			for range 2 {
+				steer := exec.CommandContext(steerCtx, helper, "prompt", recipient, "--text", "adjust this turn", "--delivery", "steer")
+				steer.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_REQUEST_ID=" + steerID, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", task, "ingress.json")}
+				if out, e := steer.CombinedOutput(); e != nil {
+					t.Fatalf("agent steer: %s %v", out, e)
+				}
+			}
+			if e := db.QueryRowContext(ctx, `SELECT count(*) FROM go_stable_agent_steer_intents i JOIN messages m ON m.id=i.delivery_id AND m.session_id=i.target_task AND m.turn_id=i.product_turn_id WHERE i.request_id=? AND i.source_task=? AND i.target_task=? AND m.role='user' AND m.sent_by_task=i.source_task AND m.content='adjust this turn'`, steerID, task, recipient).Scan(&n); e != nil || n != 1 {
+				t.Fatalf("steer transcript count %d: %v", n, e)
+			}
+			inputLog, e := os.ReadFile(filepath.Join(projectDir, "received.jsonl"))
+			if e != nil || strings.Count(string(inputLog), `"method": "turn/steer"`) != 1 || !strings.Contains(string(inputLog), "adjust this turn") {
+				t.Fatalf("missing attributed provider steer: %v", e)
+			}
 			send("21000000-0000-4000-8000-000000000010", map[string]any{"type": "cancel"}, recipient)
 			send("21000000-0000-4000-8000-000000000009", map[string]any{"type": "closeSession"}, recipient)
 			// This helper is connected only to the isolated Rust host and fake provider.

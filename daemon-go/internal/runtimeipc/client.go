@@ -41,6 +41,19 @@ func AgentSteerGuardedHello() ClientHello {
 	return hello
 }
 
+const AgentSteerCapability = "agent-steer-v1"
+
+// AgentPromptHello enables steering only after host discovery. Older hosts
+// retain their normal prompt and queue paths.
+func AgentPromptHello(host Hello) ClientHello {
+	if !slices.Contains(host.Capabilities, AgentSteerFenceCapability) || !slices.Contains(host.Capabilities, "agent-steer-ready-v1") {
+		return CurrentHello()
+	}
+	hello := AgentSteerGuardedHello()
+	hello.Capabilities = append(hello.Capabilities, AgentSteerCapability)
+	return hello
+}
+
 // HostExecutables carries trusted startup selections. A live host keeps
 // its existing providers and never adopts a new executable on reconnect.
 type HostExecutables struct {

@@ -111,6 +111,9 @@ func TestManagedAgentSteerPreparationAgainstRustHost(t *testing.T) {
 		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "expire_prepared_command_present")
 	})
 	t.Run("rejected", func(t *testing.T) { testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "reject") })
+	t.Run("negotiated", func(t *testing.T) {
+		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "negotiated")
+	})
 	t.Run("unsupported_host", func(t *testing.T) {
 		testManagedAgentSteerPreparationAgainstRustHost(t, false, false, false, "unsupported")
 	})
@@ -191,6 +194,14 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 	hello := runtimeipc.CurrentHello()
 	if strings.HasPrefix(worker, "fence_") {
 		hello = runtimeipc.AgentSteerGuardedHello()
+	}
+	if worker == "negotiated" {
+		probe, host, e := runtimeipc.DialController(ctx, root, identity.Controller, hello)
+		if e != nil {
+			t.Fatal(e)
+		}
+		_ = probe.Close()
+		hello = runtimeipc.AgentPromptHello(host)
 	}
 	owner, err := registry.Get(ctx, root, identity.Controller, hello)
 	if err != nil {
@@ -733,8 +744,8 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 		config.AcquireAuthority = func(context.Context) (AgentPromptAuthorizer, func(), error) {
 			return config.Authorize, func() {}, nil
 		}
-		if service.SupportsCapability("agent-steer-v1") {
-			t.Fatal("test fixture unexpectedly advertised production steer capability")
+		if service.SupportsCapability(runtimeipc.AgentSteerCapability) != (worker == "negotiated") {
+			t.Fatal("steering capability does not match controller negotiation")
 		}
 		if worker == "report_write" || worker == "report_replacement" {
 			if _, e = conn.ExecContext(ctx, `CREATE TABLE go_stable_agent_steer_reports (request_id TEXT PRIMARY KEY, command_id TEXT NOT NULL, delivery_id TEXT NOT NULL)`); e != nil {
@@ -751,7 +762,7 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 			}, func() {}, true
 		})
 		handler := func(ctx context.Context, service *runtimeipc.Client, task string, req runtimeipc.ForwardedRequest) error {
-			if worker == "unsupported" {
+			if worker == "unsupported" || worker == "negotiated" {
 				return m.handleAgentPromptIngress(ctx, config, owner, service, task, req)
 			}
 			// Exercise the worker core with the isolated fake host; the public

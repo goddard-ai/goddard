@@ -189,3 +189,21 @@ func TestGoSteerActionAgainstRustRuntime(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentSteerNegotiationFallsBackForOlderHosts(t *testing.T) {
+	for _, caps := range [][]string{nil, {AgentSteerFenceCapability}, {"agent-steer-ready-v1"}, {AgentSteerCapability}} {
+		if hello := AgentPromptHello(Hello{Capabilities: caps}); len(hello.Capabilities) != 0 {
+			t.Fatalf("legacy host %v received steering requirements", caps)
+		}
+	}
+	host := Hello{Capabilities: []string{AgentSteerFenceCapability, "agent-steer-ready-v1"}}
+	owner := &SharedController{hello: AgentPromptHello(host)}
+	service := &Client{capabilities: []string{AgentSteerCapability, AgentSteerFenceCapability}}
+	if !owner.AgentSteering(service) {
+		t.Fatal("negotiated service cannot steer")
+	}
+	owner.hello = AgentSteerGuardedHello()
+	if owner.AgentSteering(service) {
+		t.Fatal("legacy controller enabled steering from service advertisement")
+	}
+}

@@ -165,7 +165,7 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 	if reportErr != nil {
 		return reportErr
 	}
-	if (errors.Is(err, errAgentPromptSteerRequired) || errors.Is(err, errAgentPromptSteerRecovery)) && config.PublishSteer != nil && service.SupportsCapability("agent-steer-v1") {
+	if (errors.Is(err, errAgentPromptSteerRequired) || errors.Is(err, errAgentPromptSteerRecovery)) && config.PublishSteer != nil && controller.AgentSteering(service) {
 		err = m.withAgentSteerCompatibilityFenceUnderControl(ctx, controller, func(advance agentSteerFenceAdvance) error {
 			return m.serveAgentSteerUnderControl(ctx, &scopedConfig, controller, service, source, target, request, advance)
 		})

@@ -1408,6 +1408,27 @@ fn emergency_stop_works_without_controller_and_is_fenced() {
 }
 
 #[test]
+fn agent_steer_requires_explicit_controller_and_fence_support() {
+    let root = TestRoot::new();
+    let mut rig = open(&root, Budgets::default());
+    let credential = rig.creds().0;
+    let mut client = ClientHello::current();
+    for capabilities in [vec![], vec![AGENT_STEER_FENCE_CAPABILITY.into()]] {
+        client.capabilities = capabilities;
+        let hello = rig.host.hello(&credential, &client).unwrap();
+        assert!(hello.capabilities.iter().any(|c| c == "agent-steer-ready-v1"));
+        assert!(!hello.capabilities.iter().any(|c| c == "agent-steer-v1"));
+    }
+    client.capabilities = vec!["agent-steer-v1".into()];
+    assert!(matches!(
+        rig.host.acquire_control(&credential, &client),
+        Err(HostError::Incompatible(_))
+    ));
+    client.capabilities.push(AGENT_STEER_FENCE_CAPABILITY.into());
+    rig.host.acquire_control(&credential, &client).unwrap();
+}
+
+#[test]
 fn incompatible_hello_preserves_sessions() {
     let root = TestRoot::new();
     let mut rig = open(&root, Budgets::default());

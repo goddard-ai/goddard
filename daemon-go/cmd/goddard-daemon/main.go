@@ -370,6 +370,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("runtime host capabilities: %w", err)
 		}
 		_ = controller.Close()
+		hello = runtimeipc.AgentPromptHello(capabilities)
 		persistentCodex := strings.Contains(capabilities.AdapterVersions["codex"], "+persistent.")
 
 		var integrationAddress, integrationToken string

@@ -188,16 +188,19 @@ func (a *ManagedStableAttachment) StartIngressService(ctx context.Context, runti
 					steerRecovery = func(ctx context.Context, stream *runtimeipc.Client) error {
 						// The scanner can settle attempted commands, so it needs the
 						// same host contract as the public steer handler.
-						if !stream.SupportsCapability("agent-steer-v1") || !controller.RequiresCapability(runtimeipc.AgentSteerFenceCapability) {
-							return nil
-						}
-						if err := m.recoverSettledAgentSteerReports(ctx, controller, stream, promptConfig.PublishSteer, promptConfig.ReleaseSteer, &cursor, true); err != nil {
-							return err
-						}
-						if !controller.CompatibilityFenceMayBeArmed() || time.Now().Before(nextFenceCheck) {
+						if !controller.AgentSteering(stream) || !controller.CompatibilityFenceMayBeArmed() || time.Now().Before(nextFenceCheck) {
 							return nil
 						}
 						nextFenceCheck = time.Now().Add(time.Second)
+						if err := m.recoverSettledAgentSteerReports(ctx, controller, stream, promptConfig.PublishSteer, promptConfig.ReleaseSteer, &cursor, true); err != nil {
+							return err
+						}
+						// An untouched host has no local fence owner. Avoid a
+						// SQLite writer reservation on every idle poll.
+						var exists bool
+						if err := m.live.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_agent_steer_compatibility')`).Scan(&exists); err != nil || !exists {
+							return err
+						}
 						err := controller.WithIngressControl(ctx, func() error {
 							return m.releaseAgentSteerCompatibilityFenceUnderControl(ctx, controller)
 						})

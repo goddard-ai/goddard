@@ -741,7 +741,19 @@ impl RuntimeHost {
             "service-ingress-inspect-v1".into(),
             "service-ingress-grant-v1".into(),
             AGENT_STEER_FENCE_CAPABILITY.into(),
+            "agent-steer-ready-v1".into(),
         ];
+        // Earlier controllers check only the response capability. Make the
+        // dispatch path available exclusively to controllers opting into
+        // both durable rollback protection and the live ownership fence.
+        if client
+            .capabilities
+            .iter()
+            .any(|c| c == AGENT_STEER_FENCE_CAPABILITY)
+            && client.capabilities.iter().any(|c| c == "agent-steer-v1")
+        {
+            capabilities.push("agent-steer-v1".into());
+        }
         let adapter_versions = self.factory.adapter_versions();
         for provider in [
             "codex",
