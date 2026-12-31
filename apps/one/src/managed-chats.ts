@@ -17,6 +17,7 @@ import {
 } from '@waku/client'
 import { proxy, ref } from 'onyxia/valtio'
 import { createBossPanels, type BossPanels } from './boss-panel-state'
+import type { SidebarRoster } from './employee-sidebar'
 import type { GoalRoster } from './boss-goals'
 
 export const counselReviewPrompt =
@@ -274,6 +275,7 @@ export function managedChats(client: WakuClient | null) {
     rows: ChatRow[]
     members: Record<string, ManagedMember>
     panels: ReturnType<typeof ref<BossPanels>> | null
+    roster: ReturnType<typeof ref<SidebarRoster>> | null
     goals: ReturnType<typeof ref<GoalRoster>> | null
   }>({
     recipients: {},
@@ -282,6 +284,7 @@ export function managedChats(client: WakuClient | null) {
     rows: [],
     members: {},
     panels: null,
+    roster: null,
     goals: null,
   })
   const retired = new Set<string>()
@@ -337,7 +340,8 @@ export function managedChats(client: WakuClient | null) {
           accepted?.id !== id ||
           accepted.revision !== roster.revision ||
           state.goals?.sessionId !== roster.sessionId
-        )
+        ) {
+          state.roster = ref<SidebarRoster>({ employees: roster.employees ?? [], planning: roster.planning ?? [] })
           state.goals = ref<GoalRoster>({
             sessionId: roster.sessionId,
             outcomes: roster.outcomes ?? [],
@@ -350,6 +354,7 @@ export function managedChats(client: WakuClient | null) {
               ),
             ),
           })
+        }
         // Counsel can disappear from the sidebar while its session is still in the catalog.
         const counselId = roster.counsel.sessionId
         if (state.panels?.identity !== id) state.panels = ref(createBossPanels(id, counselId))
@@ -403,6 +408,7 @@ export function managedChats(client: WakuClient | null) {
         state.members = {}
         workspaces.delete(owner)
         state.panels = null
+        state.roster = null
         state.goals = null
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
@@ -422,6 +428,7 @@ export function managedChats(client: WakuClient | null) {
       state.recipients = {}
       state.members = {}
       state.panels = null
+      state.roster = null
       state.goals = null
       state.rows = []
       publishFlags(undefined)

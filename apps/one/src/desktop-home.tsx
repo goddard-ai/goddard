@@ -15,6 +15,7 @@ import { bossAnnotationHistory } from './boss-annotation-history'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
+import { finishedGroups, sidebarRoster, type EmployeeGroup } from './employee-sidebar'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -594,6 +595,7 @@ function DesktopWorkspace() {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
+    sidebarEmployeeGroups: true,
     sidebarGroupRelatedTasks: false,
     compactOnSend: false,
     keepScrollOnSend: false,
@@ -657,6 +659,7 @@ function DesktopWorkspace() {
   const sidebarProjectOrder = sidebarHistory.projectOrdering === 'manual'
     ? sidebarHistory.projectOrder
     : defaultHistory.projectOrder
+  const [dismissedEmployees, setDismissedEmployees] = useState(() => new Set<string>())
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(['dormant']))
   const dormantCollapsed = collapsedGroups.has('dormant')
   const [olderExpanded, setOlderExpanded] = useState({ pinned: false, dormant: false })
@@ -1392,7 +1395,8 @@ function DesktopWorkspace() {
     setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
     restoreDesktopFonts(preferences)
-    const { collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
+    const { archivedEmployees, collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
+    setDismissedEmployees(new Set(archivedEmployees))
     restoreMarkdownPreview(desktopPreferencesOwner, directory, markdown, localStorage)
     setSidebarHistory(readSidebarHistory(desktopPreferencesOwner, history))
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
@@ -2285,7 +2289,33 @@ function DesktopWorkspace() {
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
   const taskHistory = useMemo(() => createDesktopNavigationHistory(), [])
+  const localMembers = useMemo(() => sidebarRoster(localRoster.roster,
+    taskState?.sessions ?? [], dismissedEmployees), [localRoster.roster, taskState?.sessions, dismissedEmployees])
+  const remoteMembers = useMemo(() => {
+    const rosters = new Map<string, ReturnType<typeof sidebarRoster>>()
+    for (const host of chatHosts) {
+      if (!remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)) continue
+      const catalog = remoteWorkspace.remotes.state.hosts[host.hostId]?.catalog
+      if (catalog && 'type' in catalog && catalog.type === 'taskState')
+        rosters.set(host.hostId, sidebarRoster(host.chats.state.roster, catalog.sessions as AgentSession[], dismissedEmployees))
+    }
+    return rosters
+  }, [chatHosts, remoteWorkspace, allRemoteRows, dismissedEmployees])
+  const finished = useMemo(() => finishedGroups([localMembers.rows, ...Array.from(remoteMembers.values(), roster => roster.rows)]),
+    [localMembers, remoteMembers])
+  const [expandedFinished, setExpandedFinished] = useState<EmployeeGroup[]>([])
+  useEffect(() => {
+    setExpandedFinished(previous => previous.every(group => finished.includes(group))
+      ? previous : previous.filter(group => finished.includes(group)))
+  }, [finished])
+  const rosterFolds = new Set([...collapsedGroups, ...finished.filter(group => !expandedFinished.includes(group))])
   const managedRemoteIds = useMemo(() => remoteChatIds(chatHosts), [chatHosts])
+  const remoteRosterIds = useMemo(() => {
+    const ids = new Set(managedRemoteIds)
+    for (const [hostId, roster] of remoteMembers)
+      for (const id of roster.managed) ids.add(JSON.stringify([hostId, id]))
+    return ids
+  }, [managedRemoteIds, remoteMembers])
   const openingChat = useRef<WakuClient | null>(null)
   bossRotation.current = (client, from, to, host) => {
     if (host ? !remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)
@@ -2432,10 +2462,10 @@ function DesktopWorkspace() {
     setRushed(next)
   }
   const { priority, regular } = useMemo(() => partitionRush(
-    (taskState?.sessions ?? []).filter(task => !managedIds.has(task.id) &&
+    (taskState?.sessions ?? []).filter(task => !managedIds.has(task.id) && !localMembers.managed.has(task.id) &&
       sidebarTaskVisible(task) && inFocusedProject(task) && !draftTasks[task.id]),
     rushed, sidebarOrdering,
-  ), [taskState, managedIds, focusedProject?.id, draftTasks, rushed, sidebarOrdering])
+  ), [taskState, managedIds, localMembers, focusedProject?.id, draftTasks, rushed, sidebarOrdering])
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
     for (const session of regular) {
@@ -2564,11 +2594,11 @@ function DesktopWorkspace() {
   const allRemoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
       ? remoteProjectGroups(
-          remoteRows.filter(({target}) => !managedRemoteIds.has(remoteRushKey(target)) && !remoteRushed.has(remoteRushKey(target))),
+          remoteRows.filter(({target}) => !remoteRosterIds.has(remoteRushKey(target)) && !remoteRushed.has(remoteRushKey(target))),
           remoteWorkspace.catalogs.hosts, sidebarOrdering, projectName,
         )
       : [],
-    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, managedRemoteIds, remoteRushed],
+    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, remoteRosterIds, remoteRushed],
   )
   const remoteProjects = useMemo(
     () => remoteProjectWindows(
@@ -2580,8 +2610,8 @@ function DesktopWorkspace() {
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
-      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks, managedRemoteIds, remoteRushed),
-    [managedRemoteIds, remoteRushed, remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks, remoteRosterIds, remoteRushed),
+    [remoteRosterIds, remoteRushed, remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
       desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks],
   )
   const mergeDateRows = (key: string, tasks: AgentSession[]) =>
@@ -2830,6 +2860,15 @@ function DesktopWorkspace() {
               ].map(task => task.id)
             }),
           ]
+    if (!focusedProject && (!desktopPreferences.sidebarEmployeeGroups || !rosterFolds.has('planning'))) {
+      const plans = localMembers.rows.filter(row => row.group === 'planning').map(row => row.id)
+      if (shortcuts) for (const [hostId, roster] of remoteMembers)
+        for (const row of roster.rows) {
+          const key = JSON.stringify([hostId, row.id])
+          if (row.group === 'planning' && remoteDates.targets.has(key)) plans.push(key)
+        }
+      visibleIds.unshift(...plans)
+    }
     return shortcuts ? visibleIds : visibleIds.filter((id) => !remoteDates.targets.has(id))
   }
 
@@ -5119,8 +5158,8 @@ function DesktopWorkspace() {
     />
   )
 
-  function renderGroupToggle(group: string, label: string, heading = true) {
-    const collapsed = collapsedGroups.has(group)
+  function renderGroupToggle(group: string, label: string, heading = true, rosterGroup?: EmployeeGroup) {
+    const collapsed = (rosterGroup ? rosterFolds : collapsedGroups).has(group)
     const dateHeading = heading && group.startsWith('date:')
     const options = group === optionsGroup ? sidebarOptions : null
     const id = group === 'projectless' ? 'chats'
@@ -5144,7 +5183,11 @@ function DesktopWorkspace() {
       </>
     )
     const className = `${heading && !dateHeading ? 'project-name' : ''} ${styles.dormantHeader}`
-    const toggleGroup = () => setGroupCollapsed(group, !collapsed)
+    const toggleGroup = () => {
+      if (rosterGroup && collapsed && finished.includes(rosterGroup))
+        setExpandedFinished(groups => groups.includes(rosterGroup) ? groups : [...groups, rosterGroup])
+      setGroupCollapsed(group, !collapsed)
+    }
     const toggle = id && sidebarHistory.projectOrdering === 'manual' && sidebarGrouping === 'project' ? (
       <ManualProjectToggle
         drag={projectDrag}
@@ -8567,6 +8610,15 @@ function DesktopWorkspace() {
           )}
           {phase === 'connected' && taskState && !focusedProject && (
             <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
+              client={connectedClient} personaIcons={localRoster.goals?.personaIcons} projectName={projectName}
+              members={localMembers.rows} remoteMembers={remoteMembers}
+              grouped={desktopPreferences.sidebarEmployeeGroups} folds={rosterFolds}
+              heading={(group, label) => renderGroupToggle(group, label, true, group)}
+              visit={(id, host) => {
+                if (!host) return void openTaskVisit(id, undefined, undefined, 'inspect')
+                const target = remoteWorkspace && remoteManagedInspection(remoteWorkspace.remotes, host, id)
+                if (target) selectRemoteTask(target)
+              }}
               hosts={chatHosts} workspace={remoteWorkspace}
               remoteSelected={!selectedTerminalId && !githubPageOpen ? remoteSelected : null}
               selected={!remoteSelected && !selectedTerminalId && !githubPageOpen ? selectedTaskId : null}

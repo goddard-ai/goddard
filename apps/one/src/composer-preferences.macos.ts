@@ -49,6 +49,7 @@ export function readMacDesktopPreferences(): {
   starredIdleBeforeUnseen: boolean
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
+  sidebarEmployeeGroups: boolean
   sidebarGroupRelatedTasks: boolean
   guidedReading: ReturnType<typeof importedGuidedReading>
   compactOnSend: boolean
@@ -106,6 +107,7 @@ export function readMacDesktopPreferences(): {
     starredIdleBeforeUnseen: false,
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
+    sidebarEmployeeGroups: true,
     sidebarGroupRelatedTasks: false,
     guidedReading: importedGuidedReading({}),
     compactOnSend: false,
@@ -178,6 +180,7 @@ export function readMacDesktopPreferences(): {
       starred_completion_sound?: unknown
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
+      sidebar_employee_groups?: unknown
       sidebar_group_related_tasks?: unknown
       transcript_compact_on_send?: unknown
       transcript_keep_scroll_on_send?: unknown
@@ -252,6 +255,7 @@ export function readMacDesktopPreferences(): {
       starredCompletionSound: value.starred_completion_sound !== false,
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
+      sidebarEmployeeGroups: value.sidebar_employee_groups !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
       guidedReading: importedGuidedReading(settings),
       compactOnSend: value.transcript_compact_on_send === true,

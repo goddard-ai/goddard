@@ -46,6 +46,8 @@ export function appearanceIcons() {
       release: 'package',
       run: 'play',
       running: 'loader-circle',
+      panelLeft: 'panel-left',
+      employeeChat: 'chat',
       brain: 'brain',
       compass: 'compass',
       userRound: 'user-round',

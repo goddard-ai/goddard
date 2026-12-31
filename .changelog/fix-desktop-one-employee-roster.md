@@ -1,0 +1,1 @@
+- In One, planning sessions and employee chats now appear under their Boss. Group them by purpose and queue status or choose a flat list in Boss settings.

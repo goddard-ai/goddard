@@ -145,6 +145,34 @@ export function taskTitle(title: string, automaticTitle: string | null | undefin
   return automaticTitle?.trim() || 'New Task'
 }
 
+export function useSidebarModel(task: AgentSession, option: boolean, modelClient?: WakuClient | null) {
+  const [catalog, setCatalog] = useState<{
+    client: WakuClient
+    provider: AgentSession['provider']
+    models: ProviderModel[]
+  } | null>(null)
+  useEffect(() => {
+    if (!option || !modelClient) return
+    let active = true
+    void sidebarProviderModels(modelClient, task.provider, () => active)
+      .then((models) => {
+        if (active) setCatalog({ client: modelClient, provider: task.provider, models })
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [option, modelClient, task.provider])
+  return option
+    ? sidebarModelDetail(
+        task,
+        catalog && catalog.client === modelClient && catalog.provider === task.provider
+          ? catalog.models
+          : [],
+      )
+    : undefined
+}
+
 export function TaskRow({
   task,
   selected,
@@ -248,31 +276,7 @@ export function TaskRow({
   )
   const draft = sidebarDraftPreview(draftText, selected, showDraft)
   const [hovered, setHovered] = useState(false)
-  const [catalog, setCatalog] = useState<{
-    client: WakuClient
-    provider: AgentSession['provider']
-    models: ProviderModel[]
-  } | null>(null)
-  useEffect(() => {
-    if (!option || !modelClient) return
-    let active = true
-    void sidebarProviderModels(modelClient, task.provider, () => active)
-      .then((models) => {
-        if (active) setCatalog({ client: modelClient, provider: task.provider, models })
-      })
-      .catch(() => {})
-    return () => {
-      active = false
-    }
-  }, [option, modelClient, task.provider])
-  const model = option
-    ? sidebarModelDetail(
-        task,
-        catalog && catalog.client === modelClient && catalog.provider === task.provider
-          ? catalog.models
-          : [],
-      )
-    : undefined
+  const model = useSidebarModel(task, option, modelClient)
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
   const [saving, setSaving] = useState(false)

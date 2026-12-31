@@ -5,12 +5,13 @@ import { FileManager } from 'one/macos/Foundation'
 
 /** Read the existing desktop's sidebar and Markdown state without modifying it. */
 export function readMacAppStatePreferences(): SidebarHistory & {
+  archivedEmployees: string[]
   collapsedGroups: string[]
   directory: string | null
   markdown: boolean
 } {
   const directory = desktopDirectory()
-  const defaults = { ...defaultHistory, directory, markdown: false, collapsedGroups: ['dormant'] }
+  const defaults = { ...defaultHistory, archivedEmployees: [], directory, markdown: false, collapsedGroups: ['dormant'] }
   if (!directory) return defaults
   try {
     const bytes = FileManager.default.contents(`${directory}/state.json`)
@@ -23,6 +24,7 @@ export function readMacAppStatePreferences(): SidebarHistory & {
       sidebar_project_order?: unknown
       sidebar_ordering?: unknown
       sidebar_grouping?: unknown
+      sidebar_archived_employees?: unknown
       sidebar_collapsed_groups?: unknown
     }
     return {
@@ -34,6 +36,8 @@ export function readMacAppStatePreferences(): SidebarHistory & {
           ? 'last_created'
           : 'last_updated',
       grouping: state.sidebar_grouping === 'project' ? 'project' : 'date',
+      archivedEmployees: Array.isArray(state.sidebar_archived_employees)
+        ? state.sidebar_archived_employees.filter((id): id is string => typeof id === 'string') : [],
       collapsedGroups: Array.isArray(state.sidebar_collapsed_groups)
         ? state.sidebar_collapsed_groups.flatMap((group: unknown) => {
             if (typeof group === 'string') return [group]

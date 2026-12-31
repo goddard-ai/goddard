@@ -1774,6 +1774,11 @@
     "ja": "仮定で実行",
     "zh-CN": "按假设执行"
   },
+  "phase.planning": {
+    "en": "Planning",
+    "ja": "計画中",
+    "zh-CN": "规划中"
+  },
   "routing.backend": {
     "en": "Evaluation provider",
     "ja": "評価バックエンド",
@@ -3514,6 +3519,11 @@
     "ja": "急ぎ",
     "zh-CN": "加急"
   },
+  "sidebar.collapsed_group_members": {
+    "en": "+%{count} more",
+    "ja": "他 %{count} 件",
+    "zh-CN": "另有 %{count} 个"
+  },
   "sidebar.just_now": {
     "en": "just now",
     "ja": "たった今",
@@ -3533,6 +3543,11 @@
     "en": "%{count}d",
     "ja": "%{count} 日前",
     "zh-CN": "%{count} 天前"
+  },
+  "sidebar.unknown_project": {
+    "en": "Unknown project",
+    "ja": "不明なプロジェクト",
+    "zh-CN": "未知项目"
   },
   "sidebar.status_working": {
     "en": "Working",
@@ -3888,6 +3903,11 @@
     "en": "Temporary chat",
     "ja": "一時チャット",
     "zh-CN": "临时聊天"
+  },
+  "project.chat": {
+    "en": "Chat",
+    "ja": "チャット",
+    "zh-CN": "聊天"
   },
   "project.your_project": {
     "en": "your project",
@@ -7919,6 +7939,11 @@
     "ja": "終了処理中",
     "zh-CN": "收尾中"
   },
+  "boss.status_switching_workspace": {
+    "en": "Switching workspace",
+    "ja": "ワークスペースを切り替え中",
+    "zh-CN": "正在切换工作区"
+  },
   "boss.goals_status_unavailable": {
     "en": "Status unavailable",
     "ja": "状態を取得できません",
@@ -8568,6 +8593,16 @@
     "en": "boss employees personas planning sessions avatar style sidebar groups grouping outcomes errands waiting search history",
     "ja": "Boss 従業員 ペルソナ 計画セッション アバタースタイル サイドバー グループ グループ化 成果 用事 待機 検索 履歴",
     "zh-CN": "Boss 员工 角色 规划会话 头像样式 侧边栏 分组 成果 杂务 等待 搜索 历史"
+  },
+  "boss.employee_groups": {
+    "en": "Group employees in sidebar",
+    "ja": "サイドバーで従業員をグループ化",
+    "zh-CN": "在侧边栏中对员工分组"
+  },
+  "boss.employee_groups_description": {
+    "en": "Group employees by purpose and queue status. Turn off for one list without group headers, with planning sessions first.",
+    "ja": "目的とキューの状態で従業員をグループ化します。オフにすると見出しのない1つのリストになり、計画セッションが先頭に表示されます。",
+    "zh-CN": "按用途和队列状态对员工分组。关闭后将显示为没有分组标题的单一列表，规划会话排在最前。"
   },
   "boss.employee_search_description": {
     "en": "How far back Search employee chats looks, including archived chats. Off hides the command.",
