@@ -356,6 +356,8 @@ impl Waku {
         if let Some(shell) = q.guided.clone() {
             let header = self.render_guided_qa_header(&name, window, cx);
             let content = root
+                .id("guided-qa-window")
+                .on_key_down(guided_shell::navigate_tab)
                 .child(header)
                 .child(shell)
                 .children(self.render_qa_setup(cx))

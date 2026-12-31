@@ -289,14 +289,14 @@ impl Record {
                     active.phase == AttemptPhase::Paused,
                     "QA attempt is already active"
                 );
-                ensure!(
-                    active
-                        .ready
-                        .as_ref()
-                        .is_some_and(|receipt| receipt.expires_at_ms > now),
-                    "Restart this check to prepare the target again"
-                );
+                let expiry = active
+                    .ready
+                    .as_ref()
+                    .filter(|receipt| receipt.expires_at_ms > now)
+                    .context("Restart this check to prepare the target again")?
+                    .expires_at_ms;
                 active.phase = AttemptPhase::Guided;
+                self.issue_guidance(attempt, expiry, now, epoch)?;
             }
             ReviewAction::Later { check, reason } => {
                 self.require_idle_or_check(check)?;

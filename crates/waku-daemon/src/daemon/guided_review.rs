@@ -208,19 +208,9 @@ impl WakuBackend {
                         request.action,
                         ReviewAction::Start { .. } | ReviewAction::Restart { .. }
                     );
+                    let pause = matches!(request.action, ReviewAction::Pause { .. });
+                    let resume = matches!(request.action, ReviewAction::Resume { .. });
                     let mut request = request;
-                    if matches!(request.action, ReviewAction::Start { .. })
-                        && let Some(active) = &review.attempt
-                        && active.phase == AttemptPhase::Paused
-                    {
-                        review = self.observe(
-                            &review,
-                            ReviewObservation::AbandonAttempt {
-                                attempt: active.key.clone(),
-                            },
-                        )?;
-                    }
-                    request.generation = review.generation;
                     if launch {
                         ensure!(
                             !review.promotion_blockers.iter().any(|blocker| matches!(
@@ -234,7 +224,12 @@ impl WakuBackend {
                         );
                         match &request.action {
                             ReviewAction::Start { .. } => {
-                                ensure!(review.attempt.is_none(), "A QA check is already active")
+                                ensure!(
+                                    review.attempt.as_ref().is_none_or(|active| {
+                                        active.phase == AttemptPhase::Paused
+                                    }),
+                                    "A QA check is already active"
+                                )
                             }
                             ReviewAction::Restart { attempt, .. } => ensure!(
                                 review
@@ -255,7 +250,18 @@ impl WakuBackend {
                         );
                         target.retire()?;
                         prepared::reconcile(&record, &storage)?;
+                        if matches!(request.action, ReviewAction::Start { .. })
+                            && let Some(active) = &review.attempt
+                        {
+                            review = self.observe(
+                                &review,
+                                ReviewObservation::AbandonAttempt {
+                                    attempt: active.key.clone(),
+                                },
+                            )?;
+                        }
                     }
+                    request.generation = review.generation;
                     review = self
                         .guided_qa
                         .apply(record.project_id, reviewer_id, request)?;
@@ -290,21 +296,22 @@ impl WakuBackend {
                             }
                         }
                     }
-                    if matches!(
-                        review.attempt.as_ref().map(|active| &active.phase),
-                        Some(AttemptPhase::Decide)
-                    ) && let Some(live) = &target.live
-                        && live.receipt.is_some()
-                    {
-                        live.execution.show_guidance();
-                    }
-                    if review
-                        .checks
-                        .iter()
-                        .any(|check| matches!(check.status, CheckStatus::ProvisionalPass { .. }))
-                        && let Some(live) = &target.live
-                    {
-                        live.execution.hide_guidance();
+                    if let Some(live) = &target.live {
+                        if pause
+                            || review.checks.iter().any(|check| {
+                                matches!(check.status, CheckStatus::ProvisionalPass { .. })
+                            })
+                        {
+                            live.execution.hide_guidance();
+                        } else if live.receipt.is_some()
+                            && (resume
+                                || review
+                                    .attempt
+                                    .as_ref()
+                                    .is_some_and(|active| active.phase == AttemptPhase::Decide))
+                        {
+                            live.execution.show_guidance();
+                        }
                     }
                 }
             }
@@ -565,7 +572,18 @@ impl WakuBackend {
             let update = self.update_target(&review, &mut target, &mut open_url);
             match update {
                 Ok(snapshot) => review = snapshot,
-                Err(error) => problem = Some(format!("{error:#}")),
+                Err(error) => {
+                    // Target invalidation may have been saved before cleanup failed.
+                    if review.attempt.as_ref().is_some_and(|attempt| {
+                        attempt.phase == AttemptPhase::Paused && attempt.ready.is_some()
+                    }) {
+                        review = self
+                            .guided_qa
+                            .snapshot(identity.project_id, reviewer_id)?
+                            .context("QA review is missing")?;
+                    }
+                    problem = Some(format!("{error:#}"));
+                }
             }
         }
         if let Some(current) = &receipt
@@ -795,6 +813,20 @@ impl WakuBackend {
         target: &mut TargetState,
         open_url: &mut Option<String>,
     ) -> anyhow::Result<ReviewSnapshot> {
+        // A paused attempt is resumable only while its original readiness
+        // receipt and live target are both current.
+        if let Some(attempt) = &review.attempt
+            && attempt.phase == AttemptPhase::Paused
+        {
+            if attempt.ready.is_some() {
+                if verify_live(target, &attempt.key).is_err() {
+                    return self.lose_target(review, target);
+                }
+            } else {
+                target.retire()?;
+            }
+            return Ok(review.clone());
+        }
         let Some(live) = target.live.as_mut() else {
             if let Some(attempt) = &review.attempt
                 && matches!(
@@ -816,8 +848,7 @@ impl WakuBackend {
             }
             return Ok(review.clone());
         };
-        if attempt.phase == AttemptPhase::Paused
-            || review.report_delivery.is_some()
+        if review.report_delivery.is_some()
             || attempt.key.attempt_id != live.execution.binding.attempt
         {
             target.retire()?;
@@ -1393,8 +1424,36 @@ mod tests {
                     },
                     None,
                 )?;
+                let pause = || ReviewAction::Pause {
+                    attempt: attempt.clone(),
+                };
+                let resume = || ReviewAction::Resume {
+                    attempt: attempt.clone(),
+                };
+                let paused = apply(&guided, pause())?;
+                let polled = call(&record, GuidedQaAction::Poll, None)?;
+                assert_eq!(paused.snapshot.generation, polled.snapshot.generation);
+                let paused = polled;
+                let active = paused.snapshot.attempt.as_ref().context("Paused attempt")?;
+                assert_eq!(active.key, attempt);
+                assert_eq!(active.phase, AttemptPhase::Paused);
+                assert!(active.ready.is_some());
+                assert!(active.guidance.is_none());
+                let resumed = apply(&paused, resume())?;
+                let active = resumed
+                    .snapshot
+                    .attempt
+                    .as_ref()
+                    .context("Resumed attempt")?;
+                let original = guided.snapshot.attempt.as_ref().context("Guided attempt")?;
+                assert_eq!(active.key, original.key);
+                assert_eq!(active.target_id, original.target_id);
+                assert_eq!(active.ready, original.ready);
+                assert_eq!(active.phase, AttemptPhase::Guided);
+                assert!(active.guidance.is_some());
+                assert_ne!(active.guidance, original.guidance);
                 let decide = apply(
-                    &guided,
+                    &resumed,
                     ReviewAction::Decide {
                         attempt: attempt.clone(),
                     },
@@ -1425,8 +1484,25 @@ mod tests {
                         .as_ref()
                         .is_some_and(|active| active.phase == AttemptPhase::Decide)
                 );
-                let again = apply(&undone, ReviewAction::Done { attempt })?;
-                assert!(again.promotion_proof.is_none());
+                let paused = apply(&undone, pause())?;
+                // Simulate the lifetime watcher cleaning up after the last
+                // poll, before the reviewer activates the displayed Resume.
+                backend.guided_qa_targets.lock()[&project_id]
+                    .lock()
+                    .retire()?;
+                let lost = apply(&paused, resume())?;
+                let active = lost.snapshot.attempt.as_ref().context("Lost attempt")?;
+                assert_eq!(active.key, attempt);
+                assert_eq!(active.phase, AttemptPhase::Paused);
+                assert!(active.ready.is_none());
+                assert!(active.guidance.is_none());
+                assert!(lost.problem.is_some());
+                let target_id = Uuid::new_v4();
+                let restarted = apply(&lost, ReviewAction::Restart { attempt, target_id })?;
+                let active = restarted.snapshot.attempt.as_ref().context("New attempt")?;
+                assert_ne!(active.key, original.key);
+                assert_eq!(active.target_id, target_id);
+                assert_eq!(active.phase, AttemptPhase::Preparing);
                 call(&record, GuidedQaAction::Close, None)?;
             }
             qa::finish(&record.checkout.worktree.path, &record.checkout)?;

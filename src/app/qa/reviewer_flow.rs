@@ -38,6 +38,7 @@ pub(super) struct Check {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StartKind {
     Start,
+    Resume,
     Restart,
 }
 
@@ -45,6 +46,7 @@ impl StartKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "Start check",
+            Self::Resume => "Resume check",
             Self::Restart => "Restart check",
         }
     }

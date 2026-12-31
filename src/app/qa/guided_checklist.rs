@@ -218,7 +218,6 @@ impl GuidedShell {
             .flex()
             .flex_col()
             .track_focus(&self.list_focus)
-            .tab_index(0)
             .border(hairline())
             .border_color(t.border_strong)
             .focus_visible(|s| s.border_color(t.accent))

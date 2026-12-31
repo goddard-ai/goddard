@@ -279,8 +279,8 @@ impl Execution {
         waku_vcs::qa::unchanged(&self.checkout.worktree.path, &self.checkout)
     }
 
-    /// Retire on pause, Later, refresh, handoff or close. For the Undo
-    /// interval, hide guidance and retain the attempt until the pass settles.
+    /// Retire when leaving or replacing a target. A verified pause or an Undo
+    /// interval can hide guidance while retaining the target.
     /// Call on a worker and persist any cleanup error separately.
     pub fn retire(&mut self) -> Result<()> {
         self.retired = true;
