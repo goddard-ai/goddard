@@ -10,7 +10,7 @@ import (
 // updateHistoricalCodexActivity applies a completed provider activity.
 // The runtime event identifies the old turn; its source ID and host thread
 // must agree before it can modify any historical block.
-func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.RawMessage, product, runtime string, raw json.RawMessage, state *StableProjectionState, nowMillis uint64, newID func() (string, error)) ([]map[string]json.RawMessage, map[string]any, error) {
+func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.RawMessage, product, runtime string, raw json.RawMessage, state *StableProjectionState, nowMillis uint64, newID func() (string, error)) ([]map[string]json.RawMessage, []map[string]any, error) {
 	if state == nil || state.CodexThread == nil || *state.CodexThread == "" {
 		return nil, nil, errors.New("late Codex activity requires thread reconciliation")
 	}
@@ -35,7 +35,7 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	item, err := strictFields(params["item"], "id", "type")
 	source := jsonString(item["id"])
 	itemType := jsonString(item["type"])
-	if err != nil || !oneOf(itemType, "contextCompaction", "mcpToolCall", "fileChange", "commandExecution", "webSearch") || source == "" {
+	if err != nil || !oneOf(itemType, "contextCompaction", "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "plan", "fileChange", "commandExecution", "webSearch") || source == "" {
 		return nil, nil, errors.New("late structured output requires reconciliation")
 	}
 	matches := 0
@@ -54,7 +54,8 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 	if matches != 1 {
 		return nil, nil, errors.New("historical product turn is unavailable")
 	}
-	var activity, background map[string]any
+	var activity map[string]any
+	var background []map[string]any
 	switch itemType {
 	case "contextCompaction":
 		activity = codexCompactionActivity(item["id"], true)
@@ -70,7 +71,13 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 			state.CodexTextCursors[runtime] = cursor
 			state.CodexTextCursorChanges[runtime] = &cursor
 		}
-	case "mcpToolCall":
+	case "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "plan":
+		if itemType == "collabAgentToolCall" {
+			background, err = codexSubagentWork(params["item"], nowMillis)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		activity, err = codexMCPActivity(params["item"], true)
 	case "fileChange":
 		activity, err = codexFileChangeActivity(params["item"], true)
@@ -78,7 +85,11 @@ func updateHistoricalCodexActivity(turns, messages, blocks []map[string]json.Raw
 		if err := historicalCommandSourceSafe(turns, blocks, product, source); err != nil {
 			return nil, nil, err
 		}
-		activity, background, err = codexCommandActivity(params["item"], true, nowMillis)
+		var work map[string]any
+		activity, work, err = codexCommandActivity(params["item"], true, nowMillis)
+		if work != nil {
+			background = append(background, work)
+		}
 	}
 	if err != nil {
 		return nil, nil, err

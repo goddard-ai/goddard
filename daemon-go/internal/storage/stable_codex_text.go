@@ -14,6 +14,7 @@ type codexDelta struct {
 	window         *uint64
 	activity       map[string]any
 	command        json.RawMessage
+	collaboration  json.RawMessage
 	complete       bool
 	background     map[string]any
 	title          *string
@@ -212,7 +213,10 @@ func projectCodexText(raw json.RawMessage, state *StableProjectionState) (codexD
 			out.activity = codexCompactionActivity(item["id"], method == "item/completed")
 			return out, nil
 		}
-		if jsonString(item["type"]) == "mcpToolCall" {
+		if kind := jsonString(item["type"]); oneOf(kind, "mcpToolCall", "dynamicToolCall", "collabAgentToolCall", "plan") {
+			if kind == "collabAgentToolCall" {
+				out.collaboration = params["item"]
+			}
 			out.activity, err = codexMCPActivity(params["item"], method == "item/completed")
 			if err != nil {
 				return out, err

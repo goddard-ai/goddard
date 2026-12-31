@@ -197,3 +197,39 @@ func TestCodexDiagnosticEventsMatchRust(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexSubagentWorkMatchesRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	deltas := []string{
+		`{"method":"item/started","params":{"threadId":"thread","turnId":"turn","item":{"id":"one","type":"collabAgentToolCall","tool":"spawnAgent","senderThreadId":"parent","agentsStates":{"z":{"status":"pendingInit"},"a":{"status":"running","message":"Reading source"}}}}}`,
+		fmt.Sprintf(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"id":"one","type":"collabAgentToolCall","tool":"wait","agentType":"codeReview","prompt":"\\n  %s\\nnext","model":"sample","agentsStates":{"a":{"status":"interrupted"},"b":{"status":"notFound"},"c":{"status":"shutdown"},"d":{"status":"errored"},"e":{"status":"completed"}}}}}`, strings.Repeat("é", 97)),
+		`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"id":"two","type":"dynamicToolCall","tool":"probe","arguments":{"title":"Probe input"},"status":"completed"}}}`,
+		`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"id":"three","type":"plan","text":"Plan text"}}}`,
+	}
+	rust, goEvents := rustCodexEvents(t, binary, deltas), goCodexEvents(t, deltas)
+	if len(goEvents) != len(rust) || len(rust) != 11 {
+		t.Fatalf("Go %d Rust %d", len(goEvents), len(rust))
+	}
+	for i, event := range goEvents {
+		if event.Kind != rust[i].Kind || !event.Replayable {
+			t.Fatalf("event %d: %s replayable %v Rust %s", i, event.Kind, event.Replayable, rust[i].Kind)
+		}
+		normalize := func(raw json.RawMessage) map[string]any {
+			var value map[string]any
+			if err := json.Unmarshal(raw, &value); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"id", "startedAtMs", "updatedAtMs"} {
+				delete(value, key)
+			}
+			return value
+		}
+		got, want := normalize(event.Payload), normalize(rust[i].Payload)
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("event %d Go %v Rust %v", i, got, want)
+		}
+	}
+}

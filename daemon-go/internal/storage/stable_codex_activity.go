@@ -53,11 +53,19 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 		kind = "fileList"
 	}
 
+	itemType, _ := item["type"].(string)
 	title := "Mcp Tool Call"
+	nativeTool := oneOf(itemType, "plan", "dynamicToolCall", "collabAgentToolCall")
+	if nativeTool {
+		title = codexSplitCamel(itemType)
+		if itemType == "plan" {
+			kind = "plan"
+		}
+	}
 	if hasTool {
 		title = codexSplitCamel(tool)
 	}
-	if args, ok := item["arguments"].(map[string]any); ok {
+	if args, ok := item["arguments"].(map[string]any); ok && !nativeTool {
 		if value, ok := args["title"].(string); ok && strings.TrimSpace(value) != "" {
 			title = strings.TrimSpace(value)
 		}
@@ -85,7 +93,7 @@ func codexMCPActivity(raw json.RawMessage, complete bool) (map[string]any, error
 	if server, ok := item["server"].(string); ok && strings.TrimSpace(server) != "" {
 		activity["mcp_server"] = strings.TrimSpace(server)
 	}
-	if arguments, ok := item["arguments"]; ok && arguments != nil {
+	if arguments, ok := item["arguments"]; ok && arguments != nil && !nativeTool {
 		formatted, err := codexOrderedJSON(rawItem["arguments"])
 		if err != nil {
 			return nil, err

@@ -338,13 +338,13 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 							}
 						}
 						if !isThought && !present {
-							var background map[string]any
+							var background []map[string]any
 							blocks, background, err = updateHistoricalCodexActivity(turns, messages, blocks, product, turn, body["delta"], projection, nowMillis, newMessageID)
 							if err != nil {
 								return columns, nil, err
 							}
-							if background != nil {
-								emit("backgroundWork", background, true)
+							for _, work := range background {
+								emit("backgroundWork", work, true)
 							}
 							if projection.ReasoningPending[turn] != 0 {
 								delete(projection.ReasoningPending, turn)
@@ -560,6 +560,15 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 				}
 				emit("backgroundWork", codex.background, true)
 				codex.kind = "activity"
+			}
+			if codex.collaboration != nil {
+				rows, err := codexSubagentWork(codex.collaboration, nowMillis)
+				if err != nil {
+					return columns, nil, err
+				}
+				for _, row := range rows {
+					emit("backgroundWork", row, true)
+				}
 			}
 			if codex.kind == "activity" {
 				projection.PendingReasoningNewlines = 0
