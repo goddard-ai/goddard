@@ -8,6 +8,7 @@ import { GitActionIcon } from './git-action-icon'
 import { usePaletteShortcuts } from './use-palette-shortcuts'
 import {
   includeStoppedTargets,
+  syncReviewLabels,
   reviewBaseSync,
   type BaseSyncReview,
   loadSyncTargets,
@@ -34,16 +35,6 @@ export type SyncPickerContext = {
   recover: (conflict: PickerConflict, source: 'new' | 'saved') => void
   refresh: () => void
 }
-const syncReviewLabels = {
-  en: { review: 'Review sync', confirm: 'I checked the sync', dismissed: 'Sync notice dismissed.' },
-  ja: {
-    review: '同期を確認',
-    confirm: '同期を確認しました',
-    dismissed: '同期の通知を閉じました。',
-  },
-  'zh-CN': { review: '检查同步', confirm: '我已检查同步', dismissed: '已关闭同步提醒。' },
-}
-
 const Row = createButton(() => styles.row)
 type Choice = {
   id: string

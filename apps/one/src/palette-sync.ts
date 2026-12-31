@@ -272,7 +272,39 @@ export function includeStoppedTargets(scope: SyncScope, entries: SyncTarget[], s
   return [...stopped, ...entries.filter((entry) => !stopped.some((row) => row.cwd === entry.cwd))]
 }
 
+export const syncReviewLabels = {
+  en: { review: 'Review sync', confirm: 'I checked the sync', dismissed: 'Sync notice dismissed.' },
+  ja: {
+    review: '同期を確認',
+    confirm: '同期を確認しました',
+    dismissed: '同期の通知を閉じました。',
+  },
+  'zh-CN': { review: '检查同步', confirm: '我已检查同步', dismissed: '已关闭同步提醒。' },
+}
+
 export type BaseSyncReview = { record: string; cwd: string; head: string; origin: string | null }
+
+export async function acknowledgePanelSync(
+  scope: SyncScope,
+  record: string,
+  storage: Storage,
+  confirmed?: BaseSyncReview,
+): Promise<BaseSyncReview | null> {
+  const { cwd, daemon } = scope
+  const checkout = JSON.stringify([daemon, cwd])
+  if (!scope.current() || !scope.client.connected || pendingGitOperation(checkout) ||
+      !ownsCheckout(scope, checkout, storage)) throw new Error('The selected checkout changed.')
+  const pending = unconfirmedPickerTarget(record)
+  if (!pending) {
+    if (confirmed) throw new Error('The pending sync changed. Check the checkout.')
+    replaceSyncRecord(storage, 'goddard.one.pending-sync:' + checkout, record, null)
+    return null
+  }
+  const review = await reviewBaseSync(scope, {
+    branch: pending.branch, upstream: pending.upstream, cwd, current: true, review: record,
+  }, storage, confirmed)
+  return confirmed ? null : review
+}
 
 // A lost reply is not proof of a conflict. Inspect twice, once to show the
 // user what landed and again before dismissing exactly that attempt.

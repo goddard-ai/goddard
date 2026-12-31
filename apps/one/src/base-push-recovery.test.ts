@@ -4,8 +4,8 @@ import { expect, test } from 'bun:test'
 import { WakuRpcError, type WakuClient, type PullOutcome } from '@waku/client'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { retryBasePush } from './base-push-recovery'
-import { pendingGitOperation } from './git-operation'
-import { includeStoppedTargets, reviewBaseSync, syncCheckout } from './palette-sync'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
+import { acknowledgePanelSync, includeStoppedTargets, reviewBaseSync, syncCheckout } from './palette-sync'
 import { gitControlKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
 
 function fixture() {
@@ -323,4 +323,62 @@ test('reviewing a sibling sync only clears the inspected attempt on a clean unch
     }
     expect(f.types()).toEqual(['inspectGitPanel', 'inspectGitPanel'])
   }
+})
+
+test('panel acknowledgement rechecks an unconfirmed base sync without repeating the pull', async () => {
+  for (const change of ['none', 'dirty', 'head', 'disconnect', 'replacement', 'busy', 'owner']) {
+    const f = fixture()
+    const scope = { ...f.scope, cwd: '/base' }
+    const checkout = JSON.stringify(['local', scope.cwd])
+    const key = 'goddard.one.pending-sync:' + checkout
+    const raw = JSON.stringify({
+      attempt: 'lost',
+      picker: '/task',
+      target: { branch: 'main', upstream: 'origin/main' },
+    })
+    f.storage.setItem(key, raw)
+    const review = await acknowledgePanelSync(scope, raw, f.storage)
+    expect(review?.head).toBe('reviewed')
+    expect(f.storage.getItem(key)).toBe(raw)
+    if (change === 'dirty') f.state.dirty = true
+    if (change === 'head') f.state.head = 'new'
+    if (change === 'disconnect') f.state.afterInspect = () => f.state.disconnect()
+    if (change === 'replacement') f.storage.setItem(key, 'newer')
+    const release = change === 'busy' ? beginGitOperation(checkout) : null
+    try {
+      const confirm = acknowledgePanelSync(
+        change === 'owner' ? { ...scope, remoteOwner: 'other' } : scope,
+        raw,
+        f.storage,
+        review!,
+      )
+      if (change === 'none') {
+        expect(await confirm).toBeNull()
+        expect(f.storage.getItem(key)).toBeNull()
+      } else {
+        await expect(confirm).rejects.toThrow()
+        expect(f.storage.getItem(key)).toBe(change === 'replacement' ? 'newer' : raw)
+      }
+      expect(f.types()).toEqual(
+        ['replacement', 'busy', 'owner'].includes(change)
+          ? ['inspectGitPanel']
+          : ['inspectGitPanel', 'inspectGitPanel'],
+      )
+    } finally {
+      release?.()
+    }
+    expect(pendingGitOperation(checkout)).toBeUndefined()
+  }
+})
+
+test('manual panel dismissal only removes the exact resolved sync record', async () => {
+  const f = fixture()
+  const key = 'goddard.one.pending-sync:' + JSON.stringify(['local', '/task'])
+  const raw = 'Conflict during merge: file'
+  f.storage.setItem(key, raw)
+  await expect(acknowledgePanelSync(f.scope, 'older', f.storage)).rejects.toThrow()
+  expect(f.storage.getItem(key)).toBe(raw)
+  expect(await acknowledgePanelSync(f.scope, raw, f.storage)).toBeNull()
+  expect(f.storage.getItem(key)).toBeNull()
+  expect(f.types()).toEqual([])
 })

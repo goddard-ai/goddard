@@ -1,0 +1,1 @@
+- The Git panel now shows the branch and commit after a lost base sync reply and checks them again before dismissing the notice.

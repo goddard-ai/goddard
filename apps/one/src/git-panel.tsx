@@ -12,7 +12,14 @@ import { gitPanelPrimary } from './git-panel-primary'
 import { reviewTotals } from './workspace-review-summary'
 import { createButton } from 'onyxia/pandacss'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
-import { pickerConflict, preparePickerResolution, syncCheckout } from './palette-sync'
+import {
+  acknowledgePanelSync,
+  pickerConflict,
+  preparePickerResolution,
+  syncCheckout,
+  syncReviewLabels,
+  type BaseSyncReview,
+} from './palette-sync'
 import { AutoResolveSync, GitPanelEnabled, PrepareSyncDraft } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
@@ -20,7 +27,7 @@ import { commitDisplay, commitForCheckout } from './git-commit-overview-state'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { preparePanelCommit, resumePanelCommitReview } from './git-dialog-actions'
-import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
+import { unconfirmedPickerTarget, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import {
   finishCommitReviews,
   rememberCommitReview,
@@ -244,6 +251,36 @@ function ReadyGitPanel({
   }
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
+  const [syncReview, setSyncReview] = useState<BaseSyncReview | null>(null)
+  const syncTarget = useMemo(() => syncState && unconfirmedPickerTarget(syncState), [syncState])
+  const checkedSync = syncReview?.record === syncState && syncReview.cwd === cwd ? syncReview : null
+  const syncLabels = syncReviewLabels[locale]
+  async function acknowledgeSync() {
+    if (!syncState || busy.current || landingBusy || !activeCheckout()) return
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const review = await acknowledgePanelSync(
+        { client, daemon, cwd, current: activeCheckout, remoteOwner: remoteRecoveryScope },
+        syncState,
+        localStorage,
+        checkedSync ?? undefined,
+      )
+      if (activeCheckout()) setSyncReview(review)
+    } catch (cause) {
+      if (activeCheckout()) {
+        setSyncReview(null)
+        setActionError(cause instanceof Error ? cause.message : 'Could not update sync state.')
+      }
+    } finally {
+      busy.current = false
+      if (mounted.current) {
+        setPending(false)
+        setSyncState(readSyncState())
+      }
+    }
+  }
   const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task.id
   const resolutionPrompt = syncResolutionPrompt(syncState, locale)
   const prepareDraft = useContext(PrepareSyncDraft)
@@ -338,6 +375,7 @@ function ReadyGitPanel({
       discardConnection.current = Symbol()
       setDiscardTarget(null)
       setConfirmAll(null)
+      setSyncReview(null)
     }
     invalidate()
     return client.subscribeConnectionState(state => {
@@ -1267,21 +1305,17 @@ function ReadyGitPanel({
                   {conflict?.conflict ? abortLabel(locale, conflict.conflict.in_progress) : 'Abort sync'}
                 </button>
               ))}
+              {syncTarget && checkedSync && (
+                <p>{syncTarget.branch} · {checkedSync.head.slice(0, 12)} · {syncTarget.upstream}</p>
+              )}
               <button
                 type="button"
-                disabled={pending}
-                onClick={() => {
-                  try {
-                    if (pendingGitOperation(checkout)) return
-                    replaceSyncRecord(localStorage, syncKey, syncState, null)
-                    setSyncState(null)
-                  } catch {
-                    setSyncState(readSyncState())
-                    setActionError('Could not update sync state.')
-                  }
-                }}
+                disabled={pending || landingBusy}
+                onClick={() => void acknowledgeSync()}
               >
-                {conflict?.completed ? 'I checked the task settings' : 'I resolved the sync'}
+                {syncTarget
+                  ? checkedSync ? syncLabels.confirm : syncLabels.review
+                  : conflict?.completed ? 'I checked the task settings' : 'I resolved the sync'}
               </button>
             </div>
           )}
