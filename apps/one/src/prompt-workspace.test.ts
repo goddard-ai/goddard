@@ -1,3 +1,4 @@
+import { watchPromptWarnings } from './prompt-warning'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
@@ -27,6 +28,7 @@ function fixture(path = '/repo') {
     blocked: false,
     invalid: false,
     changed: false,
+    checkpoint: 'ok',
   }
   const calls: string[] = []
   const operations: unknown[] = []
@@ -47,6 +49,10 @@ function fixture(path = '/repo') {
         case 'workspace': {
           const op = command.operation
           operations.push(op)
+          if (op.type === 'captureTurnStart') {
+            if (state.checkpoint === 'failed') throw new Error('Disk full')
+            if (state.checkpoint === 'invalid') return { type: 'ack' }
+          }
           if (op.type === 'hasRef')
             return { type: 'workspace', result: { type: 'bool', value: state.archived } }
           if (op.type === 'ensureWorktree' && !state.invalid)
@@ -95,6 +101,7 @@ function fixture(path = '/repo') {
     if (event.recreated) recreated.push(event.id)
   })
   return {
+    client,
     state,
     calls,
     operations,
@@ -173,4 +180,65 @@ test('restore a projectless directory on its host before attachment, excluding t
   missing.state.invalid = true
   await expect(missing.send()).rejects.toThrow('Could not restore')
   expect(missing.calls).not.toContain('attachSession')
+})
+
+test('temporary chat sends without creating a Git snapshot', async () => {
+  const f = fixture('/local')
+  f.state.task.incognito = true
+  await f.send()
+  expect(f.calls).not.toContain('captureTurnStart')
+  expect(f.calls).toContain('promptWithConfiguration')
+})
+
+test('checkpoint failures warn only the originating client and leave delivery enabled', async () => {
+  for (const checkpoint of ['failed', 'invalid', 'ok']) {
+    const f = fixture('/local')
+    f.state.checkpoint = checkpoint
+    const warnings: unknown[] = []
+    const stop = watchPromptWarnings(f.client, (id, warning) => warnings.push({ id, warning }))
+    const other = watchPromptWarnings(fixture().client, () => warnings.push('other'))
+    await f.send()
+    expect(warnings).toEqual(
+      checkpoint === 'ok'
+        ? []
+        : [
+            {
+              id: f.state.task.id,
+              warning: {
+                key: 'errors.capture_pre_turn_checkpoint',
+                error:
+                  checkpoint === 'failed'
+                    ? 'Disk full'
+                    : 'The daemon returned an invalid workspace response.',
+              },
+            },
+          ],
+    )
+    expect(f.calls.filter((call) => call === 'promptWithConfiguration')).toHaveLength(1)
+    stop()
+    other()
+  }
+})
+
+test('a retained tail uses the same absolute turn numbers for checkout recovery and the next snapshot', async () => {
+  const f = fixture()
+  f.state.archived = false
+  f.state.created = false
+  f.state.task.turns = [
+    {
+      id: 'turn',
+      turn_count: 42,
+      status: 'completed',
+      provider_turn_started: true,
+      started_at: 1,
+      completed_at: 2,
+      checkpoint: null,
+    },
+  ]
+  await f.send()
+  expect(f.operations[1]).toMatchObject({
+    type: 'ensureWorktree',
+    base_ref: `refs/waku/session-${f.state.task.id}-turn-42`,
+  })
+  expect(f.operations[2]).toMatchObject({ type: 'captureTurnStart', turn_count: 43 })
 })

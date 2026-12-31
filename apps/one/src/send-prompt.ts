@@ -1,8 +1,9 @@
+import { reportPromptWarning } from './prompt-warning'
 import { isProjectlessPath } from './projectless'
 import { ensurePromptWorkspace } from './workspace-restoration'
 import { recoverAssignedWorkspace, reportRecreatedWorktree } from './task-workspace-recovery'
 import { promptSubmitted } from './prompt-landing'
-import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
+import { capturesGitCheckpoints, checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt, userStopped } from './continue-turn'
 import { moveNotice } from './project-switch'
@@ -307,6 +308,8 @@ async function submitPrompt(
     throw new PreparedTaskChangedError('The project checkout changed before the prompt was sent.')
   if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
     throw new Error('The project checkout changed after the worktree was created.')
+  const lastTurn = task.turns.at(-1)?.turn_count ?? task.turns.length
+  const turnCount = prepared ? lastTurn : lastTurn + 1
   if (task.workspace?.kind === 'newWorktree') {
     if (isProjectlessPath(project.path, catalog.projectlessRoot))
       throw new Error('A projectless task cannot create a Git worktree.')
@@ -350,7 +353,7 @@ async function submitPrompt(
   } else {
     const restored = await ensurePromptWorkspace(
       client, task, project.path, catalog.projectlessRoot,
-      prepared ? Math.max(0, task.turns.length - 1) : task.turns.length, assertConnection,
+      Math.max(0, turnCount - 1), assertConnection,
     )
     if (restored) {
       selected = { ...selected, workspace: restored.workspace }
@@ -382,21 +385,29 @@ async function submitPrompt(
     if (closed.type !== 'ack') throw new Error('Could not close the previous project runtime.')
     runtimeId = null
   }
-  // Like the existing clients, checkpoint failure does not prevent a prompt.
   assertConnection?.()
-  try {
-    await client.request({
-      type: 'workspace',
-      operation: {
-        type: 'captureTurnStart',
-        cwd,
-        session_id: task.id,
-        turn_count: prepared ? task.turns.length : task.turns.length + 1,
-        history_generation: task.history_generation ?? 0,
-      },
-    })
-  } catch {
-    /* The provider can still continue without a checkpoint. */
+  if (capturesGitCheckpoints(client, task)) {
+    try {
+      const checkpoint = await client.request({
+        type: 'workspace',
+        operation: {
+          type: 'captureTurnStart',
+          cwd,
+          session_id: task.id,
+          turn_count: turnCount,
+          history_generation: task.history_generation ?? 0,
+        },
+      })
+      if (checkpoint.type !== 'workspace' || checkpoint.result.type !== 'ack')
+        throw new Error('The daemon returned an invalid workspace response.')
+    } catch (cause) {
+      // As in the Rust client, a failed snapshot warns without blocking delivery.
+      assertConnection?.()
+      reportPromptWarning(client, task.id, {
+        key: 'errors.capture_pre_turn_checkpoint',
+        error: cause instanceof Error ? cause.message : String(cause),
+      })
+    }
   }
   async function recheckRewindHistory(checkCursor: boolean) {
     if (!rewindReplacement) return

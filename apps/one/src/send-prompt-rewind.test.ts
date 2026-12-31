@@ -1,3 +1,4 @@
+import { watchPromptWarnings } from './prompt-warning'
 import { existingCheckoutReply } from './existing-checkout.fixture'
 import { watchPromptSubmissions, type SentPrompt } from './prompt-landing'
 import { promptConfigurationForSession } from '@waku/client'
@@ -187,7 +188,7 @@ test.each([false, true])('first-send retries reuse the same worktree when the fi
       if (command.operation?.type === 'createWorktree') {
         expect(command.operation).toMatchObject({ sync_default_branch: false, sync_branches: ['release'] })
         creations++
-        return { type: 'workspace', result: { type: 'worktreeCreated', worktree: { path: '/copy', name: 'copy' } } }
+        return { type: 'workspace', result: { type: 'worktreeCreated', worktree: { path: '/copy', name: 'copy', lfs_skipped: true } } }
       }
       if (command.type === 'saveTaskState') {
         saves++
@@ -204,10 +205,17 @@ test.each([false, true])('first-send retries reuse the same worktree when the fi
       throw new Error(`Unexpected ${command.type}`)
     },
   } as unknown as WakuClient
+  const warnings: string[] = []
+  const stop = watchPromptWarnings(client, (id, warning) => {
+    expect(id).toBe(prepared.task.id)
+    warnings.push(warning.key)
+  })
   const send = () => sendPrompt(client, prepared.task, 'Start', async () => {}, undefined, prepared)
   await expect(send()).rejects.toThrow('The worktree was created at /copy')
   expect(prompts).toBe(0)
   await send()
+  stop()
+  expect(warnings).toEqual(['session.worktree_lfs_skipped'])
   expect(creations).toBe(1)
   expect(prompts).toBe(1)
   expect(current.workspace).toMatchObject({ kind: 'worktree', path: '/copy' })

@@ -317,6 +317,7 @@ import { currentCombo, recentModels } from './favorite-cycle'
 import { sidebarProviderModels } from './sidebar-model-detail'
 import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteSlot } from './model-favorites'
 import { restoreDisplayPreferences, saveDisplayPreference, type DisplayPreferences, type Language } from './display-preferences'
+import { watchPromptWarnings } from './prompt-warning'
 import { PromptPosition } from './use-prompt-landing'
 import { ResponseSpeed } from './message-footer'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
@@ -8623,6 +8624,14 @@ function DesktopWorkspace() {
   activeChatPage.current = chatPage
   const currentChatPage = () => activeChatPage.current === chatPage && chatParentCurrent()
   const currentPanelChat = () => !!chatVisit && currentChatPage() && (!sideTab || !closingSideChats.current.has(sideTab.id))
+  useEffect(() => {
+    if (!panelClient || selectedTerminalId || githubPageOpen || projectFile) return
+    return watchPromptWarnings(panelClient, (id, warning) => {
+      if (id === panelTask?.id ? !chatParentCurrent() : id !== chatTask?.id || !currentPanelChat()) return
+      pushNotice(desktopText(desktopPreferences.locale, warning.key,
+        'error' in warning ? { error: warning.error } : {}))
+    })
+  }, [panelClient, panelTask?.id, chatTask?.id, chatPage, selectedTerminalId, githubPageOpen, projectFile, desktopPreferences.locale])
   function visiblePanelPrompt() {
     const prompt = panelPrompt.current
     if (prompt && chatTab && chatTask && prompt.taskId === chatTask.id &&

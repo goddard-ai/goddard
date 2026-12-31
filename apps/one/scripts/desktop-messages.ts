@@ -293,6 +293,7 @@ const keys = [
   'session.more_recovery_worktrees',
   'session.workspace_recovered',
   'session.worktree_recreated',
+  'errors.capture_pre_turn_checkpoint',
   'session.workspace_recovery_failed',
   'common.undo',
   'session.sweep',

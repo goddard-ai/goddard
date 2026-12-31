@@ -129,6 +129,14 @@ function chatRows(roster: BossState | null, flags: DaemonSettings) {
 // Keep Open's result out of the ordinary project picker and scoped to its client.
 const workspaces = new WeakMap<WakuClient, Map<ChatRole, { sessionId: string; project: Project }>>()
 
+// Employees and Counsel also have boss_managed set. Only the Boss chat
+// itself shares the temporary-chat exemption from Git snapshots.
+const bossSessions = new WeakMap<WakuClient, string>()
+
+export function capturesGitCheckpoints(client: WakuClient, task: AgentSession) {
+  return !task.incognito && task.id !== bossSessions.get(client)
+}
+
 export function cachedBossProject(client: WakuClient, identity: string) {
   const project = workspaces.get(client)?.get('boss')?.project
   return client.connected && project?.id === identity ? project : undefined
@@ -211,6 +219,7 @@ export async function openManagedChat(
     throw new Error('The managed chat is no longer available.')
   let projects = workspaces.get(client)
   if (!projects) workspaces.set(client, (projects = new Map()))
+  if (role === 'boss') bossSessions.set(client, result.session.id)
   projects.set(role, { sessionId: result.session.id, project: result.project })
   return result
 }
@@ -360,6 +369,8 @@ export function managedChats(client: WakuClient | null) {
         if (state.panels?.identity !== id) state.panels = ref(createBossPanels(id, counselId))
         else if (state.panels.counselId !== counselId)
           state.panels = ref({ ...state.panels, counselId })
+        if (roster.sessionId) bossSessions.set(owner, roster.sessionId)
+        else bossSessions.delete(owner)
         accepted = { id, revision: roster.revision }
         const showCounsel = enabled(latest, 'counsel')
         const rows = chatRows(roster, latest)
@@ -407,6 +418,7 @@ export function managedChats(client: WakuClient | null) {
         state.recipients = {}
         state.members = {}
         workspaces.delete(owner)
+        bossSessions.delete(owner)
         state.panels = null
         state.roster = null
         state.goals = null
@@ -420,7 +432,10 @@ export function managedChats(client: WakuClient | null) {
     const tasks = owner.subscribeTaskState(schedule)
     const connection = owner.subscribeConnectionState((status) => {
       version++
-      if (status !== 'connected') workspaces.delete(owner)
+      if (status !== 'connected') {
+        workspaces.delete(owner)
+        bossSessions.delete(owner)
+      }
       accepted = undefined
       retired.clear()
       advice.apply(null)

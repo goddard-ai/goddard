@@ -3,6 +3,7 @@ import { snapshot } from 'onyxia/valtio'
 import type { Command, DaemonSettings, WakuClient } from '@waku/client'
 import {
   archivedEmployee,
+  capturesGitCheckpoints,
   managedChats,
   bossLinkTarget,
   managedProject,
@@ -482,4 +483,28 @@ test('the archived employee badge survives roster retirement but excludes Boss c
   expect(archivedEmployee({ ...employee, boss_managed: false }, 'boss')).toBe(false)
   expect(archivedEmployee({ ...employee, project_id: 'boss' }, 'boss')).toBe(false)
   expect(archivedEmployee({ ...employee, planning: {} as NonNullable<typeof employee.planning> }, 'boss')).toBe(false)
+})
+
+test('only the current Boss session on its own daemon skips managed chat checkpoints', async () => {
+  const f = fixture()
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  try {
+    await Bun.sleep(0)
+    const boss = { ...f.task, id: f.boss.sessionId }
+    expect(capturesGitCheckpoints(f.client, boss)).toBe(false)
+    expect(capturesGitCheckpoints(fixture().client, boss)).toBe(true)
+    expect(capturesGitCheckpoints(f.client, f.task)).toBe(true)
+    expect(capturesGitCheckpoints(f.client, { ...f.task, id: 'employee' })).toBe(true)
+    f.boss.sessionId = 'successor'
+    f.boss.revision++
+    chats.refresh()
+    await Bun.sleep(0)
+    expect(capturesGitCheckpoints(f.client, boss)).toBe(true)
+    expect(capturesGitCheckpoints(f.client, { ...boss, id: 'successor' })).toBe(false)
+    f.disconnect()
+    expect(capturesGitCheckpoints(f.client, { ...boss, id: 'successor' })).toBe(true)
+  } finally {
+    stop?.()
+  }
 })

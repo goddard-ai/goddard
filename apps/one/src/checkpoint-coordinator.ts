@@ -1,3 +1,4 @@
+import { capturesGitCheckpoints } from './managed-chats'
 import { proxy, readonly } from 'onyxia/valtio'
 import type { AgentSession, Checkpoint, WakuClient } from '@waku/client'
 
@@ -35,6 +36,14 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
 
   function observe(tasks: readonly AgentSession[]) {
     for (const task of tasks) {
+      if (client && !capturesGitCheckpoints(client, task)) {
+        observed.delete(task.id)
+        statuses.delete(task.id)
+        delete state.errors[task.id]
+        delete state.captured[task.id]
+        delete state.capturing[task.id]
+        continue
+      }
       const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
       const previous = statuses.get(task.id)
       if (
@@ -83,6 +92,16 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
       if (response.type !== 'session' || response.session?.id !== taskId)
         throw new Error('Could not load the settled task.')
       const task = response.session
+      // A list projection can predate a privacy change. Recheck the hydrated
+      // session and the final catalog before asking the daemon to write a ref.
+      function skipCapture() {
+        if (observed.get(taskId) === observedTurn) {
+          observed.delete(taskId)
+          delete state.errors[taskId]
+          delete state.captured[taskId]
+        }
+      }
+      if (!capturesGitCheckpoints(current, task)) return skipCapture()
       if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
         throw new Error('The task is still running.')
       const turn = task.turns.at(-1)
@@ -111,10 +130,11 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         const catalog = await current.request({ type: 'loadTaskState' })
         if (generation !== request) throw new Error('The daemon connection changed.')
         if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
+        const listed = catalog.sessions.find((item) => item.id === taskId)
+        if (listed && !capturesGitCheckpoints(current, listed)) return skipCapture()
         const project = catalog.projects.find((item) => item.id === task.project_id)
         if (!project) throw new Error('Could not find the task project for its checkpoint.')
         // The task can transfer its checkout while hydration is in flight.
-        const listed = catalog.sessions.find((item) => item.id === taskId)
         const workspace = task.workspace
         const cwd = workspace?.kind === 'worktree' ? workspace.path : project.path
         if (

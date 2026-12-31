@@ -5669,6 +5669,11 @@
     "ja": "このパスはデーモンホスト上にあるため、デスクトップアプリでは開けません",
     "zh-CN": "此路径属于守护进程主机，无法在桌面应用中打开"
   },
+  "errors.capture_pre_turn_checkpoint": {
+    "en": "Could not capture the pre-turn checkpoint: %{error}",
+    "ja": "ターン開始前のチェックポイントを取得できませんでした：%{error}",
+    "zh-CN": "无法创建任务开始前的检查点：%{error}"
+  },
   "errors.task_link_unknown": {
     "en": "That task could not be found",
     "ja": "そのタスクが見つかりませんでした",

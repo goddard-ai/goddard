@@ -22,14 +22,14 @@ import { openEmployeeTab } from './employee-panel'
 import { encodePanelLayout, readPanelLayout } from './panel-layout'
 import { loadComposerTarget } from './send-prompt'
 
-function fixture() {
+function fixture(incognito = true) {
   const parent: AgentSession = {
     ...newTask('repo'),
     model: 'model',
     agent_preset: 'preset',
     auto_route: true,
     workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'topic' },
-    incognito: true,
+    incognito,
   }
   const child = newSideChat(parent)
   const tab = sideChatTab('task', 'host', parent, child, 'Side chat')
@@ -209,17 +209,17 @@ test('catalog arrival replaces the seed, tracks the title and retires only missi
   expect(syncSideChats(ready, 'task', 'other', [child], 'Side chat').tabs).toEqual([])
 })
 
-test('side delivery observes and checkpoints the child before sending, then queues and steers on its own runtime', async () => {
-  const { child, tab, client, calls, parent } = fixture()
+test.each([true, false])('side delivery respects child checkpoint privacy and uses its own runtime (incognito %s)', async (incognito) => {
+  const { child, tab, client, calls, parent } = fixture(incognito)
   const actions: string[] = []
   const owner = {
     current: () => true,
     observe: async () => {
-      expect(calls.at(-1)?.command.type).toBe('workspace')
+      expect(calls.at(-1)?.command.type).toBe(incognito ? 'attachSession' : 'workspace')
       actions.push('observe')
     },
     record: () => {
-      throw new Error('private drafts have no durable receipt')
+      if (incognito) throw new Error('private drafts have no durable receipt')
     },
     queue: async (id: string) => {
       expect(id).toBe(child.id)
@@ -239,9 +239,12 @@ test('side delivery observes and checkpoints the child before sending, then queu
   const send = (steer = false) =>
     sendSidePrompt(client, tab, child, 'review', [], steer, undefined, false, owner)
   await send()
-  expect(calls.find((call) => call.command.type === 'workspace')?.command).toMatchObject({
-    operation: { type: 'captureTurnStart', cwd: '/work', session_id: child.id },
-  })
+  const snapshots = calls.flatMap(({ command }) =>
+    command.type === 'workspace' && command.operation.type === 'captureTurnStart'
+      ? [command.operation] : [])
+  expect(snapshots).toEqual(incognito ? [] : [
+    expect.objectContaining({ cwd: '/work', session_id: child.id }),
+  ])
   expect(calls.at(-1)).toMatchObject({
     taskId: child.id,
     command: { type: 'promptWithConfiguration', prompt: 'review' },

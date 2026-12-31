@@ -1,0 +1,1 @@
+- One skips Git checkpoints for temporary and Boss chats and warns when a pre-turn snapshot fails or Git LFS files remain as pointers.

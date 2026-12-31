@@ -222,3 +222,19 @@ test('retry never captures a different turn, history generation or checkout afte
     expect(coordinator.state.errors.task).toBeUndefined()
   }
 })
+
+test('a temporary session never creates an end snapshot, even after a stale list update', async () => {
+  const temporary = { ...task, incognito: true }
+  for (const [loaded, listed] of [[temporary, task], [task, temporary]] as const) {
+    const { captures, settled } = setup(loaded, listed)
+    await settled
+    expect(captures).toEqual([])
+  }
+  const coordinator = createCheckpointCoordinator()
+  const calls: unknown[] = []
+  coordinator.setClient({ request: async (command: unknown) => calls.push(command) } as unknown as WakuClient)
+  coordinator.observe([{ ...temporary, status: 'working' } as unknown as AgentSession])
+  coordinator.observe([temporary as unknown as AgentSession])
+  await coordinator.ensure(task.id)
+  expect(calls).toEqual([])
+})

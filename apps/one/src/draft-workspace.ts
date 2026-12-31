@@ -1,3 +1,4 @@
+import { reportPromptWarning } from './prompt-warning'
 import { recordOperation } from './action-journal'
 import type { AgentSession, WakuClient } from '@waku/client'
 
@@ -39,6 +40,8 @@ export async function createDraftWorktree(
     const baseBranch = task.workspace.baseBranch ?? null
     assertConnection?.()
     const worktree = await createDetachedWorktree(client, projectPath, baseBranch, options)
+    if (worktree.lfs_skipped)
+      reportPromptWarning(client, task.id, { key: 'session.worktree_lfs_skipped' })
     recordOperation(client, task, 'new-worktree')
     task = {
       ...task,
