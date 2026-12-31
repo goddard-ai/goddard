@@ -35,7 +35,7 @@ import { terminalFileRoot, terminalTaskProject } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useRemoteTaskSwitch } from './use-remote-task-switch'
 import { currentSwitchTarget } from './remote-task-switch'
-import { TaskSwitcher } from './task-switcher'
+import { TaskSwitcher, type TerminalTaskSwitch } from './task-switcher'
 import { useDraftProjectSwitcher, usePageProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
@@ -380,7 +380,7 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { terminalShortcutMatcher, terminalSwitchActions, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
@@ -6945,7 +6945,13 @@ function DesktopWorkspace() {
     setDaemonSettings(null)
     focusPanelTask()
   }
+  const terminalSwitch = useRef<TerminalTaskSwitch | null>(null)
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
+    if (isTerminalSwitch(action)) {
+      if (terminalId && !scriptPicker && promptTemplateBody === null)
+        terminalSwitch.current?.(terminalSwitchActions[action], terminalId, captureShortcutFocus(terminalId))
+      return
+    }
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
@@ -10090,6 +10096,7 @@ function DesktopWorkspace() {
       {pageSwitcher.overlay}
       {draftSwitcher.overlay}
       <TaskSwitcher
+        terminalSwitch={terminalSwitch}
         scope={desktopSelectionReady && connectedClient && taskState ? selectionScope : null}
         location={JSON.stringify([pageScope, ...batch.ids])}
         current={selectedTerminalId ? null : remoteSelected

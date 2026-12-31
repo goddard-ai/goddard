@@ -139,13 +139,22 @@ test('only a docked terminal can return focus to a visible composer', () => {
   expect(grid.match({ ...key, metaKey: false, ctrlKey: true }, false, true)).toBeNull()
   const bytes = profile(
     { command_id: 'workspace.focus_composer', context: '', operation: 'unbind' },
-    { command_id: 'workspace.focus_composer', context: 'Terminal', operation: 'add',
-      sequence: [['cmd', 'y'], ['alt', 'p']] },
+    {
+      command_id: 'workspace.focus_composer',
+      context: 'Terminal',
+      operation: 'add',
+      sequence: [
+        ['cmd', 'y'],
+        ['alt', 'p'],
+      ],
+    },
   )
   const custom = terminalGridMatcher(terminalGridBindings(bytes))
   expect(custom.match(key, false, true)).toBeNull()
   expect(custom.match({ ...key, key: 'y' }, false, true)).toBe('prefix')
-  expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe('focusComposer')
+  expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe(
+    'focusComposer',
+  )
 })
 
 test('terminal task navigation follows workspace bindings and leaves shell controls alone', () => {
@@ -172,7 +181,11 @@ test('terminal task navigation follows workspace bindings and leaves shell contr
 test('terminal task chords honor remaps, scope changes and conflicting commands', () => {
   const bytes = profile(
     { command_id: 'workspace.latest_unseen', operation: 'unbind' },
-    { command_id: 'workspace.mark_unread_next', operation: 'replace', sequence: [['cmd', 'y'], ['n']] },
+    {
+      command_id: 'workspace.mark_unread_next',
+      operation: 'replace',
+      sequence: [['cmd', 'y'], ['n']],
+    },
     { command_id: 'workspace.archive_task', operation: 'replace', sequence: [['cmd', 'o']] },
   )
   const grid = terminalGridMatcher(terminalGridBindings(bytes))
@@ -182,4 +195,67 @@ test('terminal task chords honor remaps, scope changes and conflicting commands'
   expect(grid.match({ ...plain, key: 'n' }, false, true)).toBeNull()
   expect(grid.match({ ...find, key: 'y' }, false, true)).toBe('prefix')
   expect(grid.match({ ...plain, key: 'n' }, false, true)).toBe('park')
+})
+
+test('fast terminal switching owns input only up to Control release, cancellation or blur', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  const tab = { ...plain, ctrlKey: true, key: 'Tab' }
+  const release = { key: 'Control', ctrlKey: false }
+  expect(grid.release(release)).toBe(false)
+  expect(grid.match({ ...plain, key: 'ArrowDown' }, false)).toBeNull()
+  expect(grid.match(tab, false)).toBe('switch-forward')
+  expect(grid.match({ ...tab, repeat: true }, false)).toBe('switch-forward')
+  expect(grid.release({ key: 'Shift', ctrlKey: true })).toBe(false)
+  expect(grid.match({ ...tab, shiftKey: true }, false)).toBe('switch-backward')
+  expect(grid.match({ ...tab, key: 'Home' }, false)).toBe('switch-first')
+  expect(grid.match({ ...find, key: 'd' }, false)).toBe('prefix')
+  expect(grid.release(release)).toBe(true)
+  expect(grid.release(release)).toBe(false)
+  expect(grid.match(tab, true, true)).toBe('switch-forward')
+  expect(grid.match({ ...tab, key: 'Escape' }, true, true)).toBe('switch-cancel')
+  expect(grid.release(release)).toBe(false)
+  expect(grid.match(tab, true, true)).toBe('switch-forward')
+  grid.reset()
+  expect(grid.release(release)).toBe(false)
+  expect(grid.match(plain, false)).toBeNull()
+})
+
+test('serialized terminal switcher honors custom opening and modal chords', () => {
+  const bytes = profile(
+    {
+      command_id: 'switcher.task_forward',
+      operation: 'replace',
+      context: 'Workspace',
+      sequence: [['ctrl', 'y']],
+    },
+    {
+      command_id: 'switcher.task_confirm',
+      operation: 'replace',
+      context: 'TaskSwitcher',
+      sequence: [
+        ['ctrl', 'k'],
+        ['ctrl', 'j'],
+      ],
+    },
+  )
+  const grid = terminalGridMatcher(JSON.parse(JSON.stringify(terminalGridBindings(bytes))))
+  const control = (key: string) => grid.match({ ...plain, key, ctrlKey: true }, false)
+  expect(control('Tab')).toBeNull()
+  expect(control('k')).toBeNull()
+  expect(control('y')).toBe('switch-forward')
+  expect(control('k')).toBe('prefix')
+  expect(control('j')).toBe('switch-confirm')
+  expect(grid.switching()).toBe(false)
+})
+
+test('a bare remap cannot lock terminal typing while there are no switchable tasks', () => {
+  const bytes = profile({
+    command_id: 'switcher.task_forward',
+    operation: 'replace',
+    context: 'Workspace',
+    sequence: [['f8']],
+  })
+  const grid = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(grid.match({ ...plain, key: 'F8' }, false)).toBe('switch-forward')
+  expect(grid.match({ ...plain, key: 'x' }, false)).toBeNull()
 })

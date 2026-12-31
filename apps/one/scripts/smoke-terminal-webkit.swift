@@ -333,6 +333,14 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         press('N', 'KeyN', {shiftKey: true}) || press('o', 'KeyO', {}))
                         return 'A File shortcut reached the shell.';
                     window.terminalConfigureEscape(true, true, 0, true);
+                    const control = {metaKey: false, ctrlKey: true};
+                    const release = () => document.dispatchEvent(
+                        new KeyboardEvent('keyup', {key: 'Control', code: 'ControlLeft', cancelable: true})
+                    );
+                    if (press('Tab', 'Tab', control) || press('Tab', 'Tab', {...control, shiftKey: true}) ||
+                        press('End', 'End', control) || release() || !release() ||
+                        press('Tab', 'Tab', control) || press('Escape', 'Escape', control) || !release())
+                        return 'Terminal task switch lost a movement, cancellation or Control release.';
                     if (press('d', 'KeyD', {}) || press('d', 'KeyD', {repeat: true}) ||
                         press('D', 'KeyD', {shiftKey: true}) || press('2', 'Digit2', {}) ||
                         press('[', 'BracketLeft', {}) || press(']', 'BracketRight', {}))
@@ -453,7 +461,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "latest-unseen", "park", "sidebar.2", "back", "next", "focusComposer", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "focusComposer", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

@@ -1,8 +1,13 @@
 import { fileShortcuts } from './file-shortcuts'
 import { composerShortcuts, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
-import { taskNavigationProfile } from './task-navigation-shortcuts'
-import { isTerminalNavigation, terminalShortcuts, type TerminalShortcut } from './terminal-shortcuts'
+import { releasesTaskSwitch, taskNavigationProfile } from './task-navigation-shortcuts'
+import {
+  isTerminalSwitch,
+  isTerminalNavigation,
+  terminalShortcuts,
+  type TerminalShortcut,
+} from './terminal-shortcuts'
 import { transcriptFindBindings, type FindAction } from './transcript-find-shortcuts'
 
 type FindKey = ShortcutKey & {
@@ -12,7 +17,7 @@ type FindKey = ShortcutKey & {
   defaultPrevented?: boolean
 }
 type GridAction = TerminalShortcut | FindAction
-type GridBinding = Binding<GridAction> & { dockedOnly?: boolean }
+type GridBinding = Binding<GridAction> & { dockedOnly?: boolean; switcherOnly?: boolean }
 type BarAction = FindAction | 'close'
 
 function findBindings(bytes: ArrayBuffer | undefined, context: string) {
@@ -35,12 +40,20 @@ export function terminalGridBindings(
     'secondary',
     'n',
   ])
+  const navigation = taskNavigationProfile(bytes)
   return [
     ...commands,
     ...fileShortcuts(bytes).bindings,
-    ...taskNavigationProfile(bytes).terminal.flatMap(({ action, keys }) =>
+    ...navigation.terminal.flatMap(({ action, keys }) =>
       isTerminalNavigation(action) ? [{ action, keys }] : [],
     ),
+    ...navigation.switcher.flatMap((row) => {
+      const { action, keys } = row
+      const shortcut = `switch-${action}`
+      return isTerminalSwitch(shortcut)
+        ? [{ action: shortcut, keys, switcherOnly: !navigation.cycle.includes(row) }]
+        : []
+    }),
     ...composerShortcuts(bytes, 'Terminal').map((keys) => ({
       action: 'focusComposer' as const,
       keys,
@@ -58,18 +71,45 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
       idle: rows.filter(({ action }) => action !== 'find-next' && action !== 'find-previous'),
     }
   }
-  const standalone = scope(bindings.filter((row) => !row.dockedOnly))
-  const dock = scope(bindings)
-  const sequence = shortcutSequence<GridAction>(new Set(['find-next', 'find-previous']))
+  const grid = bindings.filter((row) => !row.switcherOnly)
+  const standalone = scope(grid.filter((row) => !row.dockedOnly))
+  const dock = scope(grid)
+  const modal = bindings.filter((row) => isTerminalSwitch(row.action))
+  const sequence = shortcutSequence<GridAction>(
+    new Set(['find-next', 'find-previous', 'switch-forward', 'switch-backward']),
+  )
+  // A fast Control release or another Tab can precede native overlay focus.
+  // Once WebKit loses focus the desktop switcher owns subsequent input.
+  let switching = false
+  function reset() {
+    switching = false
+    sequence.reset()
+  }
   return {
-    reset: sequence.reset,
+    reset,
+    switching: () => switching,
+    release(event: Pick<KeyboardEvent, 'key' | 'ctrlKey'>) {
+      if (!switching || !releasesTaskSwitch(event)) return false
+      reset()
+      return true
+    },
     match(event: FindKey, searching: boolean, docked = false) {
+      if (switching) {
+        const action = sequence.match(optionLetter(event), !!event.isComposing, modal)
+        if (action === 'switch-confirm' || action === 'switch-cancel') reset()
+        return action ?? 'prefix'
+      }
       const active = docked ? dock : standalone
-      return sequence.match(
+      const action = sequence.match(
         optionLetter(event),
         !!event.isComposing,
         searching ? active.searching : active.idle,
       )
+      // Bare remaps have no modifier release to end a handoff if there are
+      // no switchable tasks. Let the native overlay own those immediately.
+      if (action === 'switch-forward' || action === 'switch-backward')
+        switching = event.ctrlKey || event.altKey || event.metaKey || event.shiftKey
+      return action
     },
   }
 }

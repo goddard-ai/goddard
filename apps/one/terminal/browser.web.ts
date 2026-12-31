@@ -143,10 +143,26 @@ document.addEventListener('paste', (event) => {
 document.addEventListener('compositionend', clearOutputSelection, true)
 document.addEventListener('beforeinput', clearOutputSelection, true)
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
-document.addEventListener('focusout', () => send({ type: 'focus', focused: false }))
+document.addEventListener('focusout', () => {
+  shortcuts.reset()
+  send({ type: 'focus', focused: false })
+})
+document.addEventListener('keyup', (event) => {
+  if (!shortcuts.release(event)) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  send({ type: 'shortcut', shortcut: 'switch-confirm' })
+}, true)
 document.addEventListener(
   'keydown',
   (event) => {
+    if (shortcuts.switching()) {
+      const action = shortcuts.match(event, !!findQuery, dockedTerminal)
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (action && action !== 'prefix') send({ type: 'shortcut', shortcut: action })
+      return
+    }
     if (event.isTrusted && !event.isComposing && !event.ctrlKey && !event.metaKey &&
         !event.altKey && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault()

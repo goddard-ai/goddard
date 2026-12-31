@@ -1,0 +1,1 @@
+- In One, hold Control and press Tab or Shift-Tab from a terminal to switch tasks. Release Control to select or press Escape to cancel.

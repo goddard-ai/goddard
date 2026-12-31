@@ -1,22 +1,56 @@
 import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
+import type { TaskMovement } from './task-navigation-shortcuts'
 
-// Only direct navigation commands cross the WebKit bridge. The task
-// switcher also needs modifier release and owns a separate keyboard session.
-export type TerminalNavigation = 'back' | 'next' | 'latest-unseen' | 'park' | 'unread' | 'archive' | `sidebar.${number}`
+export const terminalSwitchActions = {
+  'switch-forward': 'forward',
+  'switch-backward': 'backward',
+  'switch-first': 'first',
+  'switch-last': 'last',
+  'switch-confirm': 'confirm',
+  'switch-cancel': 'cancel',
+} as const satisfies Record<string, TaskMovement | 'confirm' | 'cancel'>
+
+type TerminalSwitchAction = keyof typeof terminalSwitchActions
+
+export function isTerminalSwitch(action: unknown): action is TerminalSwitchAction {
+  return typeof action === 'string' && Object.hasOwn(terminalSwitchActions, action)
+}
+
+export type TerminalNavigation =
+  'back' | 'next' | 'latest-unseen' | 'park' | 'unread' | 'archive' | `sidebar.${number}`
 
 export function isTerminalNavigation(action: unknown): action is TerminalNavigation {
   return (
-    action === 'back' || action === 'next' || action === 'latest-unseen' ||
-    action === 'park' || action === 'unread' || action === 'archive' ||
+    action === 'back' ||
+    action === 'next' ||
+    action === 'latest-unseen' ||
+    action === 'park' ||
+    action === 'unread' ||
+    action === 'archive' ||
     (typeof action === 'string' && /^sidebar\.[1-9]$/.test(action))
   )
 }
 
-export type WorkspaceShortcut = TerminalNavigation | 'focusComposer' | 'newTask' | 'newTaskIn' | 'newProject' | 'fps' | 'settings' | 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
+export type WorkspaceShortcut =
+  | TerminalSwitchAction
+  | TerminalNavigation
+  | 'focusComposer'
+  | 'newTask'
+  | 'newTaskIn'
+  | 'newProject'
+  | 'fps'
+  | 'settings'
+  | 'save'
+  | 'run-script'
+  | 'sidebar'
+  | 'right'
+  | 'git'
+  | 'copy-directory'
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
+    isTerminalSwitch(action) ||
     isTerminalNavigation(action) ||
     action === 'focusComposer' ||
     action === 'newTask' ||

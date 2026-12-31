@@ -8,6 +8,7 @@ import {
   isTaskAction,
   navigationAction,
   releasesTaskSwitch,
+  type TaskMovement,
   type NavigationAction,
   type NavigationMode,
 } from './task-navigation-shortcuts'
@@ -25,7 +26,9 @@ import shared from './finder-project-switcher.style'
 import styles from './task-switcher.style'
 
 const Row = createButton(() => shared.row)
-type Visit = TaskCursor & { scope: string; previous: HTMLElement | null; location: string }
+type SwitchAction = TaskMovement | 'confirm' | 'cancel'
+export type TerminalTaskSwitch = (action: SwitchAction, pane: string, restore: () => void) => void
+type Visit = TaskCursor & { scope: string; restore: () => void; location: string; pane?: string }
 type Props = {
   scope: string | null
   location: string
@@ -34,6 +37,7 @@ type Props = {
   legacy?: () => unknown
   blocked: boolean
   terminalFocused: () => boolean
+  terminalSwitch: { current: TerminalTaskSwitch | null }
   mode: Exclude<NavigationMode, 'switcher'>
   navigate: (action: NavigationAction) => boolean
   dormant: (task: AgentSession) => boolean
@@ -52,6 +56,7 @@ export function TaskSwitcher({
   legacy,
   blocked,
   terminalFocused,
+  terminalSwitch,
   mode,
   navigate,
   dormant,
@@ -108,12 +113,43 @@ export function TaskSwitcher({
         dormant,
         pointer !== undefined,
       )
-    cursor.previous?.focus()
+    if (!cursor.pane || !id) cursor.restore()
     if (id) select(id)
   }
 
   useEffect(() => {
     if (blocked) active.visit = null
+    function cycle(action: SwitchAction, pane?: string, restore?: () => void) {
+      if (!scope || blocked) return
+      const cursor = active.visit
+      if (pane && cursor && cursor.pane !== pane) return
+      if (!cursor) {
+        if (action !== 'forward' && action !== 'backward') return
+        const initial = taskCursor(tasks, dormant, history.current, current, action === 'backward')
+        if (!initial) return
+        const previous = document.activeElement as HTMLElement | null
+        open(initial.ids)
+        active.visit = ref({
+          ...initial,
+          scope,
+          location,
+          pane,
+          restore: restore ?? (() => previous?.focus()),
+        })
+      } else if (action === 'cancel') finish(false)
+      else if (action === 'confirm') finish(true)
+      else active.visit = ref({ ...cursor, ...moveTaskCursor(cursor, action) })
+    }
+    terminalSwitch.current = (action, pane, restore) => {
+      if (
+        !active.visit &&
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      )
+        return
+      cycle(action, pane, restore)
+    }
     // A quick Control release can arrive before the first overlay render.
     function down(raw: Event) {
       const e = raw as KeyboardEvent
@@ -145,16 +181,7 @@ export function TaskSwitcher({
       e.preventDefault()
       e.stopPropagation()
       if (!action || action === 'prefix') return
-      if (!cursor) {
-        if (action !== 'forward' && action !== 'backward') return
-        const initial = taskCursor(tasks, dormant, history.current, current, action === 'backward')
-        if (!initial) return
-        const previous = document.activeElement as HTMLElement | null
-        open(initial.ids)
-        active.visit = ref({ ...initial, scope, location, previous })
-      } else if (action === 'cancel') finish(false)
-      else if (action === 'confirm') finish(true)
-      else active.visit = ref({ ...cursor, ...moveTaskCursor(cursor, action) })
+      cycle(action)
     }
     function up(raw: Event) {
       const event = raw as KeyboardEvent
@@ -168,6 +195,7 @@ export function TaskSwitcher({
     document.addEventListener('keyup', up, true)
     window.addEventListener('blur', blur)
     return () => {
+      terminalSwitch.current = null
       document.removeEventListener('keydown', down, true)
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
