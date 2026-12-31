@@ -90,7 +90,7 @@ func testCandidate(t *testing.T, host string) {
 
 	}
 	t.Setenv("GODDARD_DAEMON_TOKEN", "isolated-test")
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Second)
 	defer cancel()
 	connect := func() (*websocket.Conn, func()) {
 		t.Helper()
@@ -540,6 +540,31 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatalf("nested provider worktree: %v", err)
 			}
 			runtime = previous
+		}
+		for _, tc := range []struct {
+			requestID, sender, mode string
+		}{
+			{"21000000-0000-4000-8000-000000000013", task, "ask"},
+			{"21000000-0000-4000-8000-000000000014", "00000000-0000-0000-0000-000000000000", "autoAcceptEdits"},
+		} {
+			command := map[string]any{"type": "agentCreateSession", "project": projectDir, "workspace": "local", "prompt": "assistant-answer"}
+			var expected any
+			if tc.sender == task {
+				expected = task
+			} else {
+				command["provider"] = "codex"
+				command["model"] = "fixture"
+			}
+			created := send(tc.requestID, command, tc.sender)
+			var reply struct{ SessionID string }
+			if json.Unmarshal(created, &reply) != nil || reply.SessionID == "" {
+				t.Fatal("missing created session")
+			}
+			waitOutput(reply.SessionID, "assistant done")
+			var count int
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN messages m ON s.id=m.session_id WHERE s.id=? AND s.spawn_group_root IS ? AND s.provider='codex' AND s.model='fixture' AND json_extract(s.task_configuration,'$.configuration.options.mode')=? AND m.sent_by_task IS ? AND m.content='assistant-answer'`, reply.SessionID, expected, tc.mode, expected).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("desktop agent creation mode %s: count %d, %v", tc.mode, count, err)
+			}
 		}
 		openCommand := map[string]any{
 			"type": "boss", "operation": map[string]any{

@@ -45,3 +45,23 @@ func TestAgentChildSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestClientAgentChildWithoutSender(t *testing.T) {
+	for _, tc := range []struct {
+		extra string
+		valid bool
+	}{
+		{"", false},
+		{`,"provider":"codex","runtimeMode":"fullAccess"`, true},
+		{`,"model":"auto"`, true},
+		{`,"model":"auto","provider":"codex"`, false},
+	} {
+		_, child, err := selectAgentChild(json.RawMessage(`{"type":"agentCreateSession","workspace":"local","project":"/fixture","prompt":"hello"`+tc.extra+`}`), nil)
+		if (err == nil) != tc.valid {
+			t.Errorf("%s: %v", tc.extra, err)
+		}
+		if err == nil && (child.Sender != "" || child.Mode != "autoAcceptEdits") {
+			t.Errorf("unexpected sender or mode: %q %q", child.Sender, child.Mode)
+		}
+	}
+}

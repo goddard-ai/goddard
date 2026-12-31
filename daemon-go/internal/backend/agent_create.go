@@ -61,6 +61,9 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 	}
 	read := func(key string) string { var v string; _ = json.Unmarshal(parent[key], &v); return v }
 	child.Mode = read("runtime_mode")
+	if parent == nil {
+		child.Mode = "autoAcceptEdits"
+	}
 	var environment string
 	if raw := parent["environment"]; len(raw) > 0 && json.Unmarshal(raw, &environment) != nil {
 		return selection, child, errors.New("invalid agent task environment")
@@ -77,9 +80,15 @@ func selectAgentChild(raw json.RawMessage, parent map[string]json.RawMessage) (c
 		provider = *selection.Provider
 	}
 	var ok bool
-	child.Provider, ok = providers.CanonicalProvider(provider)
-	if !ok {
-		return selection, child, errors.New("invalid agent task provider")
+	if parent == nil && selection.Provider == nil {
+		if selection.Model == nil || strings.TrimSpace(*selection.Model) != "auto" {
+			return selection, child, errors.New("`provider` is required when no sending task is known to inherit from")
+		}
+	} else {
+		child.Provider, ok = providers.CanonicalProvider(provider)
+		if !ok {
+			return selection, child, errors.New("invalid agent task provider")
+		}
 	}
 	if selection.Model != nil {
 		child.Model = strings.TrimSpace(*selection.Model)
@@ -121,7 +130,9 @@ func (c *agentTaskCreator) withAuthority(work func(*boss.PromptAuthorityLease) e
 }
 
 func (b *StableRuntimeBackend) createChild(ctx context.Context, request transport.Request, sender string) (json.RawMessage, error) {
-	if b.createAgentTask == nil || !request.DeferredIngress || !request.StableIngress || sender == "" || sender != request.SessionID || b.AgentAskEnabled == nil || !b.AgentAskEnabled() {
+	client := sender == "" && !request.StableIngress && !request.DeferredIngress
+	scoped := sender != "" && request.DeferredIngress && request.StableIngress && sender == request.SessionID
+	if b.createAgentTask == nil || (!client && !scoped) || b.AgentAskEnabled == nil || !b.AgentAskEnabled() {
 		return nil, errors.New("agent creation requires an enabled task credential")
 	}
 	leave, err := b.IdleGate.Enter()
@@ -129,14 +140,22 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 		return nil, err
 	}
 	defer leave()
-	parent, columns, err := b.Sessions.BeginSessionUpdate(ctx, sender)
-	if err != nil {
-		return nil, err
+	if client && request.SessionID != nilTask && b.Sessions.HasSession(request.SessionID) {
+		sender = request.SessionID
 	}
-	if columns.BossManaged || columns.ArchivedAt != nil || columns.FriendPeerID != nil {
-		return nil, errors.New("agent task sender is unavailable")
+	var parent map[string]json.RawMessage
+	if sender != "" {
+		var columns storage.SessionColumns
+		parent, columns, err = b.Sessions.BeginSessionUpdate(ctx, sender)
+		if err != nil {
+			return nil, err
+		}
+		if columns.BossManaged || columns.ArchivedAt != nil || columns.FriendPeerID != nil {
+			return nil, errors.New("agent task sender is unavailable")
+		}
 	}
 	selection, child, err := selectAgentChild(request.Command, parent)
+	child.ClientRequest = client
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +166,7 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 	}
 	if child.Model == "auto" {
 		if err := b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
-			return b.Sessions.CheckAgentParent(ctx, sender, lease.AuthorizeLocalParent)
+			return b.Sessions.CheckAgentParent(ctx, child, lease.AuthorizeLocalParent)
 		}); err != nil {
 			return nil, err
 		}
@@ -198,7 +217,9 @@ func (b *StableRuntimeBackend) createChild(ctx context.Context, request transpor
 	var parsed parsedStablePrompt
 	parsed.mode = child.Mode
 	parsed.prompt.Message = selection.Prompt
-	parsed.prompt.SentByTask = &sender
+	if sender != "" {
+		parsed.prompt.SentByTask = &sender
+	}
 	parsed.input = selection.Prompt
 	for _, id := range []*string{&child.ID, &parsed.prompt.MessageID, &parsed.prompt.TurnID} {
 		*id, err = runtimeUUID()
@@ -241,7 +262,7 @@ func (b *StableRuntimeBackend) persistChild(ctx context.Context, child storage.A
 	var checkout string
 	if selection.Workspace == "worktree" {
 		err := b.createAgentTask.withAuthority(func(lease *boss.PromptAuthorityLease) error {
-			return b.Sessions.CheckAgentParent(ctx, child.Sender, lease.AuthorizeLocalParent)
+			return b.Sessions.CheckAgentParent(ctx, child, lease.AuthorizeLocalParent)
 		})
 		if err != nil {
 			return err

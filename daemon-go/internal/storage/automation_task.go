@@ -19,6 +19,8 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 // AgentChild binds the sender posture read during selection to the same
 // durable request and source route when the child is inserted.
 type AgentChild struct {
+	// ClientRequest is set only by the authenticated user RPC path.
+	ClientRequest                                    bool
 	Route                                            *RouteDecision
 	Workspace                                        *string
 	FirstPrompt                                      SubmittedPrompt
@@ -27,11 +29,24 @@ type AgentChild struct {
 	Authorize                                        func(context.Context, *sql.Conn, string, string) error
 }
 
+func (child *AgentChild) verifyRequest(ctx context.Context, conn *sql.Conn) error {
+	a, scoped := runtimeipc.IngressAuthorityFromContext(ctx)
+	if child.ClientRequest && !scoped {
+		if child.Sender == "" && (child.Mode != "autoAcceptEdits" || child.Parent != nil) {
+			return errors.New("invalid senderless creation posture")
+		}
+		return nil
+	}
+	if child.ClientRequest || !scoped || !isDeferredAgentCreate(a.Request) || child.Sender == "" {
+		return errors.New("agent creation authority unavailable")
+	}
+	return verifyPermissionOwner(ctx, conn, a, child.Sender)
+}
+
 // CheckAgentParent verifies the pending request before any checkout is
 // created. Do not hold SQLite or the host controller across Git operations.
-func (s *LiveSessions) CheckAgentParent(ctx context.Context, sender string, authorize func(context.Context, *sql.Conn, string) error) error {
-	a, ok := runtimeipc.IngressAuthorityFromContext(ctx)
-	if !ok || !isDeferredAgentCreate(a.Request) || authorize == nil {
+func (s *LiveSessions) CheckAgentParent(ctx context.Context, child AgentChild, authorize func(context.Context, *sql.Conn, string) error) error {
+	if authorize == nil {
 		return errors.New("agent creation authority unavailable")
 	}
 	conn, err := s.db.Conn(ctx)
@@ -43,10 +58,10 @@ func (s *LiveSessions) CheckAgentParent(ctx context.Context, sender string, auth
 		return err
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-	if err := verifyPermissionOwner(ctx, conn, a, sender); err != nil {
+	if err := child.verifyRequest(ctx, conn); err != nil || child.Sender == "" {
 		return err
 	}
-	return authorize(ctx, conn, sender)
+	return authorize(ctx, conn, child.Sender)
 }
 
 func (s *LiveSessions) CreateAgentChild(ctx context.Context, child AgentChild, project Project, register bool, now uint64) error {
@@ -68,32 +83,34 @@ func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, select
 	mode := "ask"
 	var root, effort *string
 	if child != nil {
-		a, ok := runtimeipc.IngressAuthorityFromContext(ctx)
-		if !ok || !isDeferredAgentCreate(a.Request) || child.Authorize == nil {
+		if child.Authorize == nil {
 			return errors.New("agent creation authority unavailable")
 		}
-		if err := verifyPermissionOwner(ctx, conn, a, child.Sender); err != nil {
+		if err := child.verifyRequest(ctx, conn); err != nil {
 			return err
 		}
-		s.mu.Lock()
-		parent := s.sessions[child.Sender]
-		valid := parent != nil && sessionDetailLoaded(parent) && !metadataBool(parent, "boss_managed") && !metadataBool(parent, "quarantined") && !metadataBool(parent, "incognito") && !metadataBool(parent, "sandboxed")
-		for _, key := range []string{"runtime_mode", "environment", "sandboxed", "provider", "model", "reasoning_effort", "service_tier", "context_window", "spawn_group_root"} {
-			if !bytes.Equal(parent[key], child.Parent[key]) {
-				valid = false
+		mode = child.Mode
+		if child.Sender != "" {
+			s.mu.Lock()
+			parent := s.sessions[child.Sender]
+			valid := parent != nil && sessionDetailLoaded(parent) && !metadataBool(parent, "boss_managed") && !metadataBool(parent, "quarantined") && !metadataBool(parent, "incognito") && !metadataBool(parent, "sandboxed")
+			for _, key := range []string{"runtime_mode", "environment", "sandboxed", "provider", "model", "reasoning_effort", "service_tier", "context_window", "spawn_group_root"} {
+				if !bytes.Equal(parent[key], child.Parent[key]) {
+					valid = false
+				}
 			}
+			mode = metadataString(parent, "runtime_mode")
+			environment := metadataString(parent, "environment")
+			group := metadataString(parent, "spawn_group_root")
+			s.mu.Unlock()
+			if !valid || mode != child.Mode || (environment != "" && environment != "local") {
+				return errors.New("agent sender posture changed or is unsupported")
+			}
+			if group == "" {
+				group = child.Sender
+			}
+			root = &group
 		}
-		mode = metadataString(parent, "runtime_mode")
-		environment := metadataString(parent, "environment")
-		group := metadataString(parent, "spawn_group_root")
-		s.mu.Unlock()
-		if !valid || mode != child.Mode || (environment != "" && environment != "local") {
-			return errors.New("agent sender posture changed or is unsupported")
-		}
-		if group == "" {
-			group = child.Sender
-		}
-		root = &group
 		if child.Effort != "" {
 			effort = &child.Effort
 		}
@@ -163,7 +180,8 @@ func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, select
 		return err
 	}
 	if child != nil {
-		if child.FirstPrompt.SentByTask == nil || *child.FirstPrompt.SentByTask != child.Sender {
+		sender := child.FirstPrompt.SentByTask
+		if (sender == nil) != (child.Sender == "") || (sender != nil && *sender != child.Sender) {
 			return errors.New("missing agent task sender")
 		}
 		columns, snapshot, err = projectPromptSubmission(columns, snapshot, child.FirstPrompt, now, now*1000)
@@ -178,7 +196,7 @@ func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, select
 	if err := prepared.Write(ctx, conn); err != nil {
 		return err
 	}
-	if child != nil {
+	if child != nil && child.Sender != "" {
 		if err := child.Authorize(ctx, conn, child.Sender, id); err != nil {
 			return err
 		}
