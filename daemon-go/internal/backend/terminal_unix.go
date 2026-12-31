@@ -469,3 +469,11 @@ func (b *TerminalBackend) Close() {
 	b.mu.Unlock()
 	b.readers.Wait()
 }
+
+func (b *TerminalBackend) TryCount() (int, bool) {
+	if !b.mu.TryLock() {
+		return 0, false
+	}
+	defer b.mu.Unlock()
+	return len(b.entries), true
+}

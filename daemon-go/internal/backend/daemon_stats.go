@@ -17,23 +17,24 @@ import (
 	"sync"
 	"time"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 const statsFileCap = 16 << 20
 
 type daemonStatsSample struct {
-	At            int64              `json:"at"`
-	ProbeDeferred bool               `json:"probeDeferred"`
-	DaemonRSS     *uint64            `json:"daemonRssMb"`
-	ChildrenRSS   *uint64            `json:"childrenRssMb"`
-	Runtimes      int                `json:"runtimes"`
-	Terminals     int                `json:"terminals"`
-	Children      []daemonStatsChild `json:"children"`
-	SessionsTotal int                `json:"sessionsTotal"`
-	Sessions      []json.RawMessage  `json:"sessions"`
-	Subprocesses  map[string]any     `json:"subprocesses"`
-	RequestPools  map[string]any     `json:"requestPools"`
+	At            int64                   `json:"at"`
+	ProbeDeferred bool                    `json:"probeDeferred"`
+	DaemonRSS     *uint64                 `json:"daemonRssMb"`
+	ChildrenRSS   *uint64                 `json:"childrenRssMb"`
+	Runtimes      int                     `json:"runtimes"`
+	Terminals     int                     `json:"terminals"`
+	Children      []daemonStatsChild      `json:"children"`
+	SessionsTotal int                     `json:"sessionsTotal"`
+	Sessions      []storage.SessionSample `json:"sessions"`
+	Subprocesses  map[string]any          `json:"subprocesses"`
+	RequestPools  map[string]any          `json:"requestPools"`
 }
 
 type daemonStatsChild struct {
@@ -45,9 +46,10 @@ type daemonStatsChild struct {
 }
 
 type DaemonStatsBackend struct {
-	Fallback transport.RequestBackend
-	Counts   func() (runtimes, terminals, sessions int)
-	Report   func(error)
+	Fallback         transport.RequestBackend
+	Runtime          *StableRuntimeBackend
+	TryTerminalCount func() (int, bool)
+	Report           func(error)
 
 	path          string
 	boot          string
@@ -121,12 +123,26 @@ func (b *DaemonStatsBackend) Handle(ctx context.Context, request transport.Reque
 	}})
 }
 
-func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
-	runtimes, terminals, sessions := b.Counts()
-	sample := daemonStatsSample{
-		At: time.Now().Unix(), Runtimes: runtimes, Terminals: terminals, SessionsTotal: sessions,
-		Children: []daemonStatsChild{}, Sessions: []json.RawMessage{},
-		Subprocesses: map[string]any{}, RequestPools: map[string]any{},
+func (b *DaemonStatsBackend) probe(ctx context.Context) (daemonStatsSample, bool) {
+	sample := daemonStatsSample{Children: []daemonStatsChild{}, Sessions: []storage.SessionSample{}, Subprocesses: map[string]any{}, RequestPools: map[string]any{}}
+	r := b.Runtime
+	if !r.mu.TryLock() {
+		return sample, false
+	}
+	running := make(map[string]bool, len(r.routes))
+	for id := range r.routes {
+		running[id] = true
+	}
+	r.mu.Unlock()
+	sample.Runtimes = len(running)
+	terminals, ok := b.TryTerminalCount()
+	if !ok {
+		return sample, false
+	}
+	sample.Terminals = terminals
+	sample.SessionsTotal, sample.Sessions, ok = r.Sessions.TrySessionSamples(running)
+	if !ok {
+		return sample, false
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
@@ -134,14 +150,40 @@ func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
 	if raw, err := cmd.Output(); err == nil {
 		sample.DaemonRSS, sample.ChildrenRSS, sample.Children = processStats(raw, os.Getpid(), cmd.Process.Pid)
 	}
+	return sample, true
+}
+
+func (b *DaemonStatsBackend) sample(ctx context.Context, shutdown bool) {
+	sample, ok := b.probe(ctx)
 	b.mu.Lock()
+	if !ok {
+		if b.current != nil {
+			sample = *b.current
+		} else {
+			sample.Runtimes, sample.Terminals, sample.SessionsTotal = 0, 0, 0
+			sample.Sessions = []storage.SessionSample{}
+		}
+		sample.ProbeDeferred = true
+	}
+	sample.At = time.Now().Unix()
 	b.current = &sample
 	b.mu.Unlock()
+	// Retain all rows for live diagnostics, but bound each log record.
+	disk := sample
+	omitted := 0
+	const limit = 16
+	if len(sample.Sessions) > limit {
+		omitted = len(sample.Sessions) - limit
+		disk.Sessions = append([]storage.SessionSample(nil), sample.Sessions...)
+		sort.SliceStable(disk.Sessions, func(i, j int) bool { return disk.Sessions[i].ResidentBytes > disk.Sessions[j].ResidentBytes })
+		disk.Sessions = disk.Sessions[:limit]
+	}
 	line, err := json.Marshal(struct {
 		daemonStatsSample
 		Boot     string `json:"boot"`
 		Shutdown bool   `json:"shutdown"`
-	}{sample, b.boot, shutdown})
+		Omitted  int    `json:"sessions_omitted,omitempty"`
+	}{disk, b.boot, shutdown, omitted})
 	if err == nil {
 		err = appendStats(b.path, append(line, '\n'))
 	}
