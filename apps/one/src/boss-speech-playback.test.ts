@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { bossSpeechPlayback } from './boss-speech-playback'
+import { bossSpeechPlayback, type BossTransport } from './boss-speech-playback'
 import { speechGateway } from './speech-gateway'
 
 function fixture() {
@@ -12,10 +12,14 @@ function fixture() {
   const local = source(),
     remote = source()
   let enabled = true
+  let transport: BossTransport<typeof local> | null = null
   const log: string[] = []
   const requests: Array<{ signal: AbortSignal; complete: () => void }> = []
   const ends: Array<() => void> = []
   const player = bossSpeechPlayback<typeof local>({
+    transport: (next) => {
+      transport = next
+    },
     microphone: () => 'granted',
     authorize: async () => true,
     listen: () => () => {},
@@ -51,6 +55,7 @@ function fixture() {
     remote,
     ends,
     requests,
+    transport: () => transport,
     disable() {
       enabled = false
       player.reset()
@@ -97,5 +102,35 @@ test('disconnect cancels one host and suppresses late completion while another c
   f.disable()
   f.player.toggle(f.remote)
   f.send(f.remote, ['new'], true)
+  expect(f.log.at(-1)).toBe('stop')
+})
+
+test('sidebar transport follows the last speaking daemon and drops stale actions', async () => {
+  const f = fixture()
+  f.send(f.remote, ['remote clip'], true)
+  expect(f.transport()).toBeNull()
+  f.requests[0]!.complete()
+  await Promise.resolve()
+  const first = f.transport()!
+  expect(first.host).toBe(f.remote)
+  expect(first.action).toBe('pause')
+  first.toggle()
+  expect(f.transport()?.action).toBe('resume')
+  f.transport()!.toggle()
+  f.ends[0]!()
+  expect(f.transport()?.action).toBe('replay')
+  f.transport()!.toggle()
+  expect(f.transport()?.action).toBe('pause')
+  f.send(f.local, ['local clip'], true)
+  first.toggle()
+  expect(f.log.at(-1)).toBe('local')
+  expect(f.transport()).toBeNull()
+  f.requests[1]!.complete()
+  await Promise.resolve()
+  expect(f.transport()?.host).toBe(f.local)
+  f.ends[1]!()
+  expect(f.transport()?.action).toBe('pause')
+  f.disable()
+  expect(f.transport()).toBeNull()
   expect(f.log.at(-1)).toBe('stop')
 })

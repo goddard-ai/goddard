@@ -1,0 +1,1 @@
+- One on macOS now plays Boss voice messages with the selected voice. Outside Boss chat, open the chat or say “Go ahead” with on-device speech recognition enabled.

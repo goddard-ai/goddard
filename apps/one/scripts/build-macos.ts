@@ -1,4 +1,4 @@
-import { buildTrackpad } from './trackpad'
+import { buildTrackpad, buildVoiceConsent } from './native-plugins'
 import { fontResources } from './bundled-fonts'
 import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
@@ -65,11 +65,6 @@ run(
   ['scripts/one.ts', 'build', '--target', 'macos', '--signing-identity', identity, ...oneArgs],
   appDirectory,
 )
-run('/usr/bin/plutil', [
-  '-replace', 'NSMicrophoneUsageDescription', '-string',
-  'Goddard records speech when you start composer dictation and transcribes it locally on this Mac.',
-  join(bundle, 'Contents/Info.plist'),
-])
 // Desktop links are commands for the workspace, so keep them out of One's route table.
 run('/usr/bin/plutil', [
   '-insert', 'CFBundleURLTypes', '-json',
@@ -136,6 +131,7 @@ if (identity !== '-') {
   run('codesign', [...signingFlags, join(bundle, 'Contents', previewSwiftLibrary)])
 }
 buildTrackpad(join(bundle, 'Contents/PlugIns'), signingFlags)
+buildVoiceConsent(join(bundle, 'Contents/PlugIns'), signingFlags)
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', daemon])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', agent])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', host])

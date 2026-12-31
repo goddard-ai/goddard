@@ -19,6 +19,7 @@ import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { bossAnnotationHistory } from './boss-annotation-history'
 import { restoreVoiceBriefing, voicePreferenceKey, voiceBriefingSettings } from './voice-briefing-settings'
+import { useBossSpeech } from './use-boss-speech.macos'
 import { bossSpeechEvents } from './boss-speech'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
@@ -8785,24 +8786,6 @@ function DesktopWorkspace() {
       // Some hosts deny access to localStorage itself. Keep notices in memory.
     }
   }, [rotationLog, selectionScope, panelStorageScope, panelTask?.incognito])
-  const [speechEvents] = useState(bossSpeechEvents)
-  const noticeTurn = panelTask?.turns.at(-1)
-  const speechTurn = noticeTurn?.status === 'running' ? noticeTurn.id : null
-  useLayoutEffect(() => {
-    // GPUI records the utterance at receipt, even when voice playback is off.
-    const record = (_source: WakuClient, request: import('@waku/client').BossSpeechRequest) =>
-      rotationLog?.spoken(request.requestId, request.parts, speechTurn)
-    const local = connectedClient && speechEvents.subscribe(
-      connectedClient, () => connectedClientRef.current === connectedClient, record,
-    )
-    const remotes = remoteWorkspace ? chatHosts.map(host => speechEvents.subscribe(
-      host.client, () => ownsChatHost(remoteWorkspace.remotes, host), record,
-    )) : []
-    return () => {
-      local?.()
-      for (const unsubscribe of remotes) unsubscribe()
-    }
-  }, [speechEvents, connectedClient, remoteWorkspace, chatHosts, rotationLog, speechTurn])
   const managedVisit = () => remoteSelected
     ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
       workspaceCatalogs.current === remoteWorkspace.catalogs &&
@@ -9085,6 +9068,41 @@ function DesktopWorkspace() {
       }}
     />
   )
+  const [speechEvents] = useState(bossSpeechEvents)
+  const speechChat = bossChat && !daemonSettings && !introduction && !showWatch && !rushPage
+    ? panelClient ?? undefined : undefined
+  const speechHosts = remoteWorkspace ? chatHosts.filter(host => ownsChatHost(remoteWorkspace.remotes, host)) : []
+  const { player: bossVoice, transport: bossTransport, offer: voiceOffer, dismiss: dismissVoice } = useBossSpeech(
+    desktopPreferences.voiceBriefing, desktopPreferencesOwner,
+    [...(connectedClient ? [connectedClient] : []), ...speechHosts.map(host => host.client)],
+    speechChat, client => {
+      if (client === connectedClient) void visitManagedChat('boss')
+      else {
+        const host = speechHosts.find(item => item.client === client)
+        if (host && remoteWorkspace && ownsChatHost(remoteWorkspace.remotes, host))
+          void visitManagedChat('boss', host)
+      }
+    },
+  )
+  const noticeTurn = panelTask?.turns.at(-1)
+  const speechTurn = noticeTurn?.status === 'running' ? noticeTurn.id : null
+  useLayoutEffect(() => {
+    // GPUI records the utterance at receipt, even when voice playback is off.
+    const record = (source: WakuClient, request: import('@waku/client').BossSpeechRequest) => {
+      rotationLog?.spoken(request.requestId, request.parts, speechTurn)
+      bossVoice.receive(source, request, source === speechChat)
+    }
+    const local = connectedClient && speechEvents.subscribe(
+      connectedClient, () => connectedClientRef.current === connectedClient, record,
+    )
+    const remotes = remoteWorkspace ? chatHosts.map(host => speechEvents.subscribe(
+      host.client, () => ownsChatHost(remoteWorkspace.remotes, host), record,
+    )) : []
+    return () => {
+      local?.()
+      for (const unsubscribe of remotes) unsubscribe()
+    }
+  }, [speechEvents, connectedClient, remoteWorkspace, chatHosts, rotationLog, speechTurn, bossVoice, speechChat])
   const briefingSettings = desktopPreferences.voiceBriefing
   const briefingLocale = desktopPreferences.locale
   const briefingController = useMemo(() => connectedClient && manualBriefing({
@@ -9332,7 +9350,7 @@ function DesktopWorkspace() {
             </section>
           )}
           {phase === 'connected' && taskState && !focusedProject && (
-            <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
+            <ManagedChatRows transport={bossTransport} rows={chatRows} sessions={taskState.sessions}
               client={connectedClient} personaIcons={localRoster.goals?.personaIcons} projectName={projectName}
               archiveRow={archiveRosterRow} archiveBusy={archive.working}
               members={localMembers.rows} remoteMembers={remoteMembers}
@@ -11863,7 +11881,7 @@ function DesktopWorkspace() {
           respond={archive.respond}
         />
       )}
-      {serverVisible && server && (
+      {!voiceOffer && serverVisible && server && (
         <TaskToast
           key={JSON.stringify(server)}
           message={desktopText(desktopPreferences.locale, 'terminal.localhost_detected', { url: server.url })}
@@ -11901,7 +11919,15 @@ function DesktopWorkspace() {
           client={panelClient} task={panelTask as AgentSession} project={pullProjectPath}
           current={chatParentCurrent} refresh={refreshSideChats} notify={pushNotice} />
       )}
-      {!archive.failure && !archive.preparing && !recoveryWarnings.length && taskToastVisible && (
+      {!archive.failure && !archive.preparing && !recoveryWarnings.length && voiceOffer && (
+        <TaskToast
+          persistent
+          message={desktopText(desktopPreferences.locale, 'boss.voice_waiting')}
+          action={{ label: desktopText(desktopPreferences.locale, 'boss.voice_play'), run: voiceOffer.accept }}
+          onDismiss={dismissVoice}
+        />
+      )}
+      {!voiceOffer && !archive.failure && !archive.preparing && !recoveryWarnings.length && taskToastVisible && (
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}

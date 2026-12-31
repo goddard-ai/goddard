@@ -6,7 +6,14 @@ type Host = Pick<WakuClient, 'request' | 'connected'>
 type Clip<T> = { host: T; bytes: ArrayBuffer }
 type Transport = { pause(): void; resume(): void; stop(): void }
 
+export type BossTransport<T> = {
+  host: T
+  action: 'pause' | 'resume' | 'replay'
+  toggle(): void
+}
+
 type PlaybackPorts<T extends Host> = Omit<ConsentPorts<T>, 'dispatch'> & {
+  transport?(state: BossTransport<T> | null): void
   gateway(): SpeechEngine | null
   play(bytes: ArrayBuffer, done: () => void): Transport | null
   resolve?: typeof synthesizeSpeech
@@ -19,8 +26,26 @@ export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {
   let active: { host: T; player: Transport; paused: boolean } | undefined
   let visit = 0
 
+  function publish() {
+    const host = last?.host
+    if (
+      !host ||
+      (!last?.clips.length && active?.host !== host && !queue.some((item) => item.host === host))
+    ) {
+      ports.transport?.(null)
+      return
+    }
+    ports.transport?.({
+      host,
+      action: active?.host === host ? (active.paused ? 'resume' : 'pause') : 'replay',
+      toggle: () => {
+        if (last?.host === host && host.connected) toggle(host)
+      },
+    })
+  }
+
   function pump() {
-    if (active) return
+    if (active) return publish()
     while (queue.length) {
       const { host, bytes } = queue.shift()!
       if (!host.connected) continue
@@ -34,6 +59,7 @@ export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {
       active = { host, player, paused: false }
       break
     }
+    publish()
   }
 
   async function dispatch(host: T, request: BossSpeechRequest) {
@@ -42,6 +68,7 @@ export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {
     const job = new AbortController()
     jobs.set(job, host)
     const utterance = (last = { host, clips: [] as Clip<T>[] })
+    publish()
     try {
       const resolve = ports.resolve ?? synthesizeSpeech
       const parts = await resolve(host, gateway, request.parts, job.signal)
@@ -50,7 +77,10 @@ export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {
       queue.push(...utterance.clips)
       pump()
     } catch {
-      if (last === utterance) last = undefined
+      if (last === utterance) {
+        last = undefined
+        publish()
+      }
     } finally {
       jobs.delete(job)
     }
@@ -68,13 +98,14 @@ export function bossSpeechPlayback<T extends Host>(ports: PlaybackPorts<T>) {
       active.player.stop()
       active = undefined
       pump()
-    }
+    } else publish()
   }
   function toggle(host: T) {
     if (active?.host === host) {
       if (active.paused) active.player.resume()
       else active.player.pause()
       active.paused = !active.paused
+      publish()
     } else if (last?.host === host && !queue.some((item) => item.host === host)) {
       queue.unshift(...last.clips)
       pump()

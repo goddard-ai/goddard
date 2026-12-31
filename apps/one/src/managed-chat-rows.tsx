@@ -1,5 +1,8 @@
 import { SidebarShortcutTag } from './sidebar-shortcut-tags'
-import { ContextMenu } from 'one/ui'
+import type { BossTransport } from './boss-speech-playback'
+import { MarkerIcon } from './status-markers'
+import transcript from './transcript-view.style'
+import { ContextMenu, Tooltip } from 'one/ui'
 import menuStyles from './desktop-home.style'
 import { snapshot, subscribe } from 'onyxia/valtio'
 import { hasUnseenReply } from './unseen-replies'
@@ -39,6 +42,7 @@ type RosterProps = {
 }
 
 type Props = RosterProps & {
+  transport: BossTransport<WakuClient> | null
   members: MemberRow[]
   remoteMembers: ReadonlyMap<string, { rows: MemberRow[] }>
   rows: readonly ChatRow[]
@@ -51,6 +55,7 @@ type Props = RosterProps & {
 }
 
 export function ManagedChatRows({
+  transport,
   client,
   personaIcons,
   projectName,
@@ -93,6 +98,7 @@ export function ManagedChatRows({
           <Fragment key={role}>
             {row && (
               <Chat
+                transport={role === 'boss' && transport?.host === client ? transport : null}
                 row={row}
                 task={task}
                 selected={!!row.sessionId && row.sessionId === selected}
@@ -114,6 +120,9 @@ export function ManagedChatRows({
                 return (
                   <Fragment key={host.hostId}>
                     <Chat
+                      transport={
+                        role === 'boss' && transport?.host === host.client ? transport : null
+                      }
                       row={remote}
                       task={task}
                       hostName={host.name}
@@ -365,6 +374,7 @@ function Roster({
 }
 
 function Chat({
+  transport,
   row,
   task,
   hostName,
@@ -373,6 +383,7 @@ function Chat({
   replies,
   open,
 }: {
+  transport: BossTransport<WakuClient> | null
   row: ChatRow
   task?: AgentSession
   hostName?: string
@@ -388,7 +399,7 @@ function Chat({
   const locale = useContext(DesktopLanguage)
   const { identity, role } = row
   const name = identity?.name ?? desktopText(locale, 'counsel.title')
-  return (
+  const button = (
     <ChatButton
       type="button"
       aria-label={hostName ? name + ' · ' + hostName : name}
@@ -396,7 +407,7 @@ function Chat({
       onClick={open}
     >
       <ManagedChatAvatar identity={identity} />
-      <span className={styles.label}>
+      <span className={styles.label} data-voice={transport ? true : undefined}>
         <span>{name}</span>
         <span className={styles.subtitle}>
           {desktopText(locale, role === 'boss' ? 'boss.group' : 'counsel.subtitle')}
@@ -405,6 +416,27 @@ function Chat({
       </span>
       {task && <TaskStatus status={task.status} unread={unread ?? remoteUnread} />}
     </ChatButton>
+  )
+  if (!transport) return button
+  const label = desktopText(locale, `boss.${transport.action}_voice`)
+  return (
+    <div className={styles.member}>
+      {button}
+      <Tooltip.Root>
+        <Tooltip.Trigger className={styles.voice} aria-label={label} onClick={transport.toggle}>
+          {transport.action === 'pause' ? (
+            appearanceIcons.pauseAudio(13)
+          ) : transport.action === 'resume' ? (
+            appearanceIcons.run(13)
+          ) : (
+            <MarkerIcon icon="rotate-cw" size={13} />
+          )}
+        </Tooltip.Trigger>
+        <Tooltip.Popup className={transcript.tooltip} side="bottom" sideOffset={6}>
+          {label}
+        </Tooltip.Popup>
+      </Tooltip.Root>
+    </div>
   )
 }
 

@@ -145,6 +145,7 @@ async function verifyPreview(archive: string) {
     previewDriver,
     previewSwiftLibrary,
     'PlugIns/Trackpad.bundle/Contents/MacOS/Trackpad',
+    'PlugIns/VoiceConsent.bundle/Contents/MacOS/VoiceConsent',
   ]
   const sandbox = join(app, 'Contents/Resources/shuru')
   for (const executable of executables) {
@@ -166,11 +167,15 @@ async function verifyPreview(archive: string) {
   await run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-framework', 'AppKit',
     fileURLToPath(new URL('smoke-pointer-navigation.m', import.meta.url)), '-o', pointerCheck)
   await run(pointerCheck, app)
-  const microphone = Bun.spawnSync([
-    '/usr/bin/plutil', '-extract', 'NSMicrophoneUsageDescription', 'raw', '-o', '-', plist,
-  ])
-  if (microphone.exitCode !== 0 || !microphone.stdout.toString().trim())
-    throw new Error('The preview is missing its microphone permission explanation.')
+  const consentCheck = join(fixture, 'check-voice-consent')
+  await run('/usr/bin/xcrun', 'clang', '-fobjc-arc', '-framework', 'Foundation',
+    fileURLToPath(new URL('smoke-voice-consent.m', import.meta.url)), '-o', consentCheck)
+  await run(consentCheck, join(app, 'Contents/PlugIns/VoiceConsent.bundle'))
+  for (const key of ['NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription']) {
+    const usage = Bun.spawnSync(['/usr/bin/plutil', '-extract', key, 'raw', '-o', '-', plist])
+    if (usage.exitCode !== 0 || !usage.stdout.toString().trim())
+      throw new Error('The preview is missing ' + key)
+  }
   function requireEntitlement(path: string, name: string) {
     const signature = Bun.spawnSync([
       '/usr/bin/codesign', '--display', '--entitlements', '-', '--xml', path,

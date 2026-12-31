@@ -1,4 +1,4 @@
-import { buildTrackpad } from './trackpad'
+import { buildTrackpad, buildVoiceConsent } from './native-plugins'
 import { spawnSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -62,6 +62,8 @@ const runtimeEnv =
     ? {
         ...env,
         GODDARD_ONE_PHONON: process.platform === 'darwin' ? developmentPhonon() : undefined,
+        GODDARD_ONE_VOICE_CONSENT: process.platform === 'darwin'
+          ? buildVoiceConsent(join(appDirectory, '.one/dev'), ['--force', '--sign', '-']) : undefined,
         GODDARD_ONE_TRACKPAD: process.platform === 'darwin'
           ? buildTrackpad(join(appDirectory, '.one/dev'), ['--force', '--sign', '-']) : undefined,
         GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(

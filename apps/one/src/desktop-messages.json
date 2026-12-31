@@ -8439,6 +8439,21 @@
     "ja": "ボス",
     "zh-CN": "老板"
   },
+  "boss.pause_voice": {
+    "en": "Pause boss voice message",
+    "ja": "Boss の音声メッセージを一時停止",
+    "zh-CN": "暂停 Boss 语音消息"
+  },
+  "boss.resume_voice": {
+    "en": "Resume boss voice message",
+    "ja": "Boss の音声メッセージを再開",
+    "zh-CN": "继续播放 Boss 语音消息"
+  },
+  "boss.replay_voice": {
+    "en": "Replay last boss voice message",
+    "ja": "最後の Boss 音声メッセージを再生",
+    "zh-CN": "重播上一条 Boss 语音消息"
+  },
   "boss.pinned_instructions": {
     "en": "Pinned instructions",
     "ja": "固定した指示",
@@ -9083,6 +9098,16 @@
     "en": "Boss operation failed: %{error}",
     "ja": "ボスの操作に失敗しました: %{error}",
     "zh-CN": "老板操作失败：%{error}"
+  },
+  "boss.voice_waiting": {
+    "en": "The boss has a voice message waiting — say “Go ahead” or open its chat.",
+    "ja": "ボスから音声メッセージが届いています — 「Go ahead」と話すか、チャットを開いてください。",
+    "zh-CN": "老板有一条语音消息等待播放 —— 说“Go ahead”或打开它的聊天。"
+  },
+  "boss.voice_play": {
+    "en": "Open boss chat and play",
+    "ja": "ボスチャットを開いて再生",
+    "zh-CN": "打开老板聊天并播放"
   },
   "boss.new_face": {
     "en": "New face",
