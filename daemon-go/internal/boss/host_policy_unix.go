@@ -41,24 +41,30 @@ func desiredHostPolicy(rawState json.RawMessage) (resourcebroker.ResourcePolicy,
 	if !continuityPresent(policy["host"]) {
 		return empty, false, nil
 	}
-	host, err := continuityObject(policy["host"])
+	host, err := decodeHostPolicy(policy["host"])
+	return host, err == nil, err
+}
+func decodeHostPolicy(raw json.RawMessage) (resourcebroker.ResourcePolicy, error) {
+	var empty resourcebroker.ResourcePolicy
+	host, err := continuityObject(raw)
+
 	if err != nil {
-		return empty, false, err
+		return empty, err
 	}
 	if len(host) != 3 {
-		return empty, false, errors.New("invalid host resource policy")
+		return empty, errors.New("invalid host resource policy")
 	}
 	resident, err := continuityRequired[uint32](host, "resident_devices")
 	if err != nil {
-		return empty, false, err
+		return empty, err
 	}
 	builds, err := continuityRequired[uint32](host, "native_builds")
 	if err != nil {
-		return empty, false, err
+		return empty, err
 	}
 	desktop, err := continuityRequired[uint32](host, "desktop_input")
 	if err != nil {
-		return empty, false, err
+		return empty, err
 	}
-	return resourcebroker.ResourcePolicy{ResidentDevices: resident, NativeBuilds: builds, DesktopInput: desktop}, true, nil
+	return resourcebroker.ResourcePolicy{ResidentDevices: resident, NativeBuilds: builds, DesktopInput: desktop}, nil
 }

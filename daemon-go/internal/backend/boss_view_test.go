@@ -141,3 +141,31 @@ func TestBossRosterPreservesCallerAuthority(t *testing.T) {
 		t.Fatalf("roster: %s %v", reply, err)
 	}
 }
+
+func TestBossPolicyWireAuthority(t *testing.T) {
+	const caller = "10000000-0000-4000-8000-000000000001"
+	const op = `{"type":"setResourcePolicy","expectedRevision":0,"modelLimits":[]}`
+	enabled := false
+	writes := 0
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { return nil },
+		ReadSettings: func() ([]byte, error) { return json.Marshal(map[string]bool{"boss_experiment_enabled": enabled}) },
+		SetResourcePolicy: func(_ context.Context, agent string, raw json.RawMessage) (json.RawMessage, error) {
+			writes++
+			if agent != caller || string(raw) != op {
+				t.Fatal("changed caller or policy")
+			}
+			return json.RawMessage(`{"revision":1,"modelLimits":[]}`), nil
+		},
+	}
+	req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":` + op + `}`)}
+	if _, err := b.Handle(t.Context(), req, caller); err == nil || writes != 0 {
+		t.Fatal("disabled policy reached storage")
+	}
+	enabled = true
+	data, err := b.Handle(t.Context(), req, caller)
+	if err != nil || writes != 1 || !strings.Contains(string(data), `"type":"resourcePolicySet"`) {
+		t.Fatalf("result %s: %v", data, err)
+	}
+}

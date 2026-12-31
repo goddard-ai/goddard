@@ -15,8 +15,9 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
-	HandoffSessions *storage.LiveSessions
-	Roster          func(context.Context, string) (string, error)
+	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
+	HandoffSessions   *storage.LiveSessions
+	Roster            func(context.Context, string) (string, error)
 	// Resources reads status unless given a validated reservation to clear.
 	Resources                  func(clearID string) (any, error)
 	Hub                        *transport.Hub
@@ -59,6 +60,22 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "setResourcePolicy" {
+		if _, err = bossOperationFields(fields["operation"], "type", "expectedRevision", "modelLimits", "host"); err != nil {
+			return nil, err
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) || b.SetResourcePolicy == nil {
+			return nil, errors.New("Boss policy service is unavailable")
+		}
+		if _, err = b.enabledSettings(); err != nil {
+			return nil, err
+		}
+		policy, err := b.SetResourcePolicy(ctx, agent, fields["operation"])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "resourcePolicySet", "policy": policy}}})
 	}
 	if kind == "taskHandoffs" {
 		return b.taskHandoffs(ctx, agent, fields["operation"])
@@ -351,6 +368,13 @@ type bossViewSettings struct {
 }
 
 func (b *BossViewBackend) activateEnabled(ctx context.Context) (bossViewSettings, error) {
+	settings, err := b.enabledSettings()
+	if err != nil {
+		return settings, err
+	}
+	return settings, b.Activate(ctx)
+}
+func (b *BossViewBackend) enabledSettings() (bossViewSettings, error) {
 	settings := bossViewSettings{Enabled: true}
 	if b.ReadSettings == nil || b.Activate == nil {
 		return settings, errors.New("Boss service is unavailable")
@@ -359,5 +383,5 @@ func (b *BossViewBackend) activateEnabled(ctx context.Context) (bossViewSettings
 	if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Enabled {
 		return settings, errors.New("Boss is disabled by the experiment setting")
 	}
-	return settings, b.Activate(ctx)
+	return settings, nil
 }

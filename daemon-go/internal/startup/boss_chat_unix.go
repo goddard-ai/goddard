@@ -41,13 +41,7 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		}
 		var initial json.RawMessage
 		if len(raw) == 0 {
-			legacy := filepath.Join(owner.Root(), "boss", "boss.json")
-			if _, err := os.Lstat(legacy); err == nil {
-				return errors.New("legacy Boss state requires migration")
-			} else if !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-			initial, err = freshBossRoster()
+			initial, err = freshBossRosterForOwner(owner)
 			if err != nil {
 				return err
 			}
@@ -224,4 +218,14 @@ func ensureBossProject(ctx context.Context, conn *sql.Conn, project storage.Proj
 		return errors.New("Boss project workspace requires reconciliation")
 	}
 	return nil
+}
+
+func freshBossRosterForOwner(owner *storage.DataDirectoryOwner) (json.RawMessage, error) {
+	legacy := filepath.Join(owner.Root(), "boss", "boss.json")
+	if _, err := os.Lstat(legacy); err == nil {
+		return nil, errors.New("legacy Boss state requires migration")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return freshBossRoster()
 }

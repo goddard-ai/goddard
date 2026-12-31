@@ -441,6 +441,13 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		SetResourcePolicy: func(ctx context.Context, caller string, raw json.RawMessage) (json.RawMessage, error) {
+			policy, err := gate.SetResourcePolicy(ctx, db, broker, caller, raw, func() (json.RawMessage, error) { return freshBossRosterForOwner(owner) })
+			if err == nil {
+				wake()
+			}
+			return policy, err
+		},
 		HandoffSessions: runtime.Sessions,
 		Resources: func(clearID string) (any, error) {
 			if clearID != "" {
@@ -624,11 +631,17 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return nil
 		},
 		Reconcile: func(ctx context.Context) error {
-			raw, err := readState(ctx)
-			if err != nil || len(raw) == 0 {
+			// A concurrent policy update must not be overwritten by an older snapshot.
+			release, err := gate.TryMutation()
+			if err != nil {
 				return err
 			}
-			if _, err = boss.ReconcileHostResourcePolicy(broker, raw); err != nil {
+			raw, err := readState(ctx)
+			if err == nil && len(raw) > 0 {
+				_, err = boss.ReconcileHostResourcePolicy(broker, raw)
+			}
+			release()
+			if err != nil || len(raw) == 0 {
 				return err
 			}
 			tasks, err := boss.CancelledQueuedEmployeeIDs(raw)
