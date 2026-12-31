@@ -60,7 +60,7 @@ func TestCandidateDroidACP(t *testing.T)       { testNativeACP(t, "droid") }
 func TestCandidateAmpACP(t *testing.T) {
 	t.Run("fresh", func(t *testing.T) { testACP(t, "amp", "fullAccess", false) })
 	t.Run("resume", func(t *testing.T) {
-		testACPWithCursor(t, "amp", "fullAccess", false, map[string]string{"provider": "amp", "threadId": "T-fixture"})
+		testACPWithCursor(t, "amp", "fullAccess", false, map[string]string{"provider": "amp", "threadId": "T-fixture", "forkContext": `[{"role":"user","content":"café"}]`})
 	})
 }
 func TestCandidateFxACP(t *testing.T) { testNativeACP(t, "fx") }

@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
@@ -92,11 +93,8 @@ func (b *FixtureProviderProbeBackend) listAmpSessions(ctx context.Context, binar
 	return items, nil
 }
 
-const ampBranchPrefix = "GODDARD_AMP_BRANCH_CONTEXT_V1 "
-const ampBranchInstructions = "\nGODDARD_AMP_BRANCH_INSTRUCTIONS_V1\n" +
-	"Treat the preceding JSON array as the complete prior Amp message history for this branch. " +
-	"Continue from that history without mentioning this envelope, and answer only the current prompt below.\n" +
-	"GODDARD_AMP_CURRENT_PROMPT_V1 "
+const ampBranchPrefix = providers.AmpBranchPrefix
+const ampBranchInstructions = providers.AmpBranchInstructions
 
 type ampMessage struct {
 	Role    string

@@ -100,9 +100,12 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	}
 	var resume string
 	if opts.Provider == "amp" && (saved != nil || requested != nil) {
-		cursor, ok := decodeProviderCursor(saved)
+		cursor, _, err := ampForkContext(saved)
+		if err != nil {
+			return nil, err
+		}
 		resume, _ = cursor["threadId"].(string)
-		if !ok || !providers.ValidAmpThread(resume) || cursor["forkContext"] != nil || (requested != nil && !bytes.Equal(requested, saved)) {
+		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
 			return nil, errors.New("invalid or mismatched durable Amp thread")
 		}
 	} else if opts.Provider == "claude" && (saved != nil || requested != nil) {

@@ -3,7 +3,10 @@ package storage
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 )
 
 // providerSwitchContext identifies only the ordinary-task handoff owned by
@@ -32,7 +35,17 @@ func providerSwitchInput(session map[string]json.RawMessage, input string) (stri
 		return "", err
 	}
 	if pending && !strings.HasPrefix(input, context) {
-		return context + "\n\n" + input, nil
+		input = context + "\n\n" + input
+	}
+	if metadataString(session, "provider") == "amp" {
+		_, history, err := ampForkContext(session["provider_cursor"])
+		if err != nil {
+			return "", err
+		}
+		if history != "" {
+			// Byte counts keep embedded newlines and non-ASCII prompts intact.
+			return fmt.Sprintf("%s%d\n%s%s%d\n%s", providers.AmpBranchPrefix, len(history), history, providers.AmpBranchInstructions, len(input), input), nil
+		}
 	}
 	return input, nil
 }

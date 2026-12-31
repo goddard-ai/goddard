@@ -216,3 +216,22 @@ func recordAmpThread(session map[string]json.RawMessage, raw json.RawMessage) er
 	session["provider_cursor"], _ = json.Marshal(map[string]string{"provider": "amp", "threadId": meta.AmpThreadID})
 	return nil
 }
+
+func ampForkContext(raw json.RawMessage) (map[string]any, string, error) {
+	if !saveNonNull(raw) {
+		return nil, "", nil
+	}
+	cursor, ok := decodeProviderCursor(raw)
+	if !ok {
+		return nil, "", errors.New("invalid provider cursor")
+	}
+	if cursor["provider"] != "amp" || cursor["forkContext"] == nil {
+		return cursor, "", nil
+	}
+	context, _ := cursor["forkContext"].(string)
+	var messages []json.RawMessage
+	if json.Unmarshal([]byte(context), &messages) != nil || messages == nil {
+		return nil, "", errors.New("invalid Amp fork history")
+	}
+	return cursor, context, nil
+}

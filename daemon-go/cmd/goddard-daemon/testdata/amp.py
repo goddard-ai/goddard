@@ -14,7 +14,13 @@ send("system", subtype="init")
 for n, line in enumerate(sys.stdin):
     message = json.loads(line)
     assert message["type"] == "user"
-    assert message["message"]["content"][0]["text"] == ["first", "second", "failure"][n]
+    text = message["message"]["content"][0]["text"]
+    if n == 0 and sys.argv[1] == "threads":
+        history = '[{"role":"user","content":"café"}]'
+        assert text.startswith(f"GODDARD_AMP_BRANCH_CONTEXT_V1 {len(history.encode())}\n{history}\n")
+        assert text.endswith("GODDARD_AMP_CURRENT_PROMPT_V1 5\nfirst")
+    else:
+        assert text == ["first", "second", "failure"][n]
     if n == 2:
         send("result", is_error=True, error="fixture quota exhausted")
         continue
