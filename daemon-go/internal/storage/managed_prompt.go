@@ -496,3 +496,14 @@ func (a *ManagedStableAttachment) compactInput(snapshot sessionFields) (string, 
 	}
 	return "", false
 }
+
+// SubmitPlanningSeed moves the original queue entry to the transcript under
+// fresh planner authority. Queue validation checks content, ID and sender.
+func (a *ManagedStableAttachment) SubmitPlanningSeed(ctx context.Context, prompt SubmittedPrompt, delivery StableSubmission, now, millis uint64, notify func(), authorize func(context.Context, *sql.Conn) error) error {
+	if authorize == nil || delivery.BossDispatch != nil {
+		return errors.New("planning authority is unavailable")
+	}
+	prompt.agentQueue = true
+	_, err := a.submitPromptAndEnqueue(ctx, prompt, delivery, "", nil, false, false, now, millis, notify, nil, authorize)
+	return err
+}

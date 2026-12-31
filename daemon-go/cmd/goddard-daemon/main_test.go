@@ -314,7 +314,7 @@ func testCandidate(t *testing.T, host string) {
 						return nil
 					}
 					if reply.Outcome.Status != "ok" {
-						t.Fatalf("%s: %+v", command["type"], reply.Outcome)
+						t.Fatalf("%s %s: %+v", id, command["type"], reply.Outcome)
 					}
 					return reply.Outcome.Payload
 				}
@@ -1068,6 +1068,29 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatalf("Failing Assistant summon produced no task: %s, %v", failedReply, err)
 		}
 		waitRetired(bossReply.Result.SessionID, "failed")
+		created := send("20000000-0000-4000-8000-000000000871", map[string]any{"type": "boss", "operation": map[string]any{"type": "createPlan", "planFile": "design.md", "title": " Design ", "prompt": "Plan a fixture", "model": "fixture"}})
+		var planning struct {
+			Result struct {
+				Session struct {
+					ID, Title string
+					Planning  struct{ PlanFile string }
+					Mode      string `json:"runtime_mode"`
+				}
+			}
+		}
+		if err := json.Unmarshal(created, &planning); err != nil || planning.Result.Session.Planning.PlanFile != "plans/design.md" || planning.Result.Session.Title != "Design" || planning.Result.Session.Mode != "ask" {
+			t.Fatalf("planning session: %s %v", created, err)
+		}
+		planner := planning.Result.Session.ID
+		waitOutput(planner, "before")
+		var body, sender string
+		if err := db.QueryRowContext(ctx, `SELECT content,sent_by_task FROM messages WHERE session_id=? AND role='user' AND COALESCE(hidden,0)=0`, planner).Scan(&body, &sender); err != nil || sender != firstChat || !strings.HasPrefix(body, "Plan a fixture\n\n") || strings.Contains(body, "<boss-persona>") || !strings.Contains(body, "plans/design.md") {
+			t.Fatalf("planning seed: %v %s %s", err, sender, body)
+		}
+		if received, err := os.ReadFile(filepath.Join(bossWorkspace, "received.jsonl")); err != nil || !strings.Contains(string(received), "your role is product designer. Draft and revise the design doc at plans/design.md") {
+			t.Fatalf("planner context missing: %v", err)
+		}
+		send("20000000-0000-4000-8000-000000000872", map[string]any{"type": "closeSession"}, planner)
 		paused := send("20000000-0000-4000-8000-000000000050", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "automation", "action": map[string]any{"type": "pause", "automationId": "20000000-0000-4000-8000-000000000099"},

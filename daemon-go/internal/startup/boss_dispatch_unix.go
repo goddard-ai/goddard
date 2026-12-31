@@ -738,6 +738,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			return boss.ProjectWorkDigest(raw, projects, sessions, uint64(time.Now().Unix()), len(doc.Definitions))
 		},
+		CreatePlan: func(ctx context.Context, caller string, p boss.PlanRequest) (any, any, error) {
+			if err := p.Prepare(owner.Root()); err != nil {
+				return nil, nil, err
+			}
+			return createBossSession(ctx, db, owner, runtime, gate, *p.Provider, p.Model, "autoAcceptEdits", "", caller, &p, cfg.ResolveBinary)
+		},
 		Open: func(ctx context.Context, provider string, model *string, mode string) (any, any, error) {
 			raw, err := readState(ctx)
 			if err != nil {

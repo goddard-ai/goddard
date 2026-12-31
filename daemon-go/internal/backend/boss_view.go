@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	CreatePlan        func(context.Context, string, boss.PlanRequest) (any, any, error)
 	InstructionPins   func(context.Context, string, json.RawMessage) (any, error)
 	PersonaDefaults   func(context.Context, string) (any, error)
 	ReportBlocker     func(context.Context, string, string) error
@@ -67,6 +68,25 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "createPlan":
+		if b.CreatePlan == nil {
+			return nil, errors.New("planning sessions are unavailable")
+		}
+		if _, err = bossOperationFields(fields["operation"], "type", "title", "planFile", "prompt", "provider", "model", "reasoningEffort"); err != nil {
+			return nil, err
+		}
+		var plan boss.PlanRequest
+		if err = json.Unmarshal(fields["operation"], &plan); err != nil {
+			return nil, err
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		session, project, err := b.CreatePlan(ctx, agent, plan)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "session", "session": session, "project": project}}})
 	case "instructionPin":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.InstructionPins == nil {
 			return nil, errors.New("instruction pins are unavailable")

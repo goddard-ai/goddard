@@ -321,3 +321,63 @@ func (b *StableRuntimeBackend) ResumeBossReport(ctx context.Context, task string
 	}
 	return b.launchSavedRuntime(ctx, task, row, columns, binary, false, true)
 }
+
+// LaunchPlanningSession delivers only the seed committed by createPlan.
+// The ordinary managed queue pump still requires a composer or report receipt.
+func (b *StableRuntimeBackend) LaunchPlanningSession(ctx context.Context, task string, seed storage.SubmittedPrompt, resolve func(context.Context, string) (string, error)) error {
+	release, err := b.LockBossTaskLifecycles(ctx, task)
+	if err != nil {
+		return err
+	}
+	defer release()
+	row, columns, err := b.Sessions.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return err
+	}
+	if columns.Planning == nil || !columns.BossManaged || columns.Status != "idle" || columns.ArchivedAt != nil || b.Start == nil || b.Start.AuthorizeBossPrompt == nil || b.Start.AuthorizeBossChat == nil {
+		return errors.New("planning session is unavailable")
+	}
+	binary, err := resolve(ctx, columns.Provider)
+	if err != nil {
+		return err
+	}
+	if err = b.launchSavedRuntime(ctx, task, row, columns, binary, false, true); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	route := b.routes[task]
+	b.mu.Unlock()
+	if route == nil {
+		return errors.New("planning runtime did not attach")
+	}
+	route.mu.Lock()
+	defer route.mu.Unlock()
+	owner, ok := route.owner.(*storage.ManagedStableAttachment)
+	if !ok {
+		return errors.New("planning runtime owner is unavailable")
+	}
+	prefix, check, closeLease, err := b.Start.AuthorizeBossPrompt(ctx, task)
+	if err != nil {
+		return err
+	}
+	if closeLease != nil {
+		defer closeLease()
+	}
+	delivery := storage.StableSubmission{MessageID: seed.MessageID, Input: prefix}
+	for _, id := range []*string{&seed.TurnID, &delivery.DeliveryID, &delivery.RuntimeTurnID, &delivery.PermitCommandID, &delivery.SubmitCommandID} {
+		*id, err = runtimeUUID()
+		if err != nil {
+			return err
+		}
+	}
+	delivery.ProductTurnID = seed.TurnID
+	now := time.Now()
+	return owner.SubmitPlanningSeed(ctx, seed, delivery, uint64(now.Unix()), uint64(now.UnixMilli()), func() {
+		payload, _ := json.Marshal(map[string]any{"message": seed.Message, "turnId": seed.TurnID, "messageId": seed.MessageID, "sentByTask": seed.SentByTask, "hidden": false, "reportTrigger": nil, "referenceContext": nil})
+		b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "promptSubmitted", Payload: payload}, true)
+		if queue, e := b.Sessions.AgentQueuedMessages(task); e == nil {
+			payload, _ = json.Marshal(map[string]any{"messages": queue})
+			b.Hub.Emit(task, route.runtime, transport.DriverEvent{Kind: "queuedMessagesChanged", Payload: payload}, true)
+		}
+	}, check)
+}

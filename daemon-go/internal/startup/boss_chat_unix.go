@@ -19,12 +19,18 @@ import (
 )
 
 func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode, missingChat string) (any, any, error) {
+	return createBossSession(ctx, db, owner, runtime, gate, provider, model, mode, missingChat, "", nil, nil)
+}
+
+func createBossSession(ctx context.Context, db *sql.DB, owner *storage.DataDirectoryOwner, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, provider string, model *string, mode, missingChat, caller string, plan *boss.PlanRequest, resolve func(context.Context, string) (string, error)) (any, any, error) {
 	switch mode {
 	case "ask", "autoAcceptEdits", "auto", "fullAccess":
 	default:
 		return nil, nil, errors.New("invalid Boss runtime mode")
 	}
 	var project storage.Project
+	var task string
+	var seed storage.SubmittedPrompt
 	var session map[string]json.RawMessage
 	err := runtime.WithTaskStateSave(func(active map[string]string, commit func([]string, func() error) error) error {
 		if _, exists := active[missingChat]; missingChat != "" && exists {
@@ -35,10 +41,11 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 			return err
 		}
 		defer lease.Close()
-		raw, _, err := boss.ReadSnapshot(ctx, db)
+		raw, revision, err := boss.ReadSnapshot(ctx, db)
 		if err != nil {
 			return err
 		}
+		expected := &revision
 		var initial json.RawMessage
 		if len(raw) == 0 {
 			initial, err = freshBossRosterForOwner(owner)
@@ -46,9 +53,11 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 				return err
 			}
 			raw = initial
+			expected = nil
 		}
 		var roster struct {
-			Identity struct{ ID, Name string }
+			SessionID string
+			Identity  struct{ ID, Name string }
 		}
 		if err := json.Unmarshal(raw, &roster); err != nil {
 			return err
@@ -57,22 +66,63 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		if err != nil {
 			return err
 		}
-		task, err := resourcebroker.NewReservationID()
+		task, err = resourcebroker.NewReservationID()
 		if err != nil {
 			return err
 		}
 		now := uint64(time.Now().Unix())
 		path := filepath.Join(owner.Root(), "boss", "workspace")
 		project = storage.Project{ID: projectID, Name: "Boss", Path: path, CreatedAt: now}
+		title := roster.Identity.Name
+		var marker, effort *string
+		options := map[string]any{"mode": mode, "model": model}
+		if plan != nil {
+			title = plan.Title
+			data, err := json.Marshal(map[string]any{"planFile": plan.PlanFile, "idea": title, "label": map[string]any{"key": "boss.planning_label", "args": map[string]string{}}})
+			if err != nil {
+				return err
+			}
+			text := string(data)
+			marker = &text
+			effort = plan.ReasoningEffort
+			options["reasoningEffort"] = effort
+			sender := caller
+			if sender == "" {
+				sender = roster.SessionID
+			}
+			if sender != "" {
+				parent, err := runtime.Sessions.Hydrate(ctx, sender)
+				if err != nil {
+					return err
+				}
+				var environment string
+				if data := parent["environment"]; len(data) > 0 && json.Unmarshal(data, &environment) != nil {
+					return errors.New("invalid planning environment")
+				}
+				if (environment != "" && environment != "local") || string(parent["sandboxed"]) == "true" {
+					return errors.New("planning requires a local sender environment")
+				}
+				if json.Unmarshal(parent["runtime_mode"], &mode) != nil || mode == "" {
+					return errors.New("invalid planning runtime mode")
+				}
+				options["mode"] = mode
+				seed.SentByTask = &sender
+			}
+			seed.Message = plan.Prompt
+			seed.MessageID, err = resourcebroker.NewReservationID()
+			if err != nil {
+				return err
+			}
+		}
 		configuration, err := json.Marshal(map[string]any{
 			"type": "configuration", "auto_route": false,
-			"configuration": map[string]any{"provider": provider, "options": map[string]any{"mode": mode, "model": model}},
+			"configuration": map[string]any{"provider": provider, "options": options},
 		})
 		if err != nil {
 			return err
 		}
 		configText := string(configuration)
-		cols := storage.SessionColumns{ID: task, ProjectID: projectID, Title: roster.Identity.Name, Provider: provider, Model: model,
+		cols := storage.SessionColumns{ID: task, ProjectID: projectID, Title: title, Planning: marker, ReasoningEffort: effort, Provider: provider, Model: model,
 			Status: "idle", BossManaged: true, CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText}
 		fields, err := storage.ProjectSession(cols)
 		if err != nil {
@@ -87,25 +137,37 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		if err := json.Unmarshal(encoded, &session); err != nil {
 			return err
 		}
+		if plan != nil {
+			session, err = storage.QueuePlanningSeed(session, seed, now)
+			if err != nil {
+				return err
+			}
+		}
 		shell, err := storage.PrepareIndexedNewSessionWrite(cols, session)
 		if err != nil {
 			return err
 		}
-		if err := os.MkdirAll(path, 0700); err != nil {
-			return err
-		}
+
 		return commit(nil, func() error {
 			conn, err := db.Conn(ctx)
 			if err != nil {
 				return err
 			}
 			defer conn.Close()
-			err = lease.CreateChat(ctx, conn, projectID, task, missingChat, initial, func(ctx context.Context, conn *sql.Conn) error {
+			write := func(ctx context.Context, conn *sql.Conn) error {
+				if err := os.MkdirAll(path, 0700); err != nil {
+					return err
+				}
 				if err := ensureBossProject(ctx, conn, project); err != nil {
 					return err
 				}
 				return shell.Write(ctx, conn)
-			})
+			}
+			if plan != nil {
+				err = lease.CreatePlan(ctx, conn, caller, task, *plan, raw, expected, write)
+			} else {
+				err = lease.CreateChat(ctx, conn, projectID, task, missingChat, initial, write)
+			}
 			if err != nil {
 				return err
 			}
@@ -121,6 +183,15 @@ func createBossChat(ctx context.Context, db *sql.DB, owner *storage.DataDirector
 		return nil, nil, err
 	}
 	runtime.Hub.BroadcastTaskStateChanged(nil)
+	if plan != nil {
+		if err = runtime.LaunchPlanningSession(ctx, task, seed, resolve); err != nil {
+			return nil, nil, err
+		}
+		session, err = runtime.Sessions.Get(task)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	return session, project, nil
 }
 
