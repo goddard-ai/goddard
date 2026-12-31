@@ -1,9 +1,11 @@
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { GitPanelEnabled } from './git-panel-toggle'
-import type { CommitEntry, CustomCommand, ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
+import type { CommitEntry, CustomCommand, Message, ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
 import { One } from 'one'
 import { Tooltip } from 'one/ui'
 import { Markdown } from 'one/markdown'
+import { displayMessage } from './message-display'
+import { sentPasteLinks, sentPasteScheme, type SentPaste } from './sent-paste'
 import { GuidedMarkdown } from './guided-markdown'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
@@ -11,8 +13,10 @@ import { transcriptCodeBlocks } from './transcript-code-blocks'
 import { resolveTranscriptCommits, transcriptHashKey, transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
 import styles from './transcript-code-block.style'
 
-export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, commitCwd, commitContext, commitWindow, commitTurnId, onCommit }: {
+export function TranscriptMarkdown({ source, pasteMessage, onSentPaste, run, onLinkPress, commitClient, commitCwd, commitContext, commitWindow, commitTurnId, onCommit }: {
   source: string
+  pasteMessage?: Message
+  onSentPaste?: (paste: SentPaste) => void
   onLinkPress?: (target: string) => void
   run?: (command: CustomCommand, code: string) => void
   commitClient?: WakuClient
@@ -59,19 +63,30 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
     return () => { generation++; stop() }
   }, [lookup])
   const confirmed = resolved?.lookup === lookup ? resolved : null
-  const originalParts = useMemo(() => transcriptCodeBlocks(source), [source])
+  const pastes = useMemo(() => {
+    if (!pasteMessage) return
+    const display = displayMessage(pasteMessage)
+    return sentPasteLinks(pasteMessage.id, display.text, display.atoms)
+  }, [pasteMessage])
+  const markdown = pastes?.markdown ?? source
+  const originalParts = useMemo(() => transcriptCodeBlocks(markdown), [markdown])
   const parts = useMemo(() => confirmed ? originalParts.map((part) => part.code ? part : {
     ...part,
     source: transcriptCommitLinks(part.source, candidates, confirmed.entries, part.offset),
   }) : originalParts, [originalParts, confirmed, candidates])
   function openLink(target: string) {
+    if (target.startsWith(sentPasteScheme)) {
+      const paste = pastes?.targets.get(target)
+      if (paste) onSentPaste?.(paste)
+      return
+    }
     if (!target.startsWith(transcriptCommitScheme)) return onLinkPress?.(target)
     const entry = confirmed?.entries.get(target.slice(transcriptCommitScheme.length))
     if (entry && confirmed?.lookup.client.connected) onCommit?.(confirmed.cwd, entry)
   }
   return parts.map((part) => part.code
     ? <CodeBlock key={part.offset} source={part.source} {...part.code} run={run} />
-    : part.source.trim() && <GuidedMarkdown key={part.offset} onLinkPress={onLinkPress || onCommit ? openLink : undefined} source={(part.referencePrefix ?? '') + part.source} />)
+    : part.source.trim() && <GuidedMarkdown key={part.offset} onLinkPress={onLinkPress || onCommit || pastes ? openLink : undefined} source={(part.referencePrefix ?? '') + part.source} />)
 }
 
 function CodeBlock({ source, language, text, run }: {

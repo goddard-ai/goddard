@@ -1,3 +1,4 @@
+import type { SentPaste } from './sent-paste'
 import type { Submission } from './boss-commits'
 import { workId, type WorkItem } from './background-work'
 import type { TaskPullRequestTab } from './task-pull-request-tab'
@@ -15,7 +16,7 @@ export type PastedTextTab = {
   kind: 'paste'
   label: string
   client: WakuClient
-  attachment: MessageAttachment
+  source: MessageAttachment | SentPaste
   current: () => boolean
   restoreFocus: () => void
 }
@@ -57,6 +58,12 @@ export function openPanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
   }
 }
 
+function samePaste(a: PastedTextTab['source'], b: PastedTextTab['source']) {
+  if ('messageId' in a)
+    return 'messageId' in b && a.messageId === b.messageId && a.index === b.index && a.text === b.text
+  return !('messageId' in b) && a.path === b.path && a.blob_reference === b.blob_reference
+}
+
 export function openPastedTab(state: PanelTabs, tab: PastedTextTab): PanelTabs {
   if (!tab.current()) return state
   const match = state.tabs.find(
@@ -65,13 +72,12 @@ export function openPastedTab(state: PanelTabs, tab: PastedTextTab): PanelTabs {
       item.scope === tab.scope &&
       item.current() &&
       item.client === tab.client &&
-      item.attachment.path === tab.attachment.path &&
-      item.attachment.blob_reference === tab.attachment.blob_reference,
+      samePaste(item.source, tab.source),
   )
   if (match?.kind !== 'paste') return openPanelTab(state, tab)
   return {
     tabs: state.tabs.map((item) =>
-      item === match ? { ...tab, id: match.id, attachment: match.attachment } : item,
+      item === match ? { ...tab, id: match.id, source: match.source } : item,
     ),
     selected: { ...state.selected, [tab.scope]: match.id },
   }

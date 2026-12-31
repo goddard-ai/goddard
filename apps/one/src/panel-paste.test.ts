@@ -14,14 +14,14 @@ const scope = 'task:t'
 const client = {} as WakuClient
 const files = { scope, kind: 'files' as const, id: 'files:' + scope }
 const empty: PanelTabs = { tabs: [], selected: {} }
-function paste(id: string, reference = 'private-ref'): PastedTextTab {
+function paste(id: string, reference = 'private-ref') {
   return {
     id,
     scope,
     kind: 'paste',
     label: 'Pasted text',
     client,
-    attachment: {
+    source: {
       name: 'paste.txt',
       path: '/private/path',
       mention: 'private',
@@ -32,7 +32,7 @@ function paste(id: string, reference = 'private-ref'): PastedTextTab {
     },
     current: () => true,
     restoreFocus: () => {},
-  }
+  } satisfies PastedTextTab
 }
 
 test('a paste shares the strip and reopens without reordering or rereading the document', () => {
@@ -45,7 +45,7 @@ test('a paste shares the strip and reopens without reordering or rereading the d
   expect(reopened.selected[scope]).toBe('first')
   const tab = reopened.tabs[0]
   if (tab.kind !== 'paste') throw Error('missing paste')
-  expect(tab.attachment).toBe(first.attachment)
+  expect(tab.source).toBe(first.source)
   expect(tab.restoreFocus).toBe(revisit.restoreFocus)
   expect(closePanelTab(reopened, tab).selected[scope]).toBe(files.id)
   expect(closePanelTab(second, second.tabs[2]).selected[scope]).toBe(files.id)
@@ -57,7 +57,7 @@ test('paste ownership includes client, path, reference and task, and expired vis
   const second = { ...paste('other-host'), client: {} as WakuClient }
   const third = { ...paste('other-task'), scope: 'task:other' }
   const fourth = paste('other-path')
-  fourth.attachment.path = '/elsewhere'
+  fourth.source.path = '/elsewhere'
   const mixed = [first, second, third, fourth].reduce(openPastedTab, openPanelTab(empty, files))
   expect(mixed.tabs).toHaveLength(5)
   expect(mixed.selected[third.scope]).toBe(third.id)
@@ -89,4 +89,30 @@ test('panel persistence omits paste metadata and remaps mixed tab selection', ()
     active_surface: 0,
   })
   expect(encodePanelLayout(owner, mixed.tabs, 'private-tab', undefined)).not.toContain('private')
+})
+
+test('sent paste tabs reuse only the same message, atom and revision on the same visit', () => {
+  const source = { messageId: 'm', index: 0, text: 'private payload' }
+  const first = { ...paste('sent'), source }
+  const state = openPastedTab(openPastedTab(empty, paste('blob')), first)
+  const distinct = [
+    { ...source, index: 1 },
+    { ...source, messageId: 'other' },
+    { ...source, text: 'changed' },
+  ].reduce(
+    (state, source, index) => openPastedTab(state, { ...first, source, id: String(index) }),
+    state,
+  )
+  const reopened = openPastedTab(distinct, { ...first, id: 'unused', source: { ...source } })
+  expect(reopened.tabs.map((tab) => tab.id)).toEqual(['blob', 'sent', '0', '1', '2'])
+  expect(reopened.selected[scope]).toBe('sent')
+  const owner = {
+    scope,
+    task: 't',
+    treeScope: 'host',
+    storageScope: 'host',
+    cwd: '/repo',
+    local: true,
+  }
+  expect(encodePanelLayout(owner, reopened.tabs, 'sent', undefined)).not.toContain('private')
 })

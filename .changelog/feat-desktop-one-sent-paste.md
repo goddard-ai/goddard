@@ -1,0 +1,1 @@
+- In the One desktop app, click a pasted text label in a sent message to read the full text in the side panel.

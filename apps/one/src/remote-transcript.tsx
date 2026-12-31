@@ -657,6 +657,9 @@ export function RemoteTranscript({
             counsel={counselCards}
             bossNotices={bossNotices}
             reportTasks={catalog?.sessions}
+            onSentPaste={openPastedTextPanel && client
+              ? paste => openPastedTextPanel(client, paste, current, () => focusComposer.current?.())
+              : undefined}
             onLinkPress={(target, resolvedReference) => {
               if (!current()) return
               const link = transcriptTaskLink(target)

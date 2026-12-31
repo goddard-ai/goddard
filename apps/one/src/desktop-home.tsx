@@ -194,7 +194,6 @@ import {
   type PendingPermission,
   type PendingUserInput,
   type QueuedMessage,
-  type MessageAttachment,
   type ResponsePayload,
 } from '@waku/client'
 import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
@@ -301,7 +300,7 @@ import {
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
-import { PastedTextPanel } from './pasted-text-attachment'
+import { PastedTextPanel, type OpenPastedTextPanel } from './pasted-text-attachment'
 import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosureAcknowledged } from './incognito-disclosure'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
@@ -5277,15 +5276,13 @@ function DesktopWorkspace() {
         nextUnreadRef.current()
     }
   }
-  function openPastedTextPanel(
-    client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
-  ) {
+  const openPastedTextPanel: OpenPastedTextPanel = (client, source, current, restoreFocus) => {
     if (!client.connected || !current()) return
     const version = navigationVersion.current
     setProjectFile(null)
     const id = crypto.randomUUID()
     setPanelTabs(state => openPastedTab(state, {
-      id, kind: 'paste', scope: panelScope, label: 'Pasted text', client, attachment, restoreFocus,
+      id, kind: 'paste', scope: panelScope, label: 'Pasted text', client, source, restoreFocus,
       current: () => client.connected && navigationVersion.current === version && current(),
     }))
     setMode(undefined)
@@ -10392,6 +10389,13 @@ function DesktopWorkspace() {
               : undefined}
             bossNotices={remoteSelected ? undefined : rotationLog}
             reportTasks={taskState?.sessions}
+            onSentPaste={paste => openPastedTextPanel(connectedClient, paste,
+              () => connectedClientRef.current === connectedClient &&
+                transcriptTaskRef.current?.id === transcriptTask.id,
+              () => setComposerFocus(current => ({
+                taskId: transcriptTask.id, sequence: (current?.sequence ?? 0) + 1,
+              })),
+            )}
             onLinkPress={(target, resolvedReference) => {
               if (connectedClientRef.current !== connectedClient ||
                   transcriptTaskRef.current?.id !== transcriptTask.id) return

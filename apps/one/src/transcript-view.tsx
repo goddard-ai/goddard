@@ -18,6 +18,7 @@ import { emptyBossNotices, withBossNotices, type BossNotices } from './boss-noti
 import { emptyAdvice, spliceAdvice } from './counsel'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
+import type { SentPaste } from './sent-paste'
 import { displayMessage } from './message-display'
 import { StatusNotice } from './status-notice'
 import { noticeLayout } from './transcript-notice'
@@ -172,6 +173,7 @@ export function TranscriptView({
   onWork,
   pendingCheckpointTurn,
   capturedCheckpoint,
+  onSentPaste,
   onLinkPress,
   reportTasks,
   bossNotices,
@@ -233,6 +235,7 @@ export function TranscriptView({
   counsel?: CounselCards
   bossNotices?: BossNotices
   reportTasks?: readonly { id: string; title?: string; auto_title?: string | null; archived_at?: number | null }[]
+  onSentPaste?: (paste: SentPaste) => void
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand, code: string, message: Message) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
@@ -1042,6 +1045,9 @@ export function TranscriptView({
       // message until it confirms the rewind and the replacement submission.
       const replacement = edit?.busy ? edit.text.trim() : undefined
       const content = replacement ?? atomVisibleText(displayMessage(row.message, row.partial).text)
+      const pasteMessage = onSentPaste && row.message.role === 'user' && row.message.atoms?.length &&
+        replacement === undefined && !row.partial && row.payload?.available !== false && !row.payload?.truncated
+        ? row.message : undefined
       const rewindTurn = row.message.turn_id
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined
@@ -1160,6 +1166,8 @@ export function TranscriptView({
               >
                 <TranscriptMarkdown
                   source={content}
+                  pasteMessage={pasteMessage}
+                  onSentPaste={onSentPaste}
                   run={onRunCodeBlock && ((command, code) => onRunCodeBlock(command, code, row.message))}
                   commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
                   commitCwd={referencePath ?? workspacePath ?? undefined}
@@ -1350,6 +1358,7 @@ export function TranscriptView({
       disablePaging,
       removablePreviews,
       onRemovePreview,
+      onSentPaste,
       onLinkPress,
       onRunCodeBlock,
       onReviewTurn,

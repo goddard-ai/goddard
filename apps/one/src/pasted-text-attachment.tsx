@@ -10,10 +10,20 @@ import { SurfaceStrip } from './surface-chooser'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 
 export type OpenPastedTextPanel = (
-  client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
+  client: WakuClient, source: PastedTextTab['source'], current: () => boolean, restoreFocus: () => void,
 ) => void
 
-function PastedTextDocument({ client, attachment, current: valid }: PastedTextTab) {
+function PastedTextDocument(tab: PastedTextTab) {
+  return 'messageId' in tab.source
+    ? <TextArea aria-label="Pasted text content" value={tab.source.text} readOnly className={styles.panelText} />
+    : <BlobDocument client={tab.client} attachment={tab.source} current={tab.current} />
+}
+
+function BlobDocument({ client, attachment, current: valid }: {
+  client: WakuClient
+  attachment: MessageAttachment
+  current: () => boolean
+}) {
   const [text, setText] = useState<string>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
