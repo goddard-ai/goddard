@@ -207,6 +207,7 @@ export function paletteSettings(
         if (field === 'wireframes_experiment_enabled' && !access.external)
           setting('settings.composer_dictation', desktopText(locale, 'settings.composer_dictation'))
       }
+      setting('voiceBriefing', desktopText(locale, 'experiments.voice_briefing_title'))
       for (const field of gitExperiments('', true, locale)) setting(field, gitCard(field, locale).label)
       setting('reviewBranch', reviewBranchCard(locale).label)
       setting('friends', friendsExperiment(locale).label)

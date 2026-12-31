@@ -15,6 +15,8 @@ import { activityEnabled } from './github-activity'
 import { githubBrowserEnabled } from './git-branch-pulls'
 import { githubReferencesEnabled } from './github-reference-preference'
 
+import { voiceBriefingSettings, type VoiceBriefingSettings } from './voice-briefing-settings'
+
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
   titleRewrites: boolean
@@ -65,6 +67,7 @@ export function readMacDesktopPreferences(): {
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
+  voiceBriefing: VoiceBriefingSettings
   dictationExperiment: boolean
   dictationEnabled: boolean
   automationsEnabled: boolean
@@ -131,6 +134,7 @@ export function readMacDesktopPreferences(): {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
+    voiceBriefing: voiceBriefingSettings(),
     dictationExperiment: false,
     dictationEnabled: true,
     automationsEnabled: development,
@@ -281,6 +285,7 @@ export function readMacDesktopPreferences(): {
       employeeChatsInBossPanel: value.employee_chats_in_boss_panel !== false,
       sidebarEmployeeGroups: value.sidebar_employee_groups !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      voiceBriefing: voiceBriefingSettings(value),
       dictationExperiment: value.composer_dictation_experiment_enabled === true,
       dictationEnabled: value.composer_dictation_enabled !== false,
       guidedReading: importedGuidedReading(settings),

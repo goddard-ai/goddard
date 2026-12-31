@@ -33,6 +33,8 @@ import { appearanceIcons } from './appearance-icons'
 import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
 import { desktopFonts, setDesktopFontSize } from './desktop-font-store'
 import { saveTerminalPreference, terminalPreferences, terminalSettingsRows, type TerminalEdit } from './terminal-settings'
+import { VoiceBriefingTuning } from './voice-briefing-tuning'
+import type { VoiceBriefingSettings } from './voice-briefing-settings'
 import { NotificationSettingsGroup } from './notification-settings-group'
 import { notificationCards, type NotificationEdit } from './notification-settings'
 import type { TaskNotificationPreferences } from './task-notification-observer'
@@ -282,8 +284,10 @@ function SwitchCard({
   narrow,
   control,
   afterControl,
+  tuning,
   children,
 }: {
+  tuning?: React.ReactNode
   afterControl?: React.ReactNode
   control?: React.ReactNode
   children?: React.ReactNode
@@ -298,8 +302,8 @@ function SwitchCard({
   retry?: () => void
   error?: string
 }) {
-  return (
-    <section className={styles.card}>
+  const heading = (
+    <section className={tuning ? styles.experimentHeading : styles.card}>
       {typeof icon !== 'string' ? icon : (
         <svg
           width="16"
@@ -357,6 +361,7 @@ function SwitchCard({
       {afterControl}
     </section>
   )
+  return tuning ? <section className={styles.tunedExperiment}>{heading}{tuning}</section> : heading
 }
 
 export function DaemonSettingsPage({
@@ -367,6 +372,8 @@ export function DaemonSettingsPage({
   friendsEnabled,
   changeFriends,
   dictation,
+  voiceBriefing,
+  changeVoiceBriefing,
   dictationPreferences,
   changeDictation,
   automationsEnabled,
@@ -406,6 +413,8 @@ export function DaemonSettingsPage({
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
   dictation: ComposerDictation
+  voiceBriefing: VoiceBriefingSettings
+  changeVoiceBriefing(next: VoiceBriefingSettings): boolean
   dictationPreferences: { dictationExperiment: boolean; dictationEnabled: boolean } | null
   changeDictation(field: 'dictationExperiment' | 'dictationEnabled', enabled: boolean): boolean
   automationsEnabled: boolean
@@ -547,6 +556,16 @@ export function DaemonSettingsPage({
     if (dictationPreferences)
       setDictationFailed(changeDictation(field, !dictationPreferences[field]) ? null : field)
   }
+  const voiceCard = {
+    label: desktopText(locale, 'experiments.voice_briefing_title'),
+    description: desktopText(locale, 'experiments.voice_briefing_description'),
+    icon: appearanceIcons.volume(16),
+  }
+  const [failedVoice, setFailedVoice] = useState<VoiceBriefingSettings | null>(null)
+  function saveVoice(next: VoiceBriefingSettings) {
+    setFailedVoice(changeVoiceBriefing(next) ? null : next)
+  }
+  const voiceMatch = acknowledged && matchesExperiment(query, sessionGroup, voiceCard, locale)
   const experimentMatch = dictationPreferences && acknowledged &&
     matchesExperiment(query, sessionGroup, dictationCard, locale)
   const dictationSearch = [desktopText(locale, 'settings.general'), desktopText(locale, 'settings.group_sessions'),
@@ -568,7 +587,7 @@ export function DaemonSettingsPage({
   )
   const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friends.rows).some(Boolean) ||
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
-  const experimentsVisible = !!experimentMatch || branchVisible || automationCard || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
+  const experimentsVisible = voiceMatch || !!experimentMatch || branchVisible || automationCard || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerGroups = computer ? computerResults(query, !external) : []
   const computerVisible = computerGroups.length > 0
@@ -1073,6 +1092,7 @@ export function DaemonSettingsPage({
           ))}
         </div>,
       )
+    const showVoice = voiceMatch && belongs(voiceCard, sessionGroup)
     const showDictationExperiment = experimentMatch && belongs(dictationCard, sessionGroup)
     const showAutomations = automationCard && belongs(automationExperiment, sessionGroup)
     const bossMatches = bossCards.filter(row => belongs(row))
@@ -1127,7 +1147,7 @@ export function DaemonSettingsPage({
     const showBranch = branchVisible && belongs(branchCard, reviewGroup)
     const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), reviewGroup))
     const showFriends = friendsCard && belongs(friendsExperiment, surfaceGroup)
-    if (showExperimentsPage && (!searching || showDictationExperiment || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
+    if (showExperimentsPage && (!searching || showVoice || showDictationExperiment || showAutomations || agentRows.length || reviewRows.length || showBranch || showFriends))
       add(
         'experiments',
         source,
@@ -1140,7 +1160,7 @@ export function DaemonSettingsPage({
                   {desktopText(locale, 'settings.experiments_description')}
                 </div>
               )}
-              {(showDictationExperiment || showAutomations || agentRows.length > 0) && (
+              {(showVoice || showDictationExperiment || showAutomations || agentRows.length > 0) && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>{sessionGroup}</h2>
                   <div className={styles.cards}>
@@ -1164,6 +1184,24 @@ export function DaemonSettingsPage({
                         toggle={() => toggleDictation('dictationExperiment')}
                         retry={dictationFailed === 'dictationExperiment' ? () => toggleDictation('dictationExperiment') : undefined}
                         error="Could not save this setting. Retry"
+                      />
+                    )}
+                    {showVoice && (
+                      <SwitchCard
+                        {...voiceCard}
+                        enabled={voiceBriefing.voice_briefing_enabled}
+                        toggle={() => saveVoice({ ...voiceBriefing, voice_briefing_enabled: !voiceBriefing.voice_briefing_enabled })}
+                        retry={failedVoice ? () => saveVoice(failedVoice) : undefined}
+                        error={desktopText(locale, 'common.retry')}
+                        tuning={voiceBriefing.voice_briefing_enabled && (
+                          <VoiceBriefingTuning
+                            locale={locale}
+                            settings={voiceBriefing}
+                            save={saveVoice}
+                            providerReady={!!switches.values?.inference[voiceBriefing.voice_briefing_provider]?.stored}
+                            evalReady={!!switches.values?.jev.ready}
+                          />
+                        )}
                       />
                     )}
                     {agentRows.filter(field => field !== 'subagents_enabled').map((field) => (

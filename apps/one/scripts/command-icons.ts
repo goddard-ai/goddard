@@ -21,6 +21,7 @@ export function appearanceIcons() {
       hourglass: 'hourglass',
       folderClock: 'folder-clock',
       local: 'local',
+      volume: 'volume-2',
       hand: 'hand',
       keyboard: 'keyboard',
       type: 'type',

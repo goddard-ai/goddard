@@ -152,6 +152,20 @@ export default {
     '&:not(:first-of-type)': { marginTop: '16px' },
   }),
   title: css({ padding: '2px 0 3px 6px', fontSize: '18px', fontWeight: 500 }),
+  tunedExperiment: css({
+    display: 'flex',
+    flexDirection: 'column',
+    borderRadius: '16px',
+    background: 'var(--raised)',
+    padding: '13px 20px',
+  }),
+  experimentHeading: css({
+    display: 'flex',
+    alignItems: 'center',
+    minHeight: '40px',
+    gap: '12px',
+    '& svg': { width: '20px', color: 'var(--text-tertiary)' },
+  }),
   card: css({
     display: 'flex',
     alignItems: 'center',

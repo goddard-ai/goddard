@@ -141,6 +141,7 @@ test('palette experiment links use the destination language and preserve the war
       expect(sessionExperiments(title!, false, locale)).toEqual([])
     }
     expect(query('subagents_enabled')).toBe(desktopText(locale, 'experiments.subagents_title'))
+    expect(query('voiceBriefing')).toBe(desktopText(locale, 'experiments.voice_briefing_title'))
     expect(query('automations')).toBe(desktopText(locale, 'experiments.automations_title'))
     expect(query('friends')).toBe(friendsExperiment(locale).label)
     const branch = reviewBranchCard(locale)

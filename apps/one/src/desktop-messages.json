@@ -1669,6 +1669,161 @@
     "ja": "Jev 設定を開く",
     "zh-CN": "打开 Jev 设置"
   },
+  "experiments.voice_briefing_title": {
+    "en": "Voice briefing",
+    "ja": "音声ブリーフィング",
+    "zh-CN": "语音简报"
+  },
+  "experiments.voice_briefing_description": {
+    "en": "Landing on a task whose latest reply is long speaks a ~45-second summary aloud — what the agent did, then any decision or action it needs from you.",
+    "ja": "最新の返信が長いタスクを開くと、約45秒の要約を読み上げます — エージェントが行ったことと、あなたに必要な判断や対応を伝えます。設定済みの推論プロバイダーと下のモデルを使います。",
+    "zh-CN": "打开最新回复较长的任务时，会朗读约 45 秒的摘要 — 说明智能体做了什么，以及需要你作出的决定或采取的行动。使用已配置的推理服务商和下方模型运行。"
+  },
+  "experiments.voice_briefing_caption": {
+    "en": "The selected inference provider writes the transcript. Phonon speaks it on this device. Hosted voice models use the selected provider as well.",
+    "ja": "どちらの呼び出しも選択した推論プロバイダーを経由します — 要約モデルが原稿を作成し、音声モデルが読み上げます。認証情報は「プロバイダー」ページの「推論プロバイダー」にあります。",
+    "zh-CN": "两次调用都通过所选的推理服务商 — 摘要模型生成文稿，语音模型将其朗读。凭据位于“服务商”页面的“推理服务商”下。"
+  },
+  "experiments.voice_briefing_provider": {
+    "en": "Provider",
+    "ja": "プロバイダー",
+    "zh-CN": "服务商"
+  },
+  "experiments.voice_briefing_needs_key": {
+    "en": "No credential stored for this provider — add one under Inference providers on the Providers page.",
+    "ja": "このプロバイダーの認証情報は保存されていません — 「プロバイダー」ページの「推論プロバイダー」で追加してください。",
+    "zh-CN": "此服务商尚未保存凭据 — 请前往“服务商”页面的“推理服务商”添加。"
+  },
+  "experiments.voice_briefing_model": {
+    "en": "Summary model",
+    "ja": "要約モデル",
+    "zh-CN": "摘要模型"
+  },
+  "experiments.voice_briefing_model_placeholder": {
+    "en": "provider/model — e.g. google/gemini-3-flash",
+    "ja": "プロバイダー/モデル — 例 google/gemini-3-flash",
+    "zh-CN": "服务商/模型 — 例如 google/gemini-3-flash"
+  },
+  "experiments.voice_briefing_custom_model": {
+    "en": "Custom model",
+    "ja": "カスタムモデル",
+    "zh-CN": "自定义模型"
+  },
+  "experiments.voice_briefing_custom_model_placeholder": {
+    "en": "provider/model — e.g. openai/tts-1",
+    "ja": "プロバイダー/モデル — 例 openai/tts-1",
+    "zh-CN": "服务商/模型 — 例如 openai/tts-1"
+  },
+  "experiments.voice_briefing_tts": {
+    "en": "Voice model",
+    "ja": "音声モデル",
+    "zh-CN": "语音模型"
+  },
+  "experiments.voice_briefing_phonon_voice": {
+    "en": "Phonon voice",
+    "ja": "Phonon の声",
+    "zh-CN": "Phonon 声音"
+  },
+  "experiments.voice_briefing_phonon_caption": {
+    "en": "Phonon downloads its English model and selected voice on first use. Afterward, speech runs offline. Boss speech needs no provider credential.",
+    "ja": "Phonon は初回利用時に英語モデルと選択した音声をダウンロードします。その後、読み上げはオフラインで動作します。ボスの読み上げにプロバイダーの認証情報は不要です。",
+    "zh-CN": "Phonon 会在首次使用时下载英语模型和所选语音。下载后即可离线朗读，老板朗读无需推理服务凭证。"
+  },
+  "experiments.voice_briefing_instructions": {
+    "en": "Summary instructions",
+    "ja": "要約の指示",
+    "zh-CN": "摘要说明"
+  },
+  "experiments.voice_briefing_instructions_placeholder": {
+    "en": "e.g. name the files that changed",
+    "ja": "例：変更したファイル名を伝える",
+    "zh-CN": "例如：说出改动的文件名"
+  },
+  "experiments.voice_briefing_reset_instructions": {
+    "en": "Reset to default",
+    "ja": "デフォルトに戻す",
+    "zh-CN": "重置为默认"
+  },
+  "experiments.voice_briefing_autoplay": {
+    "en": "Automatic playback",
+    "ja": "自動再生",
+    "zh-CN": "自动播放"
+  },
+  "experiments.voice_briefing_eager": {
+    "en": "Eager voice briefings",
+    "ja": "音声ブリーフィングを事前生成",
+    "zh-CN": "预先生成语音简报"
+  },
+  "experiments.voice_briefing_eager_caption": {
+    "en": "Prepare summaries and audio before you return — turn off to generate only when you open a chat. Requires automatic playback.",
+    "ja": "戻る前に要約と音声を準備します — オフにするとチャットを開いたときだけ生成します。自動再生が必要です。",
+    "zh-CN": "在你返回之前准备好摘要和音频 — 关闭后仅在你打开聊天时才生成。需要启用自动播放。"
+  },
+  "experiments.voice_briefing_volume": {
+    "en": "Volume",
+    "ja": "音量",
+    "zh-CN": "音量"
+  },
+  "experiments.voice_briefing_dnd": {
+    "en": "Do not disturb",
+    "ja": "おやすみモード",
+    "zh-CN": "免打扰"
+  },
+  "experiments.voice_briefing_sleep_window": {
+    "en": "Sleep window",
+    "ja": "停止時間帯",
+    "zh-CN": "睡眠时段"
+  },
+  "experiments.voice_briefing_sleep_range": {
+    "en": "Start {start} · End {end}",
+    "ja": "開始 {start} · 終了 {end}",
+    "zh-CN": "开始 {start} · 结束 {end}"
+  },
+  "experiments.voice_briefing_dnd_caption": {
+    "en": "Local time, in 15-minute steps. Automatic briefings wait until the window ends; manual playback is available. Equal endpoints disable the window.",
+    "ja": "現地時刻で15分刻み。自動ブリーフィングは時間帯が終わるまで待機し、手動再生は可能です。開始と終了が同じ場合は無効になります。",
+    "zh-CN": "本地时间，以 15 分钟为步长。自动简报会等待时段结束；手动播放不受影响。起止时间相同则停用该时段。"
+  },
+  "experiments.voice_briefing_gate": {
+    "en": "Jev gate",
+    "ja": "Jev ゲート",
+    "zh-CN": "Jev 门控"
+  },
+  "experiments.voice_briefing_gate_instructions": {
+    "en": "Gate criteria",
+    "ja": "ゲート条件",
+    "zh-CN": "门控条件"
+  },
+  "experiments.voice_briefing_gate_placeholder": {
+    "en": "e.g. only when the reply needs a decision",
+    "ja": "例：返信が判断を必要とする場合のみ",
+    "zh-CN": "例如：仅在回复需要你决策时"
+  },
+  "experiments.voice_briefing_gate_examples": {
+    "en": "Examples (click to add)",
+    "ja": "例（クリックして追加）",
+    "zh-CN": "示例（点击添加）"
+  },
+  "experiments.voice_briefing_gate_example_decision": {
+    "en": "Brief me only when the reply needs a decision or action from me; skip routine updates.",
+    "ja": "返信で判断や対応が必要な場合のみ知らせ、通常の進捗報告は省いてください。",
+    "zh-CN": "仅当回复需要我作出决定或采取行动时才播报；跳过常规进度更新。"
+  },
+  "experiments.voice_briefing_gate_example_blockers": {
+    "en": "Prioritize failures, blockers, and unexpected changes that need my attention.",
+    "ja": "対応が必要な失敗、ブロッカー、予期しない変更を優先して知らせてください。",
+    "zh-CN": "优先播报需要我关注的失败、阻塞或意外变化。"
+  },
+  "experiments.voice_briefing_gate_example_risks": {
+    "en": "Brief me when a meaningful result changes the plan or reveals a risk; skip status-only updates.",
+    "ja": "重要な結果で計画が変わる場合やリスクが見つかった場合に知らせ、状況だけの更新は省いてください。",
+    "zh-CN": "当重要结果改变计划或揭示风险时播报；跳过纯状态更新。"
+  },
+  "experiments.voice_briefing_gate_needs_eval": {
+    "en": "No eval backend is configured — the gate never runs, so every briefing generates. Set one up on the Jev page.",
+    "ja": "評価バックエンドが未設定です — ゲートは実行されず、毎回ブリーフィングが生成されます。Jev ページで設定してください。",
+    "zh-CN": "未配置评估后端——门控不会运行，因此每次都会生成简报。请在 Jev 页面设置。"
+  },
   "experiments.composer_drafts_title": {
     "en": "Composer drafts",
     "ja": "入力欄の下書き",
@@ -8993,6 +9148,21 @@
     "en": "Integrations",
     "ja": "連携",
     "zh-CN": "集成"
+  },
+  "experiments.voice_briefing_tts_voice": {
+    "en": "Voice",
+    "ja": "音声",
+    "zh-CN": "声音"
+  },
+  "experiments.voice_briefing_tts_voice_placeholder": {
+    "en": "Default voice (or enter a voice name / ID)",
+    "ja": "デフォルトの音声（または音声名 / ID を入力）",
+    "zh-CN": "默认声音（或输入声音名称 / ID）"
+  },
+  "experiments.voice_briefing_tts_voice_caption": {
+    "en": "Using %{voice}. Enter a voice name or ID supported by this model; clear to restore its default.",
+    "ja": "%{voice} を使用中。このモデルがサポートする音声名または ID を入力してください。クリアするとデフォルトに戻ります。",
+    "zh-CN": "正在使用 %{voice}。输入此模型支持的声音名称或 ID；清空则恢复其默认。"
   },
   "composer.dictation_retry": {
     "en": "Activate the microphone to retry the saved recording.",

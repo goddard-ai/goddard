@@ -46,13 +46,15 @@ function SoundOption({
   )
 }
 
-function Volume({
+export function Volume({
+  wide = false,
   value,
   label,
   commit,
 }: {
   value: number
   label: string
+  wide?: boolean
   commit(value: number): void
 }) {
   const [draft, setDraft] = useState<number | null>(null)
@@ -60,7 +62,7 @@ function Volume({
   return (
     <>
       <div
-        className={styles.volume}
+        className={wide ? styles.wideVolume : styles.volume}
         onPointerCancel={() => setDraft(null)}
         onKeyDownCapture={(event) => {
           const next = volumeKey(shown, event.key)

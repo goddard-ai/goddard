@@ -48,6 +48,7 @@ export default {
     padding: '5px 8px',
     '&[data-highlighted]': { background: 'var(--selected)' },
   }),
+  wideVolume: css({ width: '220px', flexShrink: 0 }),
   volume: css({ width: '140px', flexShrink: 0 }),
   control: css({
     height: '20px',

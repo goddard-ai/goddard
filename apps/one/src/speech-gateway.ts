@@ -2,7 +2,7 @@ import type { WakuClient } from '@waku/client'
 
 // Persisted model names and voice-map keys match VoiceBriefingTtsModel.
 // The voice-map key stays canonical even when OpenRouter spells a slug differently.
-const models = {
+export const speechModelIds = {
   flash: 'google/gemini-3.8-flash-tts',
   flash_lite: 'google/gemini-3.8-flash-lite-tts',
   open_ai: 'openai/tts-1',
@@ -57,8 +57,8 @@ export function speechGateway(settings: {
   const key =
     choice === 'custom'
       ? 'custom'
-      : Object.hasOwn(models, choice)
-        ? models[choice as keyof typeof models]
+      : Object.hasOwn(speechModelIds, choice)
+        ? speechModelIds[choice as keyof typeof speechModelIds]
         : null
   if (!key) return null
   let model = choice === 'custom' ? (typeof custom === 'string' ? custom.trim() : '') : key

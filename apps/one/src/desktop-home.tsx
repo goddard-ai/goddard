@@ -18,6 +18,7 @@ import { bossLinkTarget, cachedManagedProject, managedChats, managedProject, mer
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { bossAnnotationHistory } from './boss-annotation-history'
+import { restoreVoiceBriefing, voicePreferenceKey, voiceBriefingSettings } from './voice-briefing-settings'
 import { bossSpeechEvents } from './boss-speech'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
@@ -632,6 +633,7 @@ function DesktopWorkspace() {
     worktreeManagement: false,
     projectsPage: false,
     reviewQueue: false,
+    voiceBriefing: voiceBriefingSettings(),
     dictationExperiment: false,
     dictationEnabled: true,
     automationsEnabled: false,
@@ -1444,6 +1446,7 @@ function DesktopWorkspace() {
     preferences.routing = defaults.mode(browserComposerPreferenceStorage(), preferences.routing)
     Object.assign(terminalPreferences, preferences.terminal)
     try {
+      preferences.voiceBriefing = restoreVoiceBriefing(desktopPreferencesOwner, preferences.voiceBriefing, localStorage)
       preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
       Object.assign(terminalPreferences, readTerminalPreferences(desktopPreferencesOwner, preferences.terminal, localStorage))
       for (const field of ['dictationExperiment', 'dictationEnabled'] as const) {
@@ -11729,6 +11732,16 @@ function DesktopWorkspace() {
             notify: pushNotice,
           }}
           dictation={dictation}
+          voiceBriefing={desktopPreferences.voiceBriefing}
+          changeVoiceBriefing={next => {
+            try {
+              localStorage.setItem(voicePreferenceKey(desktopPreferencesOwner), JSON.stringify(next))
+              setDesktopPreferences(current => ({ ...current, voiceBriefing: next }))
+              return true
+            } catch {
+              return false
+            }
+          }}
           dictationPreferences={daemonConfig.kind === 'unconfigured' ? desktopPreferences : null}
           changeDictation={(field, enabled) => {
             try {
