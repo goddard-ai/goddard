@@ -401,7 +401,7 @@ import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
-import { composerTypingText } from './composer-type-focus'
+import { composerRouting, composerTypingText, outsideComposerEnter } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
 import { availableBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { AvailableShortcuts, useWorkspaceShortcutHint, desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
@@ -3138,6 +3138,8 @@ function DesktopWorkspace() {
     setPromptTemplateBody(text)
   }
 
+  const composerKeys = useMemo(composerRouting, [])
+  const panelPrompt = useRef<ComposerPromptHandle | null>(null)
   const localPrompt = useRef<ComposerPromptHandle | null>(null)
   const remotePrompt = useRef<ComposerPromptHandle | null>(null)
   const remoteHistoryTarget = remoteRow?.target
@@ -7378,7 +7380,7 @@ function DesktopWorkspace() {
   function focusComposerCommand() {
     if (selectedTerminalId || githubPageOpen) return
     setDaemonSettings(null)
-    focusPanelTask()
+    if (!visiblePanelPrompt()?.focusUnlessFocused()) focusPanelTask()
   }
   const terminalSwitch = useRef<TerminalTaskSwitch | null>(null)
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
@@ -8615,6 +8617,11 @@ function DesktopWorkspace() {
   activeChatPage.current = chatPage
   const currentChatPage = () => activeChatPage.current === chatPage && chatParentCurrent()
   const currentPanelChat = () => !!chatVisit && currentChatPage() && (!sideTab || !closingSideChats.current.has(sideTab.id))
+  function visiblePanelPrompt() {
+    const prompt = panelPrompt.current
+    if (prompt && chatTab && chatTask && prompt.taskId === chatTask.id &&
+        prompt.client === panelClient && currentPanelChat()) return prompt
+  }
   function followPanelChatLink(target: string, resolved?: boolean) {
     if (!panelClient || !currentPanelChat()) return
     const request = ++chatPage.request
@@ -8679,11 +8686,16 @@ function DesktopWorkspace() {
     const typeToFocus = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       const text = composerTypingText(event, document.activeElement)
-      if (!text || visit !== navigationVersion.current ||
+      const enter = outsideComposerEnter(event, document.activeElement)
+      if ((!text && !enter) || visit !== navigationVersion.current ||
           (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId) ||
           taskPanelElement()?.contains(document.activeElement) ||
           document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
-      if (activePrompt()?.insert(text)) event.preventDefault()
+      const main = activePrompt()
+      const panel = visiblePanelPrompt()
+      if (enter) {
+        if (composerKeys.enter(main, panel)?.submitOutside(enter === 'steer')) event.preventDefault()
+      } else if (text && composerKeys.typing(main, panel)?.insert(text)) event.preventDefault()
     }
     document.addEventListener('keydown', typeToFocus)
     return () => document.removeEventListener('keydown', typeToFocus)
@@ -9423,6 +9435,7 @@ function DesktopWorkspace() {
             onWork={(runtime, item) => activateTab(backgroundTab(panelScope, runtime, item))}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
+            composerKeys={composerKeys}
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
@@ -10310,6 +10323,7 @@ function DesktopWorkspace() {
           >
           <Composer
             promptHandle={localPrompt}
+            composerKeys={composerKeys}
             onFirstPromptResolved={openStartedTask}
             onSubmittedPrompt={recordLocalPrompt}
             draftOwner={daemonIdentity}
@@ -10622,6 +10636,8 @@ function DesktopWorkspace() {
           task={chatTask} route={bossEmployee ? routeForEmployee(chatTask, currentPanelChat, true) : undefined}
           notify={pushNotice}
           refresh={sideTab ? refreshSideChats : refreshManaged}
+          promptHandle={panelPrompt}
+          composerKeys={composerKeys}
           onSubmittedPrompt={chatTarget ? recordRemotePrompt : recordLocalPrompt}
           editDraft={change => {
             if (!sideTab || !currentPanelChat()) throw new Error('The side chat changed.')

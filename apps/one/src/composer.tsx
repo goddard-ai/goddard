@@ -91,6 +91,8 @@ export type ComposerPromptHandle = {
   taskId: string
   client: WakuClient | null
   empty(): boolean
+  focusUnlessFocused(): boolean
+  submitOutside(steer: boolean): boolean
   read(): string
   restore(draft: ComposerDraft): boolean
   prepend(text: string): boolean
@@ -148,6 +150,7 @@ function EditableComposer({
   client,
   focusRequest,
   promptHandle,
+  composerKeys,
   onFirstPromptResolved,
   onSubmittedPrompt,
   onFocusHandled,
@@ -205,6 +208,7 @@ function EditableComposer({
   draftProjectId?: string
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
+  composerKeys?: ReturnType<typeof import('./composer-type-focus').composerRouting>
   onFirstPromptResolved?: (taskId: string) => void
   onSubmittedPrompt?: (draft: ComposerDraft) => void
   onFocusHandled?: (sequence: number) => void
@@ -312,6 +316,23 @@ function EditableComposer({
       stopFromTerminal() {
         if (busy && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
           void stopAction.current()
+      },
+      focusUnlessFocused() {
+        const field = input.current
+        if (!field || field === document.activeElement) return false
+        field.focus()
+        return true
+      },
+      submitOutside(steer) {
+        const field = input.current as HTMLTextAreaElement | null
+        const draft = store.drafts[draftTarget.id]?.draft
+        if (approvalBlocked || !field || field.value !== (draft?.text ?? '') ||
+            field.closest?.('[hidden], [aria-hidden="true"]') || rewinding ||
+            transitioningRef.current || !mounted.current) return false
+        if (!emptyPushDraft(draft)) void submit(steer)
+        else if (continuation === 'ready' && (!steer || inChatPanel)) void resumeTurn()
+        else return false
+        return true
       },
       empty: () => {
         const field = input.current as HTMLTextAreaElement | null
@@ -746,6 +767,9 @@ function EditableComposer({
             },
           )
         : await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
+      if (!isSideOpening(openingSidePrompt, version) && mounted.current &&
+          currentClient.current === client && taskRef.current.id === task.id)
+        composerKeys?.submit(inChatPanel ? { taskId: task.id, client } : undefined)
       if (!task.incognito) recordPrompt(client, task.id, canned ?? submittedPrompt(locale, text))
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
@@ -1157,7 +1181,12 @@ function EditableComposer({
         <TextArea
           ref={input}
           aria-label={desktopText(locale, 'a11y.composer')}
-          onFocus={() => { picker.onFocus(); filePicker.onFocus(); workItemPicker.onFocus() }}
+          onFocus={() => {
+            composerKeys?.focus(inChatPanel ? { taskId: task.id, client } : undefined)
+            picker.onFocus()
+            filePicker.onFocus()
+            workItemPicker.onFocus()
+          }}
           onBlur={() => { picker.onBlur(); filePicker.onBlur(); workItemPicker.onBlur() }}
           onSelect={() => { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }}
           value={slot?.draft.text ?? ''}

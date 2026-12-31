@@ -1,0 +1,1 @@
+- In One, switch composers with Command-L and use typing or Enter outside a field to reach the appropriate visible conversation.

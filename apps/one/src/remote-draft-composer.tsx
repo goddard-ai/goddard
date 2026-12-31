@@ -57,6 +57,7 @@ export function RemoteDraftComposer({
   onLand,
   onFinderDraft,
   promptHandle,
+  composerKeys,
   onSubmittedPrompt,
   openPastedTextPanel,
 }: {
@@ -73,6 +74,7 @@ export function RemoteDraftComposer({
   directory: DraftDirectory
   client: WakuClient | null
   promptHandle?: React.ComponentProps<typeof Composer>['promptHandle']
+  composerKeys?: React.ComponentProps<typeof Composer>['composerKeys']
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   focus?: number
   onLand: (task: AgentSession, client: WakuClient) => void
@@ -251,6 +253,7 @@ export function RemoteDraftComposer({
         >
         <Composer
           promptHandle={promptHandle}
+          composerKeys={composerKeys}
           onSubmittedPrompt={onSubmittedPrompt}
           task={draft}
           usageLive={null}

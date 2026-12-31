@@ -42,6 +42,8 @@ type Props = Pick<
   | 'draftDirectory'
   | 'onRename'
   | 'onSubmittedPrompt'
+  | 'promptHandle'
+  | 'composerKeys'
   | 'onLand'
   | 'checkQueuedSave'
   | 'enterSteers'
