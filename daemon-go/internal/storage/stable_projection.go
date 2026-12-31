@@ -293,7 +293,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 		if err != nil {
 			return columns, nil, err
 		}
-		body, err := strictFields(fields["event"], "kind", "threadId", "goal", "turnId", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
+		body, err := strictFields(fields["event"], "kind", "threadId", "goal", "deliveryId", "hidden", "message", "turnId", "delta", "result", "detail", "reason", "bytes", "requestId", "revision", "boundary", "effective")
 		if err != nil {
 			return columns, nil, err
 		}
@@ -315,6 +315,29 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			continue
 		}
 		turn := jsonString(body["turnId"])
+		if jsonString(body["kind"]) == "userSteerAccepted" {
+			id, err := wireuuid.Normalize(jsonString(body["deliveryId"]))
+			var hidden *bool
+			var text *string
+			if err != nil || id == "00000000-0000-0000-0000-000000000000" || columns.Provider != "codex" || projection == nil || projection.RuntimeTurnProducts[turn] == "" || json.Unmarshal(body["hidden"], &hidden) != nil || hidden == nil || json.Unmarshal(body["message"], &text) != nil || text == nil {
+				return columns, nil, errors.New("invalid user steer acceptance")
+			}
+			var submission *string
+			if !*hidden {
+				submission = &id
+				candidate["messages"], _ = json.Marshal(messages)
+				candidate["turns"], _ = json.Marshal(turns)
+				columns, candidate, err = projectAcceptedUserSteer(columns, candidate, id, *text, projection.RuntimeTurnProducts[turn], nowSeconds, nowMillis)
+				if err != nil {
+					return columns, nil, err
+				}
+				if err = json.Unmarshal(candidate["messages"], &messages); err != nil {
+					return columns, nil, err
+				}
+			}
+			emit("steerAccepted", map[string]any{"submissionId": submission, "message": *text, "sentByTask": nil, "hidden": *hidden, "reportTrigger": nil}, true)
+			continue
+		}
 		sessionScopedACP := false
 		if stableACPProvider(columns.Provider) && jsonString(body["kind"]) == "turnDelta" && bytes.HasPrefix(bytes.TrimSpace(body["delta"]), []byte("{")) {
 			update, err := strictFields(body["delta"], "sessionUpdate")

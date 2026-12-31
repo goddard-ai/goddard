@@ -22,6 +22,11 @@ import (
 // This exercises the production host and its actual Codex adapter with a
 // deterministic app-server peer. No provider credentials or network are used.
 func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
+	t.Run("user steer", func(t *testing.T) { testProductionCodexHost(t, true) })
+	t.Run("provider control", func(t *testing.T) { testProductionCodexHost(t, false) })
+}
+
+func testProductionCodexHost(t *testing.T, steer bool) {
 	hostBinary := os.Getenv("GODDARD_RUNTIME_HOST_BINARY")
 	if hostBinary == "" {
 		t.Skip("set GODDARD_RUNTIME_HOST_BINARY to the production runtime host")
@@ -83,6 +88,12 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 				if !ok || outcome["status"] != "ok" {
 					t.Fatalf("command response: %+v", item)
 				}
+				if command["type"] == "start" || command["type"] == "attachSession" {
+					payload, _ := outcome["payload"].(map[string]any)
+					if payload["supportsSteer"] != true {
+						t.Fatalf("missing user steer capability: %v", payload)
+					}
+				}
 				if command["type"] == "applyOptions" {
 					payload, ok := outcome["payload"].(map[string]any)
 					if !ok || payload["applied"] != true {
@@ -96,6 +107,92 @@ func TestFixtureProcessWithProductionCodexHost(t *testing.T) {
 	options := map[string]any{"provider": "codex", "binary": codexBinary, "cwd": root, "mode": "autoAcceptEdits", "computerUseEnabled": false}
 	first, client := connect()
 	send(client, "00000000-0000-4000-8000-000000000043", runtime, map[string]any{"type": "start", "options": options})
+	if steer {
+		const submission = "00000000-0000-4000-8000-000000000081"
+		const product = "00000000-0000-4000-8000-000000000082"
+		call := func(id, rt string, cmd map[string]any) []map[string]any {
+			return send(client, "00000000-0000-4000-8000-0000000000"+id, rt, cmd)
+		}
+		call("70", runtime, map[string]any{"type": "attachSession"})
+		wait := func(events []map[string]any, kind string) map[string]any {
+			t.Helper()
+			for {
+				var item map[string]any
+				if len(events) > 0 {
+					item = events[0]
+					events = events[1:]
+				} else if err := client.ReadJSON(&item); err != nil {
+					t.Fatalf("waiting for %s: %v", kind, err)
+				}
+				event, _ := item["event"].(map[string]any)
+				if event["kind"] == kind {
+					payload, _ := event["payload"].(map[string]any)
+					return payload
+				}
+				if event["kind"] == "error" || event["kind"] == "steerRejected" {
+					t.Fatalf("unexpected event: %+v", event)
+				}
+			}
+		}
+		wait(call("71", runtime, map[string]any{"type": "prompt", "prompt": "cancel", "turnId": product}), "turnStarted")
+		rejected := wait(call("72", runtime, map[string]any{"type": "steer", "prompt": "refuse-steer"}), "steerRejected")
+		if rejected["message"] != "refuse-steer" {
+			t.Fatalf("wrong rejection: %+v", rejected)
+		}
+		hidden := wait(call("73", runtime, map[string]any{"type": "steer", "prompt": "hidden note", "hidden": true}), "steerAccepted")
+		if hidden["hidden"] != true || hidden["submissionId"] != nil {
+			t.Fatalf("hidden steer: %+v", hidden)
+		}
+		visible := map[string]any{"type": "steer", "prompt": "visible note", "queuedMessage": map[string]any{"id": submission, "content": "visible note", "created_at": 4}}
+		db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?_busy_timeout=1000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		// Force acceptance to survive exclusively in the host journal.
+		if _, err = db.Exec(`CREATE TRIGGER fail_steer_write BEFORE INSERT ON messages WHEN NEW.content='visible note' BEGIN SELECT RAISE(ABORT,'injected steer failure'); END`); err != nil {
+			t.Fatal(err)
+		}
+		call("74", runtime, visible)
+		_ = client.Close()
+		if err = first.Process.Kill(); err != nil {
+			t.Fatal(err)
+		}
+		_ = first.Wait()
+		var queued, persisted int
+		if err = db.QueryRow(`SELECT json_array_length(data,'$.queued_messages'),(SELECT count(*) FROM messages WHERE id=?) FROM session_details WHERE session_id=?`, submission, fixtureSession).Scan(&queued, &persisted); err != nil || queued != 2 || persisted != 0 {
+			t.Fatalf("before restart: queued=%d persisted=%d err=%v", queued, persisted, err)
+		}
+		if _, err = db.Exec("DROP TRIGGER fail_steer_write"); err != nil {
+			t.Fatal(err)
+		}
+		_, client = connect()
+		defer client.Close()
+		const replacement = "00000000-0000-4000-8000-000000000083"
+		call("75", replacement, map[string]any{"type": "start", "options": options})
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			var accepted, hidden int
+			err = db.QueryRow(`SELECT count(CASE WHEN id=? AND turn_id=? AND content='visible note' THEN 1 END),count(CASE WHEN content='hidden note' THEN 1 END) FROM messages WHERE session_id=?`, submission, product, fixtureSession).Scan(&accepted, &hidden)
+			if err != nil || hidden != 0 || time.Now().After(deadline) {
+				t.Fatalf("restored steer rows accepted=%d hidden=%d err=%v", accepted, hidden, err)
+			}
+			if accepted == 1 {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		var kept string
+		if err = db.QueryRow(`SELECT json_array_length(data,'$.queued_messages'),json_extract(data,'$.queued_messages[0].content') FROM session_details WHERE session_id=?`, fixtureSession).Scan(&queued, &kept); err != nil || queued != 1 || kept != "refuse-steer" {
+			t.Fatalf("queue after replay: %d %q err=%v", queued, kept, err)
+		}
+		call("76", replacement, visible)
+		log, err := os.ReadFile(filepath.Join(root, "received.jsonl"))
+		if err != nil || strings.Count(string(log), `"method": "turn/steer"`) != 3 || strings.Count(string(log), `"method": "turn/start"`) != 1 {
+			t.Fatal("steer was lost or redelivered")
+		}
+		return
+	}
 	var inherited []string
 	environment, err := os.ReadFile(filepath.Join(root, "provider-environment.json"))
 	if err != nil {

@@ -97,3 +97,26 @@ func TestAcceptedUserSteerAdoptsPreviewAndKeepsConflict(t *testing.T) {
 		t.Fatalf("message=%v queue=%s activity=%s", found, got["queued_messages"], got["work_activity"])
 	}
 }
+
+func TestLateUserSteerKeepsOriginalTurn(t *testing.T) {
+	const original = "00000000-0000-4000-8000-000000000081"
+	const next = "00000000-0000-4000-8000-000000000082"
+	const delivery = "00000000-0000-4000-8000-000000000083"
+	const native = "00000000-0000-4000-8000-000000000084"
+	session := sessionFields{
+		"messages":        json.RawMessage(`[]`),
+		"turns":           json.RawMessage(`[{"id":"` + original + `","status":"completed"},{"id":"` + next + `","status":"running"}]`),
+		"queued_messages": json.RawMessage(`[{"id":"` + delivery + `","content":"steer","display_content":"shown","created_at":7}]`),
+	}
+	state := StableProjectionState{RuntimeTurnProducts: map[string]string{native: original}, SettledRuntimeTurns: map[string]bool{native: true}}
+	event := json.RawMessage(`{"event":{"kind":"userSteerAccepted","deliveryId":"` + delivery + `","turnId":"` + native + `","message":"steer","hidden":false}}`)
+	var emitted []StableDriverEvent
+	_, candidate, err := projectStablePage(SessionColumns{Provider: "codex"}, session, []json.RawMessage{event}, 10, 10000, func() (string, error) { return "", nil }, &state, &emitted, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []sessionFields
+	if json.Unmarshal(candidate["messages"], &messages) != nil || len(messages) != 1 || jsonString(messages[0]["turn_id"]) != original || jsonString(messages[0]["display_content"]) != "shown" || string(candidate["queued_messages"]) != "[]" || len(emitted) != 1 || emitted[0].Kind != "steerAccepted" {
+		t.Fatalf("late acceptance: %s %+v", candidate["messages"], emitted)
+	}
+}

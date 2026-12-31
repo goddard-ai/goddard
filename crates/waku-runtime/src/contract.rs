@@ -323,6 +323,12 @@ pub enum DropReason {
 pub enum ProviderEvent {
     /// The adapter's transport is live; emitted once per generation.
     SessionLive,
+    UserSteerAccepted {
+        turn_id: Uuid,
+        delivery_id: Uuid,
+        message: String,
+        hidden: bool,
+    },
     GoalUpdated {
         thread_id: String,
         goal: Option<Value>,

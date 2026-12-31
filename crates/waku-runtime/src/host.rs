@@ -220,38 +220,51 @@ enum IdentityNamespace {
         #[serde(rename = "goalGuardV1")]
         namespace: String,
     },
+    UserSteer {
+        #[serde(rename = "userSteerGuardV1")]
+        namespace: String,
+    },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+// In increasing reader version order. A journal must always require
+// the newest reader needed by any retained command or event.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum IdentityGuard {
     Plain,
     Steer,
     Goals,
+    UserSteer,
 }
 
-fn needs_goal_guard(record: &JournalRecord) -> bool {
+fn reader_guard(record: &JournalRecord) -> IdentityGuard {
     match record {
         JournalRecord::Command {
             action: CanonicalAction::Goal { .. },
             ..
-        } => true,
-        JournalRecord::Event { envelope } => {
-            matches!(envelope.event, ProviderEvent::GoalUpdated { .. })
-        }
-        _ => false,
+        } => IdentityGuard::Goals,
+        JournalRecord::Command {
+            action: CanonicalAction::Steer { input, .. },
+            ..
+        } if input.is_object() => IdentityGuard::UserSteer,
+        JournalRecord::Command {
+            action: CanonicalAction::Steer { .. },
+            ..
+        } => IdentityGuard::Steer,
+        JournalRecord::Event { envelope } => match envelope.event {
+            ProviderEvent::GoalUpdated { .. } => IdentityGuard::Goals,
+            ProviderEvent::UserSteerAccepted { .. } => IdentityGuard::UserSteer,
+            _ => IdentityGuard::Plain,
+        },
+        _ => IdentityGuard::Plain,
     }
 }
 
-fn contains_steer(frames: &[Frame]) -> bool {
-    frames.iter().any(|frame| {
-        matches!(
-            frame.record,
-            JournalRecord::Command {
-                action: CanonicalAction::Steer { .. },
-                ..
-            }
-        )
-    })
+fn journal_guard(frames: &[Frame]) -> IdentityGuard {
+    frames
+        .iter()
+        .map(|frame| reader_guard(&frame.record))
+        .max()
+        .unwrap_or(IdentityGuard::Plain)
 }
 
 struct PendingRequest {
@@ -425,8 +438,7 @@ pub struct RuntimeHost {
     creds: Credentials,
     root: PathBuf,
     guarded_identity: Option<IdentityGuard>,
-    goal_frames: bool,
-    steer_frames: bool,
+    frame_guard: IdentityGuard,
     journal: Journal,
     factory: Arc<dyn AdapterFactory>,
     clock: Box<dyn Clock>,
@@ -508,8 +520,7 @@ impl RuntimeHost {
             creds,
             root: root.to_owned(),
             guarded_identity: Some(guarded_identity),
-            steer_frames: contains_steer(&frames),
-            goal_frames: frames.iter().any(|f| needs_goal_guard(&f.record)),
+            frame_guard: journal_guard(&frames),
             journal,
             factory,
             clock,
@@ -540,7 +551,7 @@ impl RuntimeHost {
         };
         host.tail_corrupt = host.journal.tail_corrupt();
         let drained_seen = host.fold(&frames);
-        host.guard_identity(host.compatibility_fence || host.steer_frames)?;
+        host.guard_identity(host.compatibility_fence)?;
         let crashed = !frames.is_empty() && !drained_seen;
 
         if drained_seen {
@@ -612,9 +623,11 @@ impl RuntimeHost {
     // Both immediate appends and buffered retries must publish a compatible
     // reader requirement before the first frame an older host cannot decode.
     fn append_record(&mut self, record: JournalRecord) -> Result<(), JournalError> {
-        if needs_goal_guard(&record) {
-            self.goal_frames = true;
-            self.guard_identity(true).map_err(io::Error::other)?;
+        let guard = reader_guard(&record);
+        if guard != IdentityGuard::Plain {
+            self.frame_guard = self.frame_guard.max(guard);
+            self.guard_identity(self.compatibility_fence)
+                .map_err(io::Error::other)?;
         }
         self.journal.append(self.now(), record)
     }
@@ -729,6 +742,10 @@ impl RuntimeHost {
             "service-ingress-grant-v1".into(),
             AGENT_STEER_FENCE_CAPABILITY.into(),
         ];
+        let adapter_versions = self.factory.adapter_versions();
+        if adapter_versions.contains_key("codex") {
+            capabilities.push("codex-user-steer-v1".into());
+        }
         if cfg!(unix) {
             capabilities.push("private-ipc-v1".into());
         }
@@ -746,7 +763,7 @@ impl RuntimeHost {
             protocol_min: PROTOCOL_VERSION,
             protocol_max: PROTOCOL_VERSION,
             runtime_build: self.build_identity.clone(),
-            adapter_versions: self.factory.adapter_versions(),
+            adapter_versions,
             namespace: self.namespace.clone(),
             runtime_instance: self.instance,
             recovery: self.recovery,
@@ -804,17 +821,18 @@ impl RuntimeHost {
     }
 
     fn guard_identity(&mut self, guarded: bool) -> Result<(), HostError> {
-        let guard = if self.goal_frames {
-            IdentityGuard::Goals
-        } else if guarded {
-            IdentityGuard::Steer
+        let guard = if guarded {
+            self.frame_guard.max(IdentityGuard::Steer)
         } else {
-            IdentityGuard::Plain
+            self.frame_guard
         };
         if self.guarded_identity == Some(guard) {
             return Ok(());
         }
         let namespace = match guard {
+            IdentityGuard::UserSteer => IdentityNamespace::UserSteer {
+                namespace: self.namespace.clone(),
+            },
             IdentityGuard::Goals => IdentityNamespace::Goals {
                 namespace: self.namespace.clone(),
             },
@@ -907,7 +925,7 @@ impl RuntimeHost {
         }
         // Release the legacy startup guard only after durable disarm and
         // after compaction has removed every incompatible command.
-        self.guard_identity(armed || self.steer_frames)?;
+        self.guard_identity(armed)?;
         Ok(())
     }
 
@@ -1056,10 +1074,6 @@ impl RuntimeHost {
             return Err(HostError::Capacity("journal budget exhausted".into()));
         }
 
-        if matches!(env.action, CanonicalAction::Steer { .. }) {
-            self.guard_identity(true)?;
-            self.steer_frames = true;
-        }
         self.journal_record(JournalRecord::Command {
             command_id: env.command_id,
             session: env.session,
@@ -3073,18 +3087,13 @@ impl RuntimeHost {
             return;
         }
         let frames = self.snapshot_frames();
-        let steer_frames = contains_steer(&frames);
-        let goal_frames = frames.iter().any(|f| needs_goal_guard(&f.record));
+        let guard = journal_guard(&frames);
         if self.journal.rewrite(self.now(), frames).is_err() {
             self.persistence_ok = false;
             return;
         }
-        self.steer_frames = steer_frames;
-        self.goal_frames = goal_frames;
-        if self
-            .guard_identity(self.compatibility_fence || steer_frames)
-            .is_err()
-        {
+        self.frame_guard = guard;
+        if self.guard_identity(self.compatibility_fence).is_err() {
             self.persistence_ok = false;
         }
     }
@@ -3776,6 +3785,11 @@ fn attribution(event: &ProviderEvent) -> (Option<Uuid>, Option<Uuid>, Option<Str
         ProviderEvent::TurnStarted {
             turn_id,
             delivery_id,
+        }
+        | ProviderEvent::UserSteerAccepted {
+            turn_id,
+            delivery_id,
+            ..
         } => (Some(*delivery_id), Some(*turn_id), None, None),
         ProviderEvent::TurnDelta { turn_id, .. }
         | ProviderEvent::TurnCompleted { turn_id, .. }
@@ -3816,6 +3830,7 @@ fn load_or_mint_identity(
         let (stored, guarded) = match id.namespace {
             IdentityNamespace::Plain(name) => (name, IdentityGuard::Plain),
             IdentityNamespace::Guarded { namespace: name } => (name, IdentityGuard::Steer),
+            IdentityNamespace::UserSteer { namespace: name } => (name, IdentityGuard::UserSteer),
             IdentityNamespace::Goals { namespace: name } => (name, IdentityGuard::Goals),
         };
         if stored != namespace {

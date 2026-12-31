@@ -156,7 +156,7 @@ struct State {
     thread: Option<String>,
     turn: Option<Turn>,
     requests: HashMap<String, Request>,
-    rpcs: HashMap<String, (SyncSender<Value>, Option<GoalReply>)>,
+    rpcs: HashMap<String, (SyncSender<Value>, Option<ReplyEffect>)>,
     next_rpc: u64,
     revision: u64,
     failed: bool,
@@ -506,6 +506,14 @@ impl CodexAdapter {
         received.recv_timeout(RPC_TIMEOUT).map_err(|_| ())?
     }
     fn begin_rpc(&self, method: &str, params: Value) -> Result<mpsc::Receiver<Value>, RpcError> {
+        self.begin_rpc_with_effect(method, params, None)
+    }
+    fn begin_rpc_with_effect(
+        &self,
+        method: &str,
+        params: Value,
+        effect: Option<ReplyEffect>,
+    ) -> Result<mpsc::Receiver<Value>, RpcError> {
         let (tx, rx) = mpsc::sync_channel(1);
         let id = {
             let mut state = self.state.lock();
@@ -514,13 +522,13 @@ impl CodexAdapter {
             }
             state.next_rpc += 1;
             let id = format!("runtime:{}", state.next_rpc);
-            let goal = match method {
-                "thread/goal/get" => Some(GoalReply::Get),
-                "thread/goal/clear" => Some(GoalReply::Clear),
-                "thread/goal/set" => Some(GoalReply::Set),
-                _ => None,
+            let effect = match method {
+                "thread/goal/get" => Some(ReplyEffect::Get),
+                "thread/goal/clear" => Some(ReplyEffect::Clear),
+                "thread/goal/set" => Some(ReplyEffect::Set),
+                _ => effect,
             };
-            state.rpcs.insert(json!(id).to_string(), (tx, goal));
+            state.rpcs.insert(json!(id).to_string(), (tx, effect));
             id
         };
         // Timeouts keep their identity pending: late acceptance is never a
@@ -530,8 +538,10 @@ impl CodexAdapter {
         Ok(rx)
     }
     fn rpc(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        let reply = self
-            .begin_rpc(method, params)?
+        Self::await_reply(self.begin_rpc(method, params)?)
+    }
+    fn await_reply(rx: mpsc::Receiver<Value>) -> Result<Value, RpcError> {
+        let reply = rx
             .recv_timeout(RPC_TIMEOUT)
             .map_err(|_| RpcError::Unknown)?;
         if reply.get("error").is_some() {
@@ -541,7 +551,13 @@ impl CodexAdapter {
     }
 }
 
-enum GoalReply {
+enum ReplyEffect {
+    UserSteer {
+        turn_id: Uuid,
+        delivery_id: Uuid,
+        message: String,
+        hidden: bool,
+    },
     Get,
     Clear,
     Set,
@@ -618,9 +634,32 @@ impl AdapterHandle for CodexAdapter {
         }
         match action {
             CanonicalAction::Goal { operation } => self.goal(operation),
-            CanonicalAction::Steer { turn_id, input, .. } => {
-                let Some(text) = input.as_str().filter(|text| text.len() < MAX_MESSAGE / 2) else {
-                    return refused("input must be a text string");
+            CanonicalAction::Steer {
+                turn_id,
+                delivery_id,
+                input,
+            } => {
+                // Agent steering has its own durable settlement path. Only
+                // typed user deliveries publish a transcript acceptance.
+                let (text, effect) = match (
+                    input.as_str(),
+                    input["message"].as_str(),
+                    input["hidden"].as_bool(),
+                ) {
+                    (Some(text), _, _) => (text, None),
+                    (_, Some(text), Some(hidden)) if !delivery_id.is_nil() => (
+                        text,
+                        Some(ReplyEffect::UserSteer {
+                            turn_id: *turn_id,
+                            delivery_id: *delivery_id,
+                            message: text.into(),
+                            hidden,
+                        }),
+                    ),
+                    _ => return refused("invalid steer input"),
+                };
+                if text.len() >= MAX_MESSAGE / 2 {
+                    return refused("steer input too large");
                 };
                 let native = {
                     let state = self.state.lock();
@@ -634,7 +673,7 @@ impl AdapterHandle for CodexAdapter {
                 let (Some(thread), Some(turn)) = native else {
                     return refused("native Codex turn identity is unavailable");
                 };
-                match self.rpc("turn/steer", json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]})) {
+                match self.begin_rpc_with_effect("turn/steer", json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text}]}), effect).and_then(Self::await_reply) {
                     Ok(_) => DispatchOutcome::Accepted,
                     Err(RpcError::Refused) => refused("Codex refused turn/steer"),
                     Err(RpcError::Unknown) => DispatchOutcome::Unknown {
@@ -976,27 +1015,46 @@ fn receive(
     let mut state = shared.lock();
     if value.get("method").is_none() {
         if let Some(id) = value.get("id")
-            && let Some((reply, goal)) = state.rpcs.remove(&id.to_string())
+            && let Some((reply, effect)) = state.rpcs.remove(&id.to_string())
         {
             // Publish on the reader thread so a later notification cannot
             // be overtaken by a delayed RPC waiter. Late replies still count.
-            if let Some(kind) = goal
+            if let Some(kind) = effect
                 && value.get("error").is_none()
                 && let Some(result) = value.get("result")
                 && let Some(thread_id) = state.thread.clone()
             {
-                let goal = match kind {
-                    GoalReply::Clear => None,
-                    GoalReply::Get if result.get("goal").is_some_and(Value::is_null) => None,
-                    _ if result["goal"].is_object() => Some(result["goal"].clone()),
+                let event = match kind {
+                    ReplyEffect::UserSteer {
+                        turn_id,
+                        delivery_id,
+                        message,
+                        hidden,
+                    } => ProviderEvent::UserSteerAccepted {
+                        turn_id,
+                        delivery_id,
+                        message,
+                        hidden,
+                    },
+                    ReplyEffect::Clear => ProviderEvent::GoalUpdated {
+                        thread_id,
+                        goal: None,
+                    },
+                    ReplyEffect::Get if result.get("goal").is_some_and(Value::is_null) => {
+                        ProviderEvent::GoalUpdated {
+                            thread_id,
+                            goal: None,
+                        }
+                    }
+                    _ if result["goal"].is_object() => ProviderEvent::GoalUpdated {
+                        thread_id,
+                        goal: Some(result["goal"].clone()),
+                    },
                     _ => return,
                 };
-                if sink
-                    .try_send(ProviderEvent::GoalUpdated { thread_id, goal })
-                    .is_err()
-                {
+                if sink.try_send(event).is_err() {
                     drop(state);
-                    fail(shared, sink, child, "Codex goal intake capacity exhausted");
+                    fail(shared, sink, child, "Codex reply intake capacity exhausted");
                     return;
                 }
             }

@@ -1230,6 +1230,13 @@ fn translate(env: &EventEnvelope) -> Option<DriverEvent> {
         ProviderEvent::SessionLive => DriverEvent::Connected {
             provider_cursor: None,
         },
+        ProviderEvent::UserSteerAccepted { delivery_id, message, hidden, .. } => DriverEvent::SteerAccepted {
+            submission_id: (!*hidden).then_some(*delivery_id),
+            message: message.clone(),
+            sent_by_task: None,
+            hidden: *hidden,
+            report_trigger: None,
+        },
         ProviderEvent::GoalUpdated { goal, .. } => DriverEvent::GoalUpdated(match goal {
             Some(value) => Some(serde_json::from_value(value.clone()).ok()?),
             None => None,

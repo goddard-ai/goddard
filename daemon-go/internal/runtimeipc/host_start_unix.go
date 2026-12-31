@@ -198,7 +198,7 @@ func matchesIdentityNamespace(raw json.RawMessage, want string) bool {
 		return name == want
 	}
 	var guarded map[string]string
-	return json.Unmarshal(raw, &guarded) == nil && len(guarded) == 1 && (guarded["steerGuardV1"] == want || guarded["goalGuardV1"] == want)
+	return json.Unmarshal(raw, &guarded) == nil && len(guarded) == 1 && (guarded["steerGuardV1"] == want || guarded["goalGuardV1"] == want || guarded["userSteerGuardV1"] == want)
 }
 
 func probeEmergency(ctx context.Context, endpoint Endpoint, credential string) error {

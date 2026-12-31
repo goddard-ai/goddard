@@ -26,7 +26,7 @@ func (b *StableRuntimeBackend) handleAttachSession(request transport.Request, ag
 		route := b.routes[task]
 		b.mu.Unlock()
 		if route == nil {
-			return attachResult(nil, false), nil
+			return attachResult(nil, false, false), nil
 		}
 		route.mu.Lock()
 		b.mu.Lock()
@@ -36,13 +36,13 @@ func (b *StableRuntimeBackend) handleAttachSession(request transport.Request, ag
 			route.mu.Unlock()
 			continue
 		}
-		runtime, actions := route.runtime, route.userInputActions
+		runtime, actions, steer := route.runtime, route.userInputActions, route.userSteer
 		route.mu.Unlock()
-		return attachResult(&runtime, actions), nil
+		return attachResult(&runtime, actions, steer), nil
 	}
 }
 
-func attachResult(runtime *string, actions bool) json.RawMessage {
-	raw, _ := json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "sessionRuntime", "runtimeId": runtime, "supportsSteer": false, "supportsUserInputActions": actions}})
+func attachResult(runtime *string, actions, steer bool) json.RawMessage {
+	raw, _ := json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "sessionRuntime", "runtimeId": runtime, "supportsSteer": steer, "supportsUserInputActions": actions}})
 	return raw
 }

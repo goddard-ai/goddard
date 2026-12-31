@@ -37,6 +37,7 @@ type stableStopRoute struct {
 
 	// Set at binding from the admitted provider and authenticated host.
 	userInputActions bool
+	userSteer        bool
 }
 
 // StableRuntimeBackend connects prompt and cancel commands to explicitly bound
@@ -408,7 +409,7 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		return b.handleStableGoal(ctx, route, request)
 	}
 	if kind == "steer" {
-		result, err := b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)
+		result, err := b.handleUserSteer(ctx, task, runtime, route, request.Command)
 		if err == nil {
 			if owner, ok := route.owner.(interface{ ResumeAgentQueueAfterUserSteer() error }); ok {
 				err = owner.ResumeAgentQueueAfterUserSteer()

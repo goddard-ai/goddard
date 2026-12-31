@@ -125,7 +125,7 @@ func TestHostNamespaceVersion(t *testing.T) {
 		raw string
 		ok  bool
 	}{
-		{`"goddard"`, true}, {`{"goalGuardV1":"goddard"}`, true}, {`{"steerGuardV1":"goddard"}`, true},
+		{`"goddard"`, true}, {`{"userSteerGuardV1":"goddard"}`, true}, {`{"goalGuardV1":"goddard"}`, true}, {`{"steerGuardV1":"goddard"}`, true},
 		{`{"steerGuardV2":"goddard"}`, false}, {`{"steerGuardV1":"foreign"}`, false},
 		{`{"steerGuardV1":"goddard","future":"1"}`, false}, {`null`, false},
 	} {

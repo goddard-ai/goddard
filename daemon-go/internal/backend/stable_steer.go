@@ -12,10 +12,9 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
-// rejectUnsupportedSteer is called under the current route's ownership lock.
-// Qualified stable adapters cannot steer; they retain visible submissions and
-// report rejection rather than submitting another prompt or claiming delivery.
-func (b *StableRuntimeBackend) rejectUnsupportedSteer(ctx context.Context, task, runtime string, raw json.RawMessage) (json.RawMessage, error) {
+// Queue visible user input before dispatch. Only a confirmed host event
+// consumes the queue entry and publishes acceptance.
+func (b *StableRuntimeBackend) handleUserSteer(ctx context.Context, task, runtime string, route *stableStopRoute, raw json.RawMessage) (json.RawMessage, error) {
 	fields, err := exactObject(raw, "type", "prompt", "hidden", "queuedMessage")
 	if err != nil {
 		return nil, err
@@ -75,7 +74,33 @@ func (b *StableRuntimeBackend) rejectUnsupportedSteer(ctx context.Context, task,
 		}
 		submissionID = &id
 	}
-	payload, err := json.Marshal(map[string]any{"submissionId": submissionID, "message": prompt, "reason": "the stable runtime adapter cannot steer an executing turn", "reasonI18n": nil, "hidden": hidden})
+	reason := "the stable runtime adapter cannot steer an executing turn"
+	if route.userSteer {
+		delivery := ""
+		if submissionID != nil {
+			delivery = *submissionID
+		} else {
+			delivery, err = runtimeUUID()
+			if err != nil {
+				return nil, err
+			}
+		}
+		owner, ok := route.owner.(interface {
+			SubmitUserSteer(context.Context, string, string, bool) (bool, error)
+		})
+		if !ok {
+			return nil, errors.New("user steer runtime was replaced")
+		}
+		accepted, err := owner.SubmitUserSteer(ctx, delivery, prompt, hidden)
+		if err != nil {
+			return nil, err
+		}
+		if accepted {
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
+		reason = "Codex could not steer the current turn"
+	}
+	payload, err := json.Marshal(map[string]any{"submissionId": submissionID, "message": prompt, "reason": reason, "reasonI18n": nil, "hidden": hidden})
 	if err != nil {
 		return nil, err
 	}
