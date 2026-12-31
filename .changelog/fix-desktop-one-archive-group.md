@@ -1,0 +1,1 @@
+- In One, archiving more tasks on the same host while the notification is visible groups them into one Undo action.

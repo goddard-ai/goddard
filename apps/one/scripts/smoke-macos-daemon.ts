@@ -65,6 +65,7 @@ import { BasePushFailure, pushLandedBase } from '../src/landed-push-action'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { resolvePaletteArchive, unarchiveResults } from '../src/palette-unarchive'
 import { archivedCatalog, searchArchive } from '../src/archived-settings'
+import { createArchiveBatch, remainingArchiveReceipts } from '../src/archive-batch'
 import { archiveTask, removeArchivedTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
@@ -3346,6 +3347,60 @@ async function checkInterruptedUpgrade(
   console.log('The GPUI daemon recovered and edited the acknowledged draft after an interrupted preview upgrade.')
 }
 
+async function checkRemoteArchiveBatch(client: WakuClient, project: Project, address: string) {
+  const tasks = ['First archive', 'Second archive'].map(title => {
+    const { task } = prepareNewTask(newTask(project.id), title)
+    task.title = title
+    task.status = 'idle'
+    task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+    return task
+  })
+  const ids = tasks.map(task => task.id)
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [project], sessions: tasks, liveSessionIds: ids, sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not seed the remote archive batch.')
+  const remotes = createRemoteDaemons()
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const host = { id: 'archive', name: 'Archive remote', transport: { kind: 'direct' as const, address, token } }
+  const batch = createArchiveBatch()
+  const report = (message: string) => { throw new Error(message) }
+  try {
+    remotes.setHosts([host])
+    await remotes.connect(host.id)
+    for (const id of ids) {
+      const row = catalogs.remoteSidebarTasks().find(row => row.task.id === id)
+      if (!row) throw new Error('Missing remote task before archive.')
+      const owner = catalogs.archives.forTask(row.target)
+      const receipt = await owner(row.task as AgentSession, false, async () => false, () => true, report)
+      if (!receipt) throw new Error('Remote archive returned no receipt.')
+      batch.record([receipt], owner, batch.receipts)
+    }
+    const pending = remainingArchiveReceipts(batch.receipts, batch.remoteOwner?.sessions())
+    if (pending.length !== ids.length || pending.some((task, index) => task.id !== ids[index]) ||
+        catalogs.remoteSidebarTasks().some(row => ids.includes(row.task.id)))
+      throw new Error('Remote archive did not retain both receipts in order.')
+    for (const receipt of pending) {
+      const owner = batch.remoteFor(receipt)
+      if (!owner) throw new Error('Lost the remote task restore callback.')
+      const restored = await owner(receipt, true, async () => false, () => true, report)
+      if (!restored || restored.id !== receipt.id || restored.archived_at != null ||
+          restored.metadata_revision !== (receipt.metadata_revision ?? 0) + 1)
+        throw new Error('Remote Undo did not restore the expected task exactly once.')
+      batch.forget([restored], owner.identity)
+    }
+    const state = await client.request({ type: 'loadTaskState' })
+    if (batch.receipts.length || state.type !== 'taskState' ||
+        ids.some(id => state.sessions.filter(task => task.id === id && task.archived_at == null).length !== 1 ||
+          catalogs.remoteSidebarTasks().filter(row => row.task.id === id).length !== 1))
+      throw new Error('Remote Undo did not restore both tasks to the catalog and sidebar.')
+    console.log('Remote archive batch restored both tasks exactly once.')
+  } finally {
+    catalogs.dispose()
+    await remotes.stop()
+  }
+}
+
 async function checkArchivedSettings(client: WakuClient, project: Project) {
   const { task, messageId } = prepareNewTask(newTask(project.id), 'Archived transcript needle')
   task.title = 'Fixture'
@@ -3427,6 +3482,7 @@ async function runSmoke() {
     const daemon = makeDaemon(home)
     const client = await connect(daemon)
     await checkArchivedSettings(client, project)
+    await checkRemoteArchiveBatch(client, project, (await daemon.start()).address)
     client.disconnect()
     await daemon.stop()
     if (archiveOnly) return

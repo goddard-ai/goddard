@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
+import type { RemoteArchive } from './remote-archive'
 import type { ArchiveWarning } from './task-archive'
 import { archiveCheckout, archiveUndoDestination, createArchiveBatch, remainingArchiveReceipts } from './archive-batch'
 
@@ -8,7 +9,7 @@ const b = { id: 'b' } as AgentSession
 
 test('switching daemon rejects an open warning and drops undo even for identical task IDs', async () => {
   const old = createArchiveBatch()
-  old.finish([a], false)
+  old.record([a])
   const prompt = { task: a } as ArchiveWarning
   const answer = old.confirm(prompt)
   old.close()
@@ -25,12 +26,12 @@ test('switching daemon rejects an open warning and drops undo even for identical
 
 test('partial undo retains failures and empty batches preserve the last archive', () => {
   const batch = createArchiveBatch()
-  batch.finish([a, b], false)
-  batch.finish([], false)
+  batch.record([a, b])
+  batch.record([])
   expect(batch.receipts).toEqual([a, b])
-  batch.finish([{ ...a }], true)
+  batch.forget([{ ...a }])
   expect(batch.receipts).toEqual([b])
-  batch.finish([b], true)
+  batch.forget([b])
   expect(batch.receipts).toEqual([])
 })
 
@@ -74,4 +75,68 @@ test('Undo keeps original archive order and excludes removed, restored or replac
     expect(remaining).toEqual([second])
     expect(archiveUndoDestination('toast', remaining.length, [b])).toBe(b)
   }
+})
+
+test('a visible archive offer grows in order and the next offer starts fresh after dismissal', () => {
+  const batch = createArchiveBatch()
+  const c = { id: 'c' } as AgentSession
+  batch.record([a])
+  const first = batch.receipts
+  batch.record([b, c], undefined, first)
+  expect(first).toEqual([a])
+  expect(batch.receipts).toEqual([a, b, c])
+  const newer = { ...a, metadata_revision: 4 }
+  batch.record([newer], undefined, [a, c])
+  expect(batch.receipts).toEqual([c, newer])
+  batch.record([b])
+  expect(batch.receipts).toEqual([b])
+})
+
+test('each remote member keeps its own restore operation across grouping and partial undo', async () => {
+  const batch = createArchiveBatch()
+  const identity = {}
+  const restored: string[] = []
+  function operation(expected: AgentSession): RemoteArchive {
+    return Object.assign(async (task: AgentSession) => {
+      expect(task).toBe(expected)
+      restored.push(task.id)
+      return task
+    }, { identity, hostId: 'east', sessions: () => [a, b] })
+  }
+  const first = operation(a)
+  const second = operation(b)
+  batch.record([a], first)
+  batch.record([b], second, batch.receipts)
+  expect(batch.remoteOwner).toBe(first)
+  batch.forget([a])
+  batch.forget([a], {})
+  expect(batch.receipts).toEqual([a, b])
+  for (const receipt of batch.receipts) {
+    await batch.remoteFor(receipt)!(receipt, true, async () => false, () => true, () => {})
+  }
+  expect(restored).toEqual(['a', 'b'])
+  batch.forget([a], identity)
+  expect(batch.remoteFor(a)).toBeUndefined()
+  expect(batch.remoteOwner).toBe(second)
+  expect(batch.receipts).toEqual([b])
+  batch.close()
+  expect(batch.remoteFor(b)).toBeUndefined()
+})
+
+test('archive offers never join across local, remote or replaced daemon identities', () => {
+  const batch = createArchiveBatch()
+  const owner = (identity: object, hostId = 'east') =>
+    Object.assign(async () => null, { identity, hostId, sessions: () => [] })
+  const identity = {}
+  batch.record([a])
+  batch.record([b], owner(identity), batch.receipts)
+  expect(batch.receipts).toEqual([b])
+  batch.record([a], owner(identity, 'west'), batch.receipts)
+  expect(batch.receipts).toEqual([a])
+  batch.record([b], owner({}, 'west'), batch.receipts)
+  expect(batch.receipts).toEqual([b])
+  batch.record([a], undefined, batch.receipts)
+  expect(batch.receipts).toEqual([a])
+  expect(batch.remoteOwner).toBeUndefined()
+  expect(batch.remoteFor(b)).toBeUndefined()
 })

@@ -4667,14 +4667,15 @@ function DesktopWorkspace() {
   const archive = useTaskArchive(
     connectedClient,
     taskState?.sessions,
+    taskToast.archive && !recoveryWarnings.length,
     daemonIdentity,
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
     () => followUps$,
     queueArchiveCleanup,
-    (saved, undo, remote, sweep) => {
+    (saved, undo, remote, sweep, count) => {
       if (remote) {
-        if (saved.length && !sweep && !undo) showTaskToast(saved.length, 'archived')
+        if (saved.length && !sweep && !undo) showTaskToast(count, 'archived')
         return
       }
       refreshWorkspace.current?.()
@@ -4696,7 +4697,7 @@ function DesktopWorkspace() {
         else newTaskFromSelection()
       }
       setBatch(emptySelection)
-      if (!sweep && !undo) showTaskToast(saved.length, 'archived')
+      if (!sweep && !undo) showTaskToast(count, 'archived')
     },
   )
 

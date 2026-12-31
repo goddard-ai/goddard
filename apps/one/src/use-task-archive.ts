@@ -14,6 +14,7 @@ import {
 export function useTaskArchive(
   client: WakuClient | null,
   sessions: readonly AgentSession[] | undefined,
+  archiveToastVisible: boolean,
   daemon: string,
   clientId: string,
   generation: () => number,
@@ -23,12 +24,11 @@ export function useTaskArchive(
     recordSweep(task: AgentSession): void
     finishBatch(): void
   },
-  finish: (saved: AgentSession[], undo: boolean, remote: boolean, sweep: boolean) => void,
+  finish: (saved: AgentSession[], undo: boolean, remote: boolean, sweep: boolean, count: number) => void,
 ) {
   const batch = useMemo(() => createArchiveBatch(), [client])
   const owner = useRef<typeof batch | null>(batch)
   owner.current = batch
-  const receiptOwner = useRef<RemoteArchive | undefined>(undefined)
   const pending = useRef(false)
   const [working, setWorking] = useState(false)
   const [failure, setFailure] = useState('')
@@ -54,12 +54,13 @@ export function useTaskArchive(
 
   async function run(
     tasks: readonly AgentSession[],
-    undo = false,
+    action: 'archive' | 'restore' | 'undo' = 'archive',
     remote?: RemoteArchive,
     sweepDays?: { days: number | null },
   ) {
     if (owner.current !== batch || !client || !client.connected || pending.current || !tasks.length)
       return
+    const undo = action !== 'archive'
     pending.current = true
     setWorking(true)
     setFailure('')
@@ -82,8 +83,10 @@ export function useTaskArchive(
         if (!context.current() || !client.connected) break
         try {
           let committedOnly = false
-          const result = remote
-            ? await remote(task, undo, context.confirm, context.current, (message) => {
+          const operation = action === 'undo' ? batch.remoteFor(task) : remote
+          if (operation?.identity !== remote?.identity) throw new Error('The archive owner changed.')
+          const result = operation
+            ? await operation(task, undo, context.confirm, context.current, (message) => {
                 if (context.current()) setFailure(message)
               })
             : undo
@@ -115,47 +118,47 @@ export function useTaskArchive(
       if (context.current()) {
         pending.current = false
         if (!sweepDays) {
-          if (saved.length && !undo) receiptOwner.current = remote
-          // Settings can restore a task unrelated to the last sidebar batch.
-          // A matching UUID on another daemon must keep its undo receipt.
-          if (!undo || remote?.identity === receiptOwner.current?.identity)
-            batch.finish(saved, undo)
+          if (undo) batch.forget(saved, remote?.identity)
+          else batch.record(saved, remote, failure ? [] : visibleReceipts.current)
         }
         setWorking(false)
         setFailure([...new Set(failures)].join(' '))
-        completed.current(saved, undo, !!remote, !!sweepDays)
+        completed.current(saved, undo, !!remote, !!sweepDays, batch.receipts.length)
         if (!remote) cleanup.finishBatch()
       }
     }
     return saved.length && context.current() ? saved : undefined
   }
   const recorded = batch.receipts
-  const remoteOwner = receiptOwner.current
+  const remoteOwner = batch.remoteOwner
   const catalog = remoteOwner ? remoteOwner.sessions() : sessions
   const receipts = useMemo(() => remainingArchiveReceipts(recorded, catalog), [recorded, catalog])
+  // Confirmation can outlive the previous notification or a catalog refresh.
+  const visibleReceipts = useRef<readonly AgentSession[]>([])
+  visibleReceipts.current = archiveToastVisible && !failure ? receipts : []
   return {
     working,
     warning,
     respond,
     failure,
     dismissFailure: () => setFailure(''),
-    restore: (task: AgentSession, remote?: RemoteArchive) => run([task], true, remote),
+    restore: (task: AgentSession, remote?: RemoteArchive) => run([task], 'restore', remote),
     forgetRemoved(task: AgentSession, identity?: object) {
-      if (receiptOwner.current?.identity === identity) batch.finish([task], true)
+      batch.forget([task], identity)
       if (!identity) cleanup.record(task, true, false)
     },
-    archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], false, remote),
+    archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], 'archive', remote),
     sweepRemote: (task: AgentSession, remote: RemoteArchive, days: number | null) =>
-      run([task], false, remote, { days }),
+      run([task], 'archive', remote, { days }),
     archive: (tasks: readonly AgentSession[]) => void run(tasks),
     sweep: (task: AgentSession, days: number | null) =>
-      void run([task], false, undefined, { days }),
+      void run([task], 'archive', undefined, { days }),
     receipts,
     undo:
       receipts.length && !working && client
         ? async () => {
-            if (recorded !== batch.receipts || receiptOwner.current !== remoteOwner) return
-            const saved = await run(receipts, true, remoteOwner)
+            if (recorded !== batch.receipts) return
+            const saved = await run(receipts, 'undo', remoteOwner)
             if (saved) return { saved, remoteOwner, requested: receipts.length }
           }
         : undefined,
