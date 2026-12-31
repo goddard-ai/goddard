@@ -1,3 +1,4 @@
+import { pickerHandoff } from './terminal-picker'
 import { keyboardOptions } from './keyboard-options'
 import { usePickerFavorite } from './picker-favorite'
 import type { TerminalAccess } from './terminal-shortcuts'
@@ -34,7 +35,11 @@ import styles from './workspace-keyboard-picker.style'
 
 export type AccessCommand = (action: TerminalAccess, pane: string) => void
 export const AccessCommandHost = createContext<RefObject<AccessCommand | null> | null>(null)
-export type WorkspaceCommand = { hint?: string; open(): void }
+export type WorkspaceCommand = {
+  hint?: string
+  open(): void
+  terminal: ReturnType<typeof pickerHandoff>
+}
 export const WorkspaceCommandHost = createContext<RefObject<WorkspaceCommand | null> | null>(null)
 const Row = createButton(() => styles.row)
 
@@ -154,6 +159,19 @@ export function KeyboardChoicePicker({
     const command = {
       hint: profile.hint,
       open: () => show(openChoices(latest.current.rows, false)),
+      terminal: pickerHandoff(
+        () => current.current,
+        (step) => {
+          const active = current.current
+          if (blocked || latest.current.disabled) return
+          if (!active) return show(openChoices(latest.current.rows, step === 'cycle'))
+          if (!active.armed) return
+          if (step === 'cancel') finish()
+          else if (step === 'release' || step === 'confirm') finish(active.index)
+          else if (step !== 'open') show(stepChoice(active, step === 'up' ? -1 : 1))
+        },
+        () => !blocked && !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'),
+      ),
     }
     if (host) host.current = command
     if (blocked) {

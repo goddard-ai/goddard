@@ -1,3 +1,4 @@
+import { isTerminalPicker, terminalPicker } from './terminal-picker'
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
@@ -7001,6 +7002,15 @@ function DesktopWorkspace() {
   }
   const terminalSwitch = useRef<TerminalTaskSwitch | null>(null)
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
+    if (isTerminalPicker(action)) {
+      const picker = terminalPicker(action)
+      if (terminalId && taskAvailable && !showWatch && !projectFile && !rushPage &&
+          !transcriptFindOpen && !userInput && !permission && !daemonRequest && activePrompt()) {
+        const command = picker.kind === 'branch' ? branchCommand : workspaceCommand
+        command.current?.terminal(picker.step, terminalId)
+      }
+      return
+    }
     if (isTerminalAccess(action)) {
       if (terminalId && taskAvailable && !showWatch && !projectFile && !rushPage &&
           !transcriptFindOpen && !userInput && !permission && !daemonRequest)

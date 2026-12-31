@@ -459,3 +459,42 @@ test('Projects and the last created issue are independently available to each te
     }
   }
 })
+
+test('docked pickers capture quick cycles, arrows and the first release of either held modifier', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  const option = { key: 'Alt', altKey: false, metaKey: true }
+  const command = { key: 'Meta', altKey: true, metaKey: false }
+  for (const kind of ['branch', 'workspace']) {
+    const key = { ...find, key: '˜', code: 'KeyN', altKey: true, shiftKey: kind === 'branch' }
+    expect(grid.match(key, false)).toBeNull()
+    for (const release of [option, command]) {
+      expect(grid.match(key, false, true)).toBe(kind + '-cycle')
+      expect(grid.switching()).toBeTrue()
+      expect(grid.match({ ...key, repeat: true }, false, true)).toBe('prefix')
+      expect(grid.match(key, false, true)).toBe(kind + '-cycle')
+      expect(grid.match({ ...plain, key: 'ArrowUp' }, false, true)).toBe(kind + '-up')
+      expect(grid.match({ ...plain, repeat: true }, false, true)).toBe('prefix')
+      expect(grid.releasePicker({ ...option, key: 'Shift' })).toBeNull()
+      expect(grid.releasePicker(release)).toBe(kind + '-release')
+      expect(grid.releasePicker(release)).toBeNull()
+      expect(grid.switching()).toBeFalse()
+    }
+    grid.match(key, false, true)
+    expect(grid.match(escape, false, true)).toBe(kind + '-cancel')
+    expect(grid.releasePicker(option)).toBeNull()
+    grid.match(key, false, true)
+    grid.reset()
+    expect(grid.releasePicker(command)).toBeNull()
+  }
+})
+
+test('a terminal picker remap without the hold opens without consuming future input', () => {
+  const grid = terminalGridMatcher(terminalGridBindings(profile({
+    command_id: 'workspace.toggle_branch_picker', operation: 'replace', sequence: [['ctrl', 'b']],
+  })))
+  const trigger = { ...plain, key: 'b', ctrlKey: true }
+  expect(grid.match(trigger, false)).toBeNull()
+  expect(grid.match(trigger, false, true, false)).toBe('branch-open')
+  expect(grid.switching()).toBeFalse()
+  expect(grid.match(plain, false, true)).toBeNull()
+})

@@ -1548,7 +1548,7 @@ function EditableComposer({
               task={task}
               target={workspaceTarget}
               preferences={workspaceTarget.preferences}
-              blocked={escapeBlocked || !!goalEditor || !!disclosure || sending || !!uncertain || sendBlocked}
+              blocked={overlayBlocked || !!goalEditor || !!disclosure || sending || !!uncertain || sendBlocked}
               restoreFocus={() => input.current?.focus()}
               onError={setSendError}
             />

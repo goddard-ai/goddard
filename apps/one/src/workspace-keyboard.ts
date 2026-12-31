@@ -1,3 +1,4 @@
+import { pickerShortcuts } from './terminal-picker'
 import type { EnvironmentOption } from './execution-environment'
 import type { AccessOption } from './access-mode'
 import type { FavoriteOption } from './favorite-cycle'
@@ -165,14 +166,7 @@ export function workspaceHold(event: Pick<KeyboardEvent, 'metaKey' | 'altKey'>) 
   return event.metaKey && event.altKey
 }
 export function workspaceKeys(bytes?: ArrayBuffer, picker: 'workspace' | 'branch' = 'workspace') {
-  const branch = picker === 'branch'
-  const controls = resolveShortcut(
-    bytes,
-    branch ? 'workspace.toggle_branch_picker' : 'workspace.toggle_workspace',
-    '',
-    '',
-    branch ? ['secondary', 'alt', 'shift', 'n'] : ['secondary', 'alt', 'n'],
-  ).map((keys) => ({ keys, action: 'toggle' as const }))
+  const controls = pickerShortcuts(bytes, picker).map((keys) => ({ keys, action: 'toggle' as const }))
   const sequence = shortcutSequence<'toggle'>()
   return {
     hint: controls.length ? shortcutLabel(controls[controls.length - 1]!.keys) : undefined,

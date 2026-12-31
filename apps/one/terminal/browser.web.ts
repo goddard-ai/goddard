@@ -156,8 +156,8 @@ document.addEventListener('focusout', () => {
   send({ type: 'focus', focused: false })
 })
 document.addEventListener('keyup', (event) => {
-  const shortcut = shortcuts.releaseAccess(event) ? 'access-release'
-    : shortcuts.release(event) ? 'switch-confirm' : null
+  const shortcut = shortcuts.releasePicker(event) ??
+    (shortcuts.releaseAccess(event) ? 'access-release' : shortcuts.release(event) ? 'switch-confirm' : null)
   if (!shortcut) return
   event.preventDefault()
   event.stopImmediatePropagation()

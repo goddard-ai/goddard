@@ -137,9 +137,10 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   bridge.receive({ type: 'shortcut', shortcut: 'usage' })
   bridge.receive({ type: 'shortcut', shortcut: 'modelPicker' })
   const navigation = ['back', 'next', 'latest-unseen', 'park', 'unread', 'archive', 'sidebar.9',
+    'branch-open', 'branch-cycle', 'branch-release', 'workspace-up', 'workspace-cancel',
     'access-cycle', 'access-open', 'access-release', 'access-cancel', 'access-up', 'access-down', 'environment-open',
     'switch-forward', 'switch-backward', 'switch-first', 'switch-last', 'switch-cancel', 'switch-confirm']
-  for (const shortcut of [...navigation, 'sidebar.0', 'sidebar.10', 'pin', 'previous-turn', 'forward', 'switch-archive', 'toString'])
+  for (const shortcut of [...navigation, 'sidebar.0', 'sidebar.10', 'pin', 'previous-turn', 'forward', 'switch-archive', 'workspace-push', 'branch-commit', 'toString'])
     bridge.receive({ type: 'shortcut', shortcut })
   bridge.receive({ type: 'shortcut', shortcut: 'other' })
   bridge.receive({ type: 'focus', focused: true })

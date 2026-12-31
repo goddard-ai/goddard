@@ -1,0 +1,1 @@
+- Docked terminals now forward workspace and branch picker shortcuts, including fast modifier releases and cancellation.

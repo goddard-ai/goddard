@@ -357,6 +357,13 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     const release = () => document.dispatchEvent(
                         new KeyboardEvent('keyup', {key: 'Control', code: 'ControlLeft', cancelable: true})
                     );
+                    const picker = (shiftKey) => press('n', 'KeyN', {altKey: true, shiftKey});
+                    const releaseOption = () => document.dispatchEvent(
+                        new KeyboardEvent('keyup', {key: 'Alt', metaKey: true, cancelable: true})
+                    );
+                    if (picker(true) || picker(true) || releaseOption() || !releaseOption() ||
+                        picker(false) || press('Escape', 'Escape', {}) || !releaseOption())
+                        return 'Terminal branch or workspace picker handoff failed.';
                     if (press('Tab', 'Tab', control) || press('Tab', 'Tab', {...control, shiftKey: true}) ||
                         press('End', 'End', control) || release() || !release() ||
                         press('Tab', 'Tab', control) || press('Escape', 'Escape', control) || !release())
@@ -506,7 +513,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["toggleProjects", "viewIssue", "inbox", "newTask", "newTaskIn", "newProject", "inbox", "toggleProjects", "viewIssue", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "close-docked", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["toggleProjects", "viewIssue", "inbox", "newTask", "newTaskIn", "newProject", "inbox", "toggleProjects", "viewIssue", "branch-cycle", "branch-cycle", "branch-release", "workspace-cycle", "workspace-cancel", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "close-docked", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

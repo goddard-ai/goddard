@@ -1,3 +1,4 @@
+import { pickerShortcuts, type PickerKind, type TerminalPicker } from './terminal-picker'
 import { fontActions } from './desktop-font'
 import { terminalDockBindings, type DockAction } from './terminal-dock-shortcuts'
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
@@ -56,6 +57,11 @@ export function terminalGridBindings(
   const access = accessShortcuts(bytes, 'Terminal')
   return [
     ...commands,
+    ...(['branch', 'workspace'] as const).flatMap(kind =>
+      pickerShortcuts(bytes, kind, 'Terminal').map(keys => ({
+        keys, action: `${kind}-open` as const, dockedOnly: true,
+      })),
+    ),
     ...terminalDockBindings(bytes).map((row) => ({ ...row, dockedOnly: true, floatingOnly: true })),
     ...fileShortcuts(bytes).bindings,
     ...navigation.terminal.flatMap(({ action, keys }) =>
@@ -121,14 +127,22 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   // Once WebKit loses focus the desktop switcher owns subsequent input.
   let switching = false
   let cyclingAccess = false
+  let picker: PickerKind | null = null
   function reset() {
     switching = false
+    picker = null
     cyclingAccess = false
     sequence.reset()
   }
   return {
     reset,
-    switching: () => switching || cyclingAccess,
+    switching: () => switching || cyclingAccess || !!picker,
+    releasePicker(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'altKey'>): TerminalPicker | null {
+      if (!picker || (event.key !== 'Meta' && event.key !== 'Alt') || (event.metaKey && event.altKey)) return null
+      const kind = picker
+      reset()
+      return `${kind}-release`
+    },
     releaseAccess(event: Pick<KeyboardEvent, 'key' | 'metaKey'>) {
       if (!cyclingAccess || event.metaKey || event.key !== 'Meta') return false
       reset()
@@ -140,6 +154,21 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
       return true
     },
     match(event: FindKey, searching: boolean, docked = false, floating = docked) {
+      if (picker) {
+        if (!docked || event.isComposing || event.defaultPrevented) {
+          const kind = picker
+          reset()
+          return `${kind}-cancel` as const
+        }
+        if (event.key === 'ArrowUp') return `${picker}-up` as const
+        if (event.key === 'ArrowDown') return `${picker}-down` as const
+        if (event.key === 'Enter' && event.repeat) return 'prefix'
+        if (event.key === 'Escape' || event.key === 'Enter') {
+          const kind = picker
+          reset()
+          return `${kind}-${event.key === 'Escape' ? 'cancel' : 'confirm'}` as const
+        }
+      }
       if (switching) {
         const action = sequence.match(optionLetter(event), !!event.isComposing, modal)
         if (action === 'switch-confirm' || action === 'switch-cancel') reset()
@@ -169,6 +198,15 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
         !!event.isComposing,
         searching ? active.searching : active.idle,
       )
+      if (!cyclingAccess && (action === 'branch-open' || action === 'workspace-open')) {
+        const kind = action === 'branch-open' ? 'branch' : 'workspace'
+        if (picker && picker !== kind) return 'prefix'
+        if (event.metaKey && event.altKey) {
+          picker = kind
+          return `${kind}-cycle` as const
+        }
+      }
+      if (picker) return 'prefix'
       if (action === 'access-open' && event.metaKey) {
         cyclingAccess = true
         return 'access-cycle'

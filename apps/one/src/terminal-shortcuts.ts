@@ -1,3 +1,4 @@
+import { isTerminalPicker, type TerminalPicker } from './terminal-picker'
 import { fontActions, fontCommands, isFontAction, type FontAction } from './desktop-font'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
@@ -56,6 +57,7 @@ export function isTerminalAccess(action: unknown): action is TerminalAccess {
 
 export type WorkspaceShortcut =
   | TerminalAccess
+  | TerminalPicker
   | TerminalSwitchAction
   | TerminalNavigation
   | 'modelPicker'
@@ -79,6 +81,7 @@ export type WorkspaceShortcut =
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
+    isTerminalPicker(action) ||
     isTerminalAccess(action) ||
     isTerminalSwitch(action) ||
     isTerminalNavigation(action) ||

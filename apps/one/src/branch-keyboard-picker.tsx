@@ -1,3 +1,4 @@
+import { pickerHandoff } from './terminal-picker'
 import { keyboardOptions } from './keyboard-options'
 import { usePickerFavorite } from './picker-favorite'
 import { useDesktopMenuCommand } from './desktop-menu-command'
@@ -38,6 +39,7 @@ export function BranchKeyboardPicker(props: Props) {
   })
   const [cursor, setCursor] = useState<BranchCursor | null>(null)
   const current = useRef<BranchCursor | null>(null)
+  const menuRef = useRef<ReturnType<typeof keyboardOptions> | null>(null)
   const [name, setName] = useState<string | null>(null)
   const branchName = useRef(name)
   branchName.current = name
@@ -50,6 +52,7 @@ export function BranchKeyboardPicker(props: Props) {
     current.current = next
     setCursor(next)
     if (!next) {
+      menuRef.current?.reset()
       branchName.current = null
       setName(null)
     }
@@ -84,7 +87,32 @@ export function BranchKeyboardPicker(props: Props) {
     const bytes = desktopShortcutProfile()
     const profile = workspaceKeys(bytes, 'branch')
     const menu = keyboardOptions(bytes)
-    const command = { hint: profile.hint, open: () => open(false) }
+    menuRef.current = menu
+    function release(active: BranchCursor) {
+      if (releaseBranch(active, false) === 'commit') choose(active.index)
+      else {
+        show({ ...active, armed: false })
+        input.current?.focus()
+      }
+    }
+    const command = {
+      hint: profile.hint,
+      open: () => open(false),
+      terminal: pickerHandoff(
+        () => current.current,
+        (step) => {
+          const active = current.current
+          if (props.blocked || creating) return
+          if (!active) return open(step === 'cycle')
+          if (!active.armed) return
+          if (step === 'cancel') show(null)
+          else if (step === 'confirm') choose(active.index)
+          else if (step === 'release') release(active)
+          else if (step !== 'open') show(stepBranch(active, step === 'up' ? -1 : 1, step === 'cycle'))
+        },
+        () => !creating && !props.blocked && !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'),
+      ),
+    }
     if (host) host.current = command
     function down(raw: Event) {
       const event = raw as KeyboardEvent
@@ -137,11 +165,7 @@ export function BranchKeyboardPicker(props: Props) {
       if (action === 'ignore') return
       raw.preventDefault()
       raw.stopImmediatePropagation()
-      if (action === 'commit') choose(active.index)
-      else {
-        show({ ...active, armed: false })
-        input.current?.focus()
-      }
+      release(active)
     }
     function blur() {
       profile.reset()
@@ -156,7 +180,7 @@ export function BranchKeyboardPicker(props: Props) {
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
     }
-  }, [host, creating, props.blocked, !!cursor])
+  }, [host, creating, props.blocked])
   const visible = !!cursor
   useLayoutEffect(() => {
     if (visible) input.current?.focus()
