@@ -1,0 +1,1 @@
+- In One’s Boss sidebar, archive planning sessions, dismiss finished employees, and cancel queued employees on their own host.

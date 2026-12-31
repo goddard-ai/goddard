@@ -26,11 +26,12 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'localStorage')
 })
 
-async function fixture(worktree = true) {
+async function fixture(worktree = true, planning = false) {
   const calls: string[] = []
   const errors: string[] = []
   const failures = { remove: false, capture: false }
   let task = {
+    ...(planning ? { boss_managed: true, planning: { idea: 'Draft' } } : {}),
     id: 'task',
     project_id: 'p',
     metadata_revision: 4,
@@ -53,6 +54,8 @@ async function fixture(worktree = true) {
       calls.push(op)
       const reply = (result: unknown) => ({ type: 'workspace', result })
       switch (op) {
+        case 'view':
+          return { type: 'boss', result: { type: 'state', state: { planning: [] } } }
         case 'loadTaskState':
           return load()
         case 'applySidebarIntent':
@@ -168,6 +171,7 @@ async function fixture(worktree = true) {
         () => true,
         (msg) => errors.push(msg),
         inspecting,
+        planning ? { type: 'plan' } : undefined,
       ),
     sweep: (confirm = async () => true) =>
       catalogs.archives.forTask(target, { days: null })(
@@ -611,6 +615,22 @@ test('remote Undo follows its host catalog through external restoration and host
     await f.remotes.connect('host')
     expect(owner.sessions()).toBeUndefined()
     expect(f.calls.filter(op => op === 'applySidebarIntent')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote plan archive and undo stay on the owning host without workspace cleanup', async () => {
+  const f = await fixture(false, true)
+  try {
+    const receipt = await f.archive()
+    expect(receipt?.archived_at).toBeGreaterThan(0)
+    expect(f.calls).toContain('view')
+    expect(f.catalogs.remoteSidebarTasks()).toHaveLength(0)
+    await f.undo(receipt!)
+    expect(f.catalogs.remoteSidebarTasks()).toHaveLength(1)
+    expect(f.calls.filter(call => call === 'applySidebarIntent')).toHaveLength(2)
+    expect(f.calls).not.toContain('removeWorktree')
   } finally {
     await f.stop()
   }

@@ -1,3 +1,5 @@
+import { ContextMenu } from 'one/ui'
+import menuStyles from './desktop-home.style'
 import { snapshot, subscribe } from 'onyxia/valtio'
 import { hasUnseenReply } from './unseen-replies'
 import type { RemoteChatHost } from './remote-managed-chats'
@@ -23,6 +25,8 @@ import styles from './managed-chat-rows.style'
 const ChatButton = createButton(() => styles.row)
 
 type RosterProps = {
+  archiveRow(row: MemberRow, host?: RemoteChatHost): void
+  archiveBusy: boolean
   client: WakuClient | null
   personaIcons?: Map<string, CustomCommandIcon>
   projectName: ProjectName
@@ -54,6 +58,8 @@ export function ManagedChatRows({
   grouped,
   folds,
   heading,
+  archiveRow,
+  archiveBusy,
   visit,
   rows,
   sessions,
@@ -65,7 +71,18 @@ export function ManagedChatRows({
   workspace,
 }: Props) {
   if (!rows.length && !hosts.length) return null
-  const roster = { client, personaIcons, projectName, grouped, folds, heading, visit, unread }
+  const roster = {
+    archiveRow,
+    archiveBusy,
+    client,
+    personaIcons,
+    projectName,
+    grouped,
+    folds,
+    heading,
+    visit,
+    unread,
+  }
   return (
     <div className={styles.group}>
       {(['boss', 'counsel'] as const).map((role) => {
@@ -186,6 +203,8 @@ function Roster({
   grouped,
   folds,
   heading,
+  archiveRow,
+  archiveBusy,
   visit,
   unread,
   selected,
@@ -198,6 +217,8 @@ function Roster({
   replies?: ReturnType<RemoteWorkspace['catalogs']['repliesFor']>
 }) {
   const locale = useContext(DesktopLanguage)
+  const [hovered, setHovered] = useState<string>()
+  const [focusedAction, setFocusedAction] = useState<string>()
   const [reveals, setReveals] = useState<Partial<Record<EmployeeGroup, number>>>({})
   const labels = {
     planning: desktopText(locale, 'phase.planning'),
@@ -229,7 +250,10 @@ function Roster({
             </SidebarGroupHeading>
           )}
           {folded && group !== 'planning' && <Faces rows={hidden} />}
-          {visible.map(({ id, employee, task }) => {
+          {visible.map((row) => {
+            const { id, employee, task } = row
+            const archivable = employee ? employee.expired || employee.state === 'queued' : !!task
+            const showAction = archivable && (hovered === id || focusedAction === id)
             const name = employee?.identity.name ?? task?.planning?.idea ?? labels.planning
             const project = task && projectName(task.project_id, host?.hostId)
             const chat = project === desktopText(locale, 'project.no_project_name')
@@ -237,42 +261,79 @@ function Roster({
               ? desktopText(locale, 'project.chat')
               : (project ?? desktopText(locale, 'sidebar.unknown_project'))
             const active = selected === (host ? JSON.stringify([host.hostId, id]) : id)
-            return (
-              <ChatButton
+            const member = (
+              <div
                 key={id}
-                data-member={employee ? 'employee' : 'planning'}
-                type="button"
-                aria-current={active ? 'true' : undefined}
-                onClick={() => visit(id, host)}
+                className={styles.member}
+                onPointerEnter={() => setHovered(id)}
+                onPointerLeave={() => setHovered(undefined)}
               >
-                {employee && <ManagedChatAvatar identity={employee.identity} />}
-                <span className={styles.label}>
-                  <span>
-                    {name}
-                    {employee && <span className={styles.project}>{projectLabel}</span>}
-                  </span>
-                  {employee ? (
-                    <EmployeeDetail
-                      employee={employee}
-                      task={task}
-                      client={host?.client ?? client}
-                      icons={host ? host.chats.state.goals?.personaIcons : personaIcons}
-                    />
-                  ) : (
-                    <span className={styles.subtitle}>
-                      {chat ? appearanceIcons.employeeChat(12) : commandIcons.folder(12)}{' '}
-                      {projectLabel}
+                <ChatButton
+                  data-member={employee ? 'employee' : 'planning'}
+                  type="button"
+                  aria-current={active ? 'true' : undefined}
+                  onClick={() => visit(id, host)}
+                >
+                  {employee && <ManagedChatAvatar identity={employee.identity} />}
+                  <span className={styles.label}>
+                    <span>
+                      {name}
+                      {employee && <span className={styles.project}>{projectLabel}</span>}
                     </span>
-                  )}
-                </span>
-                {employee?.state === 'queued' ? (
-                  <span aria-label={desktopText(locale, 'boss.goals_status_queued')}>
-                    {appearanceIcons.hourglass(12)}
+                    {employee ? (
+                      <EmployeeDetail
+                        employee={employee}
+                        task={task}
+                        client={host?.client ?? client}
+                        icons={host ? host.chats.state.goals?.personaIcons : personaIcons}
+                      />
+                    ) : (
+                      <span className={styles.subtitle}>
+                        {chat ? appearanceIcons.employeeChat(12) : commandIcons.folder(12)}{' '}
+                        {projectLabel}
+                      </span>
+                    )}
                   </span>
-                ) : (
-                  task && <TaskStatus status={task.status} unread={unseen(task)} />
+                  <span className={styles.status} data-hidden={showAction}>
+                    {employee?.state === 'queued' ? (
+                      <span aria-label={desktopText(locale, 'boss.goals_status_queued')}>
+                        {appearanceIcons.hourglass(12)}
+                      </span>
+                    ) : (
+                      task && <TaskStatus status={task.status} unread={unseen(task)} />
+                    )}
+                  </span>
+                </ChatButton>
+                {archivable && (
+                  <button
+                    type="button"
+                    className={styles.archive}
+                    data-visible={showAction}
+                    onFocus={() => setFocusedAction(id)}
+                    onBlur={() => setFocusedAction(undefined)}
+                    aria-label={desktopText(locale, 'session.archive') + ' ' + name}
+                    disabled={archiveBusy}
+                    onClick={() => archiveRow(row, host)}
+                  >
+                    {commandIcons.archive(12)}
+                  </button>
                 )}
-              </ChatButton>
+              </div>
+            )
+            if (employee || !task) return member
+            return (
+              <ContextMenu.Root key={id}>
+                <ContextMenu.Trigger>{member}</ContextMenu.Trigger>
+                <ContextMenu.Popup className={menuStyles.taskMenu}>
+                  <ContextMenu.Item
+                    className={menuStyles.taskMenuItem}
+                    onClick={() => archiveRow(row, host)}
+                  >
+                    {commandIcons.archive(14)}
+                    {desktopText(locale, 'session.archive')}
+                  </ContextMenu.Item>
+                </ContextMenu.Popup>
+              </ContextMenu.Root>
             )
           })}
           {group && !folded && hidden.length > 0 && (

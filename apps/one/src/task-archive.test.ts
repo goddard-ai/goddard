@@ -24,6 +24,7 @@ function fixture(worktree = false) {
     task,
     preview: { files: [], unpushed_commits: [] } as ArchivePreview | null,
     runtime: 'first',
+    roster: { employees: [] as {sessionId:string;identity:{id:string};expired:boolean}[], planning: [] as {sessionId:string;finalizedAt:number}[] },
     turnId: 'turn',
     blocked: false,
     children: [] as AgentSession[],
@@ -36,6 +37,9 @@ function fixture(worktree = false) {
     request: async (command: any, id?: string, runtime?: string) => {
       calls.push(command.type)
       switch (command.type) {
+        case 'boss':
+          expect(command.operation).toEqual({type:'view'})
+          return {type:'boss', result:{type:'state',state:state.roster}}
         case 'loadTaskState':
           return {
             type: 'taskState',
@@ -304,4 +308,50 @@ test('agent cleanup hydrates the original task and leaves its runtime and archiv
     expect(calls).not.toContain('cancel')
     expect(calls).not.toContain('applySidebarIntent')
   }
+})
+
+test('only the original managed archive receipt can undo a plan archive', async () => {
+  const { state, context } = fixture()
+  state.task = {
+    ...state.task,
+    boss_managed: true,
+    planning: { idea: 'Draft' } as AgentSession['planning'],
+  }
+  await expect(archiveTask(context, state.task)).rejects.toThrow()
+  const receipt = await archiveTask(context, state.task, { type: 'plan' })
+  expect(receipt?.archived_at).toBeGreaterThan(0)
+  await expect(undoTaskArchive(context, { ...receipt! })).rejects.toThrow()
+  expect((await undoTaskArchive(context, receipt!)).archived_at).toBeNull()
+})
+
+test('a plan finalized during workspace confirmation cannot be archived', async () => {
+  const { state, context, calls } = fixture(true)
+  state.task = {
+    ...state.task,
+    boss_managed: true,
+    planning: { idea: 'Draft' } as AgentSession['planning'],
+  }
+  state.preview = { files: [{ path: 'notes', status: 'M' }], unpushed_commits: [] }
+  context.confirm = async (warning) => {
+    expect(warning.canClean).toBeUndefined()
+    expect(warning.canAskAgent).toBeUndefined()
+    state.roster.planning.push({ sessionId: 'a', finalizedAt: 4 })
+    return true
+  }
+  await expect(archiveTask(context, state.task, { type: 'plan' })).rejects.toThrow('planning')
+  expect(calls).not.toContain('applySidebarIntent')
+})
+
+test('cancelled shells archive directly but a revived employee blocks the archive', async () => {
+  const { state, context, calls } = fixture()
+  state.task = { ...state.task, boss_managed: true, detail_loaded: true, turns: [], messages: [] }
+  const row = { sessionId: 'a', identity: { id: 'member' }, expired: false }
+  state.roster.employees.push(row)
+  const scope = { type: 'cancelled', employeeId: 'member' } as const
+  await expect(archiveTask(context, state.task, scope)).rejects.toThrow('employee changed')
+  expect(calls).not.toContain('applySidebarIntent')
+  row.expired = true
+  const receipt = await archiveTask(context, state.task, scope)
+  expect(receipt?.archived_at).toBeGreaterThan(0)
+  expect(calls).not.toContain('attachSession')
 })

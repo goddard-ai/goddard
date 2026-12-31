@@ -1,3 +1,4 @@
+import type { RosterArchive } from './roster-archive'
 import type { AgentSession } from '@waku/client'
 import type { ArchiveRow } from './archive-batch'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
@@ -17,6 +18,7 @@ type RemoteOperation = (
   active: () => boolean,
   report: (message: string) => void,
   inspecting?: ArchiveContext['inspecting'],
+  roster?: RosterArchive,
 ) => Promise<AgentSession | null>
 
 export type RemoteArchive = RemoteOperation & {
@@ -223,7 +225,7 @@ export function createRemoteArchives(
     { hostId, identity, projectId, sessionId }: RemoteTaskTarget,
     sweep?: { days: number | null },
   ): RemoteArchive {
-    const run: RemoteOperation = async (task, undo, confirm, active, report, inspecting) => {
+    const run: RemoteOperation = async (task, undo, confirm, active, report, inspecting, roster) => {
       const client = remotes.clientFor(hostId)
       const current = () =>
         !disposed &&
@@ -265,12 +267,12 @@ export function createRemoteArchives(
         ? await undoTaskArchive(context, task)
         : sweep
           ? await sweepTask(context, task, sweep.days)
-          : await archiveTask(context, task)
+          : await archiveTask(context, task, roster)
       if (!result) return null
       if (!current() || result.project_id !== projectId)
         throw new Error('The remote connection changed.')
       if (undo) journal.forget(sessionId)
-      else {
+      else if (!result.boss_managed) {
         journal.stage(
           {
             receipt: result,

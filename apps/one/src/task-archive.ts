@@ -1,3 +1,4 @@
+import { checkRosterArchive, type RosterArchive } from './roster-archive'
 import { recordOperation } from './action-journal'
 import { clearLandingFollowUp } from './landing-follow-up'
 import { stopAttachedRuntime } from './stop-recovering-task'
@@ -157,9 +158,15 @@ async function prepareRetirement(
   selected: AgentSession,
   sweep: boolean,
   days: number | null,
+  roster?: RosterArchive,
 ) {
   let { task, catalog } = await freshTask(context, selected)
-  if (!archivableTask(task)) throw new Error('This task cannot be archived here.')
+  if (roster) {
+    await checkRosterArchive(context.client, task, roster, context.current)
+    // A queued shell may have no transcript or workspace to retire.
+    if (roster.type === 'cancelled' && !sidebarTaskVisible(task) && !busy(task)) return task
+    if (roster.type === 'plan' && !sidebarTaskVisible(task)) throw new Error('This plan has not started.')
+  } else if (!archivableTask(task)) throw new Error('This task cannot be archived here.')
   if (sweep && sidebarTaskDormant(task, Math.floor(Date.now() / 1000), days))
     throw new Error('The task is already dormant.')
   let preview: ArchivePreview = { files: [], unpushed_commits: [] }
@@ -192,9 +199,9 @@ async function prepareRetirement(
   const active = busy(task) ? await runtime(context, task) : null
   requireConnection(context)
   if (active || preview.files.length || preview.unpushed_commits.length) {
-    const canClean = !sweep && !!preview.files.length && exclusiveWorktree(task, catalog)
+    const canClean = !roster && !sweep && !!preview.files.length && exclusiveWorktree(task, catalog)
     const canAskAgent =
-      !sweep &&
+      !roster && !sweep &&
       !!context.queue &&
       !task.quarantined &&
       task.workspace?.kind === 'worktree' &&
@@ -221,6 +228,7 @@ async function prepareRetirement(
         throw new Error('This worktree can no longer be cleaned.')
       context.committedOnly?.()
     }
+    if (roster) await checkRosterArchive(context.client, latest, roster, context.current)
     if (busy(latest)) {
       const running = await runtime(context, latest)
       if (
@@ -238,10 +246,17 @@ async function prepareRetirement(
   return task
 }
 
-export async function archiveTask(context: ArchiveContext, selected: AgentSession) {
-  const task = await prepareRetirement(context, selected, false, null)
+// Only an actual archive receipt from this client can undo a managed archive.
+// Restoring metadata never sends a Boss resume or summon command.
+const managedReceipts = new WeakMap<AgentSession, ArchiveContext['client']>()
+
+export async function archiveTask(context: ArchiveContext, selected: AgentSession, roster?: RosterArchive) {
+  const task = await prepareRetirement(context, selected, false, null, roster)
   if (!task) return null
-  return saveArchive(context, task, Math.floor(Date.now() / 1000))
+  if (roster) await checkRosterArchive(context.client, task, roster, context.current)
+  const saved = await saveArchive(context, task, Math.floor(Date.now() / 1000))
+  if (roster) managedReceipts.set(saved, context.client)
+  return saved
 }
 
 export async function sweepTask(
@@ -326,7 +341,7 @@ export function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession
 async function restoreArchive(context: WorkspaceContext, receipt: AgentSession) {
   if (receipt.archived_at == null) throw new Error('Missing archive receipt.')
   const { task, catalog } = await freshTask(context, receipt)
-  if (task.boss_managed || task.friend_peer_id || task.side_chat_of)
+  if ((task.boss_managed && managedReceipts.get(receipt) !== context.client) || task.friend_peer_id || task.side_chat_of)
     throw new Error('This task cannot be restored here.')
   return restoreTaskWorkspace(context, task, catalog, restored => saveArchive(context, restored, null))
 }

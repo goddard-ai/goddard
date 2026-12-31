@@ -33,6 +33,7 @@ export function sidebarRoster(
   roster: SidebarRoster | null,
   sessions: readonly AgentSession[],
   dismissed: ReadonlySet<string>,
+  hostId?: string,
 ) {
   const rows: MemberRow[] = []
   const managed = new Set<string>()
@@ -62,7 +63,13 @@ export function sidebarRoster(
     const id = employee.sessionId
     managed.add(id)
     const task = byId.get(id)
-    if (employee.expired && (dismissed.has(id) || task?.archived_at != null)) return []
+    if (
+      employee.expired &&
+      (dismissed.has(id) ||
+        dismissed.has(JSON.stringify([hostId ?? null, id])) ||
+        task?.archived_at != null)
+    )
+      return []
     return [
       {
         id,

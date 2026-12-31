@@ -1,3 +1,4 @@
+import type { RosterArchive } from './roster-archive'
 import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -64,6 +65,8 @@ export function useTaskArchive(
     action: 'archive' | 'restore' | 'undo' = 'archive',
     remote?: RemoteArchive,
     sweepDays?: { days: number | null },
+    roster?: RosterArchive,
+    before?: () => Promise<void>,
   ) {
     if (owner.current !== batch || !client || !client.connected || pending.current || !tasks.length)
       return
@@ -89,6 +92,7 @@ export function useTaskArchive(
       },
     }
     try {
+      if (before) await before()
       for (const task of tasks) {
         if (!context.current() || !client.connected) break
         try {
@@ -98,7 +102,7 @@ export function useTaskArchive(
           const result = operation
             ? await operation(task, undo, context.confirm, context.current, (message) => {
                 if (context.current()) setFailure(message)
-              }, context.inspecting)
+              }, context.inspecting, roster)
             : undo
               ? await undoTaskArchive(context, task)
               : sweepDays
@@ -112,10 +116,11 @@ export function useTaskArchive(
                       },
                     },
                     task,
+                    roster,
                   )
           if (result && context.current()) {
             saved.push(result)
-            if (!remote) {
+            if (!remote && !result.boss_managed) {
               if (sweepDays) cleanup.recordSweep(result)
               else cleanup.record(result, undo, committedOnly)
             }
@@ -124,6 +129,8 @@ export function useTaskArchive(
           failures.push(error instanceof Error ? error.message : 'Could not update the archive.')
         }
       }
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : 'Could not update the archive.')
     } finally {
       if (context.current()) {
         pending.current = false
@@ -158,6 +165,8 @@ export function useTaskArchive(
       batch.forget([task], identity)
       if (!identity) cleanup.record(task, true, false)
     },
+    archiveRoster: (task: AgentSession, scope: RosterArchive, remote?: RemoteArchive, before?: () => Promise<void>) =>
+      run([task], 'archive', remote, undefined, scope, before),
     archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], 'archive', remote),
     sweepRemote: (task: AgentSession, remote: RemoteArchive, days: number | null) =>
       run([task], 'archive', remote, { days }),

@@ -15,7 +15,8 @@ import { bossAnnotationHistory } from './boss-annotation-history'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
-import { finishedGroups, sidebarRoster, type EmployeeGroup } from './employee-sidebar'
+import { cancelQueuedEmployee, dismissEmployee, dismissalKey, readDismissals, type RosterArchive } from './roster-archive'
+import { finishedGroups, sidebarRoster, type EmployeeGroup, type MemberRow } from './employee-sidebar'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -1396,7 +1397,11 @@ function DesktopWorkspace() {
     setDesktopPreferences(preferences)
     restoreDesktopFonts(preferences)
     const { archivedEmployees, collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
-    setDismissedEmployees(new Set(archivedEmployees))
+    try {
+      setDismissedEmployees(new Set([...archivedEmployees, ...readDismissals(localStorage, dismissalKey(desktopPreferencesOwner))]))
+    } catch {
+      setDismissedEmployees(new Set(archivedEmployees))
+    }
     restoreMarkdownPreview(desktopPreferencesOwner, directory, markdown, localStorage)
     setSidebarHistory(readSidebarHistory(desktopPreferencesOwner, history))
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
@@ -2297,7 +2302,7 @@ function DesktopWorkspace() {
       if (!remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)) continue
       const catalog = remoteWorkspace.remotes.state.hosts[host.hostId]?.catalog
       if (catalog && 'type' in catalog && catalog.type === 'taskState')
-        rosters.set(host.hostId, sidebarRoster(host.chats.state.roster, catalog.sessions as AgentSession[], dismissedEmployees))
+        rosters.set(host.hostId, sidebarRoster(host.chats.state.roster, catalog.sessions as AgentSession[], dismissedEmployees, host.hostId))
     }
     return rosters
   }, [chatHosts, remoteWorkspace, allRemoteRows, dismissedEmployees])
@@ -4907,6 +4912,56 @@ function DesktopWorkspace() {
     }
   }
 
+  const cancellingEmployee = useRef(false)
+  async function archiveRosterRow(row: MemberRow, host?: RemoteChatHost) {
+    const { employee, task, id } = row
+    const client = host ? host.client : connectedClient
+    const owner = host ? host.chats : chats
+    const current = () => host
+      ? !!remoteWorkspace && workspaceCatalogs.current === remoteWorkspace.catalogs &&
+        ownsChatHost(remoteWorkspace.remotes, host)
+      : connectedClientRef.current === client
+    if (archive.working || cancellingEmployee.current) return
+    if (!client?.connected || !current()) return pushNotice(desktopText(desktopPreferences.locale, 'errors.daemon_disconnected'))
+    function dismiss() {
+      const key = JSON.stringify([host?.hostId ?? null, id])
+      setDismissedEmployees(previous => new Set(previous).add(key))
+      try {
+        dismissEmployee(localStorage, dismissalKey(desktopPreferencesOwner), key)
+      } catch {
+        pushNotice('Could not save the employee sidebar preference.')
+      }
+    }
+    if (employee?.expired) {
+      const latest = owner.state.roster?.employees.find(member => member.sessionId === id)
+      if (latest?.expired && latest.identity.id === employee.identity.id) dismiss()
+      return
+    }
+    if (employee && employee.state !== 'queued') return
+    const stop = employee ? async () => {
+      cancellingEmployee.current = true
+      try {
+        await cancelQueuedEmployee(client, employee, current)
+        dismiss()
+      } finally {
+        cancellingEmployee.current = false
+        if (current()) owner.refresh()
+      }
+    } : undefined
+    if (!task) {
+      try {
+        await stop?.()
+      } catch (cause) {
+        pushNotice(cause instanceof Error ? cause.message : 'Could not cancel the queued employee.')
+      }
+      return
+    }
+    const scope: RosterArchive = employee
+      ? { type: 'cancelled', employeeId: employee.identity.id } : { type: 'plan' }
+    if (host) retireRemoteTask(task, remoteTaskVisit(host.hostId, host.identity, task), false, scope, stop)
+    else await archive.archiveRoster(task, scope, undefined, stop)
+  }
+
   function archiveRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0]) {
     retireRemoteTask(task, target, false)
   }
@@ -4915,7 +4970,8 @@ function DesktopWorkspace() {
     retireRemoteTask(task, target, true)
   }
 
-  function retireRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0], sweep: boolean) {
+  function retireRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0],
+    sweep: boolean, roster?: RosterArchive, before?: () => Promise<void>) {
     if (!remoteWorkspace) return
     const { catalogs } = remoteWorkspace
     const version = navigationVersion.current
@@ -4930,6 +4986,7 @@ function DesktopWorkspace() {
     })
     const operation = sweep
       ? archive.sweepRemote(task, catalogs.archives.forTask(target, { days: desktopPreferences.dormantAfterDays }), desktopPreferences.dormantAfterDays)
+      : roster ? archive.archiveRoster(task, roster, catalogs.archives.forTask(target), before)
       : archive.archiveRemote(task, catalogs.archives.forTask(target))
     void operation.then((saved) => {
       if (!saved || remoteSelected !== id || navigationVersion.current !== version ||
@@ -5043,6 +5100,18 @@ function DesktopWorkspace() {
     if (destination === 'next' || destination === 'park') {
       goToNextUnread(destination === 'park')
       return true
+    }
+    if (action === 'archive' && !archive.working) {
+      const host = destination === 'remote' ? selectedChatHost : undefined
+      const task = destination === 'remote' ? remoteRow?.task : destination.length === 1 ? destination[0] : undefined
+      if (task?.planning && task.boss_managed) {
+        if (destination === 'remote' && (!host || remoteRow?.status)) return false
+        const roster = host ? remoteMembers.get(host.hostId) : localMembers
+        const row = roster?.rows.find(item => item.group === 'planning' && item.id === task.id)
+        if (!row) return false
+        void archiveRosterRow(row, host)
+        return true
+      }
     }
     if (action === 'copy-directory') {
       if (destination !== 'remote') {
@@ -8611,6 +8680,7 @@ function DesktopWorkspace() {
           {phase === 'connected' && taskState && !focusedProject && (
             <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
               client={connectedClient} personaIcons={localRoster.goals?.personaIcons} projectName={projectName}
+              archiveRow={archiveRosterRow} archiveBusy={archive.working}
               members={localMembers.rows} remoteMembers={remoteMembers}
               grouped={desktopPreferences.sidebarEmployeeGroups} folds={rosterFolds}
               heading={(group, label) => renderGroupToggle(group, label, true, group)}
