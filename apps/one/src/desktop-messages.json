@@ -5714,6 +5714,11 @@
     "ja": "今すぐ表示",
     "zh-CN": "立即查看"
   },
+  "session.worktree_recreated": {
+    "en": "The worktree was missing, so it was recreated — uncommitted changes may be gone",
+    "ja": "ワークツリーが見つからなかったため再作成しました — コミットされていない変更は失われている可能性があります",
+    "zh-CN": "工作树缺失，已重新创建——未提交的更改可能已丢失"
+  },
   "session.worktree_lfs_skipped": {
     "en": "The worktree was created, but Git LFS files are pointer stubs — run `git lfs pull` in it to fetch their content",
     "ja": "ワークツリーは作成されましたが、Git LFS ファイルはポインタスタブです — その中で `git lfs pull` を実行して内容を取得してください",

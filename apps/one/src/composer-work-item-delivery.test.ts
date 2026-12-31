@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import type { AgentSession, QueuedMessage, WakuClient } from '@waku/client'
 import { createFollowUpStore } from './follow-up-store'
@@ -18,7 +19,10 @@ test('direct and queued delivery expand provider text while retaining the origin
   let task = newTask('project')
   const calls: any[] = []
   const client = {
+    connected: true,
     request: async (command: any) => {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push(command)
       if (command.type === 'hydrateSession') return { type: 'session', session: task }
       if (command.type === 'loadTaskState')

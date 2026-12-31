@@ -1,4 +1,6 @@
-import { recoverAssignedWorkspace } from './task-workspace-recovery'
+import { isProjectlessPath } from './projectless'
+import { ensurePromptWorkspace } from './workspace-restoration'
+import { recoverAssignedWorkspace, reportRecreatedWorktree } from './task-workspace-recovery'
 import { promptSubmitted } from './prompt-landing'
 import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
@@ -306,6 +308,8 @@ async function submitPrompt(
   if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
     throw new Error('The project checkout changed after the worktree was created.')
   if (task.workspace?.kind === 'newWorktree') {
+    if (isProjectlessPath(project.path, catalog.projectlessRoot))
+      throw new Error('A projectless task cannot create a Git worktree.')
     if (!prepared || task.turns.length !== 1 || task.provider_cursor)
       throw new PreparedTaskChangedError('The task needs its original checkout before sending.')
     task = prepared.materializedWorktree
@@ -343,6 +347,21 @@ async function submitPrompt(
     )
       throw new Error(`The task changed while its worktree was created at ${worktree.path}.`)
     task = reconcileSavedSession(task, canonical)
+  } else {
+    const restored = await ensurePromptWorkspace(
+      client, task, project.path, catalog.projectlessRoot,
+      prepared ? Math.max(0, task.turns.length - 1) : task.turns.length, assertConnection,
+    )
+    if (restored) {
+      selected = { ...selected, workspace: restored.workspace }
+      const latest = await loadComposerTarget(client, restored)
+      if (latest.status !== task.status || latest.turns.at(-1)?.id !== task.turns.at(-1)?.id ||
+          latest.turns.at(-1)?.status !== task.turns.at(-1)?.status)
+        throw new Error('The task changed during workspace restoration. Reopen it before sending.')
+      task = latest
+      assertConnection?.()
+      reportRecreatedWorktree(client, task.id)
+    }
   }
   const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
   const mentionCwd = selected.workspace?.kind === 'newWorktree' ? project.path : cwd

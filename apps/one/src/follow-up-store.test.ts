@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { newTask } from './new-task'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
@@ -113,6 +114,8 @@ test('archive cleanup queues behind running work and resumes only its own messag
     store.setClient({
       connected: true,
       async request(command: any) {
+        const checkout = existingCheckoutReply(command)
+        if (checkout) return checkout
         switch (command.type) {
           case 'setDesktopQueuedPrompt':
             task.queued_messages!.push(command.message)
@@ -187,6 +190,8 @@ test('a parked Continue drains only after an observed turn settles without manua
     store.setClient({
       connected: true,
       async request(command: { type: string }) {
+        const checkout = existingCheckoutReply(command)
+        if (checkout) return checkout
         switch (command.type) {
           case 'hydrateSession':
             return { type: 'session', session: task }

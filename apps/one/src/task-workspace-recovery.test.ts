@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import type { AgentSession, SessionWorkspace, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
@@ -44,6 +45,8 @@ function fixture(workspace: SessionWorkspace | null) {
           return { type: 'session', session: state.live }
         case 'workspace':
           operations.push(command.operation)
+          const checkout = existingCheckoutReply(command)
+          if (checkout) return checkout
           if (command.operation.type === 'recoverTaskWorkspace') {
             if (state.saved) state.live = { ...state.live, workspace: state.saved }
             return { type: 'workspace', result: { type: 'taskWorkspace', workspace } }
@@ -96,6 +99,18 @@ test('resume checkpoints only the confirmed original directory', async () => {
     await f.send()
     expect(f.operations).toEqual([
       { type: 'recoverTaskWorkspace', session_id: f.task.id, path: null, restore: false },
+      ...(workspace.kind === 'worktree'
+        ? [
+            { type: 'hasRef', cwd: '/repo', git_ref: `refs/waku/session-${f.task.id}-archive` },
+            {
+              type: 'ensureWorktree',
+              project_path: '/repo',
+              path: '/original',
+              branch: null,
+              base_ref: `refs/waku/session-${f.task.id}-turn-1`,
+            },
+          ]
+        : []),
       expect.objectContaining({
         type: 'captureTurnStart',
         cwd: workspace.kind === 'local' ? '/repo' : '/original',

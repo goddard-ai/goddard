@@ -292,6 +292,7 @@ const keys = [
   'session.restore_task_workspace',
   'session.more_recovery_worktrees',
   'session.workspace_recovered',
+  'session.worktree_recreated',
   'session.workspace_recovery_failed',
   'common.undo',
   'session.sweep',

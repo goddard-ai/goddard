@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { continuePrompt } from './continue-turn'
 import { prepareAnnotationSubmission } from './annotation-submission'
 import { createFollowUpStore } from './follow-up-store'
@@ -42,6 +43,8 @@ test('remote Continue stays hidden and cannot become a follow-up when another cl
   const client = {
     connected: true,
     async request(command: { type: string }) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       if (command.type === 'hydrateSession') return { type: 'session', session: current }
       if (command.type === 'loadTaskState')
         return { type: 'taskState', projects: [{ id: 'project', path: '/remote' }] }
@@ -70,6 +73,8 @@ test('remote Continue retries an unstarted prompt in its original host context',
   const client = {
     connected: true,
     async request(command: { type: string }, sessionId?: string, runtimeId?: string) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       if (command.type === 'hydrateSession') return { type: 'session', session: selected }
       if (command.type === 'loadTaskState')
         return { type: 'taskState', projects: [{ id: 'project', path: '/remote' }] }
@@ -95,6 +100,8 @@ test('prompt and cancellation use the selected runtime and stop after a host swi
   const client = {
     connected: true,
     async request(command: { type: string }, sessionId?: string, runtimeId?: string) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push(command.type)
       if (command.type === switchAt) current = false
       if (command.type === 'hydrateSession') return { type: 'session', session: task }
@@ -150,6 +157,8 @@ test('remote direct and queued command and annotation delivery preserves separat
   const client = {
     connected: true,
     async request(command: any) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push(command)
       if (command.type === 'getSettings') return { type: 'settings', settings: {} }
       if (command.operation?.type === 'discoverSlashCommands') {

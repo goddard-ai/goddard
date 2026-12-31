@@ -9,7 +9,7 @@ import { retireWorkspace } from './workspace-use'
 
 type Assignment = Exclude<SessionWorkspace, { kind: 'newWorktree' }>
 type Repair = { path: string; restore: false } | { path: null; restore: true }
-type RecoveryEvent = { id: string; required: boolean; handled?: boolean }
+type RecoveryEvent = { id: string; required: boolean; recreated?: boolean; handled?: boolean }
 const listeners = new WeakMap<WakuClient, Set<(event: RecoveryEvent) => void>>()
 
 export function watchTaskRecovery(client: WakuClient, listener: (event: RecoveryEvent) => void) {
@@ -173,3 +173,7 @@ export async function repairTaskWorkspace(
 }
 
 export class RecoveryNoticeError extends Error {}
+
+export function reportRecreatedWorktree(client: WakuClient, id: string) {
+  listeners.get(client)?.forEach((listener) => listener({ id, required: false, recreated: true }))
+}

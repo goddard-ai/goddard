@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
@@ -36,6 +37,8 @@ function fixture() {
   const client = {
     connected: true,
     request: async (command: Command, taskId?: string) => {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push({ command, taskId })
       if (command.type === 'hydrateSession')
         return { type: 'session', session: command.sessionId === parent.id ? parent : child }

@@ -48,12 +48,6 @@ export function isProjectlessPath(path: string, root: string | null | undefined)
   if (!root) return false
   // Match waku-protocol's projectless::is_projectless_path, including workspaces
   // saved before the projects/ layout and the .waku to .goddard rename.
-  const normalize = (value: string) =>
-    value
-      .replace(/\\/g, '/')
-      .replace(/\/+/g, '/')
-      .replace(/\/\.(?=\/|$)/g, '')
-      .replace(/\/$/, '')
   const workspaces = normalize(root)
   const child = normalize(path)
   const under = (directory: string) => child === directory || child.startsWith(directory + '/')
@@ -70,4 +64,17 @@ export function isProjectlessPath(path: string, root: string | null | undefined)
   if (home === -1) return false
   const previousHome = currentHome.slice(0, home) + '/.waku'
   return under(previousHome + '/projects') || legacy(previousHome)
+}
+
+const normalize = (value: string) =>
+  value
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .replace(/\/\.(?=\/|$)/g, '')
+    .replace(/\/$/, '')
+
+export function restorableProjectlessPath(path: string, root: string | null | undefined) {
+  if (!root || !isProjectlessPath(path, root)) return false
+  const workspaces = normalize(root)
+  return normalize(path) !== workspaces.slice(0, workspaces.lastIndexOf('/'))
 }

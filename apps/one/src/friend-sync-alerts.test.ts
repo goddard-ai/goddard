@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import {
   readComposerPreferences,
@@ -81,6 +82,8 @@ function fixture() {
   const client = {
     connected: true,
     async request(cmd: any) {
+      const checkout = existingCheckoutReply(cmd)
+      if (checkout) return checkout
       switch (cmd.type) {
         case 'getFriends':
           return { type: 'friends', state: { syncAlerts: state.alerts } }

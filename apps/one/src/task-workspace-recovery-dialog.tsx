@@ -49,6 +49,7 @@ export function TaskWorkspaceRecovery({
       if (event.required) setNotice(desktopText(locale, 'session.workspace_recovery_needed'))
       else {
         setNotice('')
+        if (event.recreated) notify(desktopText(locale, 'session.worktree_recreated'))
         refresh()
       }
     })

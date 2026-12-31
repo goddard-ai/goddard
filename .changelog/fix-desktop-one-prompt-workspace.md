@@ -1,0 +1,1 @@
+- One now restores missing worktrees and projectless chat folders on the daemon host before sending a prompt.

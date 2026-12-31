@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { expect, test } from 'bun:test'
 import { readComposerPreferences, type WakuClient } from '@waku/client'
 import { type LandingResolution, type OwnerDelivery } from './auto-resolve-landing'
@@ -53,6 +54,8 @@ function fixture() {
       return () => {}
     },
     async request(command: any, id?: string) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push(command.operation?.type ?? command.type)
       switch (command.type) {
         case 'hydrateSession':

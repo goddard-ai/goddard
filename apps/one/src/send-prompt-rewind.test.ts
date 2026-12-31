@@ -1,3 +1,4 @@
+import { existingCheckoutReply } from './existing-checkout.fixture'
 import { watchPromptSubmissions, type SentPrompt } from './prompt-landing'
 import { promptConfigurationForSession } from '@waku/client'
 import { transcriptRows } from './transcript-rows'
@@ -40,7 +41,10 @@ function fixture(
   const requests: Array<{ type: string }> = []
   let hydrations = 0
   const client = {
+    connected: true,
     request: async (command: { type: string }) => {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       calls.push(command.type)
       requests.push(command)
       if (command.type === 'hydrateSession') {
@@ -173,7 +177,10 @@ test.each([false, true])('first-send retries reuse the same worktree when the fi
   let saves = 0
   let prompts = 0
   const client = {
+    connected: true,
     async request(command: { type: string; operation?: { type: string }; sessions?: AgentSession[] }) {
+      const checkout = existingCheckoutReply(command)
+      if (checkout) return checkout
       if (command.type === 'hydrateSession') return { type: 'session', session: current }
       if (command.type === 'loadTaskState')
         return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
@@ -329,6 +336,7 @@ test('local prompt recovery records only the message identity before dispatch an
       let sent = ''
       let recordedBeforeDispatch = false
       const dispatch = {
+        connected: true,
         request(command: any) {
           if (command.type !== 'promptWithConfiguration') return client.request(command)
           sent = command.messageId
