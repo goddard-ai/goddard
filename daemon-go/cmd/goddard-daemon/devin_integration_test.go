@@ -296,7 +296,7 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 		}
 		if readonly {
 			switch provider {
-			case "devin", "cursor", "droid", "fx", "grok", "kimi":
+			case "devin", "cursor", "droid", "fx", "grok", "kimi", "goose":
 				doc["integrations_enabled"] = true
 				doc["mcp_servers"] = []map[string]any{
 					{"id": "remote", "providers": []string{provider}, "transport": "http", "url": "https://example.invalid", "headers": map[string]string{"Authorization": "upstream-only"}},
@@ -304,7 +304,7 @@ assert session == "41111111-0000-4000-8000-000000000001" and "--session-id" not 
 					{"id": "empty", "providers": []string{provider}, "transport": "stdio", "command": "/fixture/empty"},
 					{"id": "other", "providers": []string{"codex"}, "transport": "stdio", "command": "/fixture/other"},
 				}
-				if provider == "cursor" || provider == "devin" {
+				if provider == "cursor" || provider == "devin" || provider == "goose" {
 					if err := os.WriteFile(filepath.Join(repo, "http-mcp-capable"), nil, 0600); err != nil {
 						t.Fatal(err)
 					}

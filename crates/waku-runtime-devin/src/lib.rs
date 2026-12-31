@@ -371,7 +371,7 @@ impl Shared {
 fn native_mcp(provider: &str) -> bool {
     matches!(
         provider,
-        "cursor" | "devin" | "droid" | "fx" | "grok" | "kimi"
+        "cursor" | "devin" | "droid" | "fx" | "grok" | "kimi" | "goose"
     )
 }
 

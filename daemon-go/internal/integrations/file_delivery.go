@@ -15,6 +15,7 @@ import (
 var fileProviders = []string{"claude", "copilot", "amp", "antigravity", "ohMyPi", "muse"}
 
 type FileDelivery struct {
+	Goose                bool
 	Bridge               bool
 	HTTP                 *Capabilities
 	ACPStdio             bool
@@ -39,11 +40,11 @@ func (d *FileDelivery) LaunchBridge(provider string) (storage.MCPLaunch, error) 
 }
 
 func (d *FileDelivery) SupportsStdio(provider string) bool {
-	return d != nil && d.ACPStdio && slices.Contains(acpProviders, provider)
+	return d != nil && d.ACPStdio && (slices.Contains(acpProviders, provider) || d.Goose && provider == "goose")
 }
 
 func (d *FileDelivery) Handles(provider string) bool {
-	return d != nil && (slices.Contains(fileProviders, provider) || d.HTTP != nil && d.SupportsStdio(provider))
+	return d != nil && (slices.Contains(fileProviders, provider) || d.HTTP != nil && d.SupportsStdio(provider) && provider != "goose")
 }
 
 func (d *FileDelivery) providers() []string {
@@ -78,7 +79,7 @@ func (d *FileDelivery) LaunchACP(provider string, managed bool) (storage.MCPLaun
 	if managed && launch.Configured() {
 		return storage.MCPLaunch{}, errors.New("managed sessions require scoped integration delivery")
 	}
-	if d.HTTP != nil {
+	if d.Handles(provider) {
 		if err = d.syncProvider(provider, raw, managed); err != nil {
 			return storage.MCPLaunch{}, err
 		}
@@ -164,6 +165,11 @@ func (d *FileDelivery) Validate(current, proposed []byte, codexStdio bool) error
 			}
 		}
 		if _, err := ProviderFileEntries(proposed, provider, d.Address, d.Token, false); err != nil {
+			return err
+		}
+	}
+	if d.SupportsStdio("goose") {
+		if _, err := selectMCPServers(proposed, "goose", true, d.HTTP != nil, d.Address, d.Token); err != nil {
 			return err
 		}
 	}

@@ -157,3 +157,19 @@ func TestMCPBridgeTransportSelection(t *testing.T) {
 		t.Fatal("OpenCode accepted a stdio server")
 	}
 }
+
+func TestGooseMCPIsSessionOnly(t *testing.T) {
+	raw := []byte(`{"integrations_enabled":true,"mcp_servers":[{"id":"remote","transport":"http","url":"https://example.invalid","providers":["goose"]},{"id":"probe","transport":"stdio","command":"probe","providers":["goose"]}]}`)
+	d := &FileDelivery{ACPStdio: true, HTTP: OpenCapabilities(filepath.Join(t.TempDir(), "caps")), Address: "127.0.0.1:12345", Token: "fixture", Read: func() ([]byte, error) { return raw, nil }}
+	if d.Validate([]byte(`{}`), raw, false) == nil {
+		t.Fatal("accepted Goose on legacy host")
+	}
+	d.Goose = true
+	if err := d.Validate([]byte(`{}`), raw, false); err != nil {
+		t.Fatal(err)
+	}
+	servers, err := d.LaunchACP("goose", false)
+	if err != nil || len(servers.HTTP) != 1 || len(servers.Stdio) != 1 || d.Handles("goose") {
+		t.Fatal("invalid Goose MCP delivery")
+	}
+}

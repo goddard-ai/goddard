@@ -426,6 +426,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			defer proxy.Close()
 			integrationAddress, integrationToken = listener.Addr().String(), token
 			files = &integrations.FileDelivery{
+				Goose:    slices.Contains(capabilities.Capabilities, "goose-mcp-v1"),
 				Bridge:   slices.Contains(capabilities.Capabilities, "bridge-mcp-stdin-v1"),
 				ACPStdio: slices.Contains(capabilities.Capabilities, "acp-stdio-mcp-v1"),
 				Home:     home, Address: integrationAddress, Token: token, Read: readSettings,

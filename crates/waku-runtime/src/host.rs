@@ -745,6 +745,7 @@ impl RuntimeHost {
             "subagent-choices-v1".into(),
             "acp-stdio-mcp-v1".into(),
             "acp-http-mcp-v1".into(),
+            "goose-mcp-v1".into(),
             "bridge-mcp-stdin-v1".into(),
         ];
         // Earlier controllers check only the response capability. Make the

@@ -208,7 +208,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 			}
 			launch["bridgeMcp"] = opts.MCP
 		} else if opts.MCP.Configured() {
-			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi") {
+			if !oneOf(opts.Provider, "cursor", "devin", "droid", "fx", "grok", "kimi", "goose") {
 				return nil, errors.New("unsupported ACP integration delivery")
 			}
 			servers, err := opts.MCP.acpStdio()
@@ -503,6 +503,10 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	stream, err := owner.OpenStream(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if opts.Provider == "goose" && opts.MCP.Configured() && !stream.SupportsCapability("goose-mcp-v1") {
+		_ = stream.Close()
+		return nil, errors.New("Goose integrations require a newer runtime host")
 	}
 	bridgeMCP := oneOf(opts.Provider, "deepSeek", "openCode")
 	if bridgeMCP && opts.MCP.Configured() && !stream.SupportsCapability("bridge-mcp-stdin-v1") {
