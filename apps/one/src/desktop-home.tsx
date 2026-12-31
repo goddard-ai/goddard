@@ -315,14 +315,13 @@ import { createTaskNotifications } from './task-notifications.macos'
 import { readWorkspaceOverrides, saveWorkspaceEdit, type WorkspaceEdit } from './workspace-settings'
 import { readGitOverrides, saveGitOverride, type GitPreference } from './git-experiments'
 import { setGithubReferences } from './composer-work-items'
-import { GithubInboxProvider } from './github-inbox'
+import { GithubInboxProvider, GithubShortcuts } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import type { IssueTarget, CreatedIssue } from './github-new-issue'
 import { createProjectsViews } from './projects-views'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
 import { githubProjects, workflowProject, remoteGithubDestination, type GithubDestination } from './github-project-owner'
 import { projectsTarget } from './github-browser'
-import { useGitShortcuts } from './use-git-shortcuts'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
 import type { InboxDetail } from './github-inbox-detail-data'
 import { githubTaskPrompt, seedExistingGithubFixDraft, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
@@ -387,7 +386,7 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { inboxBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { githubBindings, terminalShortcutMatcher, terminalSwitchActions, isTerminalAccess, isTerminalSwitch, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopGitBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
@@ -7013,10 +7012,22 @@ function DesktopWorkspace() {
         terminalSwitch.current?.(terminalSwitchActions[action], terminalId, captureShortcutFocus(terminalId))
       return
     }
+    if (action === 'toggleProjects' && pageSwitcher.isOpen()) {
+      return pageSwitcher.cycle(projectVisitOrder(undefined, switchTasks, recentTaskIds()).keys())
+    }
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
     if (action === 'inbox') return toggleInbox(terminalId)
+    if (action === 'toggleProjects' || action === 'viewIssue') {
+      if (daemonSettings) return
+      if (action === 'viewIssue') {
+        if (lastIssue) viewCreatedIssue(lastIssue, terminalId)
+        return
+      }
+      if (browserProject) return pageSwitcher.cycle(projectVisitOrder(undefined, switchTasks, recentTaskIds()).keys())
+      return openProjects(terminalId)
+    }
     if (action === 'fps') return setFpsVisible(visible => !visible)
     if (action === 'sidebar') return toggleSidebar()
     if (fileFinderOpen || remoteFinderOpen) return
@@ -7392,6 +7403,15 @@ function DesktopWorkspace() {
     }))
   }
 
+  const browserProjects = useMemo(() => githubProjects(
+    allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
+  ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
+  const [lastIssue, setLastIssue] = useState<CreatedIssue>()
+  const githubShortcuts = useMemo(() => ({
+    inbox: desktopPreferences.githubInbox,
+    projects: desktopPreferences.projectsPage && browserProjects.length > 0,
+    issue: !!lastIssue,
+  }), [desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue])
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   // Never finish a Close chord on a different surface.
   useLayoutEffect(() => terminalKeys.current?.reset(), [
@@ -7406,7 +7426,7 @@ function DesktopWorkspace() {
     const git = desktopGitBindings()
     const canBindLand = shortcutCheckout && findClient && git.some(({ action }) => action === 'land-changes')
     const keys = terminalShortcutMatcher(
-      inboxBindings(desktopTerminalShortcuts(), desktopPreferences.githubInbox),
+      githubBindings(desktopTerminalShortcuts(), githubShortcuts),
       canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'),
     )
     terminalKeys.current = keys
@@ -7419,7 +7439,7 @@ function DesktopWorkspace() {
       stop?.()
       terminalKeys.current = null
     }
-  }, [desktopPreferences.githubInbox, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
+  }, [githubShortcuts, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -7617,9 +7637,6 @@ function DesktopWorkspace() {
   }
 
   const projectsViews = useMemo(createProjectsViews, [selectionScope])
-  const browserProjects = useMemo(() => githubProjects(
-    allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
-  ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
   const browserProject = useMemo(() => githubPage === 'projects'
     ? browserProjects.find(project => project.key === browserProjectId)
     : undefined, [githubPage, browserProjects, browserProjectId])
@@ -7667,7 +7684,6 @@ function DesktopWorkspace() {
     }
   }
   const [requestedIssue, setRequestedIssue] = useState<CreatedIssue>()
-  const [lastIssue, setLastIssue] = useState<CreatedIssue>()
   function issueTarget(project: (typeof browserProjects)[number], cwd = project.path): IssueTarget {
     const destination = project.remote ? remoteGithubDestination(project, remoteWorkspace?.catalogs) : localGithub
     return {
@@ -7709,7 +7725,7 @@ function DesktopWorkspace() {
       : desktopText(locale, 'issue.created')
     setTaskToast(({ version }) => ({ message, issue, version: version + 1, archive: false }))
   }
-  function viewCreatedIssue(issue: CreatedIssue) {
+  function viewCreatedIssue(issue: CreatedIssue, terminalId?: string) {
     setTaskToast(toast => toast.issue === issue ? { ...toast, message: '' } : toast)
     const project = issue.target.project
     if (!project || !issue.number || !desktopPreferences.projectsPage || !desktopPreferences.githubBrowser ||
@@ -7717,7 +7733,7 @@ function DesktopWorkspace() {
       NSWorkspace.shared.open(issue.url)
       return
     }
-    if (!githubPage) githubReturnFocus.current = captureShortcutFocus()
+    if (!githubPage) githubReturnFocus.current = captureShortcutFocus(terminalId)
     setSelectedTerminalId(null)
     setRequestedRun(undefined)
     setRequestedIssue(issue)
@@ -7732,12 +7748,11 @@ function DesktopWorkspace() {
     desktopPreferences.projectsPage && !daemonSettings ? browserProject : undefined,
     browserProjects, chooseBrowserProject,
   )
-  const projectsKeys = useGitShortcuts('', daemonScope)
   function toggleProjects() {
     if (githubPage === 'projects') return closeGithubPage()
     openProjects()
   }
-  function openProjects() {
+  function openProjects(terminalId?: string) {
     if (githubPage === 'projects') return
     if (!desktopPreferences.projectsPage || !browserProjects.length) return
     navigationVersion.current++
@@ -7747,37 +7762,13 @@ function DesktopWorkspace() {
       ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
       : focusedProjectId ?? viewedTask?.project_id
     setBrowserProjectId(projectsTarget(browserProjects, browserProjectId, recent.keys(), selected))
-    githubReturnFocus.current = captureShortcutFocus()
+    githubReturnFocus.current = captureShortcutFocus(terminalId)
     setSelectedTerminalId(null)
     setGithubPage('projects')
   }
   useEffect(() => {
     if (githubPage === 'projects' && (!desktopPreferences.projectsPage || !browserProject)) setGithubPage(null)
   }, [githubPage, desktopPreferences.projectsPage, browserProject])
-  useEffect(() => {
-    if (daemonSettings || commandPaletteOpen || (!lastIssue && (!desktopPreferences.projectsPage || !browserProjects.length))) return
-    const keyDown = (raw: Event) => {
-      const event = raw as KeyboardEvent
-      const action = projectsKeys.match(event, event.isComposing, false)
-      if (!action || (action === 'viewIssue' && !lastIssue) ||
-        (action === 'toggleProjects' && (!desktopPreferences.projectsPage || !browserProjects.length))) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (action === 'viewIssue' && lastIssue) viewCreatedIssue(lastIssue)
-      if (action === 'toggleProjects') {
-        if (browserProject) pageSwitcher.cycle(projectVisitOrder(undefined, switchTasks, recentTaskIds()).keys())
-        else openProjects()
-      }
-    }
-    document.addEventListener('keydown', keyDown)
-    document.addEventListener('focusout', projectsKeys.reset)
-    return () => {
-      document.removeEventListener('keydown', keyDown)
-      document.removeEventListener('focusout', projectsKeys.reset)
-    }
-  }, [projectsKeys, lastIssue, commandPaletteOpen, desktopPreferences.githubBrowser, desktopPreferences.projectsPage, browserProjects, browserProjectId, githubPage,
-    switchTasks, daemonSettings, focusedProjectId, viewedTask?.project_id, remoteRow, selectionScope])
-
   const [, refreshHistory] = useState(0)
   const remoteHistorySelection = remoteWorkspace?.catalogs.selection.state
   const navigationHistoryHost = remoteHistorySelection?.sessionId ? remoteHistorySelection.hostId : null
@@ -8088,6 +8079,7 @@ function DesktopWorkspace() {
     <ModelCommandHost.Provider value={modelCommand}>
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
+    <GithubShortcuts.Provider value={githubShortcuts}>
     <GithubInboxProvider
       tasks={inboxTasks}
       client={connectedClient}
@@ -10726,7 +10718,7 @@ function DesktopWorkspace() {
             created: issueCreated,
             notify: pushNotice,
           }}
-          onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? openProjects : undefined}
+          onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? () => openProjects(paletteTerminalId ?? undefined) : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
           onUndoArchive={archive.undo}
           terminalBindings={terminalKeys.current?.bindings}
@@ -10991,6 +10983,7 @@ function DesktopWorkspace() {
     </LandingFollowUpAction.Provider>
     </GitSuggestionAction.Provider>
     </GithubInboxProvider>
+    </GithubShortcuts.Provider>
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>
     </ModelCommandHost.Provider>

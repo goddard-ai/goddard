@@ -1,4 +1,4 @@
-import { inboxBindings } from './terminal-shortcuts'
+import { githubBindings } from './terminal-shortcuts'
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { expect, test } from 'bun:test'
 import {
@@ -442,6 +442,20 @@ test('disabled Inbox leaves a remapped Control-I available to the PTY', () => {
     command_id: 'app.inbox_page', operation: 'replace', sequence: [['ctrl', 'i']],
   }))
   const tab = { ...plain, key: 'i', ctrlKey: true }
-  expect(terminalGridMatcher(inboxBindings(bindings, false)).match(tab, false)).toBeNull()
-  expect(terminalGridMatcher(inboxBindings(bindings, true)).match(tab, false)).toBe('inbox')
+  expect(terminalGridMatcher(githubBindings(bindings, { inbox: false, projects: false, issue: false })).match(tab, false)).toBeNull()
+  expect(terminalGridMatcher(githubBindings(bindings, { inbox: true, projects: false, issue: false })).match(tab, false)).toBe('inbox')
+})
+
+test('Projects and the last created issue are independently available to each terminal', () => {
+  const projects = { ...find, key: 'P', shiftKey: true }
+  const issue = { ...find, key: 'ˆ', code: 'KeyI', altKey: true }
+  for (const docked of [true, false]) {
+    for (const enabled of [true, false]) {
+      const grid = terminalGridMatcher(githubBindings(terminalGridBindings(), {
+        projects: enabled, issue: !enabled, inbox: true,
+      }))
+      expect(grid.match(projects, false, docked)).toBe(enabled ? 'toggleProjects' : null)
+      expect(grid.match(issue, false, docked)).toBe(enabled ? null : 'viewIssue')
+    }
+  }
 })

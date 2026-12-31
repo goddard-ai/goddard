@@ -67,6 +67,8 @@ export type WorkspaceShortcut =
   | 'fps'
   | 'settings'
   | 'save'
+  | 'toggleProjects'
+  | 'viewIssue'
   | 'inbox'
   | 'sync-branch'
   | 'run-script'
@@ -89,6 +91,8 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'fps' ||
     action === 'settings' ||
     action === 'save' ||
+    action === 'toggleProjects' ||
+    action === 'viewIssue' ||
     action === 'inbox' ||
     action === 'sync-branch' ||
     action === 'run-script' ||
@@ -158,11 +162,23 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     ['secondary', 'shift', 'enter'],
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
+  add('toggleProjects', 'app.projects_page', ['secondary', 'shift', 'p'])
+  add('viewIssue', 'app.open_created_issue', ['secondary', 'alt', 'i'])
   return bindings
 }
 
-export function inboxBindings<T extends { action: string }>(bindings: T[], enabled: boolean) {
-  return enabled ? bindings : bindings.filter(({ action }) => action !== 'inbox')
+export type GithubShortcutScope = { inbox: boolean; projects: boolean; issue: boolean }
+
+export function githubBindings<T extends { action: string }>(
+  bindings: T[],
+  scope: GithubShortcutScope,
+) {
+  return bindings.filter(({ action }) => {
+    if (action === 'inbox') return scope.inbox
+    if (action === 'toggleProjects') return scope.projects
+    if (action === 'viewIssue') return scope.issue
+    return true
+  })
 }
 
 export function workspaceShortcutHint(

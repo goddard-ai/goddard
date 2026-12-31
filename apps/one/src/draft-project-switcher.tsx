@@ -260,6 +260,7 @@ export function usePageProjectSwitcher(
   useProjectKeys(active, update, finish, true)
   return {
     cycle,
+    isOpen: () => !!active.current,
     overlay: project && (
       <PageSwitcherOverlay
         active={active}

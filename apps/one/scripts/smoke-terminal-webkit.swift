@@ -338,14 +338,20 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         return 'The command shortcut reached the shell.';
                     const inbox = () => press('I', 'KeyI', {shiftKey: true});
                     if (!inbox()) return 'Disabled Inbox intercepted terminal input.';
-                    window.terminalEnableInbox(true);
+                    const projects = () => press('P', 'KeyP', {shiftKey: true});
+                    const issue = () => press('i', 'KeyI', {altKey: true});
+                    if (!projects() || !issue()) return 'Unavailable project commands intercepted input.';
+                    window.terminalGithubShortcuts({inbox:true, projects:true, issue:true});
+                    if (projects() || issue()) return 'Project command reached the standalone shell.';
                     if (inbox()) return 'Inbox shortcut reached the standalone shell.';
                     if (press('n', 'KeyN', {}) || press('n', 'KeyN', {repeat: true}) ||
                         press('N', 'KeyN', {shiftKey: true}) || press('o', 'KeyO', {}))
                         return 'A File shortcut reached the shell.';
                     window.terminalConfigureEscape(true, true, 0, true);
                     if (inbox()) return 'Inbox shortcut reached the docked shell.';
-                    window.terminalEnableInbox(false);
+                    if (projects() || issue()) return 'Project command reached the docked shell.';
+                    window.terminalGithubShortcuts({inbox:false, projects:false, issue:false});
+                    if (!projects() || !issue()) return 'Disabled project commands intercepted input.';
                     if (!inbox()) return 'Disabling Inbox did not release its shortcut.';
                     const control = {metaKey: false, ctrlKey: true};
                     const release = () => document.dispatchEvent(
@@ -500,7 +506,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["inbox", "newTask", "newTaskIn", "newProject", "inbox", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "close-docked", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["toggleProjects", "viewIssue", "inbox", "newTask", "newTaskIn", "newProject", "inbox", "toggleProjects", "viewIssue", "switch-forward", "switch-backward", "switch-last", "switch-confirm", "switch-forward", "switch-cancel", "latest-unseen", "park", "sidebar.2", "back", "next", "access-cycle", "access-up", "access-release", "access-cycle", "access-cancel", "environment-open", "modelPicker", "usage", "focusComposer", "close-docked", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

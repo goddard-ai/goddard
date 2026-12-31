@@ -60,11 +60,11 @@ test('terminal command-P reaches the finder without claiming shell control keys 
     isComposing: false,
   }
   expect(matcher.match(key, true)).toBe('finder')
+  expect(matcher.match({ ...key, shiftKey: true }, true)).toBe('toggleProjects')
   for (const change of [
     { ctrlKey: true },
     { metaKey: false },
     { altKey: true },
-    { shiftKey: true },
     { isComposing: true },
   ])
     expect(matcher.match({ ...key, ...change }, true)).toBeNull()

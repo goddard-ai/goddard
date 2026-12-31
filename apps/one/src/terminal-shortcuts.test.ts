@@ -413,3 +413,29 @@ test('Inbox hint and workspace dispatch honor the same binding and unbind', () =
   expect(terminalShortcutMatcher(disabled).match(toggle, false)).toBeNull()
   expect(workspaceShortcutHint(disabled, 'inbox')).toBeUndefined()
 })
+
+test('Projects and last issue global bindings support replacements, hints and unbinding', () => {
+  const projects = { ...cmd('p'), shiftKey: true }
+  const issue = { ...cmd('i'), altKey: true }
+  const defaults = terminalShortcutMatcher(terminalShortcuts())
+  expect(defaults.match(projects, false)).toBe('toggleProjects')
+  expect(defaults.match(issue, false)).toBe('viewIssue')
+  const keys = profile(
+    { command_id: 'app.projects_page', operation: 'replace', sequence: [['cmd', 'u'], ['cmd', 'p']] },
+    { command_id: 'workspace.focus_terminal', operation: 'unbind' },
+    { command_id: 'app.open_created_issue', operation: 'replace', sequence: [['cmd', 'j']] },
+  )
+  const custom = terminalShortcutMatcher(keys)
+  expect(custom.match(projects, false)).toBeNull()
+  expect(custom.match(issue, false)).toBeNull()
+  expect(custom.match(cmd('u'), false)).toBe('prefix')
+  expect(custom.match(cmd('p'), false)).toBe('toggleProjects')
+  expect(custom.match(cmd('j'), false)).toBe('viewIssue')
+  const conflict = terminalShortcutMatcher(profile({
+    command_id: 'app.open_created_issue', operation: 'replace', sequence: [['cmd', 'j']],
+  }))
+  expect(conflict.match(cmd('j'), false)).toBe('prefix')
+  expect(workspaceShortcutHint(keys, 'toggleProjects')).toContain('P')
+  const disabled = terminalShortcutMatcher(profile({ command_id: 'app.projects_page', operation: 'unbind' }))
+  expect(disabled.match(projects, false)).toBeNull()
+})

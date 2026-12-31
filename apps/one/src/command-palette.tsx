@@ -833,7 +833,7 @@ export function CommandPalette({
         add(
           'go-to-projects',
           desktopText(locale, 'command_palette.go_to_projects'),
-          undefined,
+          workspaceShortcutHint(terminalBindings, 'toggleProjects'),
           0,
           () => {
             onClose()

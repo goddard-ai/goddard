@@ -208,9 +208,7 @@ test('Git settings honors scoped chords, Option letters and unbinding', () => {
   expect(match({ ...cmd('Escape'), metaKey: false })).toBeNull()
 })
 
-test('Projects toggle, tab and filter bindings stay separate from Git settings', () => {
-  const global = gitShortcuts(gitShortcutProfile(''))
-  expect(global.match({ ...cmd('p'), shiftKey: true }, false, false)).toBe('toggleProjects')
+test('Projects tab and filter bindings stay separate from Git settings', () => {
   const data = profile({
     command_id: 'projects.focus_filter',
     context: 'ProjectsPage',
@@ -226,16 +224,6 @@ test('Projects toggle, tab and filter bindings stay separate from Git settings',
   expect(gitShortcuts(gitShortcutProfile('GitSettingsPage', data)).match(cmd('f'), false, true)).toBe(
     'focusFilter',
   )
-})
-
-test('last created issue uses the global Command Option I binding and respects replacement', () => {
-  const global = gitShortcuts(gitShortcutProfile(''))
-  expect(global.match({ ...cmd('i'), altKey: true }, false, false)).toBe('viewIssue')
-  const replacement = gitShortcuts(gitShortcutProfile('', profile({
-    command_id: 'app.open_created_issue', operation: 'replace', sequence: [['cmd', 'j']],
-  })))
-  expect(replacement.match(cmd('j'), false, false)).toBe('viewIssue')
-  expect(replacement.match({ ...cmd('i'), altKey: true }, false, false)).toBeNull()
 })
 
 test('a Git chord cannot outlive a socket or another operation on the reviewed checkout', () => {

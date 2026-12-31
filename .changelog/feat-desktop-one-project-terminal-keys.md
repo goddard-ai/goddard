@@ -1,0 +1,1 @@
+- Projects and the last created GitHub issue now open from focused terminals with the same keyboard shortcuts as the workspace.
