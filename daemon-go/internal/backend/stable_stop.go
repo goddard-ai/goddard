@@ -42,6 +42,7 @@ type stableStopRoute struct {
 type StableRuntimeBackend struct {
 	Maps                 *ProjectMaps
 	localPromptWake      chan localPromptWake
+	createAgentTask      *agentTaskCreator
 	SidebarBoss          *SidebarBoss
 	StopRemovedEmployees func(context.Context, []string)
 	IdleGate             *transport.IdleShutdownGate
@@ -234,6 +235,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return b.forkSessionResponse(ctx, request)
+	}
+	if kind == "agentCreateSession" {
+		return b.createChild(ctx, request, agent)
 	}
 	if kind == "agentProjectMap" {
 		return b.projectMap(ctx, request, agent)

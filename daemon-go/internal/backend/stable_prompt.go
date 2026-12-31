@@ -166,7 +166,7 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 	if b.Now != nil {
 		now = b.Now()
 	}
-	payload, err := json.Marshal(map[string]any{"message": parsed.prompt.Message, "turnId": parsed.prompt.TurnID, "messageId": parsed.prompt.MessageID, "sentByTask": nil, "hidden": parsed.prompt.Hidden, "reportTrigger": nil, "referenceContext": nil})
+	payload, err := json.Marshal(map[string]any{"message": parsed.prompt.Message, "turnId": parsed.prompt.TurnID, "messageId": parsed.prompt.MessageID, "sentByTask": parsed.prompt.SentByTask, "hidden": parsed.prompt.Hidden, "reportTrigger": nil, "referenceContext": nil})
 	if err != nil {
 		return nil, err
 	}
@@ -196,7 +196,7 @@ func (b *StableRuntimeBackend) handlePrompt(ctx context.Context, task, runtime s
 		}
 		delivery.Input = prefix + delivery.Input
 		receipt, submitErr = coordinator.SubmitBossChatPrompt(ctx, parsed.prompt, delivery, parsed.mode, parsed.configuration, prepared != nil, stopped, now, now*1000, notify, gate, authorize)
-	} else if prepared != nil {
+	} else if prepared != nil && parsed.prompt.SentByTask == nil {
 		configured, ok := route.owner.(stableConfiguredPrompter)
 		if !ok {
 			return nil, errors.New("stable configured prompt delivery is unavailable")

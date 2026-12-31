@@ -486,6 +486,26 @@ func testCandidate(t *testing.T, host string) {
 			}
 			send("21000000-0000-4000-8000-000000000010", map[string]any{"type": "cancel"}, recipient)
 			send("21000000-0000-4000-8000-000000000009", map[string]any{"type": "closeSession"}, recipient)
+			// This helper is connected only to the isolated Rust host and fake provider.
+			create := exec.CommandContext(ctx, helper, "create", "--project", projectDir, "--text", "assistant-answer", "--title", "Fixture child", "--output", "json")
+			create.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_REQUEST_ID=21000000-0000-4000-8000-000000000011", "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", task, "ingress.json")}
+			out, err := create.CombinedOutput()
+			var child struct {
+				ID string `json:"task_id"`
+			}
+			if err != nil || json.Unmarshal(out, &child) != nil || child.ID == "" {
+				t.Fatalf("agent create: %s %v", out, err)
+			}
+			replay := exec.CommandContext(ctx, helper, create.Args[1:]...)
+			replay.Env = create.Env
+			again, err := replay.CombinedOutput()
+			if err != nil || string(again) != string(out) {
+				t.Fatalf("create receipt replay changed: %s %v", again, err)
+			}
+			waitOutput(child.ID, "assistant done")
+			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sessions s JOIN messages m ON s.id=m.session_id WHERE s.id=? AND s.spawn_group_root=? AND s.title='Fixture child' AND s.provider='codex' AND s.model='fixture' AND json_extract(s.task_configuration,'$.configuration.options.mode')='ask' AND m.sent_by_task=? AND m.content='assistant-answer'`, child.ID, task, task).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("child did not inherit access, group or sender: count %d: %v", n, err)
+			}
 			runtime = previous
 		}
 		openCommand := map[string]any{

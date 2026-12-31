@@ -94,10 +94,14 @@ func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Contex
 		return err
 	}
 
-	return b.startSavedRuntime(ctx, run.SessionID, row, columns, resolve, run.Workspace != "existing")
+	binary, err := resolve(ctx, columns.Provider)
+	if err != nil {
+		return err
+	}
+	return b.startSavedRuntime(ctx, run.SessionID, row, columns, binary, run.Workspace != "existing")
 }
 
-func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, resolve func(context.Context, string) (string, error), newTask bool) error {
+func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, binary string, newTask bool) error {
 	var cwd string
 	projects, _ := b.Sessions.CatalogSnapshot()
 	for _, project := range projects {
@@ -114,10 +118,6 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 	if err := json.Unmarshal(row["runtime_mode"], &mode); err != nil {
 		return err
 	}
-	binary, err := resolve(ctx, columns.Provider)
-	if err != nil {
-		return err
-	}
 	runtime, err := runtimeUUID()
 	if err != nil {
 		return err
@@ -130,40 +130,14 @@ func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task strin
 }
 
 func (b *StableRuntimeBackend) prepareAutomationTask(ctx context.Context, run storage.ExistingAutomationRun) error {
-	if !filepath.IsAbs(run.ProjectPath) {
-		return errors.New("automation project path is unavailable")
+	now := uint64(time.Now().Unix())
+	project, register, err := b.resolveTaskProject(run.ProjectPath, now)
+	if err != nil {
+		return err
 	}
 	target, err := canonicalExisting(run.ProjectPath)
 	if err != nil {
 		return err
-	}
-	if err := validRepoCWD(target); err != nil {
-		return err
-	}
-	now := uint64(time.Now().Unix())
-	projects, _ := b.Sessions.CatalogSnapshot()
-	var project storage.Project
-	for _, candidate := range projects {
-		if candidate.FriendPeerID != nil || !filepath.IsAbs(candidate.Path) {
-			continue
-		}
-		path, err := canonicalExisting(candidate.Path)
-		if err == nil && path == target {
-			project = candidate
-			break
-		}
-	}
-	register := project.ID == ""
-	if register {
-		id, err := runtimeUUID()
-		if err != nil {
-			return err
-		}
-		name := filepath.Base(target)
-		if name == string(filepath.Separator) || name == "." {
-			name = "Project"
-		}
-		project = storage.Project{ID: id, Path: target, Name: name, CreatedAt: now}
 	}
 	var workspace *string
 	var worktreePath string
@@ -350,4 +324,42 @@ func (b AutomationReads) DispatchDue(ctx context.Context, now time.Time) error {
 		}
 	}
 	return result
+}
+
+func (b *StableRuntimeBackend) resolveTaskProject(path string, now uint64) (storage.Project, bool, error) {
+	if !filepath.IsAbs(path) {
+		return storage.Project{}, false, errors.New("automation project path is unavailable")
+	}
+	target, err := canonicalExisting(path)
+	if err != nil {
+		return storage.Project{}, false, err
+	}
+	if err := validRepoCWD(target); err != nil {
+		return storage.Project{}, false, err
+	}
+	projects, _ := b.Sessions.CatalogSnapshot()
+	var project storage.Project
+	for _, candidate := range projects {
+		if candidate.FriendPeerID != nil || !filepath.IsAbs(candidate.Path) {
+			continue
+		}
+		path, err := canonicalExisting(candidate.Path)
+		if err == nil && path == target {
+			project = candidate
+			break
+		}
+	}
+	register := project.ID == ""
+	if register {
+		id, err := runtimeUUID()
+		if err != nil {
+			return storage.Project{}, false, err
+		}
+		name := filepath.Base(target)
+		if name == string(filepath.Separator) || name == "." {
+			name = "Project"
+		}
+		project = storage.Project{ID: id, Path: target, Name: name, CreatedAt: now}
+	}
+	return project, register, nil
 }

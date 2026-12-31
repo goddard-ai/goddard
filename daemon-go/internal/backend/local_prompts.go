@@ -19,6 +19,7 @@ func (b *StableRuntimeBackend) ConfigureLocalPrompts(manager *storage.StableRunt
 		return err
 	}
 	if b.Start != nil && b.ResolveForkBinary != nil {
+		b.createAgentTask = &agentTaskCreator{gate, settings}
 		b.localPromptWake = make(chan localPromptWake, 32)
 	}
 	return manager.ConfigureExperimentalAgentPromptIngress(&storage.ExperimentalAgentPromptIngressConfig{
@@ -140,5 +141,9 @@ func (b *StableRuntimeBackend) startLocalPrompt(ctx context.Context, wake localP
 	if !storage.HasLocalPrompt(row, wake.source, wake.message) {
 		return nil
 	}
-	return b.startSavedRuntime(ctx, task, row, columns, b.ResolveForkBinary, false)
+	binary, err := b.ResolveForkBinary(ctx, columns.Provider)
+	if err != nil {
+		return err
+	}
+	return b.startSavedRuntime(ctx, task, row, columns, binary, false)
 }

@@ -72,8 +72,8 @@ func readStableIngressReceipt(ctx context.Context, db *sql.DB, taskID string, se
 		}
 		boundAdmission = err == nil
 	}
-	if isDeferredAgentRename(request) && !boundAdmission {
-		return ingressOutcome("uncertain", "rename admission identity is unavailable"), true, nil
+	if (isDeferredAgentRename(request) || isDeferredAgentCreate(request)) && !boundAdmission {
+		return ingressOutcome("uncertain", "deferred admission identity is unavailable"), true, nil
 	}
 	var hasHosts, boundHost bool
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='go_stable_ask_hosts')`).Scan(&hasHosts); err != nil {
@@ -95,8 +95,8 @@ func readStableIngressReceipt(ctx context.Context, db *sql.DB, taskID string, se
 			}
 		}
 	}
-	if isDeferredAgentRename(request) && len(host) != 0 && !boundHost {
-		return ingressOutcome("uncertain", "rename ingress host identity is unavailable"), true, nil
+	if (isDeferredAgentRename(request) || isDeferredAgentCreate(request)) && len(host) != 0 && !boundHost {
+		return ingressOutcome("uncertain", "deferred ingress host identity is unavailable"), true, nil
 	}
 	if !validIngressOutcome(json.RawMessage(outcome)) {
 		return ingressOutcome("uncertain", "a recorded receipt could not be decoded"), true, nil
@@ -162,8 +162,8 @@ func reserveStableIngress(ctx context.Context, db *sql.DB, taskID string, sessio
 		}
 		return false, outcome
 	}
-	if isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request) {
-		// These legacy-named tables bind the identity of deferred card
+	if isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request) || isDeferredAgentCreate(request) {
+		// These legacy-named tables bind the identity of deferred
 		// commands. Admission alone proves neither publication nor an answer.
 		_, err = tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS go_stable_ask_admissions (request_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, runtime_session_id TEXT NOT NULL, generation INTEGER NOT NULL, grant_id TEXT NOT NULL, class TEXT NOT NULL, subject_json TEXT NOT NULL, deadline_ms TEXT NOT NULL)`)
 		if err == nil {
@@ -232,7 +232,7 @@ func completeStableIngress(ctx context.Context, db *sql.DB, taskID string, sessi
 	}
 	query := `UPDATE stable_runtime_receipts SET outcome = ? WHERE request_id = ? AND session_id = ? AND generation = ? AND class = ? AND outcome = ?`
 	args := []any{string(outcome), requestID, task, int64(session.Generation), request.Class, string(stableIngressPending)}
-	if request.DeferredExecution && (isDeferredAgentAsk(request) || isDeferredAgentArchive(request)) {
+	if request.DeferredExecution && (isDeferredAgentAsk(request) || isDeferredAgentArchive(request) || isDeferredAgentCreate(request)) {
 		if request.DeferredOwnerEpoch == 0 {
 			return append(json.RawMessage(nil), stableIngressPending...)
 		}

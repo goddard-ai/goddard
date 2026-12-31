@@ -381,6 +381,13 @@ func isDeferredAgentArchive(request runtimeipc.ForwardedRequest) bool {
 	return json.Unmarshal(request.Subject, &cmd) == nil && cmd.Type == "agentProposeArchive"
 }
 
+// Starting a child task re-enters the runtime controller. Reserve the
+// forwarded request first, then execute outside WithIngressControl.
+func isDeferredAgentCreate(request runtimeipc.ForwardedRequest) bool {
+	var cmd struct{ Type string }
+	return json.Unmarshal(request.Subject, &cmd) == nil && cmd.Type == "agentCreateSession"
+}
+
 func isDeferredAgentRename(request runtimeipc.ForwardedRequest) bool {
 	var command struct {
 		Type string `json:"type"`
@@ -475,7 +482,7 @@ func serviceCertifiedIngress(ctx context.Context, controller *runtimeipc.SharedC
 			if controller.DeferredIngressActive(request.RequestID) {
 				return nil
 			}
-			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request)) {
+			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request) || isDeferredAgentCreate(request)) {
 				return startDeferredAgentIngress(ctx, controller, service, db, route.legacy(), now, epoch, request, deferred)
 			}
 			if len(promptHandlers) == 1 && promptHandlers[0] != nil && isAgentPromptIngress(request) {

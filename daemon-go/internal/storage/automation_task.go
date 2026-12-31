@@ -1,15 +1,35 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 )
 
 // CreateAutomationTask installs an ordinary task shell before provider launch.
 // The caller owns the task lifecycle gate.
 func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAutomationRun, project Project, register bool, workspace *string, now uint64) error {
+	return s.createLocalTask(ctx, run.SessionID, run.Provider, run.Model, run.Name, project, register, workspace, now, nil)
+}
+
+// AgentChild binds the sender posture read during selection to the same
+// durable request and source route when the child is inserted.
+type AgentChild struct {
+	FirstPrompt                                      SubmittedPrompt
+	ID, Provider, Model, Title, Sender, Mode, Effort string
+	Parent                                           map[string]json.RawMessage
+	Authorize                                        func(context.Context, *sql.Conn, string, string) error
+}
+
+func (s *LiveSessions) CreateAgentChild(ctx context.Context, child AgentChild, project Project, register bool, now uint64) error {
+	return s.createLocalTask(ctx, child.ID, child.Provider, child.Model, child.Title, project, register, nil, now, &child)
+}
+
+func (s *LiveSessions) createLocalTask(ctx context.Context, id, provider, selectedModel, title string, project Project, register bool, workspace *string, now uint64, child *AgentChild) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	conn, err := s.db.Conn(ctx)
@@ -21,6 +41,39 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 		return err
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	mode := "ask"
+	var root, effort *string
+	if child != nil {
+		a, ok := runtimeipc.IngressAuthorityFromContext(ctx)
+		if !ok || !isDeferredAgentCreate(a.Request) || child.Authorize == nil {
+			return errors.New("agent creation authority unavailable")
+		}
+		if err := verifyPermissionOwner(ctx, conn, a, child.Sender); err != nil {
+			return err
+		}
+		s.mu.Lock()
+		parent := s.sessions[child.Sender]
+		valid := parent != nil && sessionDetailLoaded(parent) && !metadataBool(parent, "boss_managed") && !metadataBool(parent, "quarantined") && !metadataBool(parent, "incognito") && !metadataBool(parent, "sandboxed")
+		for _, key := range []string{"runtime_mode", "environment", "sandboxed", "provider", "model", "reasoning_effort", "service_tier", "context_window", "spawn_group_root"} {
+			if !bytes.Equal(parent[key], child.Parent[key]) {
+				valid = false
+			}
+		}
+		mode = metadataString(parent, "runtime_mode")
+		environment := metadataString(parent, "environment")
+		group := metadataString(parent, "spawn_group_root")
+		s.mu.Unlock()
+		if !valid || mode != child.Mode || (environment != "" && environment != "local") {
+			return errors.New("agent sender posture changed or is unsupported")
+		}
+		if group == "" {
+			group = child.Sender
+		}
+		root = &group
+		if child.Effort != "" {
+			effort = &child.Effort
+		}
+	}
 	inserted := false
 	if register {
 		// Another automation or desktop save may already have registered
@@ -51,21 +104,26 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 		}
 	}
 	var model *string
-	if run.Model != "" {
-		model = &run.Model
+	if selectedModel != "" {
+		model = &selectedModel
 	}
-	config, err := json.Marshal(map[string]any{"type": "configuration", "configuration": map[string]any{
-		"provider": run.Provider, "options": map[string]any{"mode": "ask", "model": model},
-	}, "auto_route": false})
+	options := map[string]any{"mode": mode, "model": model}
+	if effort != nil {
+		options["reasoningEffort"] = *effort
+	}
+	config, err := json.Marshal(map[string]any{"type": "configuration", "configuration": map[string]any{"provider": provider, "options": options}, "auto_route": false})
 	if err != nil {
 		return err
 	}
 	configText := string(config)
-	columns := SessionColumns{ID: run.SessionID, ProjectID: project.ID, Title: run.Name, Provider: run.Provider, Model: model,
-		Status: "idle", CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText, Workspace: workspace}
+	columns := SessionColumns{ID: id, ProjectID: project.ID, Title: title, Provider: provider, Model: model,
+		Status: "idle", CreatedAt: now, UpdatedAt: now, TaskConfiguration: &configText, Workspace: workspace, SpawnGroupRoot: root, ReasoningEffort: effort}
 	shell, err := ProjectSession(columns)
 	if err != nil {
 		return err
+	}
+	if child != nil {
+		shell["runtime_mode"] = mode
 	}
 	delete(shell, "detail_loaded")
 	raw, err := json.Marshal(shell)
@@ -76,12 +134,26 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return err
 	}
+	if child != nil {
+		if child.FirstPrompt.SentByTask == nil || *child.FirstPrompt.SentByTask != child.Sender {
+			return errors.New("missing agent task sender")
+		}
+		columns, snapshot, err = projectPromptSubmission(columns, snapshot, child.FirstPrompt, now, now*1000)
+		if err != nil {
+			return err
+		}
+	}
 	prepared, err := PrepareIndexedNewSessionWrite(columns, snapshot)
 	if err != nil {
 		return err
 	}
 	if err := prepared.Write(ctx, conn); err != nil {
 		return err
+	}
+	if child != nil {
+		if err := child.Authorize(ctx, conn, child.Sender, id); err != nil {
+			return err
+		}
 	}
 	if _, err := conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
@@ -94,5 +166,5 @@ func (s *LiveSessions) CreateAutomationTask(ctx context.Context, run ExistingAut
 		s.projects = append(s.projects, cloneProject(project))
 		s.mu.Unlock()
 	}
-	return s.publishCommittedSessionLocked(context.WithoutCancel(ctx), run.SessionID, false)
+	return s.publishCommittedSessionLocked(context.WithoutCancel(ctx), id, false)
 }
