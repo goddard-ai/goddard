@@ -62,3 +62,11 @@ test('preview cannot advertise an older macOS than its client or libraries suppo
   )
   expect(() => checkMacOSMinimum('One', build, '')).toThrow('LSMinimumSystemVersion')
 })
+
+test('a matching plist and client cannot silently drop macOS 26.0 support', () => {
+  for (const target of ['26.0.1', '26.1', '27.0']) {
+    const build = `platform MACOS\nminos ${target}\n`
+    expect(() => checkMacOSMinimum('One', build, target)).toThrow('must still run on macOS 26.0')
+  }
+  expect(() => checkMacOSMinimum('One', 'platform MACOS\nminos 13.0', '13.0')).not.toThrow()
+})

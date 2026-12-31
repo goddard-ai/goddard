@@ -55,4 +55,8 @@ export function checkMacOSMinimum(executable: string, build: string, declared: s
     throw new Error(
       `${executable} requires macOS ${minimum}, but the preview declares ${declared}.`,
     )
+  // A toolchain upgrade can raise the plist and every binary together.
+  // Keep the oldest system promised in the preview installation instructions.
+  if (Bun.semver.order(version(declared), '26.0.0') > 0)
+    throw new Error(`The preview declares macOS ${declared} and must still run on macOS 26.0.`)
 }
