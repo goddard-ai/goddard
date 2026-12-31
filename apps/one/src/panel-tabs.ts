@@ -2,7 +2,7 @@ import type { Submission } from './boss-commits'
 import { workId, type WorkItem } from './background-work'
 import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
-import type { CustomCommandIcon, MessageAttachment, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommandIcon, MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
 import type { FileEditorScope } from './git-file-editors'
 import type { GitFileTarget } from './git-file-content'
@@ -31,6 +31,7 @@ export type PanelTab = {
   file?: { owner: string; target: GitFileTarget }
 } & (
   | { kind: 'employeeFile'; checkout: string; editor: FileEditorScope; file: { owner: string; target: GitFileTarget } }
+  | { kind: 'sideChat'; initial?: AgentSession; opening?: {version: number}; taskId: string; parent: Pick<AgentSession, 'id' | 'project_id' | 'incognito'>; daemon: string; visit: string; focus: boolean; messageId?: string }
   | { kind: 'employee'; taskId: string; messageId?: string; visit: string }
   | { kind: 'bossGoals' }
   | { kind: 'bossResources' }

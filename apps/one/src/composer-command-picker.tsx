@@ -46,6 +46,7 @@ export function useCommandPicker(
   accept: (command: SlashCommand, replacement: { text: string; cursor: number }) => void,
   role?: import('./managed-chats').ChatRole,
   offerCounsel = false,
+  sideChat = false,
 ) {
   const locale = useContext(DesktopLanguage)
   const [focused, setFocused] = useState(false)
@@ -106,8 +107,8 @@ export function useCommandPicker(
     [role, discovered, locale, offerCounsel],
   )
   const matches = useMemo(
-    () => (trigger ? commandMatches(commands ?? [], trigger.query, !!target?.draft) : []),
-    [commands, trigger?.query, target?.draft],
+    () => (trigger ? commandMatches(commands ?? [], trigger.query, !!target?.draft, sideChat) : []),
+    [commands, trigger?.query, target?.draft, sideChat],
   )
   const index = Math.min(highlight, Math.max(0, matches.length - 1))
   const visible = !!trigger && !dismissed && (!commands || !!matches.length)

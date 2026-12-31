@@ -1,0 +1,1 @@
+- Open a separate conversation alongside a task with `/side` in One, optionally including its first prompt.

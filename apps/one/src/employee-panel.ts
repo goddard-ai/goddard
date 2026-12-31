@@ -16,6 +16,7 @@ type Session = Pick<
   | 'title'
 >
 export type EmployeeTab = Extract<PanelTab, { kind: 'employee' }>
+export type ChatPanelTab = Extract<PanelTab, { kind: 'employee' | 'sideChat' }>
 export function employeePanelTarget(
   enabled: boolean,
   panels: BossPanels | null,
@@ -62,7 +63,7 @@ export function employeePanelTarget(
 // A second visit can carry a new transcript match. Keep the tab in place.
 export function openEmployeeTab(
   state: PanelTabs,
-  tab: Extract<PanelTab, { kind: 'employee' | 'employeeFile' }>,
+  tab: Extract<PanelTab, { kind: 'employee' | 'employeeFile' | 'sideChat' }>,
 ): PanelTabs {
   const index = state.tabs.findIndex((item) => item.scope === tab.scope && item.id === tab.id)
   const tabs = state.tabs.slice()
@@ -72,13 +73,13 @@ export function openEmployeeTab(
 }
 
 // A tab belongs to one Boss connection. Closing or replacing it releases its reading position.
-const positions = new WeakMap<EmployeeTab, TranscriptPosition>()
+const positions = new WeakMap<ChatPanelTab, TranscriptPosition>()
 
-export function saveEmployeePosition(tab: EmployeeTab, position: TranscriptPosition) {
+export function saveEmployeePosition(tab: ChatPanelTab, position: TranscriptPosition) {
   positions.set(tab, position)
 }
 
-export function employeeLanding(tab: EmployeeTab, status?: AgentSession['status']) {
+export function employeeLanding(tab: ChatPanelTab, status?: AgentSession['status']) {
   const position = positions.get(tab)
   if (!position) return { match: tab.messageId }
   return { position: resumeAtLiveTail(position, status) ? undefined : position }

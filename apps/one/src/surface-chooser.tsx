@@ -136,7 +136,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                 aria-label={accessibleLabel}
                 onClick={() => actions.select(tab)}
               >
-                {tab.kind === 'employee' ? appearanceIcons.employeeChat(13) : tab.kind === 'terminal' && tab.commandIcon && commandIcons[tab.commandIcon] ? (
+                {tab.kind === 'employee' || tab.kind === 'sideChat' ? appearanceIcons.employeeChat(13) : tab.kind === 'terminal' && tab.commandIcon && commandIcons[tab.commandIcon] ? (
                   commandIcons[tab.commandIcon](13)
                 ) : tab.kind === 'plan' || tab.kind === 'planFile' ? (
                   <FileTypeIcon name={tab.path} size={13} />

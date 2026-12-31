@@ -115,6 +115,7 @@ function assertPromptTarget(selected: AgentSession, task: AgentSession, prepared
     matchesMaterializedWorktree(currentWorkspace, prepared.materializedWorktree.workspace)
   if (
     task.id !== selected.id ||
+    (task.side_chat_of ?? null) !== (selected.side_chat_of ?? null) ||
     task.project_id !== selected.project_id ||
     !!task.incognito !== !!selected.incognito ||
     (expectedWorkspace.kind !== currentWorkspace.kind && !samePreparedWorktree) ||

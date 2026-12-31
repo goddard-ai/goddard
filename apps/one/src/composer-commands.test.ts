@@ -92,3 +92,16 @@ test('managed commands replace provider names and need no project discovery', ()
   expect(reported[0]!.scope).toBe('Builtin')
   expect(insertCommand('/cl', { start: 0, end: 3, query: 'cl' }, 'clear').text).toBe('/clear ')
 })
+
+test('side chat command menus exclude commands reserved for the main composer', () => {
+  const commands = ['side', 'incognito', 'land', 'resume', 'goal', 'compact', 'rename', 'fast'].map(
+    builtin,
+  )
+  expect(commandMatches(commands, '', true, true).map((item) => item.name)).toEqual([
+    'goal',
+    'compact',
+    'rename',
+    'fast',
+  ])
+  expect(commandMatches(commands, '', true)).toEqual(commands)
+})

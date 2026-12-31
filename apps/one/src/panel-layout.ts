@@ -20,7 +20,7 @@ export function panelTaskEligible(task: {
   return !task.incognito && !task.boss_managed && !task.friend_peer_id && task.archived_at == null
 }
 
-type Entry = 'files' | 'diff' | { terminal: string } | { document: GitFileTarget }
+type Entry = 'files' | 'diff' | { side_chat: string } | { terminal: string } | { document: GitFileTarget }
 type Layout = {
   visible: boolean
   git_panel_open: boolean
@@ -92,6 +92,12 @@ export function encodePanelLayout(
       tab.kind === 'plan'
     )
       continue
+    if (tab.kind === 'sideChat') {
+      if (tab.parent.id !== owner.task || tab.parent.incognito) continue
+      if (tab.id === selected) layout.active_surface = layout.surfaces.length
+      layout.surfaces.push({ side_chat: tab.taskId })
+      continue
+    }
     if (tab.document) {
       if (tab.file?.owner !== panelFileOwner(owner.treeScope, owner.task, owner.cwd, false))
         continue
@@ -126,6 +132,7 @@ export function readPanelLayout(
   legacy: Record<string, unknown> | undefined,
   terminalId: (id: string, legacy: boolean) => string | undefined,
   gitEnabled: boolean,
+  restoreSideChat?: (id: string) => Extract<PanelTab, { kind: 'sideChat' }> | undefined,
 ): Restored | null {
   const raw = storage.getItem(panelLayoutKey(owner))
   const value: unknown =
@@ -164,6 +171,11 @@ export function readPanelLayout(
         source === 'committed'
       )
         tab.reviewSource = source
+    } else if (record(item) && typeof item.side_chat === 'string') {
+      const child = restoreSideChat?.(item.side_chat)
+      if (!child || child.parent.id !== owner.task || child.parent.incognito ||
+        child.taskId !== item.side_chat || child.scope !== scope) continue
+      tab = child
     } else if (record(item) && typeof item.terminal === 'string') {
       const id = terminalId(item.terminal, raw === null)
       if (!id || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) continue

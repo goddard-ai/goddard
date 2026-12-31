@@ -5729,6 +5729,11 @@
     "ja": "タスク",
     "zh-CN": "任务"
   },
+  "right_panel.side_chat": {
+    "en": "Side chat",
+    "ja": "サイドチャット",
+    "zh-CN": "侧聊"
+  },
   "right_panel.side_chat_unavailable": {
     "en": "Side chat unavailable",
     "ja": "サイドチャットを利用できません",
@@ -5738,6 +5743,26 @@
     "en": "The chat was deleted with its parent task or closed from this tab",
     "ja": "チャットは親タスクとともに削除されたか、このタブから閉じられました",
     "zh-CN": "该聊天已随其父任务删除，或已在此标签页中关闭"
+  },
+  "side_chat.no_task": {
+    "en": "No task to side chat with",
+    "ja": "サイドチャットするタスクがありません",
+    "zh-CN": "没有可进行侧聊的任务"
+  },
+  "side_chat.no_nesting": {
+    "en": "Side chats cannot spawn their own side chats",
+    "ja": "サイドチャットは独自のサイドチャットを作れません",
+    "zh-CN": "侧聊不能再派生侧聊"
+  },
+  "side_chat.command_unavailable": {
+    "en": "That command isn't available in a side chat",
+    "ja": "そのコマンドはサイドチャットでは使えません",
+    "zh-CN": "该命令在侧聊中不可用"
+  },
+  "side_chat.placeholder": {
+    "en": "Message the side chat…",
+    "ja": "サイドチャットにメッセージ…",
+    "zh-CN": "给侧聊发消息…"
   },
   "terminal.localhost_detected": {
     "en": "%{url} is live",

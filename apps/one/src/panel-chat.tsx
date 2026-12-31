@@ -24,14 +24,16 @@ import { TranscriptView } from './transcript-view'
 import { transcriptLanding } from './transcript-landing'
 import { TranscriptAnnotationOffer } from './annotation-offer'
 import type { EmployeeCheckout } from './employee-workspace'
+import { sendSidePrompt } from './side-chat'
+import { saveModelSettings } from './model-settings'
 import { Composer } from './composer'
 import type { EmployeeRoute } from './employee-route'
-import { employeeLanding, saveEmployeePosition, type EmployeeTab } from './employee-panel'
+import { employeeLanding, saveEmployeePosition, type ChatPanelTab } from './employee-panel'
 import { useEmployeePreviews } from './employee-preview'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { stopOwnedTask } from './stop-recovering-task'
 import panel from './pasted-text-attachment.style'
-import styles from './employee-chat-panel.style'
+import styles from './panel-chat.style'
 
 type Props = Pick<
   ComponentProps<typeof Composer>,
@@ -47,15 +49,18 @@ type Props = Pick<
   watchQueue(id: string): RemoteQueue | null
   referencePath?: string
   checkout: EmployeeCheckout
-  tab: EmployeeTab
+  tab: ChatPanelTab
   client: WakuClient
   task?: AgentSession
   route?: EmployeeRoute
+  notify: (message: string) => void
+  refresh: () => void
+  readyQueue(id: string): Promise<RemoteQueue | null>
   current(): boolean
   onLinkPress(target: string, resolved?: boolean): void
 }
 
-export function EmployeeChatPanel({
+export function PanelChat({
   tab,
   checkout,
   referencePath,
@@ -64,6 +69,9 @@ export function EmployeeChatPanel({
   client,
   task,
   route,
+  readyQueue,
+  notify,
+  refresh,
   current,
   onLinkPress,
   ...composer
@@ -136,7 +144,11 @@ export function EmployeeChatPanel({
   const employeeRows = useEmployeePreviews(client, id, live?.session)
   const body = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<string | null>(null)
-  const [focus, setFocus] = useState(1)
+  const [focus, setFocus] = useState<number | undefined>(
+    tab.kind === 'sideChat' && !tab.focus ? undefined : 1,
+  )
+  const side = tab.kind === 'sideChat'
+  const canCompose = !!route || side
   const [queue, setQueue] = useState<RemoteQueue | null>(null)
   const [, changed] = useState(0)
   const watch = useRef(watchQueue)
@@ -164,7 +176,7 @@ export function EmployeeChatPanel({
       : void saved.retry(client)
   return (
     <DesktopSidePanel
-      data-employee-chat-panel=""
+      data-chat-panel=""
       surface="employee"
       aria-label={tab.label}
       className={panel.panel}
@@ -196,12 +208,12 @@ export function EmployeeChatPanel({
               removablePreviews={new Set(queue?.queues[task.id]?.map((message) => message.id))}
               onRemovePreview={queue ? (id) => queue.remove(task.id, id) : undefined}
               onComposeMessage={
-                route && !archived
+                canCompose && !archived
                   ? (text) => {
-                      if (!route.current()) return
+                      if (!current() || (route && !route.current())) return
                       composer.store.edit(task, text)
                       void composer.store.save(task).catch(() => {})
-                      setFocus((n) => n + 1)
+                      setFocus((n) => (n ?? 0) + 1)
                     }
                   : undefined
               }
@@ -283,37 +295,58 @@ export function EmployeeChatPanel({
               queue={queue}
               drafts={composer.store}
               boss={false}
-              employee
+              employee={!!route}
               live={live?.session}
               saved={data}
               transcriptMessageIds={visibleIds}
               canSteer={active.supportsSteer}
               focus={() => {
-                if (current()) setFocus((n) => n + 1)
+                if (current()) setFocus((n) => (n ?? 0) + 1)
               }}
             />
           )}
-          {route && (
+          {canCompose && (
             <TranscriptAnnotationOffer
               owner={body}
               store={composer.store}
               task={task}
               current={current}
-              focus={() => setFocus((n) => n + 1)}
+              focus={() => setFocus((n) => (n ?? 0) + 1)}
               fail={setAnnotationError}
             />
           )}
           {annotationError && <div role="alert">{annotationError}</div>}
-          {route && (
+          {canCompose && (
             <Composer
               {...composer}
               client={client}
               task={task}
-              compact={null}
-              employeeRoute={{ ...route, supportsSteer: active.supportsSteer }}
+              compact={
+                side && referencePath
+                  ? {
+                      client,
+                      task,
+                      cwd: referencePath,
+                      draft: false,
+                      current,
+                      notify,
+                      remote: checkout.remote,
+                      observe: (session) => runtime.open(client, session),
+                      goalChanged: queue?.observeGoal,
+                      saveModelOptions: async (next) => {
+                        if (!current()) throw new Error('The side chat changed.')
+                        await saveModelSettings(client, next, task)
+                        refresh()
+                      },
+                    }
+                  : null
+              }
+              goalState={side ? task.thread_goal : undefined}
+              employeeRoute={route && { ...route, supportsSteer: active.supportsSteer }}
+              openingSidePrompt={tab.kind === 'sideChat' ? tab.opening : undefined}
               usageLive={live}
               savedTranscript={data}
-              employeePanel={checkout}
+              panelCheckout={checkout}
               focusRequest={focus}
               escapeBlocked={!!(input || permission || request)}
               pick={(valid) => pickMacAttachments(client, () => current() && valid())}
@@ -324,10 +357,30 @@ export function EmployeeChatPanel({
                   current,
                   runtime.runtimeId ? runtime.work : null,
                 )
-                if (current()) route.refresh()
+                if (current()) refresh()
               }}
-              send={async () => {
-                throw new Error('The employee conversation changed.')
+              send={async (selected, text, attachments, steer, annotations, source) => {
+                if (!side) throw new Error('The employee conversation changed.')
+                const receipt = await sendSidePrompt(
+                  client,
+                  tab,
+                  selected,
+                  text,
+                  attachments,
+                  steer,
+                  annotations,
+                  source === 'continue',
+                  {
+                    current,
+                    queue: readyQueue,
+                    record: composer.store.recordDirectPrompt,
+                    observe: async () => {
+                      if (current()) await runtime.open(client, selected)
+                    },
+                  },
+                )
+                refresh()
+                return receipt
               }}
             />
           )}

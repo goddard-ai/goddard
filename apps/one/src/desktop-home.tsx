@@ -1,5 +1,6 @@
+import { closeSideChat, createSideChat, ownsSideChat, sideChatTab, syncSideChats, type SideChatTab } from './side-chat'
 import { employeeDocument, employeeFileLink, employeeFileOwner, openEmployeeDocument, retainEmployeeDocuments } from './employee-files'
-import { EmployeeChatPanel } from './employee-chat-panel'
+import { PanelChat } from './panel-chat'
 import { employeePanelTarget, openEmployeeTab, retainEmployeeTabs, type EmployeeTab } from './employee-panel'
 import { isTerminalPicker, terminalPicker } from './terminal-picker'
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
@@ -1091,7 +1092,7 @@ function DesktopWorkspace() {
   function setMode(next: TaskPanel | null | undefined) {
     setPanelModes(current => ({ ...current, [panelScope]: next }))
   }
-  function revealEmployee(tab: EmployeeTab) {
+  function revealEmployee(tab: EmployeeTab | SideChatTab) {
     setProjectFile(null)
     setPanelTabs(current => openEmployeeTab(current, tab))
     setPanelModes(current => ({ ...current, [tab.scope]: undefined }))
@@ -2663,7 +2664,21 @@ function DesktopWorkspace() {
     const { selection } = catalogs
     const host = chatHosts.find(row => row.hostId === target.hostId && row.identity === target.identity)
     const catalog = catalogs.hosts[target.hostId]?.catalog
-    const employee = host && ownsChatHost(remoteWorkspace.remotes, host) && catalog && 'type' in catalog
+    const sessions = catalog && 'type' in catalog ? catalog.sessions : []
+    const child = sessions.find(row => row.id === target.sessionId && row.side_chat_of)
+    let side: SideChatTab | undefined
+    if (child) {
+      const parent = sessions.find(row => row.id === child.side_chat_of)
+      if (!parent || parent.archived_at != null || parent.side_chat_of || !ownsSideChat(parent, child) ||
+        remoteWorkspace.remotes.identityFor(target.hostId) !== target.identity) return Promise.resolve(false)
+      const daemon = remoteFinderEditorOwner(target.identity)
+      const boss = host && bossPanelOwner(host.chats.state.panels, parent.id, host.rows, sessions)
+      const scope = boss?.scope ?? 'remote:' + daemon + ':' + JSON.stringify([target.hostId, parent.id])
+      side = sideChatTab(scope, daemon, parent, child, sideLabel, true, messageId)
+      target = remoteTaskVisit(target.hostId, target.identity, parent)
+      messageId = undefined
+    }
+    const employee = !side && host && ownsChatHost(remoteWorkspace.remotes, host) && catalog && 'type' in catalog
       ? employeePanelTarget(desktopPreferences.employeeChatsInBossPanel, host.chats.state.panels, host.rows,
           catalog.sessions, target.sessionId, host.chats.state.recipients[target.sessionId]?.identity.name, messageId)
       : undefined
@@ -2673,6 +2688,10 @@ function DesktopWorkspace() {
     }
     const version = ++navigationVersion.current
     const current = () => !signal?.aborted && version === navigationVersion.current && workspaceCatalogs.current === catalogs
+    if (side && current() && !githubPageOpen && !projectFile && panelScope === side.scope && remoteSession === side.parent.id) {
+      revealEmployee(side)
+      return Promise.resolve(true)
+    }
     if (employee && current() && !githubPageOpen && !projectFile && panelScope === employee.tab.scope && remoteSession === employee.bossId) {
       revealEmployee(employee.tab)
       return Promise.resolve(true)
@@ -2680,6 +2699,10 @@ function DesktopWorkspace() {
     return selection.select(target, messageId, current).then((opened) => {
       if (!opened || !current() || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return false
+      if (side) {
+        if (remoteWorkspace.remotes.identityFor(target.hostId) !== target.identity) return false
+        revealEmployee(side)
+      }
       if (employee) {
         if (!host || host.chats.state.panels?.scope !== employee.tab.scope ||
           !ownsChatHost(remoteWorkspace.remotes, host)) return false
@@ -4295,6 +4318,20 @@ function DesktopWorkspace() {
     const selected = requested && taskState && !messageId
       ? bossLinkTarget(requested, taskState.sessions, chats) : requested
     if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
+    if (selected.side_chat_of && taskState) {
+      const parent = taskState.sessions.find(row => row.id === selected.side_chat_of)
+      if (!parent || parent.archived_at != null || parent.side_chat_of || !ownsSideChat(parent, selected)) return false
+      const boss = bossPanelOwner(chats.state.panels, parent.id, chatRows, taskState.sessions)
+      const scope = boss?.scope ?? 'task:' + parent.id
+      navigationVersion.current++
+      if (panelScope !== scope || selectedTaskId !== parent.id || githubPageOpen || projectFile) {
+        setFocusedProjectId(null)
+        setSearchLanding(null)
+        setSelectedTaskId(parent.id)
+      }
+      revealEmployee(sideChatTab(scope, daemonIdentity, parent, selected, sideLabel, true, messageId))
+      return true
+    }
     const employee = employeePanelTarget(desktopPreferences.employeeChatsInBossPanel, chats.state.panels,
       chatRows, taskState?.sessions ?? [], selected.id, chats.state.recipients[selected.id]?.identity.name, messageId)
     if (employee) {
@@ -7158,7 +7195,11 @@ function DesktopWorkspace() {
             terminal.cwd === owner.cwd && !terminal.detached && !terminal.exited &&
             (legacy ? terminal.legacyScrollbackId : terminal.id) === id)
           return item?.id
-        }, desktopPreferences.gitPanel)
+        }, desktopPreferences.gitPanel, id => {
+          const child = panelSessions.find(row => row.id === id)
+          if (!panelTask || !child || !ownsSideChat(panelTask, child)) return
+          return sideChatTab(pageScope, chatDaemon, panelTask, child, sideLabel, false)
+        })
         panelWrites.current.set(JSON.stringify([key, pageScope]), null)
         if (saved && !pageTabs.length && !(pageScope in panelModes)) {
           setPanelTabs(current => restorePanelTabs(current, pageScope, saved))
@@ -7272,6 +7313,10 @@ function DesktopWorkspace() {
     } else closeTerminal(ids)
   }
   function closeTab(tab: PanelTab) {
+    if (tab.kind === 'sideChat') {
+      void removeSideTab(tab)
+      return
+    }
     if (tab.kind === 'terminal') {
       if (remoteSelected) remoteTerminal.current?.({ type: 'closeGroup', id: tab.id })
       else requestCloseGroup(tab.id)
@@ -8429,7 +8474,7 @@ function DesktopWorkspace() {
       } : undefined
   }
   const employeeRoute = routeForEmployee(panelTask, managedVisit)
-  const employeeTab = bossChat && activeTab?.kind === 'employee' ? activeTab : undefined
+  const bossEmployee = bossChat && activeTab?.kind === 'employee' ? activeTab : undefined
   const bossLifecycle = member?.rotation && panelClient && rotationLog && (
     <BossLifecycle
       key={JSON.stringify([pageScope, member.rotation.generation, member.rotation.rotationId, member.rotation.phase, member.rotation.since])}
@@ -8449,46 +8494,103 @@ function DesktopWorkspace() {
       .map(({ id, name, path }) => ({ id, name, path, label: projectName(id, selectedChatHost?.hostId) ?? name }))
       .sort((a, b) => a.label.localeCompare(b.label))
   }, [bossChat, remoteSelected, liveGoalCatalog, projects, projectName, selectedChatHost?.hostId])
-  const employeeCatalog = remoteSelected ? liveGoalCatalog?.sessions : taskState?.sessions
-  const employeeSessions = (employeeCatalog ?? []) as AgentSession[]
-  const employeeProjects = remoteSelected ? liveGoalCatalog?.projects : taskState?.projects
-  const employeeDaemon = selectedChatHost ? remoteFinderEditorOwner(selectedChatHost.identity) : daemonIdentity
-  function employeeOwner(task?: AgentSession) {
-    if (task && (!remoteSelected || selectedChatHost))
-      return employeeFileOwner(task, moveProjectFor(task, selectedChatHost ?? undefined)?.path, employeeDaemon)
+  const chatTarget = remoteRow?.target
+  const chatCatalog = panelCatalog && 'type' in panelCatalog ? panelCatalog : undefined
+  const chatParentCurrent = () => remoteSelected
+    ? !!chatTarget && !!remoteWorkspace && !!remoteFinderVisit?.() &&
+      workspaceCatalogs.current === remoteWorkspace.catalogs &&
+      remoteWorkspace.remotes.identityFor(chatTarget.hostId) === chatTarget.identity &&
+      remoteWorkspace.remotes.clientFor(chatTarget.hostId) === panelClient
+    : !!panelTask && connectedClientRef.current === panelClient && selectedTaskRef.current?.id === panelTask.id
+  const chatSessions = remoteSelected ? chatCatalog?.sessions : taskState?.sessions
+  const panelSessions = (chatSessions ?? []) as AgentSession[]
+  const chatProjects = remoteSelected ? chatCatalog?.projects : taskState?.projects
+  const chatDaemon = chatTarget ? remoteFinderEditorOwner(chatTarget.identity) : daemonIdentity
+  const sideLabel = desktopText(desktopPreferences.locale, 'right_panel.side_chat')
+  const sideTab = activeTab?.kind === 'sideChat' && activeTab.daemon === chatDaemon &&
+    activeTab.parent.id === panelTask?.id && !githubPageOpen && !projectFile && !selectedTerminalId ? activeTab : undefined
+  const chatTab = bossEmployee ?? sideTab
+  const sideDrafts = () => chatTarget ? remoteDraftStore(chatTarget.identity) : drafts$
+  function refreshSideChats() {
+    if (chatTarget) void remoteWorkspace?.remotes.connect(chatTarget.hostId).catch(() => {})
+    else refreshWorkspace.current?.()
+  }
+  async function openSideChat(parent: AgentSession, prompt: string | null, current: () => boolean) {
+    const valid = () => current() && chatParentCurrent() && parent.id === panelTask?.id
+    if (!panelClient?.connected || !valid()) throw new Error('The parent task changed.')
+    const child = await createSideChat(panelClient, parent, valid)
+    const tab = sideChatTab(panelScope, chatDaemon, parent, child, sideLabel, !prompt)
+    tab.initial = child
+    refreshSideChats()
+    if (prompt && valid()) {
+      const drafts = sideDrafts()
+      drafts.edit(child, prompt)
+      const slot = drafts.drafts[child.id]
+      if (slot) tab.opening = { version: slot.version }
+      void drafts.save(child).catch(() => {})
+    }
+    setPanelTabs(state => openEmployeeTab(state, tab))
+    setPanelModes(state => ({ ...state, [tab.scope]: undefined }))
+    if (!valid()) throw new Error('The side chat opened without sending because the task changed.')
+  }
+  const closingSideChats = useRef(new Set<string>())
+  async function removeSideTab(tab: SideChatTab) {
+    if (closingSideChats.current.has(tab.id)) return
+    const valid = () => chatParentCurrent() && tab.daemon === chatDaemon && tab.parent.id === panelTask?.id
+    if (!panelClient?.connected || !valid()) return setWorkspaceError('The side chat is disconnected.')
+    closingSideChats.current.add(tab.id)
+    const drafts = sideDrafts()
+    try {
+      if (drafts.sending[tab.taskId]) throw new Error('Wait for the side chat to finish sending.')
+      await closeSideChat(panelClient, tab, valid)
+      const version = drafts.drafts[tab.taskId]?.version
+      if (version !== undefined) drafts.clearSubmitted({id:tab.taskId,incognito:tab.parent.incognito},version)
+      setPanelTabs(state => closePanelTab(state, tab))
+      refreshSideChats()
+    } catch (cause) {
+      if (valid()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not close the side chat.')
+    } finally {
+      closingSideChats.current.delete(tab.id)
+    }
+  }
+  function chatFileOwner(task?: AgentSession) {
+    if (task && (!remoteSelected || chatTarget))
+      return employeeFileOwner(task, moveProjectFor(task, chatTarget ?? undefined)?.path, chatDaemon)
   }
   useEffect(() => {
-    if (!bossChat || !employeeCatalog || !employeeProjects || (remoteSelected && !selectedChatHost)) return
+    if (!chatSessions || !chatProjects || (remoteSelected && !chatTarget)) return
     setPanelTabs(state => retainEmployeeDocuments(
-      retainEmployeeTabs(state, panelScope, employeeCatalog), panelScope,
-      id => employeeOwner(employeeSessions.find(session => session.id === id)),
+      syncSideChats(retainEmployeeTabs(state, panelScope, chatSessions), panelScope,
+        chatDaemon, panelSessions, sideLabel), panelScope,
+      id => chatFileOwner(panelSessions.find(session => session.id === id)),
     ))
-  }, [bossChat, panelScope, employeeCatalog, employeeProjects, employeeDaemon, remoteSelected, selectedChatHost?.identity])
-  const employeeFile = bossChat && activeTab?.kind === 'employeeFile' ? activeTab : undefined
-  const employeeId = employeeTab?.taskId ?? employeeFile?.editor.taskId
-  const employeeTask = employeeId ? employeeSessions.find(session => session.id === employeeId) : undefined
-  const checkout = employeeOwner(employeeTask)
-  const employeeVisit = employeeTab && employeeTask
-    ? JSON.stringify([employeeTab.visit, !!employeeTask.incognito, employeeTask.archived_at ?? null, checkout?.key])
+  }, [sideLabel, panelScope, chatSessions, chatProjects, chatDaemon, remoteSelected, chatTarget?.identity])
+  const chatFile = !githubPageOpen && !projectFile && !selectedTerminalId && activeTab?.kind === 'employeeFile' ? activeTab : undefined
+  const chatSessionId = chatTab?.taskId ?? chatFile?.editor.taskId
+  const chatSession = chatSessionId ? panelSessions.find(session => session.id === chatSessionId) ?? sideTab?.initial : undefined
+  const chatTask = sideTab && (!chatSession || !ownsSideChat(sideTab.parent,chatSession)) ? undefined : chatSession
+  const checkout = chatFileOwner(chatTask)
+  const chatVisit = chatTab && chatTask
+    ? JSON.stringify([chatTab.visit, !!chatTask.incognito, chatTask.archived_at ?? null, checkout?.key])
     : undefined
   // Returning to the same tab starts a new visit. A pending file lookup or
   // draft action from the previous visit must not become current again.
-  const employeePage = useMemo(() => ({ request: 0 }), [employeeVisit, employeeFile, checkout?.key, panelClient])
-  const activeEmployeePage = useRef(employeePage)
-  activeEmployeePage.current = employeePage
-  const currentEmployeePage = () => activeEmployeePage.current === employeePage && managedVisit()
-  const currentPanelEmployee = () => !!employeeVisit && currentEmployeePage()
-  function followEmployeeLink(target: string, resolved?: boolean) {
-    if (!panelClient || !currentPanelEmployee()) return
-    const request = ++employeePage.request
+  const chatPage = useMemo(() => ({ request: 0 }), [chatVisit, chatFile, checkout?.key, panelClient])
+  const activeChatPage = useRef(chatPage)
+  activeChatPage.current = chatPage
+  const currentChatPage = () => activeChatPage.current === chatPage && chatParentCurrent()
+  const currentPanelChat = () => !!chatVisit && currentChatPage() && (!sideTab || !closingSideChats.current.has(sideTab.id))
+  function followPanelChatLink(target: string, resolved?: boolean) {
+    if (!panelClient || !currentPanelChat()) return
+    const request = ++chatPage.request
     const link = transcriptTaskLink(target)
     if (link?.taskId) return void visitPanelTask(link.taskId, link.messageId)
     const local = !remoteSelected && daemonConfig.kind === 'unconfigured'
     const file = employeeFileLink(checkout, target, local, resolved)
     if (file.kind === 'external') return void One.Linking.open(target).catch(console.error)
     if (file.kind === 'reveal') return revealWorkspacePath(file.path)
-    if (file.kind === 'blocked' || !checkout) return setWorkspaceError('This file is unavailable in the employee workspace.')
-    const current = () => currentPanelEmployee() && employeePage.request === request
+    if (file.kind === 'blocked' || !checkout) return setWorkspaceError('This file is unavailable in the chat workspace.')
+    const current = () => currentPanelChat() && chatPage.request === request
     void employeeDocument(panelClient, checkout, file, current).then(document => {
       if (!document || !current()) return
       setPanelTabs(state => openEmployeeDocument(state, panelScope, checkout.key, document.editor, document.target))
@@ -8498,11 +8600,11 @@ function DesktopWorkspace() {
     })
   }
   async function visitPanelTask(id: string | null, messageId?: string) {
-    if (!id || !currentPanelEmployee()) return false
+    if (!id || !currentPanelChat()) return false
     if (!remoteSelected) return (await openTaskVisit(id, messageId, undefined, 'inspect')) === true
-    const target = employeeSessions.find(item => item.id === id)
-    if (!target || !selectedChatHost) return false
-    return openRemoteTask(remoteTaskVisit(selectedChatHost.hostId, selectedChatHost.identity, target, 'inspect'), messageId)
+    const target = panelSessions.find(item => item.id === id)
+    if (!target || !chatTarget) return false
+    return openRemoteTask(remoteTaskVisit(chatTarget.hostId, chatTarget.identity, target, 'inspect'), messageId)
   }
   function openManagedTask(taskId: string) {
     if (!managedVisit()) return
@@ -9273,6 +9375,7 @@ function DesktopWorkspace() {
             employeeRoute={employeeRoute}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
+            openSideChat={openSideChat}
             openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
               ? () => visitManagedChat('counsel', selectedChatHost) : undefined}
             workspacePreferences={desktopPreferences.workspace}
@@ -10228,6 +10331,7 @@ function DesktopWorkspace() {
             employeeRoute={employeeRoute}
             clearChat={managedIds.has(selectedTask.id)
               ? (role, reset) => visitManagedChat(role, undefined, reset) : undefined}
+            openSideChat={openSideChat}
             openCounsel={managedIds.has(selectedTask.id) && chatRows.some(row => row.role === 'counsel')
               ? () => visitManagedChat('counsel') : undefined}
             landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
@@ -10475,62 +10579,67 @@ function DesktopWorkspace() {
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
-      {employeeTab && panelClient && (!remoteSelected || selectedChatHost) && (
-        <EmployeeChatPanel key={employeeVisit ?? employeeTab.visit} tab={employeeTab} client={panelClient}
+      {chatTab && panelClient && (!remoteSelected || chatTarget) && (
+        <PanelChat key={chatVisit ?? chatTab.visit} tab={chatTab} client={panelClient}
           checkout={{
-            path: employeeTask && moveProjectFor(employeeTask, selectedChatHost ?? undefined)?.path,
-            remote: !!selectedChatHost || daemonConfig.kind !== 'unconfigured',
+            path: chatTask && moveProjectFor(chatTask, chatTarget ?? undefined)?.path,
+            remote: !!chatTarget || daemonConfig.kind !== 'unconfigured',
             accent: desktopPreferences.workspace.accent,
           }}
-          task={employeeTask} route={routeForEmployee(employeeTask, currentPanelEmployee, true)}
-          answers={selectedChatHost ? remoteWorkspace!.catalogs.selection.answersFor(selectedChatHost.identity) : inputDrafts.current}
-          watchQueue={id => selectedChatHost
-            ? remoteWorkspace?.catalogs.followUps.watch(selectedChatHost.hostId, selectedChatHost.identity, id) ?? null
+          task={chatTask} route={bossEmployee ? routeForEmployee(chatTask, currentPanelChat, true) : undefined}
+          notify={pushNotice}
+          refresh={sideTab ? refreshSideChats : refreshManaged}
+          readyQueue={async id => chatTarget
+            ? await remoteWorkspace?.catalogs.followUps.watchReady(chatTarget.hostId, chatTarget.identity, id) ?? null
             : followUps$}
-          current={currentPanelEmployee} store={selectedChatHost ? remoteDraftStore(selectedChatHost.identity) : drafts$}
-          draftOwner={selectedChatHost ? JSON.stringify(['remote', selectedChatHost.hostId]) : daemonIdentity}
+          answers={chatTarget ? remoteWorkspace!.catalogs.selection.answersFor(chatTarget.identity) : inputDrafts.current}
+          watchQueue={id => chatTarget
+            ? remoteWorkspace?.catalogs.followUps.watch(chatTarget.hostId, chatTarget.identity, id) ?? null
+            : followUps$}
+          current={currentPanelChat} store={chatTarget ? remoteDraftStore(chatTarget.identity) : drafts$}
+          draftOwner={chatTarget ? JSON.stringify(['remote', chatTarget.hostId]) : daemonIdentity}
           draftDirectory={{
-            name: projectName(employeeTask?.project_id ?? '', selectedChatHost?.hostId) ?? desktopText(desktopPreferences.locale, 'project.choose_project'),
-            sessions: employeeSessions, canStart: false, open: visitPanelTask,
+            name: projectName(chatTask?.project_id ?? '', chatTarget?.hostId) ?? desktopText(desktopPreferences.locale, 'project.choose_project'),
+            sessions: panelSessions, canStart: false, open: visitPanelTask,
           }}
           enterSteers={desktopPreferences.enterSteers}
           checkQueuedSave={async (id, message, turn) => {
-            const queue = selectedChatHost
-              ? await remoteWorkspace?.catalogs.followUps.watchReady(selectedChatHost.hostId, selectedChatHost.identity, id)
+            const queue = chatTarget
+              ? await remoteWorkspace?.catalogs.followUps.watchReady(chatTarget.hostId, chatTarget.identity, id)
               : followUps$
-            if (!currentPanelEmployee() || !queue) return false
+            if (!currentPanelChat() || !queue) return false
             return queue.checkUncertainSave(id, message, turn)
           }}
           onRename={async title => {
-            if (!employeeTask || !currentPanelEmployee()) throw new Error('Employee conversation changed.')
-            if (selectedChatHost && remoteWorkspace)
-              await remoteWorkspace.catalogs.renameRemoteTask(remoteTaskVisit(selectedChatHost.hostId, selectedChatHost.identity, employeeTask), title)
-            else await renameTask(employeeTask, title)
+            if (!chatTask || !currentPanelChat()) throw new Error('The conversation changed.')
+            if (chatTarget && remoteWorkspace)
+              await remoteWorkspace.catalogs.renameRemoteTask(remoteTaskVisit(chatTarget.hostId, chatTarget.identity, chatTask), title)
+            else await renameTask(chatTask, title)
           }}
           onLand={landFromComposer}
           referencePath={checkout?.editor.cwd}
-          onLinkPress={followEmployeeLink}
+          onLinkPress={followPanelChatLink}
         />
       )}
-      {employeeFile && panelClient && employeeTask && checkout?.key === employeeFile.checkout && (
+      {chatFile && panelClient && chatTask && checkout?.key === chatFile.checkout && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
           <SurfaceStrip />
           <GitFilePreview
-            key={employeeFile.id}
+            key={chatFile.id}
             client={panelClient}
-            {...employeeFile.editor}
-            target={employeeFile.file.target}
-            projectName={projectName(employeeTask.project_id, selectedChatHost?.hostId)}
-            fileAnnotations={employeeFile.editor.cwd === checkout.editor.cwd ? {
-              store: selectedChatHost ? remoteDraftStore(selectedChatHost.identity) : drafts$,
-              task: employeeTask,
-              current: currentEmployeePage,
+            {...chatFile.editor}
+            target={chatFile.file.target}
+            projectName={projectName(chatTask.project_id, chatTarget?.hostId)}
+            fileAnnotations={chatFile.editor.cwd === checkout.editor.cwd ? {
+              store: chatTarget ? remoteDraftStore(chatTarget.identity) : drafts$,
+              task: chatTask,
+              current: currentChatPage,
             } : undefined}
             onOpen={target => {
-              if (currentEmployeePage()) setPanelTabs(state =>
-                openEmployeeDocument(state, panelScope, checkout.key, employeeFile.editor, target))
+              if (currentChatPage()) setPanelTabs(state =>
+                openEmployeeDocument(state, panelScope, checkout.key, chatFile.editor, target))
             }}
-            onClose={() => closeTab(employeeFile)}
+            onClose={() => closeTab(chatFile)}
           />
         </DesktopSidePanel>
       )}

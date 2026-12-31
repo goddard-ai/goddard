@@ -1,0 +1,221 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, Command, WakuClient } from '@waku/client'
+import { newTask } from './new-task'
+import {
+  claimSidePrompt,
+  closeSideChat,
+  createSideChat,
+  newSideChat,
+  ownsSideChat,
+  parseSideCommand,
+  sendSidePrompt,
+  sideChatTab,
+  syncSideChats,
+} from './side-chat'
+import { openEmployeeTab } from './employee-panel'
+import { encodePanelLayout, readPanelLayout } from './panel-layout'
+import { loadComposerTarget } from './send-prompt'
+
+function fixture() {
+  const parent: AgentSession = {
+    ...newTask('repo'),
+    model: 'model',
+    agent_preset: 'preset',
+    auto_route: true,
+    workspace: { kind: 'worktree', path: '/work', name: 'work', branch: 'topic' },
+    incognito: true,
+  }
+  const child = newSideChat(parent)
+  const tab = sideChatTab('task', 'host', parent, child, 'Side chat')
+  const calls: { command: Command; taskId?: string }[] = []
+  const client = {
+    connected: true,
+    request: async (command: Command, taskId?: string) => {
+      calls.push({ command, taskId })
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: command.sessionId === parent.id ? parent : child }
+      if (command.type === 'saveTaskState')
+        return { type: 'taskStateSaved', sessions: command.sessions }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'repo', path: '/repo' }] }
+      if (command.type === 'attachSession')
+        return { type: 'sessionRuntime', runtimeId: 'child-runtime' }
+      if (command.type === 'workspace') return { type: 'workspace', result: { type: 'ack' } }
+      if (command.type === 'promptWithConfiguration') return { type: 'ack' }
+      if (command.type === 'removeSession') return { type: 'ack' }
+      throw new Error(command.type)
+    },
+  } as unknown as WakuClient
+  return { parent, child, tab, calls, client }
+}
+test('side invocation accepts a bare command and a multiline prompt without capturing near matches', () => {
+  expect(parseSideCommand(' /side  ')).toEqual({ prompt: null })
+  expect(parseSideCommand('/side\t explain\nwhy ')).toEqual({ prompt: 'explain\nwhy' })
+  for (const text of ['/sides', '/Side', 'ask /side', '/side: hello'])
+    expect(parseSideCommand(text)).toBeNull()
+})
+
+test('side session saves only a fresh child after hydrating the parent, preserving workspace and privacy', async () => {
+  const { parent, calls, client } = fixture()
+  parent.provider_session_id = 'old'
+  parent.turns = [{ provider_turn_started: true } as AgentSession['turns'][number]]
+  const saved = await createSideChat(client, parent, () => true)
+  expect(saved).toMatchObject({
+    side_chat_of: parent.id,
+    project_id: 'repo',
+    workspace: parent.workspace,
+    provider: parent.provider,
+    model: 'model',
+    agent_preset: 'preset',
+    incognito: true,
+    auto_route: false,
+    turns: [],
+    messages: [],
+    queued_messages: [],
+    provider_cursor: null,
+    provider_session_id: null,
+  })
+  expect(saved.id).not.toBe(parent.id)
+  expect(calls.map((item) => item.command.type)).toEqual(['hydrateSession', 'saveTaskState'])
+  expect(calls[1]!.command).toMatchObject({ liveSessionIds: [saved.id], sessions: [saved] })
+})
+
+test('no extra checkout for planned work and no nested, archived or transferred sessions', () => {
+  const { parent, child } = fixture()
+  expect(newSideChat({ ...parent, workspace: { kind: 'newWorktree' } })).toMatchObject({
+    workspace: { kind: 'local' },
+    auto_route: true,
+  })
+  expect(() => newSideChat(child)).toThrow()
+  expect(() => newSideChat({ ...parent, archived_at: 1 })).toThrow()
+  expect(() =>
+    newSideChat({
+      ...parent,
+      workspace: { kind: 'worktree', path: '/work', name: 'work', adoptedBy: 'next' },
+    }),
+  ).toThrow()
+})
+
+test('stale requests and changed parent links block creation, delivery and deletion', async () => {
+  const { parent, child, calls, client, tab } = fixture()
+  await expect(createSideChat(client, parent, () => false)).rejects.toThrow()
+  await expect(closeSideChat(client, tab, () => false)).rejects.toThrow()
+  const original = { ...child }
+  child.side_chat_of = 'elsewhere'
+  await expect(loadComposerTarget(client, original)).rejects.toThrow()
+  await expect(closeSideChat(client, tab, () => true)).rejects.toThrow()
+  expect(calls.every((item) => item.command.type === 'hydrateSession')).toBe(true)
+  expect(ownsSideChat(parent, { ...original, incognito: false })).toBe(false)
+  expect(ownsSideChat(parent, { ...original, boss_managed: true })).toBe(false)
+})
+
+test('closing a side chat removes only its verified child on the owning daemon', async () => {
+  const { client, child, calls, tab } = fixture()
+  await closeSideChat(client, tab, () => true)
+  expect(calls).toEqual([
+    { command: { type: 'hydrateSession', sessionId: child.id }, taskId: undefined },
+    { command: { type: 'removeSession' }, taskId: child.id },
+  ])
+})
+
+test('prompted chat sends its original draft version once, never after a remount or edit', () => {
+  const opening = { version: 3 }
+  expect(claimSidePrompt(opening, 3)).toBe(true)
+  expect(claimSidePrompt(opening, 3)).toBe(false)
+  const edited = { version: 3 }
+  expect(claimSidePrompt(edited, 4)).toBe(false)
+  expect(claimSidePrompt(edited, 3)).toBe(false)
+})
+
+test('restore live side chats from Rust and One layouts without persisting drafts or crossing owners', () => {
+  const { parent, child } = fixture()
+  parent.incognito = child.incognito = false
+  const tab = sideChatTab('task', 'host', parent, child, 'Side chat', false)
+  const owner = {
+    scope: 'task',
+    task: parent.id,
+    treeScope: 's',
+    storageScope: 's',
+    local: true,
+    cwd: '/work',
+  }
+  const encoded = encodePanelLayout(owner, [tab], tab.id, undefined)
+  expect(JSON.parse(encoded).surfaces).toEqual([{ side_chat: child.id }])
+  for (const raw of [null, encoded]) {
+    const read = (restore = tab) =>
+      readPanelLayout(
+        { getItem: () => raw },
+        owner,
+        { [parent.id]: JSON.parse(encoded) },
+        () => undefined,
+        true,
+        () => restore,
+      )
+    expect(read()?.selected).toBe(tab.id)
+    expect(read({ ...tab, parent: { ...tab.parent, id: 'other' } })?.tabs).toEqual([])
+  }
+  expect(
+    JSON.parse(
+      encodePanelLayout(
+        owner,
+        [{ ...tab, parent: { ...tab.parent, incognito: true } }],
+        tab.id,
+        undefined,
+      ),
+    ).surfaces,
+  ).toEqual([])
+})
+
+test('catalog arrival replaces the seed, tracks the title and retires only missing or mismatched tabs', () => {
+  const { child, tab } = fixture()
+  const initial = openEmployeeTab({ tabs: [], selected: {} }, { ...tab, initial: child })
+  expect(syncSideChats(initial, 'task', 'host', [], 'Side chat')).toBe(initial)
+  const ready = syncSideChats(initial, 'task', 'host', [{ ...child, title: 'Review' }], 'Side chat')
+  expect(ready.tabs[0]).toMatchObject({ label: 'Review', initial: undefined })
+  expect(syncSideChats(ready, 'task', 'host', [], 'Side chat').tabs).toEqual([])
+  expect(syncSideChats(ready, 'task', 'other', [child], 'Side chat').tabs).toEqual([])
+})
+
+test('side delivery observes and checkpoints the child before sending, then queues and steers on its own runtime', async () => {
+  const { child, tab, client, calls, parent } = fixture()
+  const actions: string[] = []
+  const owner = {
+    current: () => true,
+    observe: async () => {
+      expect(calls.at(-1)?.command.type).toBe('workspace')
+      actions.push('observe')
+    },
+    record: () => {
+      throw new Error('private drafts have no durable receipt')
+    },
+    queue: async (id: string) => {
+      expect(id).toBe(child.id)
+      return {
+        allowsComposerSend: () => true,
+        enqueue: async (task: AgentSession) => {
+          actions.push('queue:' + task.id)
+          return 'queued'
+        },
+        enqueueSteer: async (task: AgentSession) => {
+          actions.push('steer:' + task.id)
+          return 'steered'
+        },
+      }
+    },
+  }
+  const send = (steer = false) =>
+    sendSidePrompt(client, tab, child, 'review', [], steer, undefined, false, owner)
+  await send()
+  expect(calls.find((call) => call.command.type === 'workspace')?.command).toMatchObject({
+    operation: { type: 'captureTurnStart', cwd: '/work', session_id: child.id },
+  })
+  expect(calls.at(-1)).toMatchObject({
+    taskId: child.id,
+    command: { type: 'promptWithConfiguration', prompt: 'review' },
+  })
+  child.status = 'working'
+  await send()
+  await send(true)
+  expect(actions).toEqual(['observe', 'queue:' + child.id, 'steer:' + child.id])
+  expect(calls.some((call) => call.taskId === parent.id)).toBe(false)
+})

@@ -25,6 +25,8 @@ import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landin
 import { GitSuggestionAction, LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
 import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
+import { sideChatCommandHidden } from './composer-commands'
+import { claimSidePrompt, parseSideCommand } from './side-chat'
 import { EmployeeWorkspace, type EmployeeCheckout } from './employee-workspace'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
@@ -128,6 +130,8 @@ function EditableComposer({
   savedTranscript,
   counsel = false,
   openCounsel,
+  openSideChat,
+  openingSidePrompt,
   employeeRoute,
   clearChat,
   chatIntro,
@@ -152,7 +156,7 @@ function EditableComposer({
   escapeBlocked: overlayBlocked = false,
   terminalFocused = false,
   disableEscapeStop = false,
-  employeePanel,
+  panelCheckout,
   onSetIncognito,
   capturePasteAdvance,
   openPastedText,
@@ -174,6 +178,8 @@ function EditableComposer({
   chatIntro?: React.ReactNode
   employeeRoute?: EmployeeRoute
   clearChat?: import('./managed-chats').ClearChat
+  openSideChat?: (task: AgentSession, prompt: string | null, current: () => boolean) => Promise<void>
+  openingSidePrompt?: {version:number}
   openCounsel?: () => Promise<boolean | undefined>
   landTurn?: LandCandidate | null
   landCheckout?: string
@@ -207,7 +213,7 @@ function EditableComposer({
   escapeBlocked?: boolean
   terminalFocused?: boolean
   disableEscapeStop?: boolean
-  employeePanel?: EmployeeCheckout
+  panelCheckout?: EmployeeCheckout
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
@@ -427,6 +433,7 @@ function EditableComposer({
     },
     chatRole,
     !!openCounsel,
+    !!task.side_chat_of,
   )
   const fileContext = fileTarget === undefined ? compact : fileTarget
   const mentionContext =
@@ -462,7 +469,7 @@ function EditableComposer({
       setStopping(false)
     }
   }
-  const inEmployeePanel = !!employeePanel
+  const inChatPanel = !!panelCheckout
   const stopAction = useRef(stopCurrent)
   stopAction.current = stopCurrent
   useEffect(() => {
@@ -476,7 +483,7 @@ function EditableComposer({
       const event = raw as unknown as KeyboardEvent
       if (
         event.key !== 'Escape' ||
-        !!(event.target as HTMLElement | null)?.closest?.('[data-employee-chat-panel]') !== inEmployeePanel ||
+        !!(event.target as HTMLElement | null)?.closest?.('[data-chat-panel]') !== inChatPanel ||
         event.repeat ||
         event.defaultPrevented ||
         event.isComposing ||
@@ -504,7 +511,7 @@ function EditableComposer({
       document.removeEventListener('keydown', onEscape)
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, inEmployeePanel, task.id])
+  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, inChatPanel, task.id])
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)
@@ -586,6 +593,9 @@ function EditableComposer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
+  useEffect(() => {
+    if (openingSidePrompt && claimSidePrompt(openingSidePrompt, slot?.version)) void submit()
+  }, [openingSidePrompt])
   async function submit(steer = false, canned?: PromptId) {
     const slot = store.drafts[draftTarget.id]
     if (
@@ -605,6 +615,30 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
+    const side = !canned && parseSideCommand(text)
+    if (side) {
+      if (task.side_chat_of || draftProjectId || !openSideChat) {
+        setSendError(desktopText(locale, task.side_chat_of ? 'side_chat.no_nesting' : 'side_chat.no_task'))
+        return
+      }
+      if (slot.draft.attachments?.length || slot.draft.annotations?.length) {
+        setSendError('Open the side chat first, then add attachments and annotations there.')
+        return
+      }
+      if (!store.beginSend(task.id)) return
+      const visiting = attachmentVisit.capture()
+      try {
+        setSendError(null)
+        await openSideChat(task, side.prompt, () => visiting() && store.drafts[draftTarget.id]?.version === version)
+        store.clearSubmitted(draftTarget, version)
+        return true
+      } catch (cause) {
+        if (visiting()) setSendError(cause instanceof Error ? cause.message : 'Could not open the side chat.')
+      } finally {
+        store.endSend(task.id)
+      }
+      return
+    }
     if (!canned && clearChat && chatRole && text.trim() === '/clear') {
       if (slot.draft.attachments?.length || slot.draft.annotations?.length) {
         setSendError('Remove attachments and annotations before clearing the chat.')
@@ -626,6 +660,10 @@ function EditableComposer({
     if (!canned && openCounsel && text.trim() === '/counsel' &&
         !slot.draft.attachments?.length && !slot.draft.annotations?.length) {
       if (await openCounsel()) store.clearSubmitted(draftTarget, version)
+      return
+    }
+    if (!canned && task.side_chat_of && sideChatCommandHidden(/^\/([^\s]+)/u.exec(text.trim())?.[1] ?? '')) {
+      setSendError(desktopText(locale, 'side_chat.command_unavailable'))
       return
     }
     const temporary = canned ? null : parseIncognitoCommand(text)
@@ -1133,7 +1171,7 @@ function EditableComposer({
           onSelect={() => { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }}
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
-          placeholder={employeeRoute ? employeeRoute.direct
+          placeholder={task.side_chat_of ? desktopText(locale, 'side_chat.placeholder') : employeeRoute ? employeeRoute.direct
             ? desktopText(locale, 'boss.command_placeholder_direct', { name: employeeRoute.employee.name })
             : desktopText(locale, 'boss.command_placeholder_employee') : desktopText(locale, 'input.do_anything')}
           onPaste={(event) => {
@@ -1528,8 +1566,8 @@ function EditableComposer({
       </div>
       {usageLive !== undefined && (
         <div className={footer.footer}>
-          {client?.connected && employeePanel ? (
-            <EmployeeWorkspace client={client} task={task} checkout={employeePanel} project={draftDirectory.name} />
+          {client?.connected && panelCheckout ? (
+            <EmployeeWorkspace client={client} task={task} checkout={panelCheckout} project={draftDirectory.name} />
           ) : client?.connected && (
             <ComposerProject
               key={JSON.stringify([task.id, task.project_id])}
@@ -1548,7 +1586,7 @@ function EditableComposer({
               onError={setSendError}
             />
           )}
-          {!employeePanel && workspaceTarget && client?.connected && (
+          {!panelCheckout && workspaceTarget && client?.connected && (
             <ComposerWorkspace
               key={JSON.stringify([task.id, workspaceTarget.path])}
               client={client}

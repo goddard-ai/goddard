@@ -49,13 +49,20 @@ export function commandTrigger(text: string, cursor: number) {
   const query = text.slice(start + 1, end)
   return /\s/u.test(query) ? null : { query, start, end }
 }
+// Mirrors SIDE_CHAT_HIDDEN_COMMANDS in the desktop autocomplete.
+export function sideChatCommandHidden(name: string) {
+  return name === 'side' || name === 'incognito' || name === 'land' || name === 'resume'
+}
+
 export function commandMatches(
   commands: readonly SlashCommand[],
   query: string,
   incognito: boolean,
+  sideChat = false,
 ) {
   return commands
     .flatMap((command) => {
+      if (sideChat && sideChatCommandHidden(command.name)) return []
       if (!incognito && command.name === 'incognito') return []
       const score = fuzzyScore(query, command.name)
       return score === null ? [] : [{ command, score }]

@@ -87,6 +87,7 @@ export function RemoteTranscript({
   counsel,
   counselCards,
   openCounsel,
+  openSideChat,
   clearChat,
   managedHeader,
   bossProjectId,
@@ -135,6 +136,7 @@ export function RemoteTranscript({
   bossNotices?: React.ComponentProps<typeof TranscriptView>['bossNotices']
   chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
+  openSideChat?: (task: AgentSession, prompt: string | null, current: () => boolean) => Promise<void>
   openCounsel?: () => Promise<boolean | undefined>
   projectName: (projectId: string, hostId?: string) => string | undefined
   turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
@@ -812,6 +814,7 @@ export function RemoteTranscript({
           savedTranscript={data}
           counsel={counsel}
           openCounsel={openCounsel}
+          openSideChat={openSideChat}
           chatIntro={chatIntro}
           employeeRoute={employeeRoute && { ...employeeRoute, supportsSteer: runtime.taskId === sessionId && runtime.supportsSteer }}
           clearChat={clearChat}
