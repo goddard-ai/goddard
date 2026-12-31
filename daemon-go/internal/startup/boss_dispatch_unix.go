@@ -848,7 +848,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			var roster struct {
-				SessionID      string
+				boss.CoordinatorRoster
 				ResourcePolicy struct{ Host json.RawMessage }
 			}
 			if err = json.Unmarshal(raw, &roster); err != nil {
@@ -869,6 +869,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				if err != nil {
 					return err
 				}
+			}
+			if err = archiveGracedPlans(ctx, db, runtime, gate, roster.CoordinatorRoster, uint64(time.Now().Unix())); err != nil {
+				fmt.Fprintln(stderr, "Boss planning archive:", err)
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
 			if cfg.ReadSettings != nil && roster.SessionID != "" {

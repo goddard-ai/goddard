@@ -300,3 +300,51 @@ func freshBossRosterForOwner(owner *storage.DataDirectoryOwner) (json.RawMessage
 	}
 	return freshBossRoster()
 }
+
+// archiveGracedPlans checks only the plan markers during ordinary scheduler
+// ticks. A due plan is rechecked under both runtime and roster ownership.
+func archiveGracedPlans(ctx context.Context, db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.PromptAuthorityGate, roster boss.CoordinatorRoster, now uint64) error {
+	due := func(r boss.CoordinatorRoster) []string {
+		var ids []string
+		for _, plan := range r.Planning {
+			if plan.FinalizedAt != nil && plan.SessionID != r.SessionID && runtime.Sessions.PlanningArchiveDue(plan.SessionID, plan.PlanFile, *plan.FinalizedAt, now) {
+				ids = append(ids, plan.SessionID)
+			}
+		}
+		return ids
+	}
+	if len(due(roster)) == 0 {
+		return nil
+	}
+	var retired []string
+	err := runtime.WithTaskStateSave(func(_ map[string]string, commit func([]string, func() error) error) error {
+		lease, err := gate.TryObserve()
+		if err != nil {
+			return err
+		}
+		defer lease.Close()
+		raw, _, err := boss.ReadSnapshot(ctx, db)
+		if err != nil {
+			return err
+		}
+		var current boss.CoordinatorRoster
+		if err = json.Unmarshal(raw, &current); err != nil {
+			return err
+		}
+		tasks := due(current)
+		if len(tasks) == 0 {
+			return commit(nil, func() error { return nil })
+		}
+		return runtime.Sessions.ArchivePlanningSessions(ctx, tasks, now, func(gone []string, save func() error) error {
+			retired = gone
+			return commit(gone, save)
+		})
+	})
+	if err == nil && len(retired) > 0 {
+		if runtime.RetireTerminals != nil {
+			runtime.RetireTerminals(retired, "")
+		}
+		runtime.Hub.BroadcastTaskStateChanged(nil)
+	}
+	return err
+}

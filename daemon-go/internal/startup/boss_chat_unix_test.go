@@ -284,4 +284,32 @@ func TestBossPlanApprovalIsAtomic(t *testing.T) {
 		t.Fatal("approved twice")
 	}
 	check(true)
+	raw, _, err := boss.ReadSnapshot(ctx, state.DB)
+	if err != nil || json.Unmarshal(raw, &roster) != nil || roster.Planning[0].FinalizedAt == nil {
+		t.Fatal("missing approved plan", err)
+	}
+	task := roster.Planning[0].SessionID
+	at := *roster.Planning[0].FinalizedAt
+	runtime.Sessions, err = storage.LoadLiveSessions(ctx, state.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var retired []string
+	runtime.RetireTerminals = func(ids []string, _ string) { retired = append(retired, ids...) }
+	for _, delta := range []uint64{3599, 3600, 3601} {
+		if err = archiveGracedPlans(ctx, state.DB, runtime, gate, roster, at+delta); err != nil {
+			t.Fatal(err)
+		}
+		_, cols, err := runtime.Sessions.BeginColdSessionUpdate(ctx, task)
+		if err != nil || (cols.ArchivedAt != nil) != (delta >= 3600) {
+			t.Fatalf("archive at +%d: %v %v", delta, cols.ArchivedAt, err)
+		}
+	}
+	if len(retired) != 1 || retired[0] != task {
+		t.Fatalf("retired %v", retired)
+	}
+	var saved uint64
+	if err = state.DB.QueryRow("SELECT archived_at FROM sessions WHERE id=?", task).Scan(&saved); err != nil || saved != at+3600 {
+		t.Fatalf("saved grace archive %d: %v", saved, err)
+	}
 }
