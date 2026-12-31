@@ -27,7 +27,8 @@ export function AppearanceMenu({
     },
     [slot],
   )
-  const selected = options.find((o) => o.value === value)?.label
+  const selected = options.find((o) => o.value === value)?.label ??
+    ('formatValue' in row ? row.formatValue?.(value) : undefined)
   return (
     <Menu.Root
       onOpenChange={(open) => {
@@ -45,7 +46,7 @@ export function AppearanceMenu({
           field === 'markdown' ||
           field === 'compactOnSend'
         }
-        data-day={field === 'sidebarDayStartHour'}
+        data-day={field === 'sidebarDayStartHour' || field === 'dormantAfterDays'}
       >
         {selected}
         <svg

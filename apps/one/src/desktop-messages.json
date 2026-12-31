@@ -2729,6 +2729,36 @@
     "ja": "エージェントが別のタスクを作成すると、サイドバーで関連するタスクをまとめて表示します。",
     "zh-CN": "当智能体创建另一个任务时，在侧边栏中将相关任务显示在一起。"
   },
+  "settings.task_read_delay": {
+    "en": "Mark tasks as read after",
+    "ja": "Mark tasks as read after",
+    "zh-CN": "Mark tasks as read after"
+  },
+  "settings.task_read_delay_description": {
+    "en": "Keep a task unread until you view it for this long or send a message.",
+    "ja": "Keep a task unread until you view it for this long or send a message.",
+    "zh-CN": "Keep a task unread until you view it for this long or send a message."
+  },
+  "settings.task_read_delay_immediate": {
+    "en": "Immediately",
+    "ja": "Immediately",
+    "zh-CN": "Immediately"
+  },
+  "settings.task_read_delay_seconds": {
+    "en": "%{count} seconds",
+    "ja": "%{count} seconds",
+    "zh-CN": "%{count} seconds"
+  },
+  "settings.dormant_after": {
+    "en": "Dormant after",
+    "ja": "休眠までの期間",
+    "zh-CN": "休眠时间"
+  },
+  "settings.dormant_after_description": {
+    "en": "Tasks with no new activity for this long fold into the sidebar's Dormant group. 'Never' keeps auto-dormancy off.",
+    "ja": "この期間新しいアクティビティがないタスクは、サイドバーの休眠グループに折りたたまれます。「なし」にすると自動休眠は無効になります",
+    "zh-CN": "没有新活动达到此时长的任务将折叠到侧边栏的“休眠”分组中。选择“从不”可停用自动休眠"
+  },
   "settings.dormant_after_one_day": {
     "en": "1 day",
     "ja": "1 日",
@@ -2738,6 +2768,11 @@
     "en": "%{count} days",
     "ja": "%{count} 日",
     "zh-CN": "%{count} 天"
+  },
+  "settings.dormant_after_never": {
+    "en": "Never",
+    "ja": "なし",
+    "zh-CN": "从不"
   },
   "settings.sync_strategy": {
     "en": "Sync strategy",
@@ -8108,6 +8143,26 @@
     "en": "↑ ↓ Move · Enter Select · Esc Close",
     "ja": "↑ ↓ 移動 · Enter 選択 · Esc 閉じる",
     "zh-CN": "↑ ↓ 移动 · Enter 选择 · Esc 关闭"
+  },
+  "settings.prefer_starred_when_nothing_unread": {
+    "en": "Prefer starred projects when nothing is unread",
+    "ja": "未読がないときはスター付きプロジェクトを優先",
+    "zh-CN": "没有未读项时优先访问加星项目"
+  },
+  "settings.prefer_starred_when_nothing_unread_description": {
+    "en": "When no unread completions remain, %{action} visits idle tasks in starred projects before other idle tasks. Turn off to follow sidebar order across all projects.",
+    "ja": "未読の完了通知がなくなると、%{action} はスター付きプロジェクトの待機中タスクを先に表示します。オフにすると、すべてのプロジェクトをサイドバーの順番で表示します。",
+    "zh-CN": "没有未读的完成通知时，%{action} 会先访问加星项目中的空闲任务。关闭后，将按侧边栏顺序访问所有项目。"
+  },
+  "settings.starred_idle_before_unseen": {
+    "en": "Starred tasks first when jumping",
+    "ja": "ジャンプ時にスター付きタスクを優先",
+    "zh-CN": "跳转时星标任务优先"
+  },
+  "settings.starred_idle_before_unseen_description": {
+    "en": "%{keys} visits a starred project's seen tasks before unread completions in other projects",
+    "ja": "%{keys} は他のプロジェクトの未読完了より先に、スター付きプロジェクトの閲覧済みアイドルタスクへ移動します",
+    "zh-CN": "%{keys} 会先访问星标项目中已查看的空闲任务，再前往其他项目的未读完成"
   },
   "routing.feature_route_handoff": {
     "en": "Model handoffs",

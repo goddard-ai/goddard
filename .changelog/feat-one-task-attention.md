@@ -1,0 +1,1 @@
+- In One, adjust how long tasks stay unread, when inactive tasks become dormant, and when jumping to the next task favors starred projects.

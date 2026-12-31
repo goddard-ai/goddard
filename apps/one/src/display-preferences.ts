@@ -3,7 +3,13 @@ import { desktopLocale, desktopText, type DesktopLocale } from './desktop-langua
 const languages = ['system', 'english', 'simplified-chinese', 'japanese'] as const
 export type Language = (typeof languages)[number]
 export const draftColors = ['subtle', 'accent', 'loud'] as const
+const readDelays = [0, 2, 4, 8, 15]
+const dormantDays = [1, 2, 3, 7, 14, 30, null]
 export type DisplayPreferences = {
+  taskReadDelaySeconds: number
+  dormantAfterDays: number | null
+  starredIdleBeforeUnseen: boolean
+  preferStarredWhenNothingUnread: boolean
   language: Language
   enterSteers: boolean
   pasteSubmitEnabled: boolean
@@ -45,6 +51,15 @@ function edit(field: keyof DisplayPreferences, value: string): Partial<DisplayPr
       if (color) return { sidebarDraftPreviewColor: color }
       break
     }
+    case 'taskReadDelaySeconds':
+      if (readDelays.some((seconds) => String(seconds) === value))
+        return { taskReadDelaySeconds: Number(value) }
+      break
+    case 'dormantAfterDays': {
+      const days = dormantDays.find((days) => String(days) === value)
+      if (days !== undefined) return { dormantAfterDays: days }
+      break
+    }
     case 'pasteSubmitWords':
       return { pasteSubmitWords: value.trim() }
     case 'sidebarDayStartHour':
@@ -62,6 +77,10 @@ export function restoreDisplayPreferences(
 ) {
   const next = {
     language: base.language,
+    taskReadDelaySeconds: base.taskReadDelaySeconds,
+    dormantAfterDays: base.dormantAfterDays,
+    starredIdleBeforeUnseen: base.starredIdleBeforeUnseen,
+    preferStarredWhenNothingUnread: base.preferStarredWhenNothingUnread,
     enterSteers: base.enterSteers,
     pasteSubmitEnabled: base.pasteSubmitEnabled,
     pasteSubmitWords: base.pasteSubmitWords,
@@ -100,6 +119,10 @@ export function saveDisplayPreference(
 export const sidebarTitles = {
   sidebarDayStartHour: 'settings.sidebar_day_start',
   sidebarGroupRelatedTasks: 'settings.sidebar_group_related_tasks',
+  taskReadDelaySeconds: 'settings.task_read_delay',
+  dormantAfterDays: 'settings.dormant_after',
+  starredIdleBeforeUnseen: 'settings.starred_idle_before_unseen',
+  preferStarredWhenNothingUnread: 'settings.prefer_starred_when_nothing_unread',
   sidebarComposerDrafts: 'settings.sidebar_composer_drafts',
   enterSteers: 'settings.composer_enter_steers',
   pasteSubmitEnabled: 'settings.composer_paste_submit',
@@ -109,8 +132,20 @@ export const sidebarTitles = {
 export function sidebarSettings(locale: DesktopLocale, query: string, nextUnreadHint?: string) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const unread = t('command_palette.go_to_next_unread_completion')
+  const action = nextUnreadHint ? `${unread} (${nextUnreadHint})` : unread
+  function delayLabel(value: string) {
+    return value === '0'
+      ? t('settings.task_read_delay_immediate')
+      : desktopText(locale, 'settings.task_read_delay_seconds', { count: value })
+  }
+  function dormantLabel(value: string) {
+    if (value === 'null') return t('settings.dormant_after_never')
+    return value === '1'
+      ? t('settings.dormant_after_one_day')
+      : desktopText(locale, 'settings.dormant_after_days', { count: value })
+  }
   const terms = query.trim().toLowerCase().split(/\s+/)
-  const options = Array.from({ length: 7 }, (_, hour) => ({
+  const dayOptions = Array.from({ length: 7 }, (_, hour) => ({
     value: String(hour),
     label:
       hour === 0
@@ -120,14 +155,31 @@ export function sidebarSettings(locale: DesktopLocale, query: string, nextUnread
   return (Object.keys(sidebarTitles) as (keyof typeof sidebarTitles)[])
     .map((field) => {
       const title = sidebarTitles[field]
+      // GPUI accepts imported durations outside the menu presets.
+      const formatValue =
+        field === 'taskReadDelaySeconds'
+          ? delayLabel
+          : field === 'dormantAfterDays'
+            ? dormantLabel
+            : undefined
+      const options = formatValue
+        ? (field === 'taskReadDelaySeconds' ? readDelays : dormantDays).map((value) => ({
+            value: String(value),
+            label: formatValue(String(value)),
+          }))
+        : field === 'sidebarDayStartHour'
+          ? dayOptions
+          : []
       return {
         field,
         label: t(title),
         description: desktopText(locale, `${title}_description`, {
           modifier: '⌘',
-          action: nextUnreadHint ? `${unread} (${nextUnreadHint})` : unread,
+          keys: action,
+          action,
         }),
-        options: field === 'sidebarDayStartHour' ? options : [],
+        formatValue,
+        options,
       }
     })
     .filter((row) => {

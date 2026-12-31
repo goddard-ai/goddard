@@ -786,6 +786,17 @@ const keys = [
   'settings.sidebar_day_start_am',
   'settings.sidebar_group_related_tasks',
   'settings.sidebar_group_related_tasks_description',
+  'settings.task_read_delay',
+  'settings.task_read_delay_description',
+  'settings.task_read_delay_immediate',
+  'settings.task_read_delay_seconds',
+  'settings.dormant_after',
+  'settings.dormant_after_description',
+  'settings.dormant_after_never',
+  'settings.starred_idle_before_unseen',
+  'settings.starred_idle_before_unseen_description',
+  'settings.prefer_starred_when_nothing_unread',
+  'settings.prefer_starred_when_nothing_unread_description',
   'settings.sidebar_composer_drafts',
   'settings.sidebar_composer_drafts_description',
   'settings.composer_enter_steers',
@@ -1528,7 +1539,8 @@ export async function desktopMessages() {
       continue
     const en = (app[key] as { en: string }).en
     // Match the Rust English fallback for panel and palette strings missing from a locale.
-    const fallback = key.startsWith('settings.composer_paste_submit') || key.startsWith('resources.') || key === 'right_panel.resources' ||
+    const fallback = key.startsWith('settings.task_read_delay') ||
+      key.startsWith('settings.composer_paste_submit') || key.startsWith('resources.') || key === 'right_panel.resources' ||
       key === 'boss.employee_needs_attention' || /^boss\.(commits|goals_|handoff_)/.test(key) || key === 'right_panel.goals' || key === 'boss.history_all_projects' ||
       key === 'command_palette.configure_backup' || key.startsWith('command_palette.backup_') ||
       key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined

@@ -808,7 +808,8 @@ export function DaemonSettingsPage({
                     key={field}
                     label={label}
                     description={description}
-                    icon={field === 'sidebarDayStartHour' ? appearanceIcons.hourglass(16)
+                    icon={row.options.length ? appearanceIcons.hourglass(16)
+                      : field === 'starredIdleBeforeUnseen' || field === 'preferStarredWhenNothingUnread' ? commandIcons.star(16)
                       : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
                       : field === 'sidebarComposerDrafts' ? commandIcons.compose(16)
                       : field === 'sidebarGroupRelatedTasks' ? commandIcons.fork(16)
@@ -817,7 +818,7 @@ export function DaemonSettingsPage({
                     error={desktopText(locale, 'common.retry')}
                     enabled={!!displayPreferences[field]}
                     toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
-                    control={field === 'sidebarDayStartHour' ? (
+                    control={row.options.length ? (
                       <AppearanceMenu row={row} value={String(displayPreferences[field])}
                         change={value => changeAppearance(field, value)} />
                     ) : field === 'pasteSubmitWords' ? (

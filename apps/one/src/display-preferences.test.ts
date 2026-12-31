@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import type { AgentSession, Project } from '@waku/client'
+import { createAttentionNavigation } from './attention-navigation'
 import { composerPasteEdit } from './composer-paste'
 import { composerSubmitAction } from './composer-list'
 import { nextUnreadShortcut, taskNavigationProfile } from './task-navigation-shortcuts'
@@ -14,6 +16,10 @@ import { paletteSettings } from './palette-settings'
 
 const base: DisplayPreferences = {
   language: 'system',
+  taskReadDelaySeconds: 4,
+  dormantAfterDays: 7,
+  starredIdleBeforeUnseen: false,
+  preferStarredWhenNothingUnread: true,
   enterSteers: false,
   pasteSubmitEnabled: false,
   pasteSubmitWords: 'bo',
@@ -92,9 +98,9 @@ test('unavailable storage falls back to imported values and surfaces failed save
     ...base,
     locale: 'ja',
   })
-  expect(() =>
-    saveDisplayPreference('a', 'language', 'english', 'ja', { setItem: unavailable }),
-  ).toThrow('unavailable')
+  expect(() => saveDisplayPreference('a', 'language', 'english', 'ja', { setItem: unavailable })).toThrow(
+    'unavailable',
+  )
 })
 
 test('localized palette links reach sidebar and language rows, with draft color gated by previews', () => {
@@ -116,12 +122,12 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(7)
+      expect(rows).toHaveLength(11)
       expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
         expect(link?.query).toBeTruthy()
-        expect(sidebarSettings(locale, link!.query!)).toContainEqual(row)
+        expect(sidebarSettings(locale, link!.query!).map((result) => result.field)).toContain(row.field)
       }
       const appearance = appearanceRows(locale, '', defaultFonts, true)
       for (const row of appearance.filter(
@@ -173,7 +179,9 @@ test('composer shortcuts survive reload and pausing paste keeps the configured p
   save('pasteSubmitEnabled', 'true')
   const field = { value: '', selectionStart: 0, selectionEnd: 0 }
   expect(composerPasteEdit('Go send now', read().pasteSubmitWords, field)).toMatchObject({
-    kind: 'insert', value: 'Go', submit: true,
+    kind: 'insert',
+    value: 'Go',
+    submit: true,
   })
   save('pasteSubmitEnabled', 'false')
   expect(read()).toMatchObject({ pasteSubmitWords: 'bo, send now', pasteSubmitEnabled: false })
@@ -186,15 +194,69 @@ test('composer shortcuts survive reload and pausing paste keeps the configured p
 test('session settings show the resolved unread shortcut and omit it when unbound', () => {
   expect(nextUnreadShortcut(taskNavigationProfile())).toBe('⌘D')
   function hint(operation: string) {
-    const override = { command_id: 'workspace.latest_unseen', context: 'Workspace', operation,
-      ...(operation === 'replace' ? { sequence: [['ctrl', 'j']] } : {}) }
+    const override = {
+      command_id: 'workspace.latest_unseen',
+      context: 'Workspace',
+      operation,
+      ...(operation === 'replace' ? { sequence: [['ctrl', 'j']] } : {}),
+    }
     const bytes = new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides: [override] }))
     return nextUnreadShortcut(taskNavigationProfile(bytes.buffer))
   }
   expect(hint('replace')).toBe('⌃J')
   expect(hint('unbind')).toBeUndefined()
-  expect(sidebarSettings('en', '⌃J', hint('replace'))[0]?.field).toBe('pasteSubmitEnabled')
-  expect(sidebarSettings('en', 'send and navigate', hint('unbind'))[0]?.description)
-    .toEndWith('Go to next unread completion')
+  expect(sidebarSettings('en', '⌃J', hint('replace')).map((row) => row.field)).toEqual([
+    'starredIdleBeforeUnseen',
+    'preferStarredWhenNothingUnread',
+    'pasteSubmitEnabled',
+  ])
+  expect(sidebarSettings('en', 'send and navigate', hint('unbind'))[0]?.description).toEndWith(
+    'Go to next unread completion',
+  )
   expect(sidebarSettings('en', '⌘Enter')[0]?.field).toBe('enterSteers')
+})
+
+test('session duration menus preserve GPUI presets, imported values and explicit Never', () => {
+  const { save, read } = fixture()
+  const rows = sidebarSettings('en', '')
+  const delay = rows.find((row) => row.field === 'taskReadDelaySeconds')!
+  const dormant = rows.find((row) => row.field === 'dormantAfterDays')!
+  expect(delay.options.map((option) => option.value)).toEqual(['0', '2', '4', '8', '15'])
+  expect(dormant.options.map((option) => option.value)).toEqual(['1', '2', '3', '7', '14', '30', 'null'])
+  expect(delay.formatValue?.('13')).toBe('13 seconds')
+  expect(dormant.formatValue?.('21')).toBe('21 days')
+  for (const option of delay.options) {
+    save('taskReadDelaySeconds', option.value)
+    expect(read().taskReadDelaySeconds).toBe(Number(option.value))
+  }
+  for (const option of dormant.options) {
+    save('dormantAfterDays', option.value)
+    expect(read().dormantAfterDays).toBe(option.value === 'null' ? null : Number(option.value))
+  }
+  expect(() => save('dormantAfterDays', '0')).toThrow()
+  expect(() => save('taskReadDelaySeconds', 'true')).toThrow()
+  expect(read('b')).toEqual({ ...base, locale: 'zh-CN' })
+})
+
+test('both starred project switches and dormancy change the next jump independently', () => {
+  const { save, read } = fixture()
+  const now = Math.floor(Date.now() / 1000)
+  const tasks = [
+    { id: 'normal', project_id: 'plain', created_at: now, status: 'idle' },
+    { id: 'star', project_id: 'favorite', created_at: now - 2 * 86400, status: 'idle' },
+  ] as AgentSession[]
+  const projects = [{ id: 'favorite', starred: true }] as Project[]
+  const next = () => createAttentionNavigation().next(tasks, projects, {}, null, read(), 'preview')
+  expect(next()).toBe('star')
+  save('preferStarredWhenNothingUnread', 'false')
+  expect(next()).toBe('normal')
+  save('preferStarredWhenNothingUnread', 'true')
+  tasks[0]!.status = 'waiting'
+  expect(next()).toBe('normal')
+  save('starredIdleBeforeUnseen', 'true')
+  expect(next()).toBe('star')
+  save('dormantAfterDays', '1')
+  expect(next()).toBe('normal')
+  save('dormantAfterDays', 'null')
+  expect(next()).toBe('star')
 })
