@@ -229,3 +229,26 @@ func TestEmployeePersonaReplacementPreservesGrants(t *testing.T) {
 		}
 	}
 }
+
+func TestSummonPermissions(t *testing.T) {
+	gate, _, _, _, _ := reportRoster(t)
+	inherited := json.RawMessage(`{"computerUse":true,"summonEmployees":true,"integrationIds":["fixture"],"bucketIds":[]}`)
+	for _, tc := range []struct {
+		assistant       bool
+		overrides, want string
+	}{
+		{true, `{"computerUse":true,"integrationIds":["fixture"]}`, `{"bucketIds":[],"integrationIds":[],"summonEmployees":false,"computerUse":false}`},
+		{false, `{"computerUse":false,"integrationIds":[],"summonEmployees":null}`, `{"bucketIds":[],"computerUse":false,"integrationIds":[],"summonEmployees":true}`},
+		{false, `null`, `{"bucketIds":[],"computerUse":true,"integrationIds":["fixture"],"summonEmployees":true}`},
+	} {
+		got, err := gate.SummonPermissions(inherited, json.RawMessage(tc.overrides), tc.assistant)
+		if err != nil || string(got) != tc.want {
+			t.Fatal(string(got), err)
+		}
+	}
+	for _, invalid := range []string{`{"bucketIds":["nonexistent"]}`, `{"bossAuthority":true}`, `{"computerUse":"true"}`} {
+		if _, err := gate.SummonPermissions(inherited, json.RawMessage(invalid), false); err == nil {
+			t.Fatal("invalid override accepted", invalid)
+		}
+	}
+}

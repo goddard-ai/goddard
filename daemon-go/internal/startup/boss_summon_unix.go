@@ -47,7 +47,7 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if (!assistant && input.WorkGoal != "actor") || input.Provider == nil || input.Model == nil || strings.TrimSpace(*input.Model) == "" ||
 			!storage.StableProviderSupported(*input.Provider) || input.GroupID != nil || input.BaseBranch != nil || input.AdoptWorktree != nil ||
 			(input.Workspace != nil && *input.Workspace != "local") || input.ServiceTier != nil ||
-			!summonNull(input.Permissions) || !summonNull(input.Resources) {
+			!summonNull(input.Resources) {
 			return result, errors.New("Boss summon requires a local assignment and an explicit model")
 		}
 		if assistant {
@@ -182,6 +182,10 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 		if summonNull(permissions) {
 			return result, errors.New("Boss summon persona is unavailable")
 		}
+		permissions, err = gate.SummonPermissions(permissions, input.Permissions, assistant)
+		if err != nil {
+			return result, err
+		}
 		if purpose == nil && input.AssignmentKind != nil {
 			if *input.AssignmentKind == "implementation" {
 				value := "building"
@@ -225,7 +229,9 @@ func BossSummon(db *sql.DB, runtime *backend.StableRuntimeBackend, gate *boss.Pr
 				employee["itemId"] = *input.Item
 			}
 		}
-		if input.AssignmentKind != nil {
+		if assistant {
+			employee["assignmentKind"] = "research"
+		} else if input.AssignmentKind != nil {
 			employee["assignmentKind"] = *input.AssignmentKind
 		}
 		if !summonNull(input.Icon) {

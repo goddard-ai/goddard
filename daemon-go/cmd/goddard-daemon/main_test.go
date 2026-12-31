@@ -995,7 +995,7 @@ func testCandidate(t *testing.T, host string) {
 			assistantReply := send("20000000-0000-4000-8000-000000000047", map[string]any{
 				"type": "boss", "operation": map[string]any{
 					"type": "summon", "jobTitle": "Candidate Boss Assistant", "project": projectDir,
-					"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-answer",
+					"provider": "codex", "model": "fixture", "workGoal": "assistant", "prompt": "assistant-answer", "permissions": map[string]any{"computerUse": true, "summonEmployees": true, "integrationIds": []string{"unavailable"}},
 				},
 			})
 			bossReply.Result.SessionID = ""
@@ -1026,6 +1026,32 @@ func testCandidate(t *testing.T, host string) {
 		snapshot, _, err = boss.ReadSnapshot(ctx, db)
 		if err != nil || !strings.Contains(string(snapshot), `"assistantPrompt":"20000000-0000-4000-8000-000000000046"`) {
 			t.Fatalf("Boss Assistant origin was not recorded: %v", err)
+		}
+		var assistantRoster struct {
+			Employees, RetiredEmployees []struct {
+				SessionID, AssignmentKind string
+				Permissions               struct {
+					ComputerUse, SummonEmployees bool
+					BucketIDs, IntegrationIDs    []string
+				}
+			}
+		}
+		if err = json.Unmarshal(snapshot, &assistantRoster); err != nil {
+			t.Fatal(err)
+		}
+		foundAssistant := false
+		for _, entry := range append(assistantRoster.Employees, assistantRoster.RetiredEmployees...) {
+			if entry.SessionID != bossReply.Result.SessionID {
+				continue
+			}
+			foundAssistant = true
+			p := entry.Permissions
+			if entry.AssignmentKind != "research" || p.ComputerUse || p.SummonEmployees || len(p.BucketIDs)+len(p.IntegrationIDs) != 0 {
+				t.Fatal("Assistant inherited extra grants")
+			}
+		}
+		if !foundAssistant {
+			t.Fatal("Assistant missing from roster")
 		}
 		waitRetired := func(task, cause string) {
 			for {
@@ -1174,7 +1200,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		if helper != "" {
 			assigned := send("20000000-0000-4000-8000-000000000881", map[string]any{"type": "boss", "operation": map[string]any{
-				"type": "summon", "jobTitle": "Implement approved design", "project": projectDir, "provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "Implement fixture now", "plan": "design.md", "newOutcome": map[string]string{"outcome": "Deliver reviewed design"},
+				"type": "summon", "jobTitle": "Implement approved design", "project": projectDir, "provider": "codex", "model": "fixture", "workGoal": "actor", "purpose": "building", "prompt": "Implement fixture now", "permissions": map[string]any{"computerUse": false, "summonEmployees": false}, "plan": "design.md", "newOutcome": map[string]string{"outcome": "Deliver reviewed design"},
 			}})
 			var implementation struct{ Result struct{ SessionID string } }
 			if err = json.Unmarshal(assigned, &implementation); err != nil || implementation.Result.SessionID == "" {

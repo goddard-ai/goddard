@@ -111,3 +111,40 @@ func personaPermissions(root string, raw json.RawMessage) (planFields, error) {
 	}
 	return permissions, nil
 }
+
+// SummonPermissions snapshots grants for an assignment. This entry point is
+// restricted to coordinator summons. Delegated employees also need a ceiling.
+func (g *PromptAuthorityGate) SummonPermissions(inherited, overrides json.RawMessage, assistant bool) (json.RawMessage, error) {
+	root := g.owner.Root()
+	grants, err := personaPermissions(root, inherited)
+	if err != nil {
+		return nil, err
+	}
+	if assistant {
+		return json.RawMessage(`{"bucketIds":[],"integrationIds":[],"summonEmployees":false,"computerUse":false}`), nil
+	}
+	if !continuityPresent(overrides) {
+		return json.Marshal(grants)
+	}
+	changes, err := continuityObject(overrides)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range changes {
+		if _, ok := grants[key]; !ok {
+			return nil, errors.New("unknown employee permission")
+		}
+		if continuityPresent(value) {
+			grants[key] = value
+		}
+	}
+	raw, err := json.Marshal(grants)
+	if err != nil {
+		return nil, err
+	}
+	checked, err := personaPermissions(root, raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(checked)
+}

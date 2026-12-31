@@ -52,3 +52,20 @@ func TestBossControlPersona(t *testing.T) {
 		t.Fatal(calls)
 	}
 }
+
+func TestSummonGrantFingerprintPreservesNullOverrides(t *testing.T) {
+	for _, item := range []string{`{"computerUse":false}`, `{"computerUse":false,"integrationIds":null}`} {
+		input, err := decodeBossSummon(json.RawMessage(`{"type":"summon","jobTitle":"review","project":"/repo","prompt":"work","workGoal":"actor","permissions":` + item + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(input.Permissions) != `{"bucketIds":null,"computerUse":false,"integrationIds":null,"summonEmployees":null}` {
+			t.Fatal(string(input.Permissions))
+		}
+	}
+	for _, item := range []string{`{"computerUse":false,"computerUse":true}`, `{"unknown":false}`, `{"integrationIds":[null]}`, `{"computerUse":1}`} {
+		if _, err := normalizePermissionOverrides(json.RawMessage(item)); err == nil {
+			t.Fatal("invalid override accepted", item)
+		}
+	}
+}

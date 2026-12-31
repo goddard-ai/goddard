@@ -143,6 +143,12 @@ func decodeBossSummon(raw json.RawMessage) (BossSummonRequest, error) {
 	if err = json.Unmarshal(raw, &input); err != nil {
 		return BossSummonRequest{}, err
 	}
+	if len(input.Permissions) > 0 && string(input.Permissions) != "null" {
+		input.Permissions, err = normalizePermissionOverrides(input.Permissions)
+		if err != nil {
+			return BossSummonRequest{}, err
+		}
+	}
 	if strings.TrimSpace(input.Project) == "" || strings.TrimSpace(input.JobTitle) == "" || strings.TrimSpace(input.Prompt) == "" {
 		return BossSummonRequest{}, errors.New("Boss summon requires a project, title, and prompt")
 	}
@@ -193,4 +199,39 @@ func bossOperationFields(raw json.RawMessage, names ...string) (map[string]json.
 		return nil, errors.New("unknown Boss operation field")
 	}
 	return fields, nil
+}
+
+// Rust serializes every absent override as null when fingerprinting a summon.
+// Keep empty lists and false distinct from inherited permission fields.
+func normalizePermissionOverrides(raw json.RawMessage) (json.RawMessage, error) {
+	keys := []string{"bucketIds", "integrationIds", "summonEmployees", "computerUse"}
+	fields, err := bossOperationFields(raw, keys...)
+	if err != nil {
+		return nil, err
+	}
+	for _, key := range keys {
+		value := fields[key]
+		if len(value) == 0 || string(value) == "null" {
+			fields[key] = json.RawMessage("null")
+			continue
+		}
+		switch key {
+		case "bucketIds", "integrationIds":
+			var ids []*string
+			if err = json.Unmarshal(value, &ids); err != nil {
+				return nil, err
+			}
+			for _, id := range ids {
+				if id == nil {
+					return nil, errors.New("invalid permission id")
+				}
+			}
+		default:
+			var enabled bool
+			if err = json.Unmarshal(value, &enabled); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return json.Marshal(fields)
 }
