@@ -40,12 +40,15 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 		if json.Unmarshal(fields["optionId"], &option) != nil || option == nil {
 			return nil, errors.New("invalid runtime response option")
 		}
-		if strings.HasPrefix(*id, "agent-archive-") {
+		if strings.HasPrefix(*id, "agent-archive-") || strings.HasPrefix(*id, transport.ComputerApprovalPrefix) {
 			task, err := wireuuid.Normalize(request.SessionID)
 			if err != nil {
 				return nil, err
 			}
 			if !b.Hub.ResolveAgentPermission(task, route.runtime, *id, *option) {
+				if strings.HasPrefix(*id, transport.ComputerApprovalPrefix) {
+					return nil, errors.New("computer use approval is no longer pending")
+				}
 				return nil, errors.New("agent archive request is no longer pending")
 			}
 			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil

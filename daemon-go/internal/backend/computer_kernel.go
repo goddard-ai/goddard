@@ -21,6 +21,7 @@ import (
 // private pipe. Generation cancellation must never wait behind a pipe write.
 type computerKernel struct {
 	cwd, directory, helper string
+	approvals              *computerApprovals
 	command                func() *exec.Cmd
 	gate                   chan struct{}
 	mu                     sync.Mutex
@@ -207,6 +208,13 @@ func (k *computerKernel) call(ctx context.Context, generation <-chan struct{}, c
 	data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": name, "arguments": args}})
 	if err != nil {
 		return nil, err
+	}
+	if k.approvals != nil && code != nil {
+		stopWatching, err := k.approvals.watch(ctx, k.directory)
+		if err != nil {
+			return nil, err
+		}
+		defer stopWatching()
 	}
 	type reply struct {
 		value json.RawMessage

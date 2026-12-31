@@ -6,6 +6,8 @@ import (
 	"strings"
 )
 
+const ComputerApprovalPrefix = "goddard-computer-use:"
+
 // Daemon-owned permission cards outlive a turn, but belong to one runtime.
 type parkedAgentPermission struct {
 	runtime, id string
@@ -27,7 +29,8 @@ func (h *Hub) parkAgentPermission(session, runtime, id string, payload json.RawM
 	var fields struct {
 		RequestID string `json:"requestId"`
 	}
-	if (!strings.HasPrefix(id, "agent-rename-") && (durable || !strings.HasPrefix(id, "agent-archive-"))) || json.Unmarshal(payload, &fields) != nil || fields.RequestID != id {
+	allowed := strings.HasPrefix(id, "agent-rename-") || !durable && (strings.HasPrefix(id, "agent-archive-") || strings.HasPrefix(id, ComputerApprovalPrefix))
+	if !allowed || json.Unmarshal(payload, &fields) != nil || fields.RequestID != id {
 		return nil, errors.New("invalid agent permission")
 	}
 	h.mu.Lock()

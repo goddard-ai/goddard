@@ -42,7 +42,7 @@ func cloneDriverEvent(event DriverEvent) *DriverEvent {
 	return &copy
 }
 func isDaemonRequest(id string) bool {
-	for _, prefix := range []string{"agent-ask-", "agent-rename-", "agent-archive-", "plan-finalize-"} {
+	for _, prefix := range []string{ComputerApprovalPrefix, "agent-ask-", "agent-rename-", "agent-archive-", "plan-finalize-"} {
 		if strings.HasPrefix(id, prefix) {
 			return true
 		}
