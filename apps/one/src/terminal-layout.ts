@@ -30,6 +30,8 @@ export type DesktopTerminal = {
   shell: TerminalShellState
   unreadCompletion?: boolean
   owner?: string
+  /** Original live PTY binding after a pinned group leaves its task. Never serialized. */
+  bridgeOwner?: string
   pinned?: boolean
   customTitle?: string
   launchDirectory?: string

@@ -1,0 +1,1 @@
+- Pinned terminal splits remain available in Terminals when their task is archived or removed while One is running.

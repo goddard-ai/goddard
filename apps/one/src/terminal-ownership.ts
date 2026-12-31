@@ -1,9 +1,38 @@
+import { terminalRows } from './terminal-sidebar'
 import type { PanelTabs } from './panel-tabs'
 import type { DesktopTerminal } from './terminal-layout'
 import { paneGroup, paneIds, type PaneTree } from './terminal-panes'
 import { initialTerminalShell } from './terminal-shell-state'
 
 export type DetachedTerminalReason = 'workspace-changed' | 'task-removed'
+
+type TerminalTask = { id: string; archived_at?: number | null; incognito?: boolean | null }
+
+/** A pin belongs to the group's oldest pane, regardless of split direction.
+ * Keep the bridge's original owner until unmount so detaching never reopens a PTY. */
+export function detachPinnedTerminals(
+  terminals: DesktopTerminal[],
+  groups: PaneTree[],
+  current: ReadonlyMap<string, TerminalTask>,
+  previousPublic: ReadonlySet<string>,
+) {
+  if (!terminals.some((pane) => pane.pinned && pane.owner)) return terminals
+  const detached = new Set<string>()
+  for (const { anchor, members } of terminalRows(terminals, groups)) {
+    if (!anchor.pinned || !anchor.owner || anchor.remote) continue
+    const task = current.get(anchor.owner)
+    if (task ? task.incognito || task.archived_at == null : !previousPublic.has(anchor.owner)) continue
+    for (const pane of members) {
+      if (!pane.owner || pane.remote) continue
+      const owner = current.get(pane.owner)
+      if (owner ? !owner.incognito : previousPublic.has(pane.owner)) detached.add(pane.id)
+    }
+  }
+  if (!detached.size) return terminals
+  return terminals.map((pane) =>
+    detached.has(pane.id) ? { ...pane, bridgeOwner: pane.owner, owner: undefined } : pane,
+  )
+}
 
 /** Keep a running shell at its spawn directory when its task moves or disappears. */
 export function reconcileTerminalOwnership<

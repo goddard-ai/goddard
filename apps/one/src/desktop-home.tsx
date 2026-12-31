@@ -414,7 +414,7 @@ import { persistRemoteTerminalMove, savedRemoteTerminalMoves, type RemoteTermina
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
-import { movedTerminal, movePaneGroups, moveTerminalTabs, moveTaskTerminalSelection, reconcileTerminalOwnership } from './terminal-ownership'
+import { detachPinnedTerminals, movedTerminal, movePaneGroups, moveTerminalTabs, moveTaskTerminalSelection, reconcileTerminalOwnership } from './terminal-ownership'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork'
@@ -794,7 +794,7 @@ function DesktopWorkspace() {
       setWorkspaceError('The saved rewind state is invalid; inspect the task before continuing.')
     }
   }, [rewindFlow, activeTaskId])
-  const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
+  const [storedTerminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const terminalLayoutReadOnly = useRef(false)
   const promptPreferences = useSnapshot(suggestedPrompts.state)
@@ -816,6 +816,24 @@ function DesktopWorkspace() {
     return () => window.removeEventListener('resize', resize)
   }, [])
   const [paneGroups, setPaneGroups] = useState<PaneTree[]>([])
+  const previousPublicOwners = useRef(new Set<string>())
+  const terminalOwners = useMemo(() => taskState && new Map(
+    taskState.sessions.map(task => [task.id, task]),
+  ), [taskState])
+  const terminals = useMemo(() => terminalOwners
+    ? detachPinnedTerminals(storedTerminals, paneGroups, terminalOwners, previousPublicOwners.current)
+    : storedTerminals, [storedTerminals, paneGroups, terminalOwners])
+  useEffect(() => {
+    if (!terminalOwners || terminals === storedTerminals) return
+    const previous = previousPublicOwners.current
+    setTerminals(current => current === storedTerminals ? terminals :
+      detachPinnedTerminals(current, paneGroups, terminalOwners, previous))
+  }, [terminalOwners, terminals, storedTerminals, paneGroups])
+  useEffect(() => {
+    if (taskState) previousPublicOwners.current = new Set(
+      taskState.sessions.filter(task => !task.incognito).map(task => task.id),
+    )
+  }, [taskState])
   const [terminalDrop, setTerminalDrop] = useState<string | null>(null)
   const [terminalDragRevision, setTerminalDragRevision] = useState(0)
   const terminalDrag = useRef<{
@@ -9761,7 +9779,7 @@ function DesktopWorkspace() {
                   client={client}
                   id={terminal.id}
                   commandReviews={terminalCommandReviews.current}
-                  owner={terminal.owner}
+                  owner={terminal.bridgeOwner ?? terminal.owner}
                   remote={!!terminal.remote}
                   localFiles={!terminal.remote && daemonConfig.kind !== 'external'}
                   commandTask={() => {

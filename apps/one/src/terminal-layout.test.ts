@@ -1,3 +1,4 @@
+import { detachPinnedTerminals } from './terminal-ownership'
 import { standaloneTerminalHosts, standaloneScope } from './standalone-terminal-hosts'
 import { remoteSavedTerminalUses, trackStandaloneTerminals } from './remote-terminals'
 import { expect, test } from 'bun:test'
@@ -498,4 +499,44 @@ test('late transport resolution cannot rebind an old terminal to a replacement c
   routes.refresh(null, [])
   expect(routes.client(otherHost)).toBeNull()
   routes.dispose()
+})
+
+test('archiving the oldest pinned pane releases its full split without persisting the bridge owner', () => {
+  const { storage, layout, a, b, c } = fixture()
+  b.pinned = false
+  c.pinned = false
+  c.commandTerminal = true
+  layout.groups = [{ first: b.id, second: { first: a.id, second: c.id, down: true }, down: false }]
+  const archived = new Map([['task', { id: 'task', archived_at: 0 }]])
+  const panes = detachPinnedTerminals(layout.terminals, layout.groups, archived, new Set())
+  expect(panes.map(p => p.id)).toEqual([a.id, b.id, c.id])
+  expect(panes.every(p => p.owner === undefined && p.bridgeOwner === 'task')).toBe(true)
+  expect(panes[0]!.shell).toBe(a.shell)
+  expect(detachPinnedTerminals(panes, layout.groups, new Map(), new Set())).toBe(panes)
+  writeTerminalLayout(storage, 'local', { ...layout, terminals: panes }, [])
+  expect(storage.getItem(storage.key(0)!)).not.toContain('bridgeOwner')
+  const restored = readTerminalLayout(storage, 'local', [], () => false)
+  expect(restored.groups).toEqual(layout.groups)
+  expect(restored.selected).toBe(a.id)
+  expect(restored.terminals[0]?.pinned).toBe(true)
+  expect(restored.terminals[2]?.commandTerminal).toBe(true)
+  expect(restored.terminals.every(p => p.resume && !p.owner && !p.bridgeOwner)).toBe(true)
+})
+
+test('only a public pinned anchor releases panes when its task disappears', () => {
+  const { layout, a, b, c } = fixture()
+  const previous = new Set(['task'])
+  const detach = (tasks: typeof owners, known = previous) =>
+    detachPinnedTerminals(layout.terminals, layout.groups, new Map(tasks.map(t => [t.id, t])), known)
+  expect(detach(owners)).toBe(layout.terminals)
+  expect(detach([], new Set())).toBe(layout.terminals)
+  expect(detach([{ id: 'task', incognito: true }])).toBe(layout.terminals)
+  a.pinned = false
+  expect(detach([])).toBe(layout.terminals)
+  a.pinned = true
+  c.owner = 'private'
+  const next = detach([{ id: 'private', incognito: true }])
+  expect(next.map(p => p.owner)).toEqual([undefined, undefined, 'private'])
+  expect(next[1]?.id).toBe(b.id)
+  expect(next[2]).toBe(c)
 })
