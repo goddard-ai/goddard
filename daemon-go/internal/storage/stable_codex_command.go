@@ -40,28 +40,24 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 			}
 		}
 	}
+	formatted, err := codexCommandArguments(raw, classified != nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	truncated := strings.HasSuffix(formatted, "\n\n… output truncated")
 	var patchChanges []map[string]any
-	if classified == nil {
+	if classified == nil && !truncated {
 		patchChanges = codexShellPatch(strings.TrimSpace(command))
 		if len(patchChanges) > 0 {
-			for _, key := range []string{"changes", "fileChanges", "file_changes", "patch", "patchText", "patch_text", "diff", "unifiedDiff", "unified_diff", "path", "filePath", "file_path", "filename", "fileName", "targetFile", "target_file", "notebookPath", "notebook_path", "arguments", "args", "input", "rawInput", "raw_input", "toolInput", "tool_input"} {
-				if item[key] != nil {
-					return nil, nil, errors.New("additional patch activity metadata is not yet supported")
-				}
+			source, err := codexMCPFileChangesValue(item, raw, 0)
+			if err != nil {
+				return nil, nil, err
+			}
+			if len(source) > 0 {
+				patchChanges = source
 			}
 			kind = "fileChange"
 		}
-	}
-	arguments := map[string]any{"command": command}
-	if cwd, ok := item["cwd"]; ok {
-		arguments["cwd"] = cwd
-	}
-	if classified != nil {
-		arguments["action"] = classified
-	}
-	formatted := codexActivityJSON(arguments)
-	if strings.HasSuffix(formatted, "\n\n… output truncated") {
-		return nil, nil, errors.New("truncated Codex command arguments are not yet supported")
 	}
 	output, _ := item["aggregatedOutput"].(string)
 	var exit *int64
@@ -106,6 +102,9 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	}
 	if classified == nil {
 		activity["arguments"] = strings.TrimSpace(command)
+		if truncated {
+			activity["arguments"] = formatted
+		}
 		if len(patchChanges) > 0 {
 			activity["file_changes"] = patchChanges
 		} else {
@@ -122,7 +121,10 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 		case "fileSearch":
 			keys = []string{"pattern", "query", "regex", "glob"}
 		}
-		target := codexFindActivityString(arguments, keys, 0)
+		var target string
+		if !truncated {
+			target = codexFindActivityString(classified, keys, 1)
+		}
 		if fromItem := codexFindActivityString(item, keys, 0); fromItem != "" {
 			target = fromItem
 		}
@@ -168,6 +170,34 @@ func codexCommandActivity(raw json.RawMessage, complete bool, nowMillis uint64) 
 	work := map[string]any{"type": "upsert", "key": map[string]any{"kind": "process", "providerId": id}, "title": command, "detail": nil, "command": command, "cwd": cwd, "output": workOutput, "outputTruncated": false, "startedAtMs": nowMillis, "updatedAtMs": nowMillis, "durationMs": duration, "exitCode": exitCode, "background": false, "canStop": false, "controlId": control, "originActivityId": id, "role": nil, "model": nil, "parentId": nil, "status": workStatus}
 	return activity, work, nil
 }
+
+// Rust builds the argument object in insertion order and bounds its
+// formatted text before interpreting shell patches or action targets.
+func codexCommandArguments(raw json.RawMessage, classified bool) (string, error) {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return "", err
+	}
+	var args struct {
+		Command json.RawMessage `json:"command"`
+		CWD     json.RawMessage `json:"cwd,omitempty"`
+		Action  json.RawMessage `json:"action,omitempty"`
+	}
+	args.Command, args.CWD = fields["command"], fields["cwd"]
+	if classified {
+		var actions []json.RawMessage
+		if err := json.Unmarshal(fields["commandActions"], &actions); err != nil {
+			return "", err
+		}
+		args.Action = actions[0]
+	}
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	return codexOrderedJSON(encoded)
+}
+
 func codexUnsigned(value any) any {
 	if number, ok := value.(json.Number); ok {
 		if n, err := strconv.ParseUint(number.String(), 10, 64); err == nil {

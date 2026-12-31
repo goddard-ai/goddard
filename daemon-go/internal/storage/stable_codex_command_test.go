@@ -2,6 +2,7 @@ package storage
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,22 @@ func TestCodexCommandDescriptionDoesNotInterruptReplay(t *testing.T) {
 	}
 	if !activity || !text {
 		t.Fatalf("description or subsequent text missing: %+v", events)
+	}
+}
+
+func TestCodexCommandTruncationKeepsBackgroundWork(t *testing.T) {
+	command := "apply_patch\n*** Begin Patch\n*** Add File: x\n+" + strings.Repeat("文", 8100) + "\n*** End Patch"
+	raw, err := json.Marshal(map[string]any{"type": "commandExecution", "id": "cmd", "command": command})
+	if err != nil {
+		t.Fatal(err)
+	}
+	activity, work, err := codexCommandActivity(raw, true, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := activity["arguments"].(string)
+	prefix, ok := strings.CutSuffix(args, "\n\n… output truncated")
+	if !ok || len([]rune(prefix)) != 8000 || activity["kind"] != "command" || activity["file_changes"] != nil || work["command"] != command {
+		t.Fatal("expected bounded display JSON and the full background command without a partial patch")
 	}
 }

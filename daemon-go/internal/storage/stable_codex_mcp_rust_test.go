@@ -197,3 +197,82 @@ func TestCodexUnknownAndCompoundActionsMatchRust(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexCommandArgumentsMatchRust(t *testing.T) {
+	binary := os.Getenv("GODDARD_PROJECTION_ORACLE")
+	if binary == "" {
+		t.Skip("set GODDARD_PROJECTION_ORACLE to the Rust projection oracle")
+	}
+	patch := "apply_patch\n*** Begin Patch\n*** Add File: x\n+y\n*** End Patch"
+	long := "run " + strings.Repeat("文", 8100)
+	read := json.RawMessage(`[{"type":"read","path":"/tmp/x"}]`)
+	for name, fields := range map[string]map[string]any{
+		"command":          {"command": long},
+		"action":           {"command": "cat x", "commandActions": read},
+		"truncated action": {"command": long, "commandActions": read},
+		"truncated patch":  {"command": strings.Replace(patch, "+y", strings.Repeat("+line\n", 1500), 1)},
+		"explicit path":    {"command": patch, "path": "explicit"},
+		"explicit changes": {"command": patch, "changes": []any{map[string]any{"path": "x", "kind": "add", "diff": "+x"}}},
+		"nested input":     {"command": patch, "input": map[string]any{"filePath": "original", "oldString": "before", "newString": "after"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fields["id"], fields["type"], fields["cwd"] = "cmd", "commandExecution", "/tmp"
+			item, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(binary)
+			cmd.Stdin = strings.NewReader(`{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":` + string(item) + `}}`)
+			output, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events []struct {
+				Kind    string
+				Payload json.RawMessage
+			}
+			if err = json.Unmarshal(output, &events); err != nil {
+				t.Fatal(err)
+			}
+			activity, work, err := codexCommandActivity(item, true, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if work["command"] != fields["command"] {
+				t.Fatal("background command was changed")
+			}
+			encoded, err := json.Marshal(activity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got map[string]any
+			if err = json.Unmarshal(encoded, &got); err != nil {
+				t.Fatal(err)
+			}
+			for _, event := range events {
+				if event.Kind != "richActivity" {
+					continue
+				}
+				var want map[string]any
+				if err = json.Unmarshal(event.Payload, &want); err != nil {
+					t.Fatal(err)
+				}
+				delete(want, "id")
+				if !reflect.DeepEqual(got, want) {
+					for k, v := range want {
+						if !reflect.DeepEqual(got[k], v) {
+							t.Errorf("%s: Go %.180v, Rust %.180v", k, got[k], v)
+						}
+					}
+					for k := range got {
+						if _, ok := want[k]; !ok {
+							t.Errorf("unexpected Go field %s", k)
+						}
+					}
+				}
+				return
+			}
+			t.Fatal("missing Rust activity")
+		})
+	}
+}
