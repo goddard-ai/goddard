@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
+	"time"
 )
 
 // SaveBossDispatchWorktree attaches a newly created worktree to the exact
@@ -115,4 +117,38 @@ func (s *LiveSessions) AdoptBossDispatchWorktree(
 func bossWorkspaceForwardedTo(raw json.RawMessage, recipient string) bool {
 	workspace, ok := decodeWorkspace(raw)
 	return ok && workspace["adoptedBy"] == recipient
+}
+
+// MoveBossWorkspace changes only the session's checkout pointer. Neither
+// checkout is reset or removed. The admission ticket commits with the move.
+func (s *LiveSessions) MoveBossWorkspace(ctx context.Context, task, project, from string, workspace json.RawMessage, commit func(context.Context, *sql.Conn) error) error {
+	snapshot, columns, err := s.BeginSessionUpdate(ctx, task)
+	if err != nil {
+		return err
+	}
+	if commit == nil || !columns.BossManaged || columns.ArchivedAt != nil || !oneOf(columns.Status, "idle", "failed") || metadataBool(snapshot, "incognito") || columns.MetadataRevision >= math.MaxInt64 {
+		return errors.New("employee workspace cannot be changed")
+	}
+	current := project
+	if metadataPresent(snapshot, "workspace") {
+		saved, ok := decodeWorkspace(snapshot["workspace"])
+		if !ok || saved["adoptedBy"] != nil || saved["kind"] != "local" && saved["kind"] != "worktree" {
+			return errors.New("employee workspace unavailable")
+		}
+		if saved["kind"] == "worktree" {
+			current, _ = saved["path"].(string)
+		}
+	}
+	if current != from {
+		return errors.New("employee checkout changed during retirement")
+	}
+	candidate := cloneSession(snapshot)
+	candidate["workspace"] = workspace
+	candidate["metadata_revision"], _ = json.Marshal(columns.MetadataRevision + 1)
+	candidate["updated_at"], _ = json.Marshal(max(columns.UpdatedAt, uint64(time.Now().Unix())))
+	updated, err := TaskMetadataColumns(columns, candidate)
+	if err != nil {
+		return err
+	}
+	return s.commitProviderSwitch(ctx, task, LiveSessionChange{Expected: snapshot, Candidate: candidate, Columns: updated}, commit)
 }

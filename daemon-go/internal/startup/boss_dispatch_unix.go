@@ -140,7 +140,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return "", nil, err
 		}
 		launch.ObservePlan = blockers.Observer(delivery)
-		return instructions + prefix, func(ctx context.Context, conn *sql.Conn) error {
+		move, err := boss.WorkspaceLaunchContext(raw, task, launch)
+		if err != nil {
+			return "", nil, err
+		}
+		return instructions + prefix + move, func(ctx context.Context, conn *sql.Conn) error {
 			_, current, err := boss.ReadSnapshotInTransaction(ctx, conn)
 			if err != nil {
 				return err
@@ -562,7 +566,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				return err
 			}
 			defer release()
-			return gate.SetQueuedWorkspace(ctx, db, caller, task, workspace, base)
+			defer wake()
+			return runtime.SetBossWorkspace(ctx, db, gate, broker, caller, task, workspace, base)
 		},
 		SetResources: func(ctx context.Context, caller, task string, raw json.RawMessage) error {
 			release, err := runtime.LockBossTaskLifecycles(ctx, task)
@@ -992,6 +997,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					ResourceRelease      string
 					PermissionTransition *json.RawMessage
 					ModelTransition      *json.RawMessage
+					WorkspaceChange      *json.RawMessage
 					Ticket               struct{ PendingResources *json.RawMessage }
 				}
 				ResourcePolicy struct{ Host json.RawMessage }
@@ -1020,7 +1026,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
 			for _, employee := range roster.Employees {
-				if employee.ResourceRelease == "" && employee.PermissionTransition == nil && employee.ModelTransition == nil && employee.Ticket.PendingResources == nil {
+				if employee.ResourceRelease == "" && employee.PermissionTransition == nil && employee.ModelTransition == nil && employee.WorkspaceChange == nil && employee.Ticket.PendingResources == nil {
 					continue
 				}
 				release, err := runtime.LockBossTaskLifecycles(ctx, employee.SessionID)
@@ -1033,6 +1039,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					err = finishPermissions(ctx, employee.SessionID)
 				} else if employee.ModelTransition != nil {
 					err = runtime.FinishBossModelChange(ctx, db, gate, broker, employee.SessionID)
+				} else if employee.WorkspaceChange != nil {
+					err = runtime.FinishBossWorkspaceChange(ctx, db, gate, broker, employee.SessionID)
 				} else {
 					err = gate.RetryEmployeeResources(ctx, db, employee.SessionID, broker, func(id string) error { return runtime.AnchorBossResourceUpdate(ctx, broker, employee.SessionID, id) })
 				}

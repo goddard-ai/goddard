@@ -77,6 +77,10 @@ func (b *StableRuntimeBackend) SubmitBossDispatchPrompt(ctx context.Context, tas
 			return result, err
 		}
 		route.observePlan = launch.ObservePlan
+		input.Hidden = launch.Hidden
+		if launch.VisibleBrief != "" {
+			input.Message = launch.VisibleBrief
+		}
 		delivery.Input = prefix + prompt
 		ticket := authorize
 		authorize = func(ctx context.Context, conn *sql.Conn) error {
@@ -98,7 +102,7 @@ func (b *StableRuntimeBackend) SubmitBossDispatchPrompt(ctx context.Context, tas
 	}
 	delivery.MessageID, delivery.ProductTurnID = input.MessageID, input.TurnID
 	result = BossPromptAcceptance{Task: task, Runtime: runtime, Command: delivery.SubmitCommandID, Message: input.MessageID, Turn: input.TurnID, Dispatch: identity}
-	payload, err := json.Marshal(map[string]any{"message": prompt, "turnId": input.TurnID, "messageId": input.MessageID, "sentByTask": supervisor, "hidden": false, "reportTrigger": nil, "referenceContext": nil})
+	payload, err := json.Marshal(map[string]any{"message": input.Message, "turnId": input.TurnID, "messageId": input.MessageID, "sentByTask": supervisor, "hidden": input.Hidden, "reportTrigger": nil, "referenceContext": nil})
 	if err != nil {
 		return result, err
 	}

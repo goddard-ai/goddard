@@ -1,0 +1,1 @@
+- With the opt-in Go daemon, Boss can move a running employee to the primary checkout or a new worktree. Uncommitted files stay in the previous checkout.

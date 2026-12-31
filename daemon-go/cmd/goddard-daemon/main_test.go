@@ -986,6 +986,57 @@ func testCandidate(t *testing.T, host string) {
 					}
 					time.Sleep(20 * time.Millisecond)
 				}
+				for index, kind := range []string{"local", "worktree"} {
+					action := map[string]string{"type": "setWorkspace", "workspace": kind}
+					if kind == "worktree" {
+						action["baseBranch"] = "main"
+					}
+					request := map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": successor.ID, "action": action}}
+					var prepared string
+					if kind == "local" {
+						send("20000000-0000-4000-8000-000000000901", request)
+					} else {
+						if _, err = db.ExecContext(ctx, `CREATE TRIGGER reject_move BEFORE UPDATE ON sessions WHEN OLD.workspace IS NULL AND json_extract(NEW.workspace,'$.kind')='worktree' BEGIN SELECT RAISE(ABORT,'move interrupted'); END`); err != nil {
+							t.Fatal(err)
+						}
+						sendChecking("move interrupted", "20000000-0000-4000-8000-000000000902", request)
+						pending, err := boss.PendingWorkspaceChange(ctx, db, successor.ID)
+						if err != nil || pending == nil || pending.From != path || pending.Path == "" {
+							t.Fatal("lost prepared workspace", pending, err)
+						}
+						prepared = pending.Path
+						if _, err = db.ExecContext(ctx, "DROP TRIGGER reject_move"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					deadline = time.Now().Add(15 * time.Second)
+					for {
+						var hidden int
+						var target string
+						err = db.QueryRowContext(ctx, `SELECT coalesce(json_extract(s.workspace,'$.path'),p.path),(SELECT count(*) FROM messages WHERE session_id=s.id AND hidden=1 AND content='Continue the job you were assigned.') FROM sessions s JOIN projects p ON s.project_id=p.id JOIN boss_records r ON s.id=json_extract(r.data,'$.sessionId') WHERE s.id=? AND r.collection='employees' AND r.lifecycle='working'`, successor.ID).Scan(&target, &hidden)
+						if err == nil && hidden == index+1 {
+							root, err := filepath.EvalSymlinks(delegatedRepo)
+							if err != nil {
+								t.Fatal(err)
+							}
+							if (kind == "local") != (root == target) || target == checkout || prepared != "" && target != prepared {
+								t.Fatal("wrong employee checkout", target)
+							}
+							input, err := os.ReadFile(filepath.Join(target, "received.jsonl"))
+							if err == nil && strings.Contains(string(input), "your working directory is now "+target) && strings.Contains(string(input), "in before, "+path+", still exists") {
+								path = target
+								break
+							}
+						}
+						if time.Now().After(deadline) {
+							t.Fatal("workspace continuation did not run", kind, target, hidden, err)
+						}
+						time.Sleep(20 * time.Millisecond)
+					}
+					if data, err := os.ReadFile(note); err != nil || string(data) != "keep" {
+						t.Fatal("workspace move disturbed prior work", err)
+					}
+				}
 				send("20000000-0000-4000-8000-000000000887", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": successor.ID, "action": map[string]string{"type": "stop"}}})
 			}
 

@@ -181,5 +181,5 @@ func EmployeeIntegrations(ctx context.Context, db *sql.DB, task string) (string,
 }
 
 func employeeRestartPending(employee map[string]json.RawMessage) bool {
-	return continuityPresent(employee["permissionTransition"]) || continuityPresent(employee["modelTransition"])
+	return continuityPresent(employee["workspaceChange"]) || continuityPresent(employee["permissionTransition"]) || continuityPresent(employee["modelTransition"])
 }

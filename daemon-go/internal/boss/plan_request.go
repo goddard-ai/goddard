@@ -10,6 +10,7 @@ type PlanRequest struct {
 // EmployeeLaunch identifies the route actually bound for the first prompt.
 type EmployeeLaunch struct {
 	Runtime, Workspace, Brief string
-	Provisioned               bool
+	VisibleBrief              string
+	Provisioned, Hidden       bool
 	ObservePlan               func(string, json.RawMessage) bool
 }

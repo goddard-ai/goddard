@@ -57,6 +57,12 @@ func (g *PromptAuthorityGate) SetQueuedWorkspace(ctx context.Context, db *sql.DB
 		base = &branch
 	}
 	return g.editEmployee(ctx, db, caller, task, func(conn *sql.Conn, state, employee planFields) error {
+		if string(employee["state"]) == `"working"` {
+			if _, err := workspaceAssignment(state, employee, task); err != nil {
+				return err
+			}
+			return ErrLiveWorkspace
+		}
 		ticket, err := editableQueuedTicket(state, employee, task)
 		if err != nil {
 			return err

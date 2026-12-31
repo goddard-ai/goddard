@@ -66,6 +66,7 @@ func (l *PromptAuthorityLease) ConfirmQueuedLaunch(ctx context.Context, conn *sq
 			ticket["prompt"] = json.RawMessage(`""`)
 			delete(ticket, "pendingPrompts")
 			delete(ticket, "transferredPromptIds")
+			delete(ticket, "workspaceMovedFrom")
 			employee["ticket"], err = json.Marshal(ticket)
 			return err
 		})
