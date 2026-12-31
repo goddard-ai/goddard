@@ -8,6 +8,8 @@ export type Reply = { id: string; text: string }
 type Player = { stop(): void; pause(): void; resume(): void; remaining(): number }
 type Ports = {
   client: Pick<WakuClient, 'request' | 'connected'>
+  deferBriefing?(run: () => void, signal: AbortSignal): boolean
+  playback?(active: boolean): void
   play(audio: ArrayBuffer, volume: number, done: () => void): Player | null
   error(key: 'errors.voice_briefing' | 'errors.voice_briefing_playback'): void
   phonon?: import('./phonon').Phonon
@@ -61,7 +63,7 @@ export function manualBriefing(ports: Ports) {
   let automatic = false
   let manualAction: ((id: string) => boolean) | undefined
   let generation = 0
-  function stop() {
+  function stop(replacing = false) {
     automatic = false
     generation++
     clearInterval(timer)
@@ -70,18 +72,21 @@ export function manualBriefing(ports: Ports) {
     transport.active = false
     transport.paused = false
     transport.remaining = 0
+    if (!replacing) ports.playback?.(false)
   }
   function tick() {
     if (active) transport.remaining = Math.floor(Math.max(0, active.player.remaining()))
   }
   function play(audio: ArrayBuffer, auto = false) {
     if (!settings) return
-    stop()
+    stop(true)
     const token = generation
+    ports.playback?.(true)
     const player = ports.play(audio, settings.voice_briefing_volume, () => {
       if (token === generation) stop()
     })
     if (!player) {
+      ports.playback?.(false)
       if (!auto) ports.error('errors.voice_briefing_playback')
       return
     }
@@ -182,6 +187,7 @@ export function manualBriefing(ports: Ports) {
     state,
     transport,
     engine,
+    deferBriefing: ports.deferBriefing,
     onManual(action?: (id: string) => boolean) {
       manualAction = action
     },
@@ -225,7 +231,7 @@ export function manualBriefing(ports: Ports) {
     select,
     keyFor,
     request,
-    stop,
+    stop: () => stop(),
     toggle,
     restart() {
       if (active) play(active.audio)

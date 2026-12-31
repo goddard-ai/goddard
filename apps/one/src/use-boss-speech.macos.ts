@@ -16,7 +16,11 @@ function expire(callback: () => void, delay: number) {
   return () => clearTimeout(timer)
 }
 
-function listen(callback: (event: 'heard' | 'ended') => void) {
+function observeVoice(
+  kind: 'Consent' | 'Ambient',
+  uid: () => string,
+  events: Record<string, () => void>,
+) {
   const token = crypto.randomUUID()
   const center = NotificationCenter.default
   const cleanup: (() => void)[] = []
@@ -30,32 +34,42 @@ function listen(callback: (event: 'heard' | 'ended') => void) {
     const plugin = path && Bundle.initPath(path)
     if (!plugin) return stop
     if (!plugin.isLoaded) plugin.loadAndReturnError()
-    for (const event of ['heard', 'ended'] as const) {
-      const name = event === 'heard' ? 'GoddardConsentHeard' : 'GoddardConsentEnded'
-      const observer = center.addObserver(name, null, null, (note) => {
-        if (note.object === token) callback(event)
+    const prefix = 'Goddard' + kind
+    for (const [event, callback] of Object.entries(events)) {
+      const observer = center.addObserver(prefix + event, null, null, (note) => {
+        if (note.object === token) callback()
       })
       cleanup.push(() => center.removeObserver(observer))
     }
-    cleanup.push(() => center.postNameObject('GoddardConsentStop', token))
-    center.postNameObject('GoddardConsentStart', token)
+    cleanup.push(() => center.postNameObject(prefix + 'Stop', token))
+    const start = () => center.postNameObject(prefix + 'Start', JSON.stringify([token, uid()]))
+    start()
+    if (kind === 'Ambient') {
+      const renewal = setInterval(start, 10000)
+      cleanup.push(() => clearInterval(renewal))
+    }
   } catch {
-    // Chat entry and the toast remain available without a native listener.
+    // Click consent and playback stay available without a native listener.
     stop()
   }
   return stop
 }
 
 export function useBossSpeech(
-  settings: VoiceBriefingSettings,
+  preferences: {
+    voiceBriefing: VoiceBriefingSettings
+    completionSoundVolume: number
+    voiceInputDeviceUid: string
+  },
   owner: string,
   clients: Map<WakuClient, (() => Promise<string | null>) | null>,
   chat: WakuClient | undefined,
   open: (client: WakuClient) => void,
 ) {
+  const settings = preferences.voiceBriefing
   const [transport, setTransport] = useState<BossTransport<WakuClient> | null>(null)
   const [offer, setOffer] = useState<{ accept(): void } | null>(null)
-  const latest = useRef({ settings, open, clients })
+  const latest = useRef({ preferences, open, clients })
   const [player] = useState(() =>
     bossSpeechPlayback<WakuClient>({
       transport: setTransport,
@@ -70,11 +84,11 @@ export function useBossSpeech(
         return resolveBossSpeech(storage, host, engine, parts, signal)
       },
       gateway() {
-        const config = latest.current.settings
+        const config = latest.current.preferences.voiceBriefing
         return config.voice_briefing_enabled ? speechEngine(config, phonon) : null
       },
       play: (bytes, done) =>
-        playSpeechClip(bytes, latest.current.settings.voice_briefing_volume, done),
+        playSpeechClip(bytes, latest.current.preferences.completionSoundVolume, done),
       microphone() {
         const status = AVCaptureDevice.authorizationStatus('audio')
         return status === 'authorized'
@@ -88,7 +102,23 @@ export function useBossSpeech(
           throw Error('Microphone unavailable')
         return AVCaptureDevice.requestAccess('audio')
       },
-      listen,
+      listen: (callback) =>
+        observeVoice('Consent', () => latest.current.preferences.voiceInputDeviceUid, {
+          Heard: () => callback('heard'),
+          Ended: () => callback('ended'),
+        }),
+      monitor() {
+        let until = 0
+        const stop = observeVoice('Ambient', () => latest.current.preferences.voiceInputDeviceUid, {
+          Busy: () => {
+            until = performance.now() + 1500
+          },
+          Quiet: () => {
+            until = 0
+          },
+        })
+        return { stop, busy: () => performance.now() < until }
+      },
       offer(accept, duration) {
         const action = { accept }
         setOffer(action)
@@ -109,10 +139,12 @@ export function useBossSpeech(
     : ''
   useLayoutEffect(() => () => player.reset(), [player, owner, engine])
   useLayoutEffect(() => {
-    latest.current = { settings, open, clients }
+    if (latest.current.preferences.voiceInputDeviceUid !== preferences.voiceInputDeviceUid)
+      NotificationCenter.default.postNameObject('GoddardVoiceDevice', preferences.voiceInputDeviceUid)
+    latest.current = { preferences, open, clients }
     for (const client of previous.current) if (!clients.has(client)) player.disconnect(client)
     previous.current = Array.from(clients.keys())
     if (chat && clients.has(chat)) player.enter(chat)
-  }, [clients, chat, open, settings, player])
+  }, [clients, chat, open, preferences, player])
   return { player, transport, offer, dismiss: () => setOffer(null) }
 }

@@ -1,0 +1,1 @@
+- On macOS, One waits for a quiet moment before each Boss voice clip and keeps Boss speech and task briefings from playing over each other.

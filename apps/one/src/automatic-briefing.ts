@@ -157,6 +157,7 @@ export function automaticBriefings({
         return
       }
       player.waiting()
+      if (player.deferBriefing?.(refresh, batch.controller.signal)) return
       const audio = batch.waiting
       batch.waiting = undefined
       finish(batch)

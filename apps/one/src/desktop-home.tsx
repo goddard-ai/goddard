@@ -9078,7 +9078,7 @@ function DesktopWorkspace() {
   if (remoteWorkspace) for (const host of speechHosts)
     speechClients.set(host.client, () => remoteWorkspace.remotes.terminalScopeFor(host.hostId, host.identity))
   const { player: bossVoice, transport: bossTransport, offer: voiceOffer, dismiss: dismissVoice } = useBossSpeech(
-    desktopPreferences.voiceBriefing, desktopPreferencesOwner,
+    desktopPreferences, desktopPreferencesOwner,
     speechClients,
     speechChat, client => {
       if (client === connectedClient) void visitManagedChat('boss')
@@ -9113,9 +9113,11 @@ function DesktopWorkspace() {
   const briefingController = useMemo(() => connectedClient && manualBriefing({
     client: connectedClient,
     play: playSpeechClip,
+    playback: bossVoice.briefing,
+    deferBriefing: bossVoice.deferBriefing,
     phonon,
     error: key => pushNotice(desktopText(briefingLocale, key)),
-  }), [connectedClient, desktopPreferencesOwner, briefingLocale])
+  }), [connectedClient, desktopPreferencesOwner, briefingLocale, bossVoice])
   const briefingTask = panelTaskId && panelClient && !daemonSettings && !introduction && !githubPageOpen && !projectFile && !showWatch && !rushPage
     ? panelTaskId : undefined
   const briefingScope = briefingTask

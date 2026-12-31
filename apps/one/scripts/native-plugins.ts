@@ -11,6 +11,8 @@ export function buildTrackpad(directory: string, signingFlags: string[]) {
 export function buildVoiceConsent(directory: string, signingFlags: string[]) {
   return buildPlugin(directory, signingFlags, 'VoiceConsent', [
     'AVFoundation',
+    'AudioToolbox',
+    'CoreAudio',
     'Speech',
     'Foundation',
   ])

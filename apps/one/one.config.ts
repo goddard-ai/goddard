@@ -9,7 +9,7 @@ export default {
       notifications: {},
       speech: {
         microphone:
-          'Goddard uses the microphone for local composer dictation and to hear “Go ahead” while a Boss voice message is waiting.',
+          'Goddard uses the microphone for local dictation, to hear “Go ahead” for waiting Boss messages, and to wait for quiet before speaking.',
         recognition: 'Goddard recognizes “Go ahead” on this Mac to play waiting Boss voice messages.',
       },
     },

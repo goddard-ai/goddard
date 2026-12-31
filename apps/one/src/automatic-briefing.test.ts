@@ -11,7 +11,13 @@ const settings = voiceBriefingSettings({
   voice_briefing_autoplay: true,
 })
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-function fixture(overrides: Partial<typeof settings> = {}) {
+function fixture(
+  overrides: Partial<typeof settings> = {},
+  speech?: {
+    deferBriefing(run: () => void, signal: AbortSignal): boolean
+    playback(active: boolean): void
+  },
+) {
   const log: string[] = []
   let now = new Date(2026, 1, 1, 18)
   let truncated = false
@@ -102,6 +108,7 @@ function fixture(overrides: Partial<typeof settings> = {}) {
   const desktop = client('desktop'),
     remote = client('remote')
   const player = manualBriefing({
+    ...speech,
     client: desktop,
     phonon: async (voice, summary) => {
       log.push('phonon ' + voice + ' ' + summary)
@@ -370,4 +377,42 @@ test('remote autoplay speaks the desktop summary with the selected local voice',
   await flush()
   expect(f.log).toEqual(['remote read', 'summary a', 'phonon LMDIYE0Oa377Qh6Z summary', 'play'])
   f.close()
+})
+
+test('a ready automatic briefing waits for Boss speech, then rechecks the active task', async () => {
+  for (const leave of [true, false]) {
+    let talking = true
+    let resume: (() => void) | undefined
+    let signal: AbortSignal | undefined
+    const activity: boolean[] = []
+    const f = fixture(
+      { voice_briefing_eager: false },
+      {
+        deferBriefing(run, owner) {
+          if (!talking) return false
+          resume = run
+          signal = owner
+          return true
+        },
+        playback: (active) => activity.push(active),
+      },
+    )
+    f.complete(f.remote, 'waiting')
+    await flush()
+    f.visit(f.remote)
+    await flush()
+    expect(f.log.at(-1)).toBe('voice')
+    expect(signal?.aborted).toBeFalse()
+    if (leave) f.visit(null)
+    expect(signal?.aborted).toBe(leave)
+    talking = false
+    resume!()
+    expect(f.log.includes('play')).toBe(!leave)
+    if (!leave) {
+      expect(activity.at(-1)).toBeTrue()
+      f.player.skip()
+      expect(activity.at(-1)).toBeFalse()
+    }
+    f.close()
+  }
 })
