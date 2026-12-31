@@ -158,6 +158,12 @@ mod unix {
                             "WAKU_RUNTIME_DEEPSEEK_BINARY",
                             AcpFactory::deep_seek,
                         ),
+                        (
+                            "openCode",
+                            "opencode",
+                            "WAKU_RUNTIME_OPENCODE_BINARY",
+                            AcpFactory::open_code,
+                        ),
                         ("amp", "amp", "WAKU_RUNTIME_AMP_BINARY", AcpFactory::amp),
                         ("pi", "pi", "WAKU_RUNTIME_PI_BINARY", AcpFactory::pi),
                         (

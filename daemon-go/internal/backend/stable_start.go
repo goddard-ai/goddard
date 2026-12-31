@@ -25,6 +25,7 @@ type StableStartConfig struct {
 	Hello                 runtimeipc.ClientHello
 	Context               context.Context
 	OnExit                func(taskID, runtimeID string, exit RuntimePumpExit)
+	EnsureOpenCode        func(context.Context) error
 	ValidateLaunch        func(provider string) error
 	LaunchMCP             func(provider string) (storage.CodexMCPLaunch, error)
 	PersistentCodex       bool
@@ -96,11 +97,14 @@ func parseStableStart(raw json.RawMessage) (storage.StableAdmissionOptions, erro
 	if window := opts.ContextWindow; window != nil && (opts.Provider != "claude" || (*window != "1m" && *window != "200k")) {
 		return opts, errors.New("unsupported stable runtime context window")
 	}
+	if opts.Provider == "openCode2" {
+		opts.Provider = "openCode"
+	}
 	opts.ResumeCursor, err = storage.LaunchCursor(opts.Provider, fields["providerCursor"])
 	if err != nil {
 		return opts, err
 	}
-	if opts.ResumeCursor != nil && opts.Provider != "codex" && opts.Provider != "claude" && opts.Provider != "amp" && opts.Provider != "pi" && opts.Provider != "ohMyPi" && opts.Provider != "copilot" && opts.Provider != "deepSeek" {
+	if opts.ResumeCursor != nil && opts.Provider != "codex" && opts.Provider != "claude" && opts.Provider != "amp" && opts.Provider != "pi" && opts.Provider != "ohMyPi" && opts.Provider != "copilot" && opts.Provider != "deepSeek" && opts.Provider != "openCode" {
 		return opts, errors.New("the stable runtime cannot resume a legacy provider session")
 	}
 	opts.ValidateConfiguration = true
@@ -204,6 +208,7 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 	if cfg.IngressBackend != nil && cfg.OnIngressExit == nil {
 		return nil, errors.New("stable runtime ingress supervision is not initialized")
 	}
+	opts.EnsureOpenCode = cfg.EnsureOpenCode
 	opts.PersistentCodex = cfg.PersistentCodex && opts.Provider == "codex" && opts.BossAuthorize == nil
 	if err := cfg.Context.Err(); err != nil {
 		return nil, err

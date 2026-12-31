@@ -68,6 +68,7 @@ type modelChange struct {
 }
 
 type streamSession struct {
+	oc                    *openCodeSession
 	ds                    *deepSeekSession
 	cop                   *copilotSession
 	pi                    *piSession
@@ -121,6 +122,11 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 	} else {
 		go readMessages(ctx, out, true, events)
 	}
+	return c.loop(ctx, events)
+}
+
+func (c *streamSession) loop(ctx context.Context, events <-chan event) error {
+	var err error
 	initialized, opened := false, false
 	for {
 		select {
@@ -134,7 +140,9 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				return e.err
 			}
 			if e.native {
-				if c.ds != nil {
+				if c.oc != nil {
+					err = c.openCodeMessage(e.msg)
+				} else if c.ds != nil {
 					err = c.deepSeekMessage(e.msg)
 				} else if c.cop != nil {
 					err = c.copilotMessage(e.msg)
@@ -150,6 +158,11 @@ func (c *streamSession) run(ctx context.Context, stdin io.Reader, binary string,
 				err = c.reply(e.msg["id"], object{"protocolVersion": 1, "agentCapabilities": object{}, "authMethods": []any{}})
 			} else if initialized && !opened && e.msg["method"] == "session/new" {
 				opened = true
+				if c.oc != nil {
+					if err = c.openCodeOpen(); err != nil {
+						return err
+					}
+				}
 				if c.ds != nil {
 					if err = c.deepSeekOpen(); err != nil {
 						return err
@@ -204,6 +217,9 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		delete(c.pending, id)
+		if c.oc != nil {
+			return c.openCodeAnswer(pending, obj(m["result"]))
+		}
 		if c.ds != nil {
 			return c.deepSeekAnswer(pending, obj(m["result"]))
 		}
@@ -229,6 +245,9 @@ func (c *streamSession) host(m object) error {
 	}
 	switch m["method"] {
 	case "session/set_model":
+		if c.oc != nil {
+			return c.openCodeSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
+		}
 		if c.ds != nil {
 			if c.prompt != nil || m["id"] == nil {
 				return errors.New("invalid DeepSeek switch")
@@ -243,6 +262,9 @@ func (c *streamSession) host(m object) error {
 		}
 		return c.copilotSwitch(m["id"], str(params["modelId"]), str(obj(params["_meta"])["reasoningEffort"]))
 	case "session/set_config_option":
+		if c.oc != nil {
+			return errors.New("OpenCode requires a combined model change")
+		}
 		if c.ds != nil {
 			return errors.New("DeepSeek requires a combined model change")
 		}
@@ -275,6 +297,9 @@ func (c *streamSession) host(m object) error {
 		c.streamed.Reset()
 		c.wroteText = false
 		c.lastAssistantModel = ""
+		if c.oc != nil {
+			return c.openCodePrompt(str(obj(blocks[0])["text"]))
+		}
 		if c.ds != nil {
 			_, err := c.deepSeekCall("session.prompt", object{"mode": "queue", "content": []object{{"type": "text", "text": obj(blocks[0])["text"]}}})
 			if err != nil {
@@ -297,6 +322,10 @@ func (c *streamSession) host(m object) error {
 			return nil
 		}
 		c.interrupted = true
+		if c.oc != nil {
+			_, err := c.openCodePost("/interrupt", nil)
+			return err
+		}
 		if c.ds != nil {
 			_, err := c.deepSeekCall("session.cancel", object{})
 			return err

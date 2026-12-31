@@ -1,0 +1,151 @@
+//go:build darwin || linux
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestCandidateOpenCodeACP(t *testing.T) {
+	for _, mode := range []string{"ask", "auto", "autoAcceptEdits", "fullAccess"} {
+		t.Run(mode, func(t *testing.T) { testACP(t, "openCode", mode, false) })
+	}
+}
+
+func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
+	type object = map[string]any
+	events := make(chan object, 32)
+	var mu sync.Mutex
+	session := ""
+	switched := false
+	if mode == "auto" {
+		session = "ses_resume"
+	}
+	cwd, err := filepath.EvalSymlinks(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connected := false
+	emit := func(kind string, d object) {
+		d["sessionID"] = session
+		events <- object{"type": kind, "data": d}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pw, ok := r.BasicAuth()
+		if !ok || user != "opencode" || pw != "test-only" {
+			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path == "/api/info" {
+			fmt.Fprint(w, `{"pid":42,"version":"2"}`)
+			return
+		}
+		if r.URL.Path == "/api/event" {
+			mu.Lock()
+			connected = true
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"type\":\"server.connected\",\"id\":\"evt_0\",\"data\":{}}\n\n")
+			w.(http.Flusher).Flush()
+			for i := 1; ; i++ {
+				select {
+				case <-r.Context().Done():
+					return
+				case e := <-events:
+					e["id"] = fmt.Sprintf("evt_%d", i)
+					raw, _ := json.Marshal(e)
+					fmt.Fprintf(w, "data: %s\n\n", raw)
+					w.(http.Flusher).Flush()
+				}
+			}
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if !connected {
+			t.Error("request before subscription")
+		}
+		var p object
+		if r.Method == "POST" {
+			_ = json.NewDecoder(r.Body).Decode(&p)
+		}
+		if r.URL.Path == "/api/session" {
+			if mode == "auto" || session != "" || p["agent"] != "build" {
+				t.Error("unexpected create")
+			}
+			session, _ = p["id"].(string)
+			if len(session) != 30 || !strings.HasPrefix(session, "ses_") {
+				t.Error("invalid session ID")
+			}
+			if p["location"].(object)["directory"] != cwd {
+				t.Error("wrong workspace")
+			}
+		}
+		base := "/api/session/" + session
+		switch r.URL.Path {
+		case "/api/session", base:
+			_ = json.NewEncoder(w).Encode(object{"data": object{"id": session, "location": object{"directory": cwd}}})
+		case base + "/model":
+			m := p["model"].(object)
+			if m["providerID"] != "vendor" {
+				t.Error("wrong provider")
+			}
+			if m["id"] == "model-b" {
+				switched = true
+				if m["variant"] != "high" {
+					t.Error("wrong variant")
+				}
+			}
+			w.WriteHeader(204)
+		case base + "/prompt":
+			if switched != (p["text"] != "first") {
+				t.Error("model switch missing")
+			}
+			events <- object{"type": "session.execution.failed", "data": object{"sessionID": "ses_other"}}
+			events <- object{"type": "form.created", "data": object{"sessionID": session, "form": object{"id": "other", "sessionID": "ses_other"}}}
+			emit("session.execution.started", object{})
+			switch p["text"] {
+			case "first":
+				emit("permission.asked", object{"action": "bash", "id": "perm"})
+			case "second":
+				emit("form.created", object{"form": object{"sessionID": session, "id": "label", "title": "Label?", "fields": []object{{"key": "answer", "type": "string", "options": []object{{"label": "fixture", "value": "selected"}}}}}})
+			default:
+				emit("session.execution.failed", object{"error": object{"message": "fixture quota exhausted"}})
+			}
+			_ = json.NewEncoder(w).Encode(object{"data": object{"id": "inbox", "sessionID": session}})
+		case base + "/permission/perm/reply", base + "/form/label/reply":
+			if strings.Contains(r.URL.Path, "/permission/") {
+				if p["decision"] != "once" {
+					t.Error("expected one-shot permission")
+				}
+			} else if p["answer"].(object)["answer"] != "selected" {
+				t.Error("form value mismatch")
+			}
+			emit("session.text.delta", object{"delta": "done"})
+			emit("session.step.ended", object{"tokens": object{"input": 39, "reasoning": 2, "cache": object{"read": 1}}})
+			emit("session.execution.succeeded", object{})
+			w.WriteHeader(204)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	state := filepath.Join(home, ".local", "state")
+	t.Setenv("XDG_STATE_HOME", state)
+	dir := filepath.Join(state, "opencode")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(object{"id": "fixture", "url": server.URL, "pid": 42, "version": "2", "password": "test-only"})
+	if err := os.WriteFile(filepath.Join(dir, "service.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+}

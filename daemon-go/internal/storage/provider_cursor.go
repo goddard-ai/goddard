@@ -161,9 +161,16 @@ func activateNativeCursor(provider string, session map[string]json.RawMessage, e
 	if json.Unmarshal(effective, &config) != nil {
 		return errors.New("invalid native session configuration")
 	}
-	id, err := wireuuid.Normalize(config.Options.NativeSessionID)
-	if err != nil || id != config.Options.NativeSessionID {
-		return errors.New("invalid native session identity")
+	id := config.Options.NativeSessionID
+	if provider == "openCode" {
+		if !providers.ValidOpenCodeSession(id) {
+			return errors.New("invalid OpenCode session")
+		}
+	} else {
+		id, err := wireuuid.Normalize(config.Options.NativeSessionID)
+		if err != nil || id != config.Options.NativeSessionID {
+			return errors.New("invalid native session identity")
+		}
 	}
 	raw := session["provider_cursor"]
 	if saveNonNull(raw) {

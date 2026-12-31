@@ -61,6 +61,9 @@ func daemonDataRoot(debug bool) (string, error) {
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) > 0 && args[0] == "--provider-bridge" {
+		if len(args) >= 2 && args[1] == "openCode" {
+			return providerbridge.RunOpenCode(ctx, args[2:], os.Stdin, stdout)
+		}
 		if len(args) >= 2 && args[1] == "deepSeek" {
 			return providerbridge.RunDeepSeek(ctx, args[2:], os.Stdin, stdout)
 		}
@@ -359,11 +362,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return fmt.Errorf("runtime host startup: %w", err)
 		}
 		hello := runtimeipc.CurrentHello()
-		probe, capabilities, err := runtimeipc.DialController(runtimeCtx, host.Root, host.Controller, hello)
+		controller, capabilities, err := runtimeipc.DialController(runtimeCtx, host.Root, host.Controller, hello)
 		if err != nil {
 			return fmt.Errorf("runtime host capabilities: %w", err)
 		}
-		_ = probe.Close()
+		_ = controller.Close()
 		persistentCodex := strings.Contains(capabilities.AdapterVersions["codex"], "+persistent.")
 
 		var integrationAddress, integrationToken string
@@ -435,6 +438,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		runtime.Start = &backend.StableStartConfig{
 			Manager: manager, Root: host.Root, Credential: host.Controller, Hello: hello,
 			Context: runtimeCtx, IngressBackend: runtime, ComputerUseExperiment: settings.ComputerUseExperiment, PersistentCodex: persistentCodex,
+			EnsureOpenCode: func(ctx context.Context) error {
+				if !probe.EnsureOpenCodeService(ctx, executables.OpenCode) {
+					return errors.New("OpenCode service unavailable")
+				}
+				return nil
+			},
 			ValidateLaunch: func(provider string) error {
 				// Unversioned hosts do not advertise their registry. Leave those
 				// launches to host admission, as before.
@@ -635,6 +644,7 @@ func hostExecutables(raw []byte, env providers.SearchEnvironment) runtimeipc.Hos
 		return ""
 	}
 	return runtimeipc.HostExecutables{
+		OpenCode:    resolve("openCode"),
 		DeepSeek:    resolve("deepSeek"),
 		Copilot:     resolve("copilot"),
 		Antigravity: resolve("antigravity"),

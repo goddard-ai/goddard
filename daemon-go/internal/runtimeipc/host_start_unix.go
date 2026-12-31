@@ -111,6 +111,7 @@ func EnsureHost(ctx context.Context, root, namespace, binary string, providers H
 		"WAKU_RUNTIME_AMP_BINARY":         providers.Amp,
 		"WAKU_RUNTIME_PI_BINARY":          providers.Pi,
 		"WAKU_RUNTIME_OHMYPI_BINARY":      providers.OhMyPi,
+		"WAKU_RUNTIME_OPENCODE_BINARY":    providers.OpenCode,
 		"WAKU_RUNTIME_DEEPSEEK_BINARY":    providers.DeepSeek,
 		"WAKU_RUNTIME_COPILOT_BINARY":     providers.Copilot,
 		"WAKU_RUNTIME_CLAUDE_BINARY":      providers.Claude,

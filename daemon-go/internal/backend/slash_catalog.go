@@ -330,6 +330,13 @@ func (b *FixtureProviderProbeBackend) openCodeCommandService(ctx context.Context
 	if client := attachOpenCode(ctx); client != nil {
 		return client
 	}
+	if binary == "" {
+		resolved, err := b.ResolveProviderBinary(ctx, "openCode", nil)
+		if err != nil {
+			return nil
+		}
+		binary = resolved
+	}
 	env, err := b.nativeEnvironment(ctx)
 	if err != nil {
 		return nil
@@ -376,4 +383,15 @@ func (b *FixtureProviderProbeBackend) openCodeCommandService(ctx context.Context
 			}
 		}
 	}
+}
+
+// EnsureOpenCodeService runs in the daemon so the shared service never
+// inherits a task's ingress descriptor or its process group.
+func (b *FixtureProviderProbeBackend) EnsureOpenCodeService(ctx context.Context, binary string) bool {
+	client := b.openCodeCommandService(ctx, binary)
+	if client == nil {
+		return false
+	}
+	client.close()
+	return true
 }

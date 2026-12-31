@@ -415,7 +415,7 @@ func validateStableLaunch(inventory json.RawMessage, row StableLink, provider, m
 		if err != nil {
 			return errors.New("surviving runtime launch permissions are unavailable")
 		}
-		if oneOf(provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek") && (ValidateStableProviderMode(provider, mode) != nil || jsonString(launch["runtimeMode"]) != mode) {
+		if oneOf(provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode") && (ValidateStableProviderMode(provider, mode) != nil || jsonString(launch["runtimeMode"]) != mode) {
 			return errors.New("surviving runtime has different permissions; confirmed stop is required")
 		}
 		if provider == "amp" && (jsonString(launch["serviceTier"]) == "fast") != fast {

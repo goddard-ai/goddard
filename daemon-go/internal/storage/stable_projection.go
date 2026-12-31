@@ -859,7 +859,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			}
 			previous := decodeActivation(string(candidate["config_activation"]))
 			if previous == nil || *generation > previous.Generation || (*generation == previous.Generation && *revision > previous.Revision) {
-				if oneOf(columns.Provider, "deepSeek", "copilot", "claude") && provider != nil && *provider == columns.Provider && *revision == 0 {
+				if oneOf(columns.Provider, "openCode", "deepSeek", "copilot", "claude") && provider != nil && *provider == columns.Provider && *revision == 0 {
 					if err := activateNativeCursor(columns.Provider, candidate, body["effective"]); err != nil {
 						return columns, nil, err
 					}
@@ -1260,7 +1260,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 					hasSummary = true
 				case map[string]any:
 					success = result["status"] == "done" || result["stopReason"] == "end_turn"
-					if oneOf(columns.Provider, "kimi", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek") && result["status"] == "failed" {
+					if oneOf(columns.Provider, "kimi", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode") && result["status"] == "failed" {
 						detail, ok := result["nativeFailure"].(string)
 						if !ok || detail == "" {
 							return columns, nil, errors.New("missing native turn failure")

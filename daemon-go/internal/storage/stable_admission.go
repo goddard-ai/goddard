@@ -19,6 +19,7 @@ import (
 type StableAdmissionOptions struct {
 	Provider, Mode, CWD, Binary                                                   string
 	Model, ReasoningEffort, ContextWindow, ServiceTier                            *string
+	EnsureOpenCode                                                                func(context.Context) error
 	ValidateConfiguration                                                         bool
 	PersistentCodex                                                               bool
 	ResumeCursor                                                                  json.RawMessage
@@ -126,14 +127,21 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if !providers.ValidAmpThread(resume) || (requested != nil && !bytes.Equal(requested, saved)) {
 			return nil, errors.New("invalid or mismatched durable Amp thread")
 		}
-	} else if oneOf(opts.Provider, "claude", "copilot", "deepSeek") && (saved != nil || requested != nil) {
+	} else if oneOf(opts.Provider, "claude", "copilot", "deepSeek", "openCode") && (saved != nil || requested != nil) {
 		var cursor struct {
 			SessionID string `json:"sessionId"`
 		}
 		if json.Unmarshal(saved, &cursor) != nil || (requested != nil && !bytes.Equal(requested, saved)) {
 			return nil, errors.New("native resume cursor does not match the task")
 		}
-		resume, err = wireuuid.Normalize(cursor.SessionID)
+		if opts.Provider == "openCode" {
+			if !providers.ValidOpenCodeSession(cursor.SessionID) {
+				return nil, errors.New("invalid OpenCode session")
+			}
+			resume = cursor.SessionID
+		} else {
+			resume, err = wireuuid.Normalize(cursor.SessionID)
+		}
 		if err != nil || resume != cursor.SessionID {
 			return nil, errors.New("invalid durable native resume cursor")
 		}
@@ -180,7 +188,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		if opts.Provider == "amp" && resume != "" {
 			launch["resumeThreadId"] = resume
 		}
-		if oneOf(opts.Provider, "claude", "copilot", "deepSeek") && resume != "" {
+		if oneOf(opts.Provider, "claude", "copilot", "deepSeek", "openCode") && resume != "" {
 			launch["resumeSessionId"] = resume
 		}
 		if opts.Provider == "droid" {
@@ -191,7 +199,7 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		} else if err := ValidateStableProviderMode(opts.Provider, opts.Mode); err != nil {
 			return nil, err
 		}
-		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek") {
+		if oneOf(opts.Provider, "fx", "antigravity", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode") {
 			// Several permission policies share a native mode. Preserve
 			// the exact selection for reattachment and automatic approvals.
 			launch["runtimeMode"] = opts.Mode
@@ -252,7 +260,7 @@ func StableProviderSupported(provider string) bool {
 }
 
 func stableACPProvider(provider string) bool {
-	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek")
+	return oneOf(provider, "devin", "goose", "droid", "fx", "kimi", "antigravity", "cursor", "grok", "claude", "amp", "pi", "ohMyPi", "copilot", "deepSeek", "openCode")
 }
 
 // ValidateStableProviderMode checks an agent's inherited permissions before
@@ -267,7 +275,7 @@ func ValidateStableProviderMode(provider, mode string) error {
 			return errors.New("provider requires Full Access")
 		}
 		return nil
-	case "fx", "antigravity", "claude", "copilot", "deepSeek":
+	case "fx", "antigravity", "claude", "copilot", "deepSeek", "openCode":
 		if !oneOf(mode, "ask", "autoAcceptEdits", "auto", "fullAccess") {
 			return errors.New("unsupported ACP access mode")
 		}
@@ -419,6 +427,11 @@ func (m *StableRuntimeManager) admitLocked(ctx context.Context, id, attempt, roo
 	}
 	if prior != nil {
 		return nil, errors.New("stable runtime link already exists")
+	}
+	if opts.Provider == "openCode" && opts.EnsureOpenCode != nil {
+		if err := opts.EnsureOpenCode(ctx); err != nil {
+			return nil, err
+		}
 	}
 	owner, err := m.controllers.Get(ctx, root, credential, hello)
 	if err != nil {

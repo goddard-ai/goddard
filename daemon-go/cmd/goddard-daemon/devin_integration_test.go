@@ -112,6 +112,14 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		model = "vendor/model-a"
 	}
 	executable := provider
+	if provider == "openCode" {
+		executable = "opencode"
+		model = "vendor/model-a"
+		registerOpenCodeFixture(t, home, repo, mode)
+		if mode == "auto" {
+			savedCursor = map[string]string{"provider": "openCode", "sessionId": "ses_resume"}
+		}
+	}
 	if provider == "deepSeek" {
 		executable = "dsh"
 		model = "vendor/model-a"
@@ -130,7 +138,7 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 	if err != nil {
 		t.Fatal(err)
 	}
-	if provider == "claude" || provider == "amp" || pi || provider == "copilot" || provider == "deepSeek" {
+	if provider == "claude" || provider == "amp" || pi || provider == "copilot" || provider == "deepSeek" || provider == "openCode" {
 		bridge, err := os.Executable()
 		if err != nil {
 			t.Fatal(err)
@@ -140,7 +148,11 @@ func testACPWithCursor(t *testing.T, provider, mode string, readonly bool, saved
 		if pi {
 			fixture = "pi"
 		}
-		raw, err = os.ReadFile("testdata/" + fixture + ".py")
+		if provider == "openCode" {
+			raw = []byte("#!/bin/sh\nexit 1\n")
+		} else {
+			raw, err = os.ReadFile("testdata/" + fixture + ".py")
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -392,15 +404,23 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	}})
 	// Effective runtime configuration changes leave the saved user selection intact.
 	start := map[string]any{"type": "start", "options": map[string]any{"provider": provider, "binary": binary, "cwd": repo, "mode": mode, "computerUseEnabled": false, "model": model, "providerCursor": savedCursor, "serviceTier": serviceTier, "contextWindow": windowChoice}}
+	if provider == "openCode" && mode == "auto" {
+		start["options"].(map[string]any)["provider"] = "openCode2"
+	}
 	send(start)
-	if provider == "copilot" || provider == "deepSeek" {
+	if provider == "copilot" || provider == "deepSeek" || provider == "openCode" {
+		nextModel := "model-b"
+		if provider == "openCode" {
+			nextModel = "vendor/model-b"
+		}
 		for i, prompt := range []string{"first", "second", "failure"} {
 			permission = ""
 			if i == 1 {
-				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": "model-b", "reasoningEffort": "high"}})
+				send(map[string]any{"type": "applyOptions", "options": map[string]any{"mode": mode, "model": nextModel, "reasoningEffort": "high"}})
 			}
 			send(map[string]any{"type": "prompt", "prompt": prompt, "runtimeMode": mode, "turnId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 100+i), "messageId": fmt.Sprintf("40000000-0000-4000-8000-%012d", 200+i)})
-			if i < 2 && !(provider == "deepSeek" && i == 0 && (mode == "fullAccess" || mode == "autoAcceptEdits")) {
+			autoApproveShell := provider == "openCode" && mode == "fullAccess" || provider == "deepSeek" && (mode == "fullAccess" || mode == "autoAcceptEdits")
+			if i == 1 || (i == 0 && !autoApproveShell) {
 				for permission == "" {
 					if finished > i {
 						t.Fatal("provider bypassed the user decision")

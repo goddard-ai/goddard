@@ -156,7 +156,7 @@ func TestOpenCodeRegistrationChannelFallbackAndNoRedirect(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "service-beta.json"), raw, 0600); err != nil {
 		t.Fatal(err)
 	}
-	reg := readOpenCodeRegistration()
+	reg := providers.ReadOpenCodeRegistration()
 	if reg == nil || reg.ID == nil || *reg.ID != "channel" {
 		t.Fatal("valid channel registration was not selected")
 	}
