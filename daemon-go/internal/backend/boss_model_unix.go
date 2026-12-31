@@ -9,10 +9,11 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/resourcebroker"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 )
 
-func (b *StableRuntimeBackend) SetQueuedBossModel(ctx context.Context, gate *boss.PromptAuthorityGate, caller, task, provider, model string, effort *string) error {
+func (b *StableRuntimeBackend) SetBossModel(ctx context.Context, db *sql.DB, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, caller, task, provider, model string, effort *string) error {
 	if !storage.StableProviderSupported(provider) {
 		return errors.New("unsupported employee provider")
 	}
@@ -25,13 +26,55 @@ func (b *StableRuntimeBackend) SetQueuedBossModel(ctx context.Context, gate *bos
 		return err
 	}
 	defer release()
+	err = gate.BeginModelChange(ctx, db, caller, task, provider, model, effort)
+	if err == nil {
+		return b.FinishBossModelChange(ctx, db, gate, broker, task)
+	}
+	if !errors.Is(err, boss.ErrQueuedModel) {
+		return err
+	}
 	lease, err := gate.TryObserve()
 	if err != nil {
 		return err
 	}
 	defer lease.Close()
-	err = b.Sessions.UpdateQueuedBossModel(ctx, task, provider, model, effort, func(ctx context.Context, conn *sql.Conn) error {
+	err = b.Sessions.UpdateBossModel(ctx, task, provider, model, effort, false, func(ctx context.Context, conn *sql.Conn) error {
 		return lease.SetQueuedModelInTransaction(ctx, conn, caller, task, provider, model, effort)
+	})
+	if err == nil && b.Hub != nil {
+		b.Hub.BroadcastTaskStateChanged(nil)
+	}
+	return err
+}
+
+// FinishBossModelChange runs under the task lifecycle lock. Re-read intent
+// after acquiring it so a stale scheduler wake cannot stop a replacement.
+func (b *StableRuntimeBackend) FinishBossModelChange(ctx context.Context, db *sql.DB, gate *boss.PromptAuthorityGate, broker *resourcebroker.Broker, task string) error {
+	change, err := boss.PendingModelChange(ctx, db, task)
+	if err != nil || change == nil {
+		return err
+	}
+	if err = b.StopBossProviderRuntime(ctx, task); err != nil {
+		return err
+	}
+	for _, id := range []string{change.Held, change.Pending} {
+		if id != "" {
+			if err = broker.CancelPrepared(task, id); err != nil {
+				return err
+			}
+		}
+	}
+	lease, err := gate.TryObserve()
+	if err != nil {
+		return err
+	}
+	defer lease.Close()
+	var effort *string
+	if change.Effort != "" {
+		effort = &change.Effort
+	}
+	err = b.Sessions.UpdateBossModel(ctx, task, change.Provider, change.Model, effort, true, func(ctx context.Context, conn *sql.Conn) error {
+		return lease.FinishModelChangeInTransaction(ctx, conn, task, providerDisplayNames[change.Provider], *change)
 	})
 	if err == nil && b.Hub != nil {
 		b.Hub.BroadcastTaskStateChanged(nil)

@@ -121,7 +121,7 @@ func TestFixtureBossSummonEnqueuesAndDeduplicatesActor(t *testing.T) {
 	}
 	press := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"control","sessionId":"` + response.Payload.Result.SessionID + `","action":{"type":"startNow"}}}`)}
 	control.SetModel = func(ctx context.Context, caller, task, provider, model string, effort *string) error {
-		return runtime.SetQueuedBossModel(ctx, gate, caller, task, provider, model, effort)
+		return runtime.SetBossModel(ctx, db, gate, broker, caller, task, provider, model, effort)
 	}
 	control.SetWorkspace = func(ctx context.Context, caller, task, workspace string, base *string) error {
 		return gate.SetQueuedWorkspace(ctx, db, caller, task, workspace, base)

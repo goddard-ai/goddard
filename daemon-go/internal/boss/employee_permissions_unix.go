@@ -118,8 +118,8 @@ func (g *PromptAuthorityGate) SetEmployeePermissions(ctx context.Context, db *sq
 		if string(employee["workGoal"]) == `"assistant"` {
 			return errors.New("an Assistant's workspace, permissions, provider, and plan are fixed")
 		}
-		if continuityPresent(employee["permissionTransition"]) {
-			return errors.New("employee permission change is still retiring its runtime")
+		if employeeRestartPending(employee) {
+			return errors.New("employee is still retiring its runtime")
 		}
 		lifecycle, err := planStringDefault(employee, "state", "working")
 		if err != nil {

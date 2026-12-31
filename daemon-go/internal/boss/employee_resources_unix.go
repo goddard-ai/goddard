@@ -38,7 +38,7 @@ func (g *PromptAuthorityGate) SetEmployeeResources(ctx context.Context, db *sql.
 		if err != nil {
 			return err
 		}
-		if active == nil || expired || continuityPresent(employee["resourceRelease"]) || continuityPresent(employee["permissionTransition"]) {
+		if active == nil || expired || continuityPresent(employee["resourceRelease"]) || employeeRestartPending(employee) {
 			return errors.New("employee is unavailable for resource changes")
 		}
 		ticket, err := continuityObject(employee["ticket"])
@@ -107,7 +107,7 @@ func (g *PromptAuthorityGate) RetryEmployeeResources(ctx context.Context, db *sq
 		return err
 	}
 	employee, err := lookupAssignmentEmployee(state, task, false)
-	if err != nil || employee == nil || continuityPresent(employee["permissionTransition"]) || continuityPresent(employee["resourceRelease"]) {
+	if err != nil || employee == nil || employeeRestartPending(employee) || continuityPresent(employee["resourceRelease"]) {
 		return err
 	}
 	ticket, err := continuityObject(employee["ticket"])
@@ -126,7 +126,7 @@ func (g *PromptAuthorityGate) RetryEmployeeResources(ctx context.Context, db *sq
 		current, err := continuityUUID(ticket, "pendingReservation")
 		expired, expiryErr := bossEmployeeExpired(employee)
 		lifecycle, stateErr := planStringDefault(employee, "state", "working")
-		if err != nil || current != id || expiryErr != nil || expired || stateErr != nil || lifecycle != "working" || continuityPresent(employee["permissionTransition"]) {
+		if err != nil || current != id || expiryErr != nil || expired || stateErr != nil || lifecycle != "working" || employeeRestartPending(employee) {
 			return QueuedAdmission{}, errors.New("pending resource update changed")
 		}
 		snapshot, err := json.Marshal(state)

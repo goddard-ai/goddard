@@ -29,7 +29,7 @@ func editableQueuedTicket(state, employee planFields, task string) (planFields, 
 	if string(employee["workGoal"]) == `"assistant"` {
 		return nil, errors.New("an Assistant's workspace, permissions, provider, and plan are fixed")
 	}
-	if string(employee["state"]) != `"queued"` || continuityPresent(employee["permissionTransition"]) || expired || cancelled {
+	if string(employee["state"]) != `"queued"` || employeeRestartPending(employee) || expired || cancelled {
 		return nil, errors.New("employee is no longer queued")
 	}
 	ticket, err := continuityObject(employee["ticket"])

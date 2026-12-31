@@ -224,5 +224,6 @@ func completeActiveEmployeeStop(state, employee map[string]json.RawMessage, id s
 	employee["expired"] = json.RawMessage(`true`)
 	employee["expiredAt"], _ = json.Marshal(now)
 	delete(employee, "queuedAt")
+	delete(employee, "modelTransition")
 	return true, nil
 }

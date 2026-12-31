@@ -8,25 +8,25 @@ import (
 	"math"
 )
 
-// UpdateQueuedBossModel applies a selection to an unstarted shell. The caller
+// UpdateBossModel applies a selection to an unstarted or retired runtime. The caller
 // holds the task lifecycle and saves the ticket through the same transaction.
-func (s *LiveSessions) UpdateQueuedBossModel(ctx context.Context, task, provider, model string, effort *string, commit func(context.Context, *sql.Conn) error) error {
+func (s *LiveSessions) UpdateBossModel(ctx context.Context, task, provider, model string, effort *string, restart bool, commit func(context.Context, *sql.Conn) error) error {
 	snapshot, columns, err := s.BeginSessionUpdate(ctx, task)
 	if err != nil {
 		return err
 	}
-	if commit == nil || !columns.BossManaged || columns.ArchivedAt != nil || columns.MetadataRevision >= math.MaxInt64 || columns.Status != "idle" || metadataPresent(snapshot, "provider_cursor") {
-		return errors.New("employee model requires an unstarted task shell")
+	if commit == nil || !columns.BossManaged || columns.ArchivedAt != nil || columns.MetadataRevision >= math.MaxInt64 || columns.Status != "idle" || (!restart && metadataPresent(snapshot, "provider_cursor")) || restart && columns.Provider != provider {
+		return errors.New("employee model requires an idle task shell")
 	}
 	var turns []json.RawMessage
-	if json.Unmarshal(snapshot["turns"], &turns) != nil || len(turns) != 0 {
+	if json.Unmarshal(snapshot["turns"], &turns) != nil || !restart && len(turns) != 0 {
 		return errors.New("employee provider has already started")
 	}
 	if err = ValidateStableProviderMode(provider, metadataString(snapshot, "runtime_mode")); err != nil {
 		return err
 	}
 	candidate := cloneSession(snapshot)
-	if columns.Provider != provider || columns.Model == nil || *columns.Model != model {
+	if restart || columns.Provider != provider || columns.Model == nil || *columns.Model != model {
 		delete(candidate, "context_window")
 		delete(candidate, "service_tier")
 	}

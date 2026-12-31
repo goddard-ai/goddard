@@ -1009,6 +1009,40 @@ func testCandidate(t *testing.T, host string) {
 		if err = db.QueryRowContext(ctx, `SELECT COUNT(*) FROM messages WHERE session_id=? AND role='user' AND content LIKE 'Your supervisor updated your permissions.%'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
 			t.Fatal("missing permission continuation", restarts, err)
 		}
+		waitGeneration := func(after int) int {
+			t.Helper()
+			deadline := time.Now().Add(12 * time.Second)
+			for {
+				var generation int
+				err := db.QueryRowContext(ctx, `SELECT json_extract(r.data,'$.ticket.generation') FROM boss_records r JOIN session_details d ON d.session_id=json_extract(r.data,'$.sessionId') JOIN sessions s ON s.id=d.session_id WHERE r.collection='employees' AND d.session_id=? AND json_extract(r.data,'$.state')='working' AND json_extract(d.data,'$.turns[#-1].status')='running' AND s.model=json_extract(r.data,'$.ticket.model') AND s.reasoning_effort IS json_extract(r.data,'$.ticket.reasoningEffort')`, bossReply.Result.SessionID).Scan(&generation)
+				if err == nil && generation > after {
+					return generation
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("employee generation did not start", generation, err)
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+		}
+		generation := waitGeneration(0)
+		// Fail after retirement but before the replacement is visible.
+		if _, err = db.ExecContext(ctx, `CREATE TRIGGER reject_model BEFORE UPDATE ON sessions WHEN NEW.model='gpt-5.5' AND OLD.model='fixture' BEGIN SELECT RAISE(ABORT,'model write interrupted'); END`); err != nil {
+			t.Fatal(err)
+		}
+		sendChecking("model write interrupted", "20000000-0000-4000-8000-000000000888", map[string]any{"type": "boss", "operation": map[string]any{"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "setModel", "provider": "codex", "model": "gpt-5.5-extra-high"}}})
+		pending, err := boss.PendingModelChange(ctx, db, bossReply.Result.SessionID)
+		if err != nil || pending == nil || pending.Generation != uint64(generation) {
+			t.Fatal("lost model retirement", pending, err)
+		}
+		if _, err = db.ExecContext(ctx, "DROP TRIGGER reject_model"); err != nil {
+			t.Fatal(err)
+		}
+		if next := waitGeneration(generation); next != generation+1 {
+			t.Fatal("unexpected replacement generation", next)
+		}
+		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM messages m JOIN sessions s ON s.id=m.session_id WHERE m.session_id=? AND s.model='gpt-5.5' AND s.reasoning_effort='xhigh' AND m.role='user' AND m.content LIKE 'You were interrupted — your supervisor changed your model configuration to Codex CLI gpt-5.5 at xhigh effort.%'`, bossReply.Result.SessionID).Scan(&restarts); err != nil || restarts != 1 {
+			t.Fatal("model continuation", restarts, err)
+		}
 		send("20000000-0000-4000-8000-000000000033", map[string]any{
 			"type": "boss", "operation": map[string]any{
 				"type": "control", "sessionId": bossReply.Result.SessionID, "action": map[string]string{"type": "stop"},
@@ -1155,7 +1189,7 @@ func testCandidate(t *testing.T, host string) {
 			digest := exec.CommandContext(ctx, helper, "boss", "context", "--output", "json")
 			digest.Dir, digest.Env = command.Dir, command.Env
 			contextOutput, err := digest.CombinedOutput()
-			if err != nil || !strings.Contains(string(contextOutput), projectDir) || (!strings.Contains(string(contextOutput), "Candidate Boss Actor") || !strings.Contains(string(contextOutput), "Verify candidate dispatch") || !strings.Contains(string(contextOutput), "1 configured")) {
+			if err != nil || !strings.Contains(string(contextOutput), projectDir) || (!strings.Contains(string(contextOutput), "· employee "+title) || !strings.Contains(string(contextOutput), "Verify candidate dispatch") || !strings.Contains(string(contextOutput), "1 configured")) {
 				t.Fatalf("scoped Boss context did not include the project and task: %v: %s", err, contextOutput)
 			}
 			resolve := exec.CommandContext(ctx, helper, "boss", "projects", "resolve", "--path", projectDir, "--output", "json")

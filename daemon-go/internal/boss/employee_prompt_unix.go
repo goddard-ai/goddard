@@ -37,7 +37,7 @@ func (l *PromptAuthorityLease) QueueControlPrompt(ctx context.Context, conn *sql
 			return false, err
 		}
 		control, ok := controls[task]
-		if !ok || continuityPresent(employee["permissionTransition"]) {
+		if !ok || employeeRestartPending(employee) {
 			return false, errors.New("employee is unavailable")
 		}
 		if control.Reason != nil {

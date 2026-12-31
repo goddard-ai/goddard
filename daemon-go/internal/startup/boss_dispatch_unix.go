@@ -532,7 +532,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	control := &backend.BossControlBackend{
 		SetModel: func(ctx context.Context, caller, task, provider, model string, effort *string) error {
-			if err := runtime.SetQueuedBossModel(ctx, gate, caller, task, provider, model, effort); err != nil {
+			if err := runtime.SetBossModel(ctx, db, gate, broker, caller, task, provider, model, effort); err != nil {
 				return err
 			}
 			wake()
@@ -972,6 +972,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					SessionID            string
 					ResourceRelease      string
 					PermissionTransition *json.RawMessage
+					ModelTransition      *json.RawMessage
 					Ticket               struct{ PendingResources *json.RawMessage }
 				}
 				ResourcePolicy struct{ Host json.RawMessage }
@@ -1000,7 +1001,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			}
 			_, stopErr := settlePendingStops(ctx, raw, "")
 			for _, employee := range roster.Employees {
-				if employee.ResourceRelease == "" && employee.PermissionTransition == nil && employee.Ticket.PendingResources == nil {
+				if employee.ResourceRelease == "" && employee.PermissionTransition == nil && employee.ModelTransition == nil && employee.Ticket.PendingResources == nil {
 					continue
 				}
 				release, err := runtime.LockBossTaskLifecycles(ctx, employee.SessionID)
@@ -1011,6 +1012,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 					err = gate.FinishResourceRelease(ctx, db, employee.SessionID, employee.ResourceRelease, broker)
 				} else if employee.PermissionTransition != nil {
 					err = finishPermissions(ctx, employee.SessionID)
+				} else if employee.ModelTransition != nil {
+					err = runtime.FinishBossModelChange(ctx, db, gate, broker, employee.SessionID)
 				} else {
 					err = gate.RetryEmployeeResources(ctx, db, employee.SessionID, broker, func(id string) error { return runtime.AnchorBossResourceUpdate(ctx, broker, employee.SessionID, id) })
 				}

@@ -77,7 +77,7 @@ func readComputerGrant(raw json.RawMessage, task string) (*employeeAssignment, e
 }
 
 func activeEmployeeAssignment(current map[string]json.RawMessage) (*employeeAssignment, error) {
-	if continuityPresent(current["permissionTransition"]) {
+	if employeeRestartPending(current) {
 		return nil, nil
 	}
 	lifecycle, err := planStringDefault(current, "state", "working")
@@ -178,4 +178,8 @@ func EmployeeIntegrations(ctx context.Context, db *sql.DB, task string) (string,
 		current, grants, err := integrationAssignment(snapshot, task)
 		return err == nil && current == key && slices.Contains(ids, id) && slices.Contains(grants, id)
 	}, nil
+}
+
+func employeeRestartPending(employee map[string]json.RawMessage) bool {
+	return continuityPresent(employee["permissionTransition"]) || continuityPresent(employee["modelTransition"])
 }
