@@ -30,7 +30,7 @@ func TestBossFiles(t *testing.T) {
 	}
 	const employee = "20000000-0000-4000-8000-000000000001"
 	fresh := func() (json.RawMessage, error) {
-		return json.RawMessage(`{"revision":1,"identity":{"id":"10000000-0000-4000-8000-000000000001"},"employees":[{"sessionId":"` + employee + `","personaId":"p","pinnedFiles":["shared/docs","memory/secret"]}],"personas":[{"id":"p"}],"planning":[{"planFile":"plans/frozen.md","finalizedAt":1,"sessionId":"30000000-0000-4000-8000-000000000001"}]}`), nil
+		return json.RawMessage(`{"revision":1,"identity":{"id":"10000000-0000-4000-8000-000000000001"},"employees":[{"sessionId":"` + employee + `","personaId":"p","pinnedFiles":["shared/docs","memory/secret"]}],"personas":[{"id":"p","markdown":"assigned role"},{"id":"other","markdown":"private role"}],"planning":[{"planFile":"plans/frozen.md","finalizedAt":1,"sessionId":"30000000-0000-4000-8000-000000000001"}]}`), nil
 	}
 	run := func(caller, kind, name, body string, success bool) string {
 		t.Helper()
@@ -40,6 +40,19 @@ func TestBossFiles(t *testing.T) {
 		}
 		raw, _ := json.Marshal(out)
 		return string(raw)
+	}
+	if out := run("", "listFiles", "personas", "", true); !strings.Contains(out, "personas/p") {
+		t.Fatal(out)
+	}
+	if out := run(employee, "readFile", "personas/p/PERSONA.md", "", true); !strings.Contains(out, "assigned role") {
+		t.Fatal(out)
+	}
+	run(employee, "readFile", "personas/other/PERSONA.md", "", false)
+	if err := os.WriteFile(filepath.Join(root, "boss/files/personas/p/PERSONA.md"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(employee, "readFile", "personas/p/PERSONA.md", "", true); !strings.Contains(out, "existing") {
+		t.Fatal(out)
 	}
 	run("", "createFolder", "shared/docs", "", true)
 	run("", "writeFile", "shared/docs/note", "visible", true)

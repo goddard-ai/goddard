@@ -115,6 +115,7 @@ func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, cal
 		return nil, err
 	}
 	defer conn.Close()
+	personaRead := !write && (name == "" && list || name == "personas" || strings.HasPrefix(name, "personas/"))
 	var result any
 	run := func() error {
 		current, rev, err := ReadSnapshotInTransaction(ctx, conn)
@@ -198,10 +199,20 @@ func (g *PromptAuthorityGate) FileOperation(ctx context.Context, db *sql.DB, cal
 				return err
 			}
 		}
+		if personaRead && (expected != nil || list && (name == "" || name == "personas")) {
+			if expected == nil {
+				if _, err = lease.SaveSnapshotInTransaction(ctx, conn, nil, current); err != nil {
+					return err
+				}
+			}
+			if err = grant.ensurePersonaFiles(g.owner.Root(), current); err != nil {
+				return err
+			}
+		}
 		result, err = grant.operate(g.owner.Root(), kind, name, content)
 		return err
 	}
-	if write {
+	if write || personaRead && caller == "" {
 		err = queueAttemptTransaction(ctx, conn, run)
 	} else if _, err = conn.ExecContext(ctx, "BEGIN"); err == nil {
 		defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
@@ -291,27 +302,7 @@ func (g fileGrant) operate(root, kind, name, content string) (any, error) {
 		} else if err != nil && !errors.Is(err, unix.ENOENT) {
 			return nil, err
 		}
-		tmp, err := wireuuid.New()
-		if err != nil {
-			return nil, err
-		}
-		n, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
-		if err != nil {
-			return nil, err
-		}
-		f := os.NewFile(uintptr(n), tmp)
-		_, err = f.WriteString(content)
-		if err == nil {
-			err = f.Sync()
-		}
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err == nil {
-			err = unix.Renameat(fd, tmp, fd, base)
-		}
-		if err != nil {
-			unix.Unlinkat(fd, tmp, 0)
+		if err := publishBossFile(fd, base, content, true); err != nil {
 			return nil, err
 		}
 	}
@@ -344,4 +335,86 @@ func readBossFile(fd int, base string) (string, error) {
 	}
 
 	return string(data), nil
+}
+
+func publishBossFile(fd int, base, content string, replace bool) error {
+	tmp, err := wireuuid.New()
+	if err != nil {
+		return err
+	}
+	n, err := unix.Openat(fd, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(n), tmp)
+	_, err = f.WriteString(content)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		if replace {
+			err = unix.Renameat(fd, tmp, fd, base)
+		} else {
+			err = unix.Linkat(fd, tmp, fd, base, 0)
+			if err == nil {
+				return unix.Unlinkat(fd, tmp, 0)
+			}
+		}
+	}
+	if err != nil {
+		unix.Unlinkat(fd, tmp, 0)
+		return err
+	}
+	return nil
+}
+
+// EnsurePersonaFiles publishes missing roster Markdown without replacing local
+// files on restart. Link the synced temporary file only if the name is free.
+func EnsurePersonaFiles(root string, raw json.RawMessage) error {
+	return (fileGrant{owner: true}).ensurePersonaFiles(root, raw)
+}
+
+func (g fileGrant) ensurePersonaFiles(root string, raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var roster struct {
+		Personas []struct {
+			ID       string
+			Markdown *string
+		}
+	}
+	if err := json.Unmarshal(raw, &roster); err != nil {
+		return err
+	}
+	for _, p := range roster.Personas {
+		if p.Markdown == nil || !g.allows("personas/"+p.ID+"/PERSONA.md", false) {
+			continue
+		}
+		if _, err := bossFilePath(p.ID, false); err != nil || strings.Contains(p.ID, "/") {
+			return errors.New("invalid persona directory")
+		}
+		parent, err := bossDirectory(root, "boss/files/personas/"+p.ID, true)
+		if err != nil {
+			return err
+		}
+		fd := int(parent.Fd())
+		var st unix.Stat_t
+		err = unix.Fstatat(fd, "PERSONA.md", &st, unix.AT_SYMLINK_NOFOLLOW)
+		if errors.Is(err, unix.ENOENT) {
+			err = publishBossFile(fd, "PERSONA.md", *p.Markdown, false)
+			if errors.Is(err, unix.EEXIST) {
+				err = nil
+			}
+		} else if err == nil && st.Mode&unix.S_IFMT != unix.S_IFREG {
+			err = errors.New("expected a regular persona file")
+		}
+		if err = errors.Join(err, parent.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }

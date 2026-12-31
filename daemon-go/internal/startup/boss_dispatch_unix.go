@@ -62,6 +62,11 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	err = errors.Join(err, conn.Close())
 	if err == nil {
 		boss.MigratePlanDocuments(owner.Root())
+		var raw json.RawMessage
+		raw, _, err = boss.ReadSnapshot(ctx, db)
+		if err == nil {
+			err = boss.EnsurePersonaFiles(owner.Root(), raw)
+		}
 	}
 	lease.Close()
 	if err != nil {
