@@ -24,8 +24,11 @@ export type Stroke = NonNullable<ReturnType<typeof stroke>>
 
 export type AnnotationContext = 'Transcript' | 'FileEditorPane'
 
-export function composerShortcuts(bytes?: ArrayBuffer, context?: 'WireframePreview'): Stroke[][] {
-  return resolveShortcut(bytes, 'workspace.focus_composer', context)
+export function composerShortcuts(
+  bytes?: ArrayBuffer,
+  context?: 'WireframePreview' | 'Terminal',
+): Stroke[][] {
+  return resolveShortcut(bytes, 'workspace.focus_composer', context ?? '', '')
 }
 
 export function annotationShortcuts(bytes: ArrayBuffer | undefined, context: AnnotationContext) {
@@ -124,6 +127,28 @@ export type ShortcutKey = Pick<
 > &
   Partial<Pick<KeyboardEvent, 'getModifierState'>>
 
+// macOS Option can produce a dead key or a symbol such as π instead of P.
+// Read modifier fields explicitly because native KeyboardEvent fields aren't enumerable.
+export function optionLetter(
+  event: ShortcutKey & {
+    code?: string
+    repeat?: boolean
+    defaultPrevented?: boolean
+  },
+) {
+  if (!event.altKey || !event.code || !/^Key[A-Z]$/.test(event.code)) return event
+  return {
+    key: event.code.slice(3),
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: true,
+    shiftKey: event.shiftKey,
+    repeat: event.repeat,
+    defaultPrevented: event.defaultPrevented,
+    getModifierState: event.getModifierState?.bind(event),
+  }
+}
+
 export function matchesStroke(part: Stroke, event: ShortcutKey) {
   const key = event.key.toLowerCase()
   return (
@@ -143,7 +168,8 @@ export function composerMatcher(bindings: Stroke[][], blocked?: () => boolean) {
   return (event: KeyboardEvent, scope: string, now = Date.now()) => {
     const key = event.key.toLowerCase()
     if (['alt', 'control', 'meta', 'shift'].includes(key)) return
-    const matches = ([part]: Stroke[]) => matchesStroke(part!, event)
+    const normalized = optionLetter(event)
+    const matches = ([part]: Stroke[]) => matchesStroke(part!, normalized)
     const candidates = owner === scope && now < deadline ? remaining : bindings
     let next = candidates.filter(matches)
     if (!next.length && candidates !== bindings) next = bindings.filter(matches)

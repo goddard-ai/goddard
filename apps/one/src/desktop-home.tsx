@@ -378,6 +378,7 @@ import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
+import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
@@ -2999,22 +3000,28 @@ function DesktopWorkspace() {
         setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
     })
   }
-  function restoreRemotePrompt(draft: ComposerDraft) {
-    const target = remoteHistoryTarget
+  function currentRemotePrompt() {
     const composer = remotePrompt.current
-    if (!currentRemoteHistory || !composer || composer.client !== currentRemoteHistory.client) return
-    if (!target) {
-      if (historyDraft?.current() && composer.taskId === historyDraft.task.id)
-        composer.restore(draft)
+    if (!composer || !remoteSelected || selectedTerminalId) return
+    if (activeRemoteDraft) {
+      if (activeRemoteDraft.current() && activeRemoteDraft.client === composer.client &&
+          activeRemoteDraft.task.id === composer.taskId) return composer
       return
     }
-    if (!remoteWorkspace ||
+    const target = remoteHistoryTarget
+    if (!target || remoteRow?.status || !remoteWorkspace ||
         remoteWorkspace.catalogs.identityFor(target.hostId) !== target.identity ||
         remoteWorkspace.catalogs.selection.state.sessionId !== target.sessionId ||
         remoteWorkspace.catalogs.selection.state.hostId !== target.hostId ||
         composer.taskId !== target.sessionId ||
         remoteWorkspace.catalogs.clientFor(target.hostId) !== composer.client) return
-    composer.restore(draft)
+    return composer
+  }
+
+  function restoreRemotePrompt(draft: ComposerDraft) {
+    const composer = currentRemotePrompt()
+    if (composer && currentRemoteHistory && composer.client === currentRemoteHistory.client)
+      composer.restore(draft)
   }
 
   function insertPalettePrompt(target: CompactTarget, text: string) {
@@ -4834,11 +4841,16 @@ function DesktopWorkspace() {
   useEffect(() => {
     const keys = fileShortcuts(desktopShortcutProfile())
     fileKeys.current = keys
-    window.addEventListener('blur', keys.reset)
-    matchComposer.current = composerMatcher(desktopComposerShortcuts(), () =>
-      !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
-    )
-    return () => window.removeEventListener('blur', keys.reset)
+    const bindings = desktopComposerShortcuts()
+    const reset = () => {
+      keys.reset()
+      matchComposer.current = composerMatcher(bindings, () =>
+        !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+      )
+    }
+    reset()
+    window.addEventListener('blur', reset)
+    return () => window.removeEventListener('blur', reset)
   }, [pageScope, connectedClient])
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -4860,10 +4872,7 @@ function DesktopWorkspace() {
         if (match) {
           event.preventDefault()
           if (match === 'prefix' || event.repeat) return
-          if (remoteSelected) remoteFocus.current?.()
-          else if (selectedTask) setComposerFocus(current => ({
-            taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
-          }))
+          focusComposerCommand()
           return
         }
       }
@@ -6914,6 +6923,11 @@ function DesktopWorkspace() {
       taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
     }))
   }
+  function focusComposerCommand() {
+    if (selectedTerminalId || githubPageOpen) return
+    setDaemonSettings(null)
+    focusPanelTask()
+  }
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
     if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
@@ -6927,6 +6941,7 @@ function DesktopWorkspace() {
       if (action === 'newProject') return openProjectPicker()
       return newTaskCommand(terminalId)
     }
+    if (action === 'focusComposer') return focusComposerCommand()
     if (action === 'run-script') return openProjectScripts(terminalId)
     if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
     if (action === 'settings') {
@@ -7225,7 +7240,8 @@ function DesktopWorkspace() {
   useDesktopMenuCommand('gitPanel', viewAvailable &&
     panelShortcutAvailable('git', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
     () => workspaceShortcut('git'))
-  useDesktopMenuCommand('focusComposer', taskAvailable, focusPanelTask)
+  useDesktopMenuCommand('focusComposer', menuAvailable && !commandPaletteOpen &&
+    !selectedTerminalId && !githubPageOpen && !!(remoteSelected || selectedTask), focusComposerCommand)
   useDesktopMenuCommand('focusTerminal', taskAvailable && (remoteSelected
     ? !!remoteRow && !remoteRow.task.boss_managed
     : !!standaloneDock || (!!gitCwd && !draftTask && !selectedTask?.boss_managed)), () => {
@@ -7903,6 +7919,25 @@ function DesktopWorkspace() {
   const introduction = !selectedTerminalId && !githubPageOpen && !projectFile && !showWatch &&
     chatRows.some(row => row.role === 'boss') && panelTask?.boss_managed &&
     chatIntroFor(remoteSelected ? selectedChatHost?.rows ?? [] : chatRows, panelTask.id, chatIntros)
+  useEffect(() => {
+    if (!taskAvailable || introduction || showWatch || rushPage || projectFile ||
+        transcriptFindOpen || userInput || permission || daemonRequest || archive.working) return
+    const visit = navigationVersion.current
+    const typeToFocus = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      const text = composerTypingText(event, document.activeElement)
+      if (!text || visit !== navigationVersion.current ||
+          (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId) ||
+          taskPanelElement()?.contains(document.activeElement) ||
+          document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      const prompt = remoteSelected ? currentRemotePrompt() : localPrompt.current
+      if (!prompt || (!remoteSelected && (selectedTaskRef.current?.id !== prompt.taskId ||
+          connectedClientRef.current !== prompt.client))) return
+      if (prompt.insert(text)) event.preventDefault()
+    }
+    document.addEventListener('keydown', typeToFocus)
+    return () => document.removeEventListener('keydown', typeToFocus)
+  })
   const chatIntro = introduction && (
     <ChatIntro
       key={pageScope}

@@ -89,7 +89,7 @@ export type ComposerPromptHandle = {
   read(): string
   restore(draft: ComposerDraft): boolean
   prepend(text: string): boolean
-  insert(text: string, current: () => boolean): boolean
+  insert(text: string, current?: () => boolean): boolean
   stopFromTerminal(): void
 }
 
@@ -324,7 +324,11 @@ function EditableComposer({
         const field = input.current as HTMLTextAreaElement | null
         if (!editable || !field) return false
         const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+        if (!mounted.current || transitioningRef.current || field.value !== value) return false
         const { start, end } = composerSelection(value, field)
+        // Direct typing needs focus before the next keystroke. Palette
+        // completions wait for their owner to close and recheck the visit.
+        if (!current) field.focus()
         applyTextEdit(field, {
           value: value.slice(0, start) + text + value.slice(end),
           cursor: start + text.length,

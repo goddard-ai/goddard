@@ -135,3 +135,13 @@ test('global focus replacements leave Add to Chat on its default in both panes',
     expect(match(key('k'), context)).toBeUndefined()
   }
 })
+
+test('a global Option remap works when the layout produces a symbol', () => {
+  const match = composerMatcher(
+    composerShortcuts(
+      profile([{ ...focus, context: '', operation: 'replace', sequence: [['alt', 'p']] }]),
+    ),
+  )
+  expect(match(key('l'), 'task')).toBeUndefined()
+  expect(match({ ...key('π', false), altKey: true, code: 'KeyP' }, 'task')).toBe('focus')
+})

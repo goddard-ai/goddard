@@ -1,0 +1,1 @@
+- In One, press Command-L from a docked terminal to focus the composer, or start typing outside a field to continue the active draft.

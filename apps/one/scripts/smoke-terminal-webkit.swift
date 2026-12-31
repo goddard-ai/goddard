@@ -332,6 +332,10 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     if (press('n', 'KeyN', {}) || press('n', 'KeyN', {repeat: true}) ||
                         press('N', 'KeyN', {shiftKey: true}) || press('o', 'KeyO', {}))
                         return 'A File shortcut reached the shell.';
+                    window.terminalConfigureEscape(true, true, 0, true);
+                    if (press('l', 'KeyL', {}) || press('l', 'KeyL', {repeat: true}))
+                        return 'Focus Composer reached the docked shell.';
+                    window.terminalConfigureEscape(false, true, 0, false);
                     if (press('C', 'KeyC', { shiftKey: true }) ||
                         press('∂', 'KeyD', { altKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true }) ||
@@ -445,7 +449,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal command mode changes: \(smoke.commandModes)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "copy-directory", "split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["newTask", "newTaskIn", "newProject", "focusComposer", "copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

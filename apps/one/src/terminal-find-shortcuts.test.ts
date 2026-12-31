@@ -129,3 +129,21 @@ test('File commands respect docked overrides, global chords and PTY focus change
     expect(grid.match({ ...plain, key: 'p' }, false, dock)).toBe('newProject')
   }
 })
+
+test('only a docked terminal can return focus to a visible composer', () => {
+  const key = { ...find, key: 'l' }
+  const grid = terminalGridMatcher(terminalGridBindings())
+  expect(grid.match(key, false, false)).toBeNull()
+  expect(grid.match(key, false, true)).toBe('focusComposer')
+  expect(grid.match({ ...key, repeat: true }, false, true)).toBe('prefix')
+  expect(grid.match({ ...key, metaKey: false, ctrlKey: true }, false, true)).toBeNull()
+  const bytes = profile(
+    { command_id: 'workspace.focus_composer', context: '', operation: 'unbind' },
+    { command_id: 'workspace.focus_composer', context: 'Terminal', operation: 'add',
+      sequence: [['cmd', 'y'], ['alt', 'p']] },
+  )
+  const custom = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(custom.match(key, false, true)).toBeNull()
+  expect(custom.match({ ...key, key: 'y' }, false, true)).toBe('prefix')
+  expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe('focusComposer')
+})
