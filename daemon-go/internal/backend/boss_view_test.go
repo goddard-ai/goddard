@@ -74,3 +74,50 @@ func TestBossViewScopesCoordinatorState(t *testing.T) {
 		}
 	}
 }
+
+func TestBossHumanResources(t *testing.T) {
+	const id = "10000000-0000-4000-8000-000000000001"
+	const clear = `{"type":"clearResourceLock","reservationId":"` + id + `"}`
+	const status = `{"type":"resourceStatus"}`
+	activated, calls := 0, 0
+	enabled := true
+	var selected string
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		ReadSettings: func() ([]byte, error) { return json.Marshal(map[string]bool{"boss_experiment_enabled": enabled}) },
+		Activate:     func(context.Context) error { activated++; return nil },
+		Resources: func(s string) (any, error) {
+			calls++
+			selected = s
+			return map[string]bool{"lease_status_supported": true}, nil
+		},
+	}
+	run := func(op, caller string) error {
+		reply, err := b.Handle(t.Context(), transport.Request{Command: json.RawMessage(`{"type":"boss","operation":` + op + `}`)}, caller)
+		if err == nil && (!strings.Contains(string(reply), `"type":"resources"`) || !strings.Contains(string(reply), `"lease_status_supported":true`)) {
+			t.Fatalf("wire: %s", reply)
+		}
+		return err
+	}
+	for _, op := range []string{status, clear} {
+		if err := run(op, id); err == nil {
+			t.Fatal("agent managed host reservations")
+		}
+	}
+	for _, op := range []string{`{"type":"clearResourceLock"}`, `{"type":"clearResourceLock","reservationId":"invalid"}`, `{"type":"resourceStatus","reservationId":"` + id + `"}`} {
+		if err := run(op, ""); err == nil {
+			t.Fatal("accepted invalid arguments")
+		}
+	}
+	enabled = false
+	if err := run(clear, ""); err == nil || activated != 0 || calls != 0 {
+		t.Fatal("unauthorized operation reached broker")
+	}
+	enabled = true
+	if err := run(clear, ""); err != nil || selected != id {
+		t.Fatalf("clear: %v", err)
+	}
+	if err := run(status, ""); err != nil || selected != "" || calls != 2 || activated != 2 {
+		t.Fatalf("status: %v", err)
+	}
+}

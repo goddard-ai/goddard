@@ -332,3 +332,48 @@ func TestBrokerProjectProcesses(t *testing.T) {
 		t.Fatalf("rows survived worker exit: %+v", rows)
 	}
 }
+
+func TestClearLockFencesWorkloadAndPreservesHandoff(t *testing.T) {
+	f := newTransactions(t)
+	broker, err := New(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker.observe = func() observation { t.Fatal("clear must not probe device inventory"); return observation{} }
+	set := resourceSet{NativeBuilds: 1}
+	first := f.acquire(1, set, true)
+	if _, err = broker.ClearLock(first); err == nil {
+		t.Fatal("cleared unattached reservation")
+	}
+	cmd := brokerWorkload(t, false)
+	attached := f.attach(first, cmd)
+	if attached.WorkloadStarted == nil {
+		t.Fatal("no workload identity")
+	}
+	stamp := *attached.WorkloadStarted
+	second := f.acquire(2, set, false)
+	if _, err = broker.ClearLock(second); err == nil {
+		t.Fatal("cleared queued reservation")
+	}
+	f.edit(first, func(row map[string]any) { row["workload_started"] = stamp + 1 })
+	if _, err = broker.ClearLock(first); err == nil {
+		t.Fatal("accepted stale workload identity")
+	}
+	f.edit(first, func(row map[string]any) { row["workload_started"] = stamp })
+	status, err := broker.ClearLock(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := findReservation(t, status.Reservations, first)
+	if !row.Cancelled || !row.Released || status.RequestID == nil || *status.RequestID != first || goGranted(status.Reservations, second) {
+		t.Fatal("premature capacity handoff or missing cancellation")
+	}
+	if err := cmd.Process.Signal(syscall.Signal(0)); err != nil {
+		t.Fatal("clear terminated workload directly")
+	}
+	stopBrokerWorkload(t, cmd)
+	status, err = broker.ClearLock(first)
+	if err != nil || !goGranted(status.Reservations, second) {
+		t.Fatalf("no handoff after exit: %v", err)
+	}
+}

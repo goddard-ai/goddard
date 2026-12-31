@@ -22,6 +22,7 @@ const (
 )
 
 type brokerOperation struct {
+	clearLock        bool
 	kind             operationKind
 	task             string
 	id               string // Empty only for unscoped status.
@@ -61,6 +62,9 @@ func applyOperation(rows []reservation, op brokerOperation, processes processSta
 		if err != nil {
 			return err
 		}
+	}
+	if op.kind == operationStatus && op.clearLock {
+		return clearAttachedLock(rows, id, processes)
 	}
 	if op.kind == operationStatus {
 		for _, row := range rows {
@@ -122,6 +126,33 @@ func applyOperation(rows []reservation, op brokerOperation, processes processSta
 		owned.WorkloadPID = nil
 		owned.WorkloadStarted = nil
 		owned.HolderPID = owned.DaemonPID
+	}
+	return nil
+}
+
+// The runner stops its own process group. Capacity stays reserved until
+// liveness reconciliation observes the group's exit.
+func clearAttachedLock(rows []reservation, id string, processes processState) error {
+	for i := range rows {
+		row := &rows[i]
+		if row.ID != id {
+			continue
+		}
+		if row.GrantedAt == nil || row.Admission != nil || emptyResources(row.Resources) {
+			return errors.New("this reservation cannot be cleared as an attached workload")
+		}
+		if row.WorkloadPID == nil {
+			return errors.New("this lock has no attached workload to stop")
+		}
+		pid := *row.WorkloadPID
+		if processes.groupAlive(pid) {
+			stamp, ok := processes.startTime(pid)
+			if !ok || row.WorkloadStarted == nil || stamp != *row.WorkloadStarted {
+				return errors.New("the attached workload identity could not be verified")
+			}
+		}
+		row.Cancelled, row.Released = true, true
+		break
 	}
 	return nil
 }

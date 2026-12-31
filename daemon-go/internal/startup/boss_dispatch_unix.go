@@ -437,6 +437,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		Resources: func(clearID string) (any, error) {
+			if clearID != "" {
+				return broker.ClearLock(clearID)
+			}
+			return broker.Operate("00000000-0000-0000-0000-000000000000", "", resourcebroker.Operation{Action: "status"})
+		},
 		Hub: runtime.Hub, WithBossState: withBossState,
 		ReadSettings: cfg.ReadSettings,
 		History:      &backend.AgentHistoryBackend{DB: db, Sessions: runtime.Sessions},

@@ -61,6 +61,19 @@ func New(root string) (*Broker, error) {
 // An acquire with a prepared ID is not retryable as a new operation; after an
 // uncertain outcome the owner must reconcile or cancel that exact identity.
 func (b *Broker) Operate(task, turnID string, operation Operation) (Status, error) {
+	return b.operate(task, turnID, operation, false)
+}
+
+// ClearLock is exclusively for authenticated human requests. Keep this
+// authority separate from the operation vocabulary accepted from agents.
+func (b *Broker) ClearLock(id string) (Status, error) {
+	if id == "" {
+		return Status{}, errors.New("reservation ID is required")
+	}
+	return b.operate("00000000-0000-0000-0000-000000000000", "", Operation{Action: "status", ID: id}, true)
+}
+
+func (b *Broker) operate(task, turnID string, operation Operation, clearLock bool) (Status, error) {
 	var result Status
 	if b == nil || b.root == "" || b.observe == nil {
 		return result, errors.New("broker is not initialized")
@@ -98,7 +111,7 @@ func (b *Broker) Operate(task, turnID string, operation Operation) (Status, erro
 	}
 	acquired := acquireOutcome{}
 	admitted := admissionOutcome{}
-	op := brokerOperation{kind: kind, task: task, id: id, turnID: turnID, ownerPID: operation.OwnerPID, holderPID: operation.HolderPID, workloadPID: operation.WorkloadPID, resources: operation.Resources, purpose: operation.Purpose, parent: operation.Parent, waitSeconds: operation.WaitSeconds, claim: operation.Claim, outcome: &acquired, admissionOutcome: &admitted}
+	op := brokerOperation{clearLock: clearLock, kind: kind, task: task, id: id, turnID: turnID, ownerPID: operation.OwnerPID, holderPID: operation.HolderPID, workloadPID: operation.WorkloadPID, resources: operation.Resources, purpose: operation.Purpose, parent: operation.Parent, waitSeconds: operation.WaitSeconds, claim: operation.Claim, outcome: &acquired, admissionOutcome: &admitted}
 	apply := func(ledger *lockedLedger, obs observation) error {
 		rows, e := reconcileLedgerOperation(ledger, obs, uint64(time.Now().Unix()), hostProcesses{}, op)
 		if e != nil {
@@ -137,7 +150,9 @@ func (b *Broker) Operate(task, turnID string, operation Operation) (Status, erro
 		err = withFreshInventory(b.root, b.observe, apply)
 	} else {
 		obs := unprobedObservation()
-		if kind == operationStatus {
+		if clearLock {
+			obs = sharedObservationCache.ready()
+		} else if kind == operationStatus {
 			obs = sharedObservationCache.cached(b.observe)
 		}
 		var ledger *lockedLedger

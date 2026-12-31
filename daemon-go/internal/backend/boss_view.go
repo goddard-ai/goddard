@@ -7,12 +7,15 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 // BossViewBackend serves Boss views for human and scoped callers. Activate must make the Boss
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	// Resources reads status unless given a validated reservation to clear.
+	Resources                  func(clearID string) (any, error)
 	Hub                        *transport.Hub
 	WithBossState              func(context.Context, string, string, func(json.RawMessage) error) error
 	History                    *AgentHistoryBackend
@@ -53,6 +56,50 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "resourceStatus" || kind == "clearResourceLock" {
+		keys := []string{"type"}
+		if kind == "clearResourceLock" {
+			keys = append(keys, "reservationId")
+		}
+		op, err := bossOperationFields(fields["operation"], keys...)
+		if err != nil {
+			return nil, err
+		}
+		var clearID string
+		if kind == "clearResourceLock" {
+			if json.Unmarshal(op["reservationId"], &clearID) != nil {
+				return nil, errors.New("invalid reservation ID")
+			}
+			clearID, err = wireuuid.Normalize(clearID)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		if agent != "" {
+			return nil, errors.New("only a human can manage host resources")
+		}
+		if b.Resources == nil || b.Activate == nil || b.ReadSettings == nil {
+			return nil, errors.New("Boss resource service is unavailable")
+		}
+		raw, err := b.ReadSettings()
+		settings := struct {
+			Enabled bool `json:"boss_experiment_enabled"`
+		}{Enabled: true}
+		if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Enabled {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		if err = b.Activate(ctx); err != nil {
+			return nil, err
+		}
+		status, err := b.Resources(clearID)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "boss", "result": map[string]any{"type": "resources", "status": status}}})
 	}
 	if (kind == "transcript" || kind == "historySearch") && b.History != nil {
 		if b.Enabled == nil || !b.Enabled(ctx) || b.ReadSettings == nil || b.Activate == nil || b.History.DB == nil {
