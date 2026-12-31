@@ -8,12 +8,14 @@ import type {
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { isEmptyComposerDraft, loadTaskDrafts, saveTaskDraft } from './composer-drafts'
+import type { InlinePaste } from './composer-inline-pastes'
 import type { QueueSaveEntry, QueueSaveJournal } from './queue-save-journal'
 
 type Task = Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string }
 type RetargetAnnotations = (draft: ComposerDraft) => ComposerDraft
 type Slot = {
   draft: ComposerDraft
+  pastes?: readonly InlinePaste[]
   dirty: boolean
   saving: boolean
   error: string | null
@@ -42,7 +44,7 @@ type DraftState = {
   >
   setClient(client: WakuClient | null): void
   load(): Promise<void>
-  edit(task: Task, text: string): void
+  edit(task: Task, text: string, pastes?: readonly InlinePaste[]): void
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   setAnnotations(task: Task, annotations: ComposerDraftAnnotation[]): void
   clearAnnotations(task: Task, version: number): boolean
@@ -305,8 +307,10 @@ export function createComposerDraftStore(
       for (const [id, draft] of result.drafts) {
         // A Boss rotation may have retired this slot during the read.
         if (versions.has(id) && !state$.drafts[id]) continue
+        const resident = state$.drafts[id]
         next[id] = {
           draft,
+          pastes: resident?.draft.text === draft.text ? resident?.pastes : undefined,
           dirty: false,
           saving: false,
           error: null,
@@ -355,7 +359,7 @@ export function createComposerDraftStore(
     await Promise.allSettled(writes)
   }
 
-  function edit(task: Task, text: string) {
+  function edit(task: Task, text: string, pastes?: readonly InlinePaste[]) {
     if (state$.status !== 'ready' && state$.status !== 'disabled' && state$.status !== 'offline')
       throw new Error('Drafts are not ready.')
     let slot = state$.drafts[task.id]
@@ -375,6 +379,9 @@ export function createComposerDraftStore(
     }
     if (slot.incognito !== Boolean(task.incognito))
       throw new Error('Task privacy changed; reload the draft.')
+    // Undo may supply a readonly view of a previous slot.
+    if (pastes || slot.draft.text !== text)
+      slot.pastes = pastes?.length ? pastes.map((paste) => ({ ...paste })) : undefined
     slot.draft = { ...slot.draft, text }
     slot.version = ++nextVersion
     slot.dirty = true
@@ -400,6 +407,7 @@ export function createComposerDraftStore(
     if (retarget && target && !target.incognito) {
       const draft = retarget(target.draft)
       if (draft !== target.draft) {
+        if (target.draft.text !== draft.text) target.pastes = undefined
         target.draft = draft
         target.version = ++nextVersion
         target.dirty = true
@@ -419,6 +427,7 @@ export function createComposerDraftStore(
     const moved = {
       ...source,
       draft,
+      pastes: source.draft.text === draft.text ? source.pastes : undefined,
       dirty: source.dirty || draft !== source.draft,
       version: ++nextVersion,
       saving: false,
@@ -433,6 +442,7 @@ export function createComposerDraftStore(
   function clearSubmitted(task: Task, version: number) {
     const slot = state$.drafts[task.id]
     if (!slot || slot.version !== version) return
+    slot.pastes = undefined
     slot.draft = { ...slot.draft, text: '', attachments: [], annotations: [] }
     slot.version = ++nextVersion
     slot.dirty = true

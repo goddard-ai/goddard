@@ -545,3 +545,39 @@ test('opening a side chat consumes only the matching command text and persists t
   store.clearCommand(task, version)
   expect(snapshot(store).drafts.parent!.draft).toEqual({ text: 'parent follow-up', attachments, annotations })
 })
+
+test('inline paste identities follow resident drafts only while their expanded text matches', async () => {
+  const writes: unknown[] = []
+  let text = 'expanded'
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { sessions: { task: { text } } } }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const task = { id: 'task' }
+  const pastes = [{ start: 0, end: text.length, revision: 'local-only' }]
+  store.edit(task, text, pastes)
+  store.setAnnotations(task, [])
+  await store.save(task)
+  expect(JSON.stringify(writes)).toContain('expanded')
+  expect(JSON.stringify(writes)).not.toContain('local-only')
+  await store.load()
+  expect(store.drafts.task.pastes).toEqual(pastes)
+  text = 'external'
+  await store.load()
+  expect(store.drafts.task.pastes).toBeUndefined()
+  store.edit(task, 'expanded', pastes)
+  const version = store.drafts.task.version
+  expect(store.rotateBossDraft('task', 'next')).toBe(true)
+  store.clearSubmitted({ id: 'next' }, version)
+  expect(store.drafts.next.pastes).toEqual(pastes)
+  store.clearSubmitted({ id: 'next' }, store.drafts.next.version)
+  expect(store.drafts.next.pastes).toBeUndefined()
+})

@@ -1,0 +1,49 @@
+// Editor-only UTF-16 offsets in the expanded textarea value. Like the native
+// selection, these never cross the daemon boundary.
+export type InlinePaste = { start: number; end: number; revision: string }
+
+export function splicePastes(
+  pastes: readonly InlinePaste[],
+  start: number,
+  end: number,
+  cursor: number,
+  fold = false,
+): InlinePaste[] {
+  const delta = cursor - end
+  const result: InlinePaste[] = []
+  for (const paste of pastes) {
+    if (paste.end <= start) result.push(paste)
+  }
+  if (fold && cursor > start) result.push({ start, end: cursor, revision: crypto.randomUUID() })
+  // An edit inside a paste leaves its text intact but retires its identity.
+  for (const paste of pastes) {
+    if (paste.start >= end)
+      result.push({ ...paste, start: paste.start + delta, end: paste.end + delta })
+  }
+  return result
+}
+
+// Native input reports the full value. Match the unchanged suffix after the new
+// caret to disambiguate typing repeated characters on either side of a paste.
+export function editedPastes(
+  pastes: readonly InlinePaste[] | undefined,
+  previous: string,
+  next: string,
+  caret = next.length,
+) {
+  if (!pastes?.length || !next) return []
+  if (previous === next) return pastes
+  let start = 0
+  let end = previous.length
+  let cursor = next.length
+  while (end > 0 && cursor > caret && previous[end - 1] === next[cursor - 1]) {
+    end--
+    cursor--
+  }
+  while (start < end && start < cursor && previous[start] === next[start]) start++
+  while (end > start && cursor > start && previous[end - 1] === next[cursor - 1]) {
+    end--
+    cursor--
+  }
+  return splicePastes(pastes, start, end, cursor)
+}

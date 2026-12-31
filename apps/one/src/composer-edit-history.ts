@@ -1,8 +1,11 @@
+import { splicePastes, type InlinePaste } from './composer-inline-pastes'
+
 export type ComposerSelection = {
   value: string
   start: number
   end: number
   direction?: string
+  pastes?: readonly InlinePaste[]
 }
 
 // A palette action can arrive before the field has rendered the latest
@@ -32,6 +35,7 @@ export function wrapComposerSelection(
   event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey'>,
   value: string,
   field: Parameters<typeof composerSelection>[1],
+  pastes?: readonly InlinePaste[],
 ) {
   if (event.metaKey || event.ctrlKey || event.key.length !== 1) return null
   const pair = pairs.find((candidate) => candidate.includes(event.key))
@@ -44,6 +48,11 @@ export function wrapComposerSelection(
     value: value.slice(0, start) + pair[0] + value.slice(start, end) + pair[1] + value.slice(end),
     start: start + 1,
     end: end + 1,
+  }
+  if (pastes?.length) {
+    before.pastes = pastes
+    const closed = splicePastes(pastes, end, end, end + 1)
+    after.pastes = splicePastes(closed, start, start, start + 1)
   }
   return { before, after }
 }

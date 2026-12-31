@@ -70,6 +70,7 @@ import {
   type ComposerSelection,
 } from './composer-edit-history'
 import { composerListEdit, composerListKey, composerSubmitAction } from './composer-list'
+import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
@@ -816,8 +817,8 @@ function EditableComposer({
       store.endSend(task.id)
     }
   }
-  function editText(text: string, saveNow = false) {
-    store.edit(draftTarget, text)
+  function editText(text: string, saveNow = false, pastes?: readonly InlinePaste[]) {
+    store.edit(draftTarget, text, pastes)
     if (timer.current !== undefined) clearTimeout(timer.current)
     const save = () => {
       timer.current = undefined
@@ -831,7 +832,7 @@ function EditableComposer({
     edit: ComposerSelection,
     completionCurrent?: () => boolean,
   ) {
-    editText(edit.value, !!completionCurrent)
+    editText(edit.value, !!completionCurrent, edit.pastes)
     const version = store.drafts[draftTarget.id]!.version
     const current = attachmentVisit.capture()
     setTimeout(() => {
@@ -847,13 +848,17 @@ function EditableComposer({
   }
   function applyTextEdit(
     field: HTMLTextAreaElement,
-    edit: { value: string; cursor: number },
+    edit: { value: string; cursor: number; fold?: boolean },
     completionCurrent?: () => boolean,
   ) {
     const slot = store.drafts[draftTarget.id]
     const current = slot?.version
     const before = composerSelection(slot?.draft.text ?? '', field)
-    const after = { value: edit.value, start: edit.cursor, end: edit.cursor }
+    before.pastes = slot?.pastes ?? []
+    const pastes = edit.fold
+      ? splicePastes(before.pastes, before.start, before.end, edit.cursor, true)
+      : editedPastes(before.pastes, before.value, edit.value, edit.cursor)
+    const after = { value: edit.value, start: edit.cursor, end: edit.cursor, pastes }
     const next = writeSelection(field, after, completionCurrent)
     editHistory.record(current, next, before, after)
   }
@@ -1285,7 +1290,7 @@ function EditableComposer({
             if (editable && event.key.length === 1 && !event.defaultPrevented) {
               const field = input.current as HTMLTextAreaElement | null
               const current = store.drafts[draftTarget.id]
-              const wrap = field && current && wrapComposerSelection(event, current.draft.text ?? '', field)
+              const wrap = field && current && wrapComposerSelection(event, current.draft.text ?? '', field, current.pastes)
               if (field && current && wrap) {
                 event.preventDefault()
                 event.stopPropagation()
@@ -1354,8 +1359,11 @@ function EditableComposer({
           }}
           onValueChange={(text) => {
             if (promptBlocked) return
-            const current = store.drafts[draftTarget.id]?.version
-            editText(text)
+            const slot = store.drafts[draftTarget.id]
+            const current = slot?.version
+            const field = input.current as HTMLTextAreaElement | null
+            const caret = field?.value === text ? field.selectionStart ?? undefined : undefined
+            editText(text, false, editedPastes(slot?.pastes, slot?.draft.text ?? '', text, caret))
             editHistory.nativeEdit(current, store.drafts[draftTarget.id]!.version)
           }}
           data-blocked={promptBlocked}

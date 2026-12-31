@@ -46,7 +46,9 @@ test('replacing a selection uses the active end for quote continuation', () => {
 
 test('quote continuation precedes the ordinary attachment size check', () => {
   const raw = 'a'.repeat(65534) + '\nb'
-  expect(composerPasteEdit(raw, null, field(''))).toEqual({ kind: 'native' })
+  expect(composerPasteEdit(raw, null, field(''))).toEqual({
+    kind: 'insert', value: raw, cursor: 65536, submit: false, fold: true,
+  })
   const paste = composerPasteEdit(raw, null, field('> '))
   if (paste.kind !== 'attachment') throw new Error('Expected expanded paste attachment')
   expect(new TextDecoder().decode(paste.bytes)).toBe('a'.repeat(65534) + '\n> b')

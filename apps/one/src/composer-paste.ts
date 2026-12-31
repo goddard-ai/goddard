@@ -55,15 +55,18 @@ export function composerPasteEdit(raw: string, submitWords: string | null, field
   // The marked paste is inserted before submit even when an ordinary paste
   // would be staged as paste.txt. A marker alone leaves the selection intact.
   if (marked === '') return { kind: 'submit' as const }
+  let fold = false
   if (marked === null) {
     const paste = classifyNormalizedPaste(text)
     if (paste.kind === 'attachment') return paste
-    if (text === raw) return { kind: 'native' as const }
+    fold = paste.kind === 'collapsed' && !!text.trim()
+    if (!fold && text === raw) return { kind: 'native' as const }
   }
   return {
     kind: 'insert' as const,
     value: value.slice(0, start) + text + value.slice(end),
     cursor: start + text.length,
     submit: marked !== null,
+    ...(fold && { fold }),
   }
 }
