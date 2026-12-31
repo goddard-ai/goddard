@@ -127,7 +127,7 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 		return empty, errors.New("Boss chat is still stopping its previous turn")
 	}
 	busy := attachment.needsAck || attachment.gate.active != "" || len(attachment.gate.inherited) != 0 || len(attachment.gate.cancelling) != 0 || attachment.gate.releasePending || a.localHold || a.switchStopConfirmed
-	if delivery.Compact && (bossAuthorize != nil || prompt.agentQueue || a.stream == nil || !a.stream.SupportsCapability("codex-compact-v1") || busy) {
+	if delivery.Compact && (bossAuthorize != nil || prompt.agentQueue || busy) {
 		attachment.mu.Unlock()
 		return empty, errors.New("compaction requires an idle runtime with native compaction support")
 	}
@@ -174,8 +174,8 @@ func (a *ManagedStableAttachment) submitPromptAndEnqueue(ctx context.Context, pr
 	var updated SessionColumns
 	var candidate sessionFields
 	if delivery.Compact {
-		if jsonString(snapshot["provider"]) != "codex" || columns.ArchivedAt != nil || delivery.Input != "" {
-			return empty, errors.New("native compaction requires a live Codex session")
+		if !a.supportsNativeCompact(snapshot) || columns.ArchivedAt != nil || delivery.Input != "" {
+			return empty, errors.New("native compaction requires a supported live session")
 		}
 		// Compaction is a provider turn without a user message. Only the
 		// durable command intent and provider activity belong in its history.
@@ -466,4 +466,18 @@ func validateBossRuntimeWrite(ctx context.Context, conn *sql.Conn, authorize fun
 		return errors.New("Boss dispatch validation changed storage")
 	}
 	return nil
+}
+
+func (a *ManagedStableAttachment) supportsNativeCompact(snapshot sessionFields) bool {
+	if a.stream == nil {
+		return false
+	}
+	switch jsonString(snapshot["provider"]) {
+	case "codex":
+		return a.stream.SupportsCapability("codex-compact-v1")
+	case "openCode", "openCode2":
+		return a.stream.SupportsCapability("opencode-compact-v1")
+	default:
+		return false
+	}
 }

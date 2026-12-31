@@ -176,6 +176,7 @@ enum Command {
         turn_id: Uuid,
         delivery_id: Uuid,
         text: String,
+        compact: bool,
     },
     InputAnswer {
         id: String,
@@ -652,8 +653,12 @@ impl AdapterHandle for AcpHandle {
                 delivery_id,
                 input,
             } => {
-                let Some(text) = input.as_str() else {
-                    return refused("ACP input must be a text string");
+                let compact = self.shared.provider == "openCode"
+                    && input == &serde_json::json!({"type":"compact"});
+                let text = match input.as_str() {
+                    Some(text) => text,
+                    None if compact => "",
+                    None => return refused("ACP input must be a text string"),
                 };
                 if text.len() > 256 * 1024 {
                     return refused("ACP text input exceeds bounded command intake");
@@ -675,6 +680,7 @@ impl AdapterHandle for AcpHandle {
                         turn_id: *turn_id,
                         delivery_id: *delivery_id,
                         text: text.into(),
+                        compact,
                     })
                     .is_err()
                 {
@@ -1819,7 +1825,7 @@ async fn connection(
             while let Ok(command) = commands.recv().await {
                 if shared.stopping.load(Ordering::Acquire) || shared.overflow.load(Ordering::Acquire) { break; }
                 match command {
-                    Command::Prompt { turn_id, delivery_id, text } => {
+                    Command::Prompt { turn_id, delivery_id, text, compact } => {
                         let kimi_session = (shared.provider == "kimi").then(|| session_id.to_string());
                         let wire = if let Some(native) = kimi_session {
                             Some(smol::unblock(move || {
@@ -1827,7 +1833,15 @@ async fn connection(
                                 (native, offset)
                             }).await)
                         } else { None };
-                        let mut prompt=PromptRequest::new(session_id.clone(), vec![ContentBlock::Text(TextContent::new(text))]);
+                        // Older bridges reject empty blocks. A missing extension
+                        // must never turn compaction into an ordinary prompt.
+                        let blocks = if compact { vec![] } else { vec![ContentBlock::Text(TextContent::new(text))] };
+                        let mut prompt=PromptRequest::new(session_id.clone(), blocks);
+                        if compact {
+                            let mut meta=serde_json::Map::new();
+                            meta.insert("goddardCompact".into(),Value::Bool(true));
+                            prompt=prompt.meta(meta);
+                        }
                         if shared.provider=="grok" {
                             let mut meta=serde_json::Map::new();
                             let id=Value::String(format!("waku-{delivery_id}"));

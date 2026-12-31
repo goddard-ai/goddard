@@ -307,7 +307,7 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 	automaticApproval := readonly || (mode == "fullAccess" && provider != "claude" && provider != "copilot" && provider != "muse")
 	var providerError string
 	var tokens, window int
-	var startedRead, failedRead, titled bool
+	var startedRead, failedRead, titled, compacted bool
 	var settlement struct {
 		Success bool
 		Summary string
@@ -360,6 +360,9 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 			}
 			if err := json.Unmarshal(msg.Event.Payload, &item); err != nil {
 				t.Fatal(err)
+			}
+			if item.Complete && !item.Failed && strings.HasPrefix(item.Source, "compaction:ses_") && item.Title == "Compacted context" {
+				compacted = true
 			}
 			if item.Kind == "fileRead" && item.Title == "Read" && item.Source == "read-fixture" {
 				if !item.Complete {
@@ -502,6 +505,18 @@ assert Path(os.environ["PATH"].split(os.pathsep)[0], "goddard-agent").is_file()`
 		}
 		if settlement.Success || providerError != "fixture quota exhausted" {
 			t.Fatalf("missing provider error: %q", providerError)
+		}
+		if provider == "openCode" {
+			for i := 0; i < 2; i++ {
+				providerError = ""
+				send(map[string]any{"type": "compact"})
+				for finished < 4+i {
+					read()
+				}
+				if i == 0 && (!compacted || !settlement.Success) || i == 1 && (settlement.Success || providerError != "fixture compaction rejected") {
+					t.Fatalf("compaction %d: card=%v settlement=%+v error=%s", i, compacted, settlement, providerError)
+				}
+			}
 		}
 		if provider == "muse" {
 			db, err := sql.Open("sqlite3", filepath.Join(root, "app.db")+"?mode=ro&_busy_timeout=500")

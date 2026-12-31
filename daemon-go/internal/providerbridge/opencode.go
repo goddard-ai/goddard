@@ -22,10 +22,11 @@ import (
 )
 
 type openCodeSession struct {
-	detach func()
-	client *providers.OpenCodeClient
-	mode   string
-	resume bool
+	detach     func()
+	client     *providers.OpenCodeClient
+	mode       string
+	resume     bool
+	compacting bool
 }
 
 func newOpenCodeID() (string, error) {
@@ -260,6 +261,12 @@ func (c *streamSession) openCodeMessage(msg object) error {
 	}
 	d := obj(msg["data"])
 	kind := str(msg["type"])
+	if strings.HasPrefix(kind, "session.compaction.") {
+		return c.openCodeCompaction(kind, d)
+	}
+	if c.oc.compacting && !(c.interrupted && kind == "session.execution.interrupted") {
+		return nil
+	}
 	switch kind {
 	case "session.execution.started":
 		return c.update(object{"sessionUpdate": "user_message_chunk", "content": object{"type": "text", "text": ""}})
@@ -479,6 +486,39 @@ func (c *streamSession) openCodeAgent() error {
 	c.oc.detach = func() {
 		cleanup()
 		_, _ = c.openCodeRequest(http.MethodDelete, path, nil)
+	}
+	return nil
+}
+
+// Compaction has no assistant message or execution boundary of its own.
+// Automatic compaction updates the card but leaves the calling turn open.
+func (c *streamSession) openCodeCompaction(kind string, d object) error {
+	id := "compaction:" + c.session
+	update := object{"sessionUpdate": "tool_call_update", "toolCallId": id}
+	var failure string
+	switch kind {
+	case "session.compaction.started":
+		return c.toolCall(object{"id": id, "name": "Compacting context"})
+	case "session.compaction.delta":
+		update["rawOutput"] = d["text"]
+		return c.update(update)
+	case "session.compaction.ended":
+		update["status"], update["title"] = "completed", "Compacted context"
+	case "session.compaction.failed":
+		failure = str(obj(d["error"])["message"])
+		if failure == "" {
+			failure = "OpenCode compaction failed"
+		}
+		update["status"], update["title"] = "failed", "Compaction failed"
+	default:
+		return nil
+	}
+	if err := c.update(update); err != nil {
+		return err
+	}
+	if c.oc.compacting {
+		c.oc.compacting = false
+		return c.finishNative(failure)
 	}
 	return nil
 }

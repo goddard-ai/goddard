@@ -3,6 +3,7 @@
 package providerbridge
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -82,5 +83,24 @@ func TestOpenCodeFormValues(t *testing.T) {
 	got := openCodeFormAnswer(fields, object{"a": []any{"Choice", "free"}, "b": "yes", "c": "12", "d": "NaN"})
 	if !reflect.DeepEqual(got, object{"a": []string{"actual", "free"}, "b": true, "c": float64(12), "d": "NaN"}) {
 		t.Fatalf("incorrect typed answer: %#v", got)
+	}
+}
+
+func TestOpenCodeAutomaticCompactionDoesNotFinishPrompt(t *testing.T) {
+	var output bytes.Buffer
+	c := streamSession{out: json.NewEncoder(&output), prompt: "original", session: "ses_fixture", oc: &openCodeSession{}}
+	for _, kind := range []string{"session.compaction.started", "session.compaction.delta", "session.compaction.ended", "session.compaction.failed"} {
+		if err := c.openCodeMessage(object{"type": kind, "data": object{"text": "summary"}}); err != nil {
+			t.Fatal(err)
+		}
+		if c.prompt != "original" {
+			t.Fatal("automatic compaction ended the enclosing prompt")
+		}
+	}
+	if strings.Contains(output.String(), "agent_message_chunk") || !strings.Contains(output.String(), "summary") {
+		t.Fatal("summary did not stay in activity output")
+	}
+	if err := c.openCodeMessage(object{"type": "session.execution.succeeded"}); err != nil || c.prompt != nil {
+		t.Fatalf("normal settlement: %v", err)
 	}
 }

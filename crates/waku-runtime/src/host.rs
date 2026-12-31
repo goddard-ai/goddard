@@ -687,6 +687,7 @@ impl RuntimeHost {
             "reconfigure".into(),
             "muse-input-actions-v1".into(),
             "codex-compact-v1".into(),
+            "opencode-compact-v1".into(),
             "pending-request-set-v1".into(),
             "pending-request-working-turns-v1".into(),
             "service-ingress-inspect-v1".into(),

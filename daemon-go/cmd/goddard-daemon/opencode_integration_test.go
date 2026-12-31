@@ -26,6 +26,7 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 	var mu sync.Mutex
 	session := ""
 	switched := false
+	compactions := 0
 	if mode == "auto" {
 		session = "ses_resume"
 	}
@@ -112,6 +113,20 @@ func registerOpenCodeFixture(t *testing.T, home, repo, mode string) {
 				if m["variant"] != "high" {
 					t.Error("wrong variant")
 				}
+			}
+			w.WriteHeader(204)
+		case base + "/compact":
+			if r.Method != "POST" || len(p) != 1 || p["delivery"] != "steer" {
+				t.Error("wrong compaction delivery")
+			}
+			compactions++
+			if compactions == 1 {
+				events <- object{"type": "session.compaction.failed", "data": object{"sessionID": "ses_other"}}
+				emit("session.compaction.started", object{})
+				emit("session.compaction.delta", object{"text": "summary"})
+				emit("session.compaction.ended", object{})
+			} else {
+				emit("session.compaction.failed", object{"error": object{"message": "fixture compaction rejected"}})
 			}
 			w.WriteHeader(204)
 		case base + "/prompt":

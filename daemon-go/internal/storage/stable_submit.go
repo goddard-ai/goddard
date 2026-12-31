@@ -64,7 +64,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 	if submission.PermitCommandID == submission.SubmitCommandID {
 		return empty, errors.New("runtime command identities must differ")
 	}
-	if submission.Compact && (!precommitted || !requireActive || bossAuthorized || submission.Input != "" || a.stream == nil || !a.stream.SupportsCapability("codex-compact-v1")) {
+	if submission.Compact && (!precommitted || !requireActive || bossAuthorized || submission.Input != "") {
 		return empty, errors.New("native compaction is unavailable")
 	}
 	if submission.BossDispatch != nil && !bossAuthorized {
@@ -123,7 +123,7 @@ func (a *ManagedStableAttachment) submitSavedPromptLocked(ctx context.Context, s
 		}
 	}
 	if submission.Compact {
-		if jsonString(live.sessions[a.taskID]["provider"]) != "codex" {
+		if !a.supportsNativeCompact(live.sessions[a.taskID]) {
 			live.mu.Unlock()
 			return empty, errors.New("compaction provider changed")
 		}

@@ -312,7 +312,11 @@ func (c *streamSession) host(m object) error {
 		return c.child.Encode(object{"type": "control_request", "request_id": id, "request": object{"subtype": "set_model", "model": model}})
 	case "session/prompt":
 		blocks := list(params["prompt"])
-		if c.change != nil || c.prompt != nil || (c.pi != nil && c.pi.changeID != nil) || m["id"] == nil || len(blocks) != 1 || obj(blocks[0])["type"] != "text" {
+		compact := obj(params["_meta"])["goddardCompact"] == true
+		if compact && (c.oc == nil || len(blocks) != 0) {
+			return errors.New("invalid provider compaction")
+		}
+		if c.change != nil || c.prompt != nil || (c.pi != nil && c.pi.changeID != nil) || m["id"] == nil || !compact && (len(blocks) != 1 || obj(blocks[0])["type"] != "text") {
 			return errors.New("invalid provider prompt")
 		}
 		c.prompt = m["id"]
@@ -324,6 +328,12 @@ func (c *streamSession) host(m object) error {
 			return c.musePrompt(str(obj(blocks[0])["text"]))
 		}
 		if c.oc != nil {
+			c.oc.compacting = compact
+			if compact {
+				// Admission is asynchronous. Only the session stream settles it.
+				_, err := c.openCodePost("/compact", object{"delivery": "steer"})
+				return err
+			}
 			return c.openCodePrompt(str(obj(blocks[0])["text"]))
 		}
 		if c.ds != nil {
