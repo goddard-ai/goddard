@@ -198,3 +198,25 @@ func TestBossFileWire(t *testing.T) {
 		t.Fatal(string(raw), err)
 	}
 }
+
+func TestBossPlanEditProjectsCommittedState(t *testing.T) {
+	const caller = "20000000-0000-4000-8000-000000000001"
+	calls := 0
+	b := BossViewBackend{
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { return nil },
+		ReadSettings: func() ([]byte, error) { return []byte("{}"), nil },
+		EditPlan: func(_ context.Context, agent string, op map[string]json.RawMessage) (json.RawMessage, error) {
+			calls++
+			if agent != caller || string(op["type"]) != `"updatePlanItems"` || string(op["items"]) != "[]" {
+				t.Fatal(agent, op)
+			}
+			return json.RawMessage(`{"revision":5,"instructionPins":["private"],"counsel":{"reviewedActivity":"private"},"planning":[{"sessionId":"` + caller + `"}]}`), nil
+		},
+	}
+	req := transport.Request{Command: json.RawMessage(`{"type":"boss","operation":{"type":"updatePlanItems","plan":"demo.md","items":[]}}`)}
+	raw, err := b.Handle(t.Context(), req, caller)
+	if err != nil || calls != 1 || !strings.Contains(string(raw), `"revision":5`) || strings.Contains(string(raw), "private") {
+		t.Fatal(string(raw), err)
+	}
+}

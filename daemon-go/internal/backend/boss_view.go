@@ -15,6 +15,7 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	EditPlan          func(context.Context, string, map[string]json.RawMessage) (json.RawMessage, error)
 	FileOperation     func(ctx context.Context, caller, kind, name, content string) (any, error)
 	SetResourcePolicy func(context.Context, string, json.RawMessage) (json.RawMessage, error)
 	HandoffSessions   *storage.LiveSessions
@@ -63,6 +64,31 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 		return nil, err
 	}
 	switch kind {
+	case "updatePlanItems", "setPlanItemState", "setPlanOutcome":
+		if b.Enabled == nil || !b.Enabled(ctx) || b.EditPlan == nil {
+			return nil, errors.New("Boss planning is unavailable")
+		}
+		keys := []string{"type", "plan"}
+		switch kind {
+		case "updatePlanItems":
+			keys = append(keys, "items")
+		case "setPlanItemState":
+			keys = append(keys, "item", "state")
+		case "setPlanOutcome":
+			keys = append(keys, "outcome")
+		}
+		op, err := bossOperationFields(fields["operation"], keys...)
+		if err != nil {
+			return nil, err
+		}
+		if _, err = b.activateEnabled(ctx); err != nil {
+			return nil, err
+		}
+		state, err := b.EditPlan(ctx, agent, op)
+		if err != nil {
+			return nil, err
+		}
+		return bossViewOutcome(state, agent)
 	case "writeFile", "readFile", "listFiles", "createFolder", "previewPlan":
 		if b.Enabled == nil || !b.Enabled(ctx) || b.FileOperation == nil {
 			return nil, errors.New("Boss files are unavailable")
@@ -377,7 +403,11 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	if len(state) == 0 {
 		return nil, errors.New("Boss state is unavailable")
 	}
-	state, err = boss.ProjectComposerControls(state)
+	return bossViewOutcome(state, agent)
+}
+
+func bossViewOutcome(state json.RawMessage, agent string) (json.RawMessage, error) {
+	state, err := boss.ProjectComposerControls(state)
 	if err != nil {
 		return nil, err
 	}

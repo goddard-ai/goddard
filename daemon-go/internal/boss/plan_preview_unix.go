@@ -30,43 +30,43 @@ func normalizePlanFile(reference string) (string, error) {
 	return "plans/" + strings.TrimPrefix(name, "plans/"), nil
 }
 
-func findPlan(state map[string]json.RawMessage, reference string) (map[string]json.RawMessage, error) {
-	plans, err := continuityArray(state, "planning")
-	if err != nil {
-		return nil, err
-	}
+func findPlan(plans []json.RawMessage, reference string) (int, map[string]json.RawMessage, error) {
 	id, idErr := wireuuid.Normalize(strings.TrimSpace(reference))
 	name, fileErr := normalizePlanFile(reference)
-	for _, raw := range plans {
+	for index, raw := range plans {
 		plan, err := continuityObject(raw)
 		if err != nil {
-			return nil, err
+			return -1, nil, err
 		}
 		if idErr == nil {
 			for _, key := range []string{"id", "sessionId"} {
 				value, err := continuityUUID(plan, key)
 				if err != nil {
-					return nil, err
+					return -1, nil, err
 				}
 				if value == id {
-					return plan, nil
+					return index, plan, nil
 				}
 			}
 		} else if fileErr == nil {
 			file, err := continuityRequired[string](plan, "planFile")
 			if err != nil {
-				return nil, err
+				return -1, nil, err
 			}
 			if file == name {
-				return plan, nil
+				return index, plan, nil
 			}
 		}
 	}
-	return nil, fmt.Errorf("unknown plan %s", reference)
+	return -1, nil, fmt.Errorf("unknown plan %s", reference)
 }
 
 func (g fileGrant) previewPlan(root string, state map[string]json.RawMessage, reference string) (any, error) {
-	plan, err := findPlan(state, reference)
+	plans, err := continuityArray(state, "planning")
+	if err != nil {
+		return nil, err
+	}
+	_, plan, err := findPlan(plans, reference)
 	if err != nil {
 		return nil, err
 	}
