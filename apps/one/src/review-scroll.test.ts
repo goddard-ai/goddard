@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { restoreReviewContext, anchorFileIndex, anchorRowIndex, pageStartAnchor, reviewAnchor, reviewLanding } from './review-scroll'
+import { initialReviewPage, restoreReviewContext, anchorFileIndex, anchorRowIndex, pageStartAnchor, reviewAnchor, reviewLanding } from './review-scroll'
 import {
   expandDiffFile,
   diffFilePage,
@@ -61,6 +61,14 @@ test('a saved line resolves inside its large diff page', async () => {
   expect(anchorRowIndex(prepared.file, header)).toBe(REVIEW_LINE_LIMIT - 1)
   expect(reviewLanding(files, stack.headers, 0, header, 0, REVIEW_LINE_LIMIT - 1))
     .toEqual({ index: 0, viewOffset: -8 })
+  const moved = [{ label: 'added', patch: '' }, prepared.file]
+  const restored = initialReviewPage(moved, 1, prepared.file, header)
+  expect(restored.page).toBe(1)
+  expect(reviewLanding(files, stack.headers, 0, restored.anchor, 1, REVIEW_LINE_LIMIT - 1))
+    .toEqual({ index: 0, viewOffset: -8 })
+  expect(initialReviewPage(moved, 1, prepared.file, null)).toEqual({ page: 0, anchor: null })
+  expect(initialReviewPage([...moved, prepared.file], 1, prepared.file, header))
+    .toEqual({ page: 0, anchor: null })
   const pageStart = pageStartAnchor(prepared.file, 0, page, REVIEW_LINE_LIMIT - 1)!
   expect(anchorRowIndex(prepared.file, pageStart)).toBe(REVIEW_LINE_LIMIT - 1)
 })
@@ -75,6 +83,10 @@ test('an explicit page change remembers unparsed text without scrolling', async 
     line: null,
     raw: { index: REVIEW_LINE_LIMIT - 1, text: `raw ${REVIEW_LINE_LIMIT - 1}` },
   })
+  const moved = initialReviewPage([prepared.file], 0, prepared.file, anchor)
+  expect(moved).toEqual({ page: 1, anchor: { ...anchor, index: 0 } })
+  const changed = { ...anchor, raw: { ...anchor.raw!, text: 'different' } }
+  expect(initialReviewPage([prepared.file], 0, prepared.file, changed).page).toBe(0)
   expect(pageStartAnchor(prepared.file, 3, 2, REVIEW_LINE_LIMIT - 1)).toBeNull()
 })
 

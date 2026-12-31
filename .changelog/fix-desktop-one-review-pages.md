@@ -1,0 +1,1 @@
+- In One, selecting a large file again returns to its first diff page. Refreshing the review keeps your place when other files move ahead of it.

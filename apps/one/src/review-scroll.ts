@@ -1,6 +1,6 @@
 import type { DiffLine } from './diff-presentation'
 import { reopenContext } from './git-review-context'
-import { gapCapacity, type DiffFile, type diffStack } from './git-diff-stack'
+import { REVIEW_LINE_LIMIT, gapCapacity, type DiffFile, type diffStack } from './git-diff-stack'
 import type { ReviewFile } from './workspace-review-data'
 
 /** A content-based position, kept in memory within a review owner and source. */
@@ -82,6 +82,23 @@ export function anchorRowIndex(file: DiffFile, anchor: ReviewScrollAnchor): numb
     else return mid
   }
   return null
+}
+
+// A refreshed patch can move a large file to another index. Resolve its
+// identity in the full tree before narrowing the review to one page.
+export function initialReviewPage(
+  files: readonly ReviewFile[],
+  selected: number,
+  file: DiffFile,
+  saved?: ReviewScrollAnchor | null,
+): { page: number; anchor: ReviewScrollAnchor | null } {
+  if (!saved || saved.label !== file.label || anchorFileIndex(files, saved) !== selected)
+    return { page: 0, anchor: null }
+  const anchor = { ...saved, index: selected }
+  const row = anchor.raw && file.rawLines?.[anchor.raw.index] === anchor.raw.text
+    ? anchor.raw.index
+    : anchorRowIndex(file, anchor)
+  return { page: Math.floor((row ?? 0) / (REVIEW_LINE_LIMIT - 1)), anchor }
 }
 
 function landingFile(files: DiffFile[], anchor: ReviewScrollAnchor, fileIndex?: number) {

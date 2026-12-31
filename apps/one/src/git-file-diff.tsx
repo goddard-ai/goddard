@@ -26,7 +26,7 @@ import {
   restoreReviewContext,
   reviewAnchor,
   reviewLanding,
-  anchorRowIndex,
+  initialReviewPage,
   pageStartAnchor,
   type ReviewScrollAnchor,
 } from './review-scroll'
@@ -152,10 +152,10 @@ export function WorkspaceDiff({
       return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
     return (
       <PagedWorkspaceRows
-        key={`file:${selected}`}
+        key={`file:${selected}:${jump}`}
         onTruncated={onTruncated}
         prepared={selectedFile.prepared}
-        jump={jump}
+        files={files}
         fileIndex={selected}
         initialAnchor={initialAnchor}
         onAnchorChange={onAnchorChange}
@@ -177,39 +177,27 @@ export function WorkspaceDiff({
 
 function PagedWorkspaceRows({
   prepared,
-  jump,
+  files,
   onTruncated,
   fileIndex,
   initialAnchor,
   onAnchorChange,
 }: {
   prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
-  jump: number
+  files: readonly ReviewFile[]
   onTruncated?: () => void
   fileIndex: number
   initialAnchor?: ReviewScrollAnchor | null
   onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
-  const [page, setPage] = useState(() => {
-    if (
-      !initialAnchor ||
-      initialAnchor.index !== fileIndex ||
-      initialAnchor.label !== prepared.file.label
-    )
-      return 0
-    if (
-      initialAnchor.raw &&
-      prepared.file.rawLines?.[initialAnchor.raw.index] === initialAnchor.raw.text
-    )
-      return Math.floor(initialAnchor.raw.index / (REVIEW_LINE_LIMIT - 1))
-    const row = anchorRowIndex(prepared.file, initialAnchor)
-    return row === null ? 0 : Math.floor(row / (REVIEW_LINE_LIMIT - 1))
-  })
+  const [{ page, anchor }, setPosition] = useState(() =>
+    initialReviewPage(files, fileIndex, prepared.file, initialAnchor),
+  )
   const initial = useMemo(() => [diffFilePage(prepared, page)], [prepared, page])
   function changePage(next: number) {
-    const anchor = pageStartAnchor(prepared.file, fileIndex, next, REVIEW_LINE_LIMIT - 1)
-    onAnchorChange?.(anchor)
-    setPage(next)
+    const start = pageStartAnchor(prepared.file, fileIndex, next, REVIEW_LINE_LIMIT - 1)
+    onAnchorChange?.(start && { ...start, pageHeader: true })
+    setPosition({ page: next, anchor: null })
   }
   return (
     <div className={styles.list}>
@@ -218,11 +206,10 @@ function PagedWorkspaceRows({
         key={page}
         initial={initial}
         selected={0}
-        jump={jump}
         onTruncated={onTruncated}
         fileIndex={fileIndex}
         pageOffset={page * (REVIEW_LINE_LIMIT - 1)}
-        initialAnchor={initialAnchor}
+        initialAnchor={anchor}
         onAnchorChange={onAnchorChange}
       />
     </div>
@@ -241,7 +228,7 @@ function WorkspaceRows({
 }: {
   initial: DiffFile[]
   selected: number
-  jump: number
+  jump?: number
   onTruncated?: () => void
   fileIndex?: number
   pageOffset?: number
