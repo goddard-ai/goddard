@@ -1,0 +1,1 @@
+- Floating terminal panes now use saved Close and Dismiss shortcuts. Close targets just the focused pane, while Dismiss keeps the group running.

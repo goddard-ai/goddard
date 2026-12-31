@@ -10,7 +10,7 @@ import { initialTerminalShell, type TerminalShellEvent } from './terminal-shell-
 
 type TerminalAction = 'sync-base' | 'terminal-command'
 
-export type TerminalBridgeShortcut = TerminalShortcut | 'close' | 'stop-task'
+export type TerminalBridgeShortcut = TerminalShortcut | 'close' | 'close-docked' | 'stop-task'
 
 /** Owns message ordering and the lifetime of one renderer and daemon PTY. */
 export class TerminalBridge {
@@ -362,6 +362,7 @@ export class TerminalBridge {
       message.type === 'shortcut' &&
       (isWorkspaceShortcut(message.shortcut) ||
         message.shortcut === 'close' ||
+        message.shortcut === 'close-docked' ||
         message.shortcut === 'cycle' ||
         message.shortcut === 'maximize' ||
         message.shortcut === 'split' ||

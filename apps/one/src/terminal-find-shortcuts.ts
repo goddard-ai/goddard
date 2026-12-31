@@ -1,3 +1,4 @@
+import { terminalDockBindings, type DockAction } from './terminal-dock-shortcuts'
 import { fileShortcuts, usageShortcuts } from './file-shortcuts'
 import {
   accessShortcuts,
@@ -22,8 +23,12 @@ type FindKey = ShortcutKey & {
   isComposing?: boolean
   defaultPrevented?: boolean
 }
-type GridAction = TerminalShortcut | FindAction
-type GridBinding = Binding<GridAction> & { dockedOnly?: boolean; switcherOnly?: boolean }
+type GridAction = TerminalShortcut | FindAction | DockAction
+type GridBinding = Binding<GridAction> & {
+  dockedOnly?: boolean
+  floatingOnly?: boolean
+  switcherOnly?: boolean
+}
 type BarAction = FindAction | 'close'
 
 function findBindings(bytes: ArrayBuffer | undefined, context: string) {
@@ -50,6 +55,7 @@ export function terminalGridBindings(
   const access = accessShortcuts(bytes, 'Terminal')
   return [
     ...commands,
+    ...terminalDockBindings(bytes).map((row) => ({ ...row, dockedOnly: true, floatingOnly: true })),
     ...fileShortcuts(bytes).bindings,
     ...navigation.terminal.flatMap(({ action, keys }) =>
       isTerminalNavigation(action) ? [{ action, keys }] : [],
@@ -96,6 +102,7 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   const grid = bindings.filter((row) => !row.switcherOnly)
   const standalone = scope(grid.filter((row) => !row.dockedOnly))
   const dock = scope(grid)
+  const side = scope(grid.filter((row) => !row.floatingOnly))
   const modal = bindings.filter((row) => isTerminalSwitch(row.action))
   const sequence = shortcutSequence<GridAction>(
     new Set(['find-next', 'find-previous', 'switch-forward', 'switch-backward']),
@@ -122,7 +129,7 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
       reset()
       return true
     },
-    match(event: FindKey, searching: boolean, docked = false) {
+    match(event: FindKey, searching: boolean, docked = false, floating = docked) {
       if (switching) {
         const action = sequence.match(optionLetter(event), !!event.isComposing, modal)
         if (action === 'switch-confirm' || action === 'switch-cancel') reset()
@@ -136,7 +143,7 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
           return event.key === 'Escape' ? 'access-cancel' : 'access-release'
         }
       }
-      const active = docked ? dock : standalone
+      const active = !docked ? standalone : floating ? dock : side
       const action = sequence.match(
         event.code === 'Period' && event.key === '>'
           ? {

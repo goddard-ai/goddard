@@ -115,6 +115,7 @@ test('terminal shortcut messages are restricted and ignored after close', async 
     escape: (action) => escapes.push(action),
   })
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
+  bridge.receive({ type: 'shortcut', shortcut: 'close-docked' })
   bridge.receive({ type: 'shortcut', shortcut: 'cycle' })
   bridge.receive({ type: 'shortcut', shortcut: 'focus' })
   bridge.receive({ type: 'shortcut', shortcut: 'palette' })
@@ -150,7 +151,7 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
   bridge.receive({ type: 'focus', focused: false })
   bridge.receive({ type: 'escape', action: 'clear', deadline: 1000 })
-  expect(shortcuts).toEqual(['close', 'cycle', 'focus', 'palette', 'finder', 'maximize', 'split', 'split-down', 'new', 'stop-task', 'sidebar', 'right', 'git', 'save', 'run-script', 'newTask', 'newTaskIn', 'newProject', 'focusComposer', 'usage', 'modelPicker', ...navigation])
+  expect(shortcuts).toEqual(['close', 'close-docked', 'cycle', 'focus', 'palette', 'finder', 'maximize', 'split', 'split-down', 'new', 'stop-task', 'sidebar', 'right', 'git', 'save', 'run-script', 'newTask', 'newTaskIn', 'newProject', 'focusComposer', 'usage', 'modelPicker', ...navigation])
   expect(focus).toEqual([true])
   expect(escapes).toEqual(['arm', 'hide'])
 })

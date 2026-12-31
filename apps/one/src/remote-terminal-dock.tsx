@@ -1,3 +1,5 @@
+import { terminalCloseTarget } from './terminal-dock-shortcuts'
+import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
 import { confirmedClosingPanes, terminalRows } from './terminal-sidebar'
 import { SurfaceStrip } from './surface-chooser'
@@ -206,6 +208,7 @@ export function RemoteTerminalDock({
   const [armed, setArmed] = useState({ id: '', deadline: 0 })
   const group = paneGroup([...groups], selected)
   const ids = paneIds(group)
+  const terminalHeaderKeys = useTerminalHeaderKeys()
   const dockEscape = terminalEscapeGroup(panes, ids, armed)
   const frames = paneFrames(zoom || group)
   const split = frames.size > 1
@@ -350,19 +353,10 @@ export function RemoteTerminalDock({
               <header
                 className={styles.terminalCardHeader}
                 onKeyDown={(event) => {
-                  if (
-                    event.key !== 'Escape' ||
-                    event.repeat ||
-                    event.defaultPrevented ||
-                    event.nativeEvent.isComposing ||
-                    event.metaKey ||
-                    event.altKey ||
-                    event.shiftKey ||
-                    event.ctrlKey
-                  )
-                    return
-                  event.preventDefault()
-                  event.stopPropagation()
+                  if (!active || closing || !git.current()) return
+                  const action = terminalHeaderKeys.current?.(event, id, !side)
+                  if (!action) return
+                  if (action === 'close-docked') return requestClose()
                   if (!dockEscape.busy || dockEscape.deadline > Date.now())
                     hide()
                   else setArmed({ id, deadline: Date.now() + 3000 })
@@ -427,6 +421,7 @@ export function RemoteTerminalDock({
                   focusPane={selected === id}
                   active={active}
                   docked={active}
+                  floating={active && !side}
                   groupBusy={active && dockEscape.busy}
                   escapeDeadline={active ? dockEscape.deadline : 0}
                   terminalActions={terminalActions}
@@ -485,11 +480,13 @@ export function RemoteTerminalDock({
                   onShortcut={(shortcut) => {
                     if (!active || !git.current() || closing) return
                     if (isWorkspaceShortcut(shortcut)) return workspaceShortcut(shortcut, id)
-                    if (shortcut === 'close') {
-                      if (side && split) command({ type: 'closeGroup', id })
-                      else requestClose()
+                    if (shortcut === 'close' || shortcut === 'close-docked') {
+                      const target = terminalCloseTarget(shortcut, !side)
+                      if (target === 'pane') requestClose()
+                      else if (target === 'group') command({ type: 'closeGroup', id })
+                      return
                     }
-                    else if (shortcut === 'stop-task') stopTaskFromTerminal?.()
+                    if (shortcut === 'stop-task') stopTaskFromTerminal?.()
                     else if (shortcut === 'new') {
                       dock.newTerminal(id)
                       reportTabs(true)

@@ -1,3 +1,5 @@
+import { terminalCloseTarget } from './terminal-dock-shortcuts'
+import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
 import { watchGitShortcutScope } from './git-shortcuts'
 import { removeSettingsPage, type SettingsHistory } from './settings-history'
@@ -6624,6 +6626,7 @@ function DesktopWorkspace() {
   const sideTerminal = sideTerminalScopes.has(pageScope) && !selectedTerminalId &&
     (remoteSelected ? remoteDockVisible : !standaloneDock && !!frames.size)
   const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !githubPageOpen && !projectFile
+  const terminalHeaderKeys = useTerminalHeaderKeys()
   const dockEscape = terminalEscapeGroup(terminals, visibleIds, terminalEscapeArm)
   useEffect(() => {
     if (terminalEscapeArm && (!dockEscape.deadline || selectedTerminalId || (sideTerminal && !showSideTerminal)))
@@ -8838,21 +8841,10 @@ function DesktopWorkspace() {
               <header
                 className={selectedTerminalId && !split ? 'task-header' : styles.terminalCardHeader}
                 onKeyDown={(event) => {
-                  if (
-                    event.key !== 'Escape' ||
-                    event.repeat ||
-                    event.defaultPrevented ||
-                    event.nativeEvent.isComposing ||
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey ||
-                    selectedTerminalId ||
-                    !terminalIsVisible(terminal)
-                  )
-                    return
-                  event.preventDefault()
-                  event.stopPropagation()
+                  if (selectedTerminalId || terminalToClose || !terminalIsVisible(terminal)) return
+                  const action = terminalHeaderKeys.current?.(event, terminal.id, !showSideTerminal)
+                  if (!action) return
+                  if (action === 'close-docked') return requestCloseTerminal(terminal.id)
                   const now = Date.now()
                   if (!dockEscape.busy || now < dockEscape.deadline)
                     hideDockedTerminal(terminal)
@@ -8990,6 +8982,7 @@ function DesktopWorkspace() {
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
                   docked={!selectedTerminalId && terminalIsVisible(terminal)}
+                  floating={!selectedTerminalId && !showSideTerminal && terminalIsVisible(terminal)}
                   groupBusy={!selectedTerminalId && terminalIsVisible(terminal) && dockEscape.busy}
                   escapeDeadline={terminalIsVisible(terminal) && !selectedTerminalId ? dockEscape.deadline : 0}
                   terminalActions={terminalActions.current}
@@ -9116,11 +9109,13 @@ function DesktopWorkspace() {
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
                     if (isWorkspaceShortcut(shortcut)) return workspaceShortcut(shortcut, terminal.id)
-                    if (shortcut === 'close') {
-                      if (selectedTerminalId || showSideTerminal) requestCloseGroup(terminal.id)
-                      else requestCloseTerminal(terminal.id)
+                    if (shortcut === 'close' || shortcut === 'close-docked') {
+                      const target = terminalCloseTarget(shortcut, !selectedTerminalId && !showSideTerminal)
+                      if (target === 'pane') requestCloseTerminal(terminal.id)
+                      else if (target === 'group') requestCloseGroup(terminal.id)
+                      return
                     }
-                    else if (shortcut === 'stop-task') {
+                    if (shortcut === 'stop-task') {
                       const composer = localPrompt.current
                       if (!selectedTerminalId && terminalIsVisible(terminal) &&
                           !transcriptFindOpen && terminal.owner && composer?.taskId === terminal.owner &&

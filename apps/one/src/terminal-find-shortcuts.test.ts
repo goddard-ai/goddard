@@ -1,3 +1,4 @@
+import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { expect, test } from 'bun:test'
 import {
   terminalFindMatcher,
@@ -336,4 +337,62 @@ test('terminal access remaps with no Command hold open without arming a change',
   expect(grid.match({ ...plain, key: 'y', ctrlKey: true }, false, true)).toBe('prefix')
   expect(grid.match({ ...plain, key: 'a' }, false, true)).toBe('access-open')
   expect(grid.switching()).toBe(false)
+})
+
+test('floating terminal close and dismiss use dock bindings without claiming side or standalone keys', () => {
+  const close = { ...find, key: 'w' }
+  const grid = terminalGridMatcher(terminalGridBindings())
+  for (const searching of [true, false]) {
+    expect(grid.match(close, searching, true)).toBe('close-docked')
+    expect(grid.match(escape, searching, true)).toBe('dismiss-docked')
+    for (const event of [close, escape]) {
+      expect(grid.match(event, searching, false)).toBeNull()
+      expect(grid.match(event, searching, true, false)).toBeNull()
+      expect(grid.match({ ...event, repeat: true }, searching, true)).toBe('prefix')
+      expect(grid.match({ ...event, isComposing: true }, searching, true)).toBeNull()
+    }
+  }
+})
+
+test('custom dock actions share prefixes, reset across surfaces and honor unbinding', () => {
+  const close = {
+    command_id: 'terminal.close_docked',
+    context: 'DockedTerminal',
+    operation: 'replace',
+    sequence: [['cmd', 'y'], ['w']],
+  }
+  const dismiss = {
+    command_id: 'terminal.dismiss_docked',
+    context: 'DockedTerminal && !TerminalCommandBar && !Menu',
+    operation: 'replace',
+    sequence: [['cmd', 'y'], ['h']],
+  }
+  const grid = terminalGridMatcher(terminalGridBindings(profile(close, dismiss)))
+  const first = { ...find, key: 'y' }
+  const last = { ...plain, key: 'w' }
+  expect(grid.match({ ...find, key: 'w' }, false, true)).toBeNull()
+  expect(grid.match(escape, false, true)).toBeNull()
+  expect(grid.match(first, false, true, false)).toBeNull()
+  expect(grid.match(first, false, true)).toBe('prefix')
+  expect(grid.match(last, false, true, false)).toBeNull()
+  expect(grid.match(last, false, true)).toBeNull()
+  expect(grid.match(first, false, true)).toBe('prefix')
+  expect(grid.match(last, false, true)).toBe('close-docked')
+  expect(grid.match(first, false, true)).toBe('prefix')
+  expect(grid.match({ ...plain, key: 'h' }, false, true)).toBe('dismiss-docked')
+  const unbound = terminalGridMatcher(
+    terminalGridBindings(profile({ ...dismiss, operation: 'unbind' })),
+  )
+  expect(unbound.match(escape, false, true)).toBeNull()
+  const ambiguous = terminalGridMatcher(
+    terminalGridBindings(profile({ ...close, sequence: [['escape']] })),
+  )
+  expect(ambiguous.match(escape, false, true)).toBe('prefix')
+})
+
+test('a delayed close cannot change scope between a floating pane and a tab group', () => {
+  expect(terminalCloseTarget('close-docked', true)).toBe('pane')
+  expect(terminalCloseTarget('close-docked', false)).toBeNull()
+  expect(terminalCloseTarget('close', true)).toBeNull()
+  expect(terminalCloseTarget('close', false)).toBe('group')
 })

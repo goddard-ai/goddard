@@ -39,7 +39,7 @@ declare global {
     terminalCommandTail?: () => string
     terminalWrite?: (base64: string, local?: boolean) => void
     terminalFocus?: () => void
-    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean, groupBusy?: boolean) => void
+    terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean, groupBusy?: boolean, floating?: boolean) => void
     terminalReset?: () => void
     terminalWasm: string
     terminalSetFont?: (size: number, family: string) => void
@@ -56,6 +56,7 @@ const escape = createTerminalEscape()
 let localTerminal = false
 let taskOwned = false
 let dockedTerminal = false
+let floatingTerminal = false
 let escapeTimer: ReturnType<typeof setTimeout> | undefined
 function scheduleEscapeExpiry(deadline: number) {
   if (escapeTimer !== undefined) clearTimeout(escapeTimer)
@@ -69,8 +70,9 @@ function scheduleEscapeExpiry(deadline: number) {
     Math.max(0, deadline - Date.now()),
   )
 }
-window.terminalConfigureEscape = (docked, running, deadline, owned, groupBusy = running) => {
-  if (dockedTerminal !== docked) shortcuts.reset()
+window.terminalConfigureEscape = (docked, running, deadline, owned, groupBusy = running, floating = docked) => {
+  if (dockedTerminal !== docked || floatingTerminal !== floating) shortcuts.reset()
+  floatingTerminal = floating
   dockedTerminal = docked
   taskOwned = owned
   escape.configure(docked, running, deadline, groupBusy)
@@ -159,7 +161,7 @@ document.addEventListener(
   'keydown',
   (event) => {
     if (shortcuts.switching()) {
-      const action = shortcuts.match(event, !!findQuery, dockedTerminal)
+      const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
       event.preventDefault()
       event.stopImmediatePropagation()
       if (action && action !== 'prefix') send({ type: 'shortcut', shortcut: action })
@@ -185,35 +187,6 @@ document.addEventListener(
       if (!event.repeat) send({ type: 'shortcut', shortcut: 'stop-task' })
       return
     }
-    if (
-      event.key === 'Escape' &&
-      !event.repeat &&
-      !event.isComposing &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey &&
-      !event.shiftKey
-    ) {
-      const action = escape.press(Date.now())
-      if (action === 'hide') {
-        if (escapeTimer !== undefined) clearTimeout(escapeTimer)
-        escapeTimer = undefined
-        event.preventDefault()
-        event.stopImmediatePropagation()
-        send({ type: 'escape', action: 'hide' })
-        return
-      }
-      if (action === 'arm' || action === 'arm-only') {
-        const deadline = escape.deadline()
-        send({ type: 'escape', action: 'arm', deadline })
-        scheduleEscapeExpiry(deadline)
-        if (action === 'arm-only') {
-          event.preventDefault()
-          event.stopImmediatePropagation()
-          return
-        }
-      }
-    }
     const font = fontAction(event)
     if (font) {
       event.preventDefault()
@@ -221,7 +194,26 @@ document.addEventListener(
       send({ type: 'fontSize', action: font })
       return
     }
-    const action = shortcuts.match(event, !!findQuery, dockedTerminal)
+    const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
+    const bareEscape = event.key === 'Escape' && !event.metaKey && !event.ctrlKey &&
+      !event.altKey && !event.shiftKey && !event.repeat && !event.isComposing
+    if (action === 'dismiss-docked' || (!action && dockedTerminal && !floatingTerminal && bareEscape)) {
+      const result = escape.press(Date.now())
+      if (result === 'hide') {
+        if (escapeTimer !== undefined) clearTimeout(escapeTimer)
+        escapeTimer = undefined
+        send({ type: 'escape', action: 'hide' })
+      } else if (result === 'arm' || result === 'arm-only') {
+        const deadline = escape.deadline()
+        send({ type: 'escape', action: 'arm', deadline })
+        scheduleEscapeExpiry(deadline)
+        // An interactive program can use Escape. Never type a custom dismissal chord into it.
+        if (result === 'arm' && bareEscape) return
+      }
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      return
+    }
     if (action) {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -268,7 +260,7 @@ document.addEventListener(
       window.terminalSelectAll?.()
       return
     }
-    const shortcut = terminalWindowShortcut(event)
+    const shortcut = !floatingTerminal && terminalWindowShortcut(event)
     if (!shortcut) return
     event.preventDefault()
     event.stopImmediatePropagation()
