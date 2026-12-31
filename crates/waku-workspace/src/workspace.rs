@@ -1085,13 +1085,15 @@ fn file_diff(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffD
 }
 
 fn file_diff_inner(cwd: &Path, path: &str, staged: bool) -> anyhow::Result<ReviewDiffData> {
-    ensure_repository(cwd)?;
+    let root = crate::git_panel::file_root(cwd, path)?;
+    let cwd = root.as_path();
     let source = if staged {
         ReviewDiffSource::Staged
     } else {
         ReviewDiffSource::Unstaged
     };
-    let tracked = staged || !git(cwd, ["ls-files", "-z", "--", path])?.is_empty();
+    let tracked =
+        staged || !git(cwd, ["--literal-pathspecs", "ls-files", "-z", "--", path])?.is_empty();
     // Tracked: `git diff [--cached] -- path`. Untracked: the file versus
     // `/dev/null`, which `diff --no-index` reports as a new-file patch.
     let diff_args = |mode: &'static str| -> Vec<&str> {
@@ -1211,6 +1213,20 @@ fn review_diff_fits_wire(data: &ReviewDiffData, maximum_bytes: usize) -> bool {
     serde_json::to_writer(Budget(maximum_bytes), data).is_ok()
 }
 
+// Review clients resolve a/ and b/ paths against the checkout root.
+// Keep that contract independent of the user's Git display settings.
+const REVIEW_DIFF_ARGS: &[&str] = &[
+    "--literal-pathspecs",
+    "-c",
+    "core.quotePath=false",
+    "diff",
+    "--no-ext-diff",
+    "--no-color",
+    "--no-relative",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 /// `git diff` output for a single path. `no_index` runs the
 /// `/dev/null`-vs-file form, where exit status 1 still means success (the
 /// files differed).
@@ -1223,13 +1239,7 @@ fn file_diff_output(
     let output = waku_git::process::read_until(
         crate::command_env::search_path_command("git")
             .label("git:diff")
-            .args([
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--no-ext-diff",
-                "--no-color",
-            ])
+            .args(REVIEW_DIFF_ARGS)
             .args(args)
             .current_dir(cwd),
         std::time::Instant::now() + waku_git::process::READ_TIMEOUT,
@@ -1356,13 +1366,7 @@ fn diff_output(
     let output = waku_git::process::read_until(
         crate::command_env::search_path_command("git")
             .label("git:diff")
-            .args([
-                "-c",
-                "core.quotePath=false",
-                "diff",
-                "--no-ext-diff",
-                "--no-color",
-            ])
+            .args(REVIEW_DIFF_ARGS)
             .args(modes)
             .arg("--no-renames")
             .arg(&range.from)
@@ -1672,6 +1676,36 @@ mod tests {
             .is_err()
         );
 
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn review_paths_stay_root_relative_with_custom_git_diff_settings() {
+        let root = repository();
+        let nested = root.join("src");
+        fs::write(nested.join("lib.rs"), "fn changed() {}\n").unwrap();
+        fs::write(nested.join("new.rs"), "fn added() {}\n").unwrap();
+        git_ok(&root, &["add", "src/lib.rs"]);
+        git_ok(&root, &["config", "diff.relative", "true"]);
+        for setting in ["diff.noprefix", "diff.mnemonicPrefix"] {
+            git_ok(&root, &["config", setting, "true"]);
+            for data in [
+                commit_diff(&nested, "HEAD").unwrap(),
+                collect(&nested, ReviewDiffSource::Staged),
+                file_diff(&nested, "src/lib.rs", true).unwrap(),
+            ] {
+                assert!(
+                    data.patch
+                        .starts_with("diff --git a/src/lib.rs b/src/lib.rs\n"),
+                    "{}",
+                    data.patch
+                );
+                assert!(data.numstat.contains("src/lib.rs"));
+            }
+            let added = file_diff(&nested, "src/new.rs", false).unwrap();
+            assert!(added.patch.contains("+++ b/src/new.rs\n"));
+            git_ok(&root, &["config", "--unset", setting]);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

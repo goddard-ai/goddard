@@ -1,0 +1,1 @@
+- Git previews, staging, unstaging and discarding now target the selected repository file when a project opens in a subfolder, including names with Git wildcard characters.

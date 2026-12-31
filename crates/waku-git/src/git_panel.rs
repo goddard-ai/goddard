@@ -65,8 +65,11 @@ pub fn inspect(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<GitPanel
         cwd,
         &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     )?;
-    let staged_numstat = numstat_map(cwd, &["diff", "--cached", "--numstat", "-z", "--"])?;
-    let unstaged_numstat = numstat_map(cwd, &["diff", "--numstat", "-z", "--"])?;
+    let staged_numstat = numstat_map(
+        cwd,
+        &["diff", "--no-relative", "--cached", "--numstat", "-z", "--"],
+    )?;
+    let unstaged_numstat = numstat_map(cwd, &["diff", "--no-relative", "--numstat", "-z", "--"])?;
 
     let mut staged = Vec::new();
     let mut unstaged = Vec::new();
@@ -144,7 +147,15 @@ fn staged_revision(cwd: &Path) -> anyhow::Result<String> {
     // Hash the complete byte stream without reading file contents or changing the index.
     let output = git_capture_exact(
         cwd,
-        &["diff", "--cached", "--raw", "--no-abbrev", "-z", "--"],
+        &[
+            "diff",
+            "--no-relative",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--",
+        ],
     )?;
     if !output.status.success() {
         bail!(
@@ -157,19 +168,42 @@ fn staged_revision(cwd: &Path) -> anyhow::Result<String> {
     Ok(format!("{:016x}", revision.finish()))
 }
 
+/// Porcelain status reports repository-relative paths even for a project
+/// opened in a subdirectory. Use the same root for previews and file actions.
+pub fn file_root(cwd: &Path, path: &str) -> anyhow::Result<PathBuf> {
+    if path.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        bail!("expected a repository-relative file path");
+    }
+    crate::git_branch::repository_root(cwd)?.context("could not find the Git checkout")
+}
+
 /// `git add` the whole file. A tracked path beneath an ignored directory goes
 /// through `add -u`: plain `add` rejects any explicit pathspec under an
 /// ignored directory even though ignore rules don't apply to tracked files,
 /// while the update path stages them without consulting the excludes.
 pub fn stage(cwd: &Path, path: &str) -> anyhow::Result<()> {
-    ensure_repository(cwd)?;
-    let tracked = git_capture(cwd, &["ls-files", "--error-unmatch", "--", path])?
-        .status
-        .success();
+    let root = file_root(cwd, path)?;
+    let cwd = root.as_path();
+    let tracked = git_capture(
+        cwd,
+        &[
+            "--literal-pathspecs",
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            path,
+        ],
+    )?
+    .status
+    .success();
     if tracked {
-        git_success(cwd, &["add", "-u", "--", path])?;
+        git_success(cwd, &["--literal-pathspecs", "add", "-u", "--", path])?;
     } else {
-        git_success(cwd, &["add", "--", path])?;
+        git_success(cwd, &["--literal-pathspecs", "add", "--", path])?;
     }
     Ok(())
 }
@@ -177,11 +211,18 @@ pub fn stage(cwd: &Path, path: &str) -> anyhow::Result<()> {
 /// Unstage whatever of the file is staged. `git reset` needs a HEAD, so a
 /// repository with no commits yet falls back to `git rm --cached`.
 pub fn unstage(cwd: &Path, path: &str) -> anyhow::Result<()> {
-    ensure_repository(cwd)?;
+    let root = file_root(cwd, path)?;
+    let cwd = root.as_path();
     if ref_exists(cwd, "HEAD")? {
-        git_success(cwd, &["reset", "-q", "HEAD", "--", path])?;
+        git_success(
+            cwd,
+            &["--literal-pathspecs", "reset", "-q", "HEAD", "--", path],
+        )?;
     } else {
-        git_success(cwd, &["rm", "-q", "--cached", "--", path])?;
+        git_success(
+            cwd,
+            &["--literal-pathspecs", "rm", "-q", "--cached", "--", path],
+        )?;
     }
     Ok(())
 }
@@ -190,14 +231,24 @@ pub fn unstage(cwd: &Path, path: &str) -> anyhow::Result<()> {
 /// returns a tracked path to HEAD, while a path HEAD never knew — untracked,
 /// or added to the index without a commit — is deleted outright.
 pub fn discard(cwd: &Path, path: &str) -> anyhow::Result<()> {
-    ensure_repository(cwd)?;
-    let status = git_stdout(cwd, &["status", "--porcelain=v1", "--", path])?;
+    let root = file_root(cwd, path)?;
+    let cwd = root.as_path();
+    let status = git_stdout(
+        cwd,
+        &[
+            "--literal-pathspecs",
+            "status",
+            "--porcelain=v1",
+            "--",
+            path,
+        ],
+    )?;
     let untracked = status
         .lines()
         .next()
         .is_some_and(|line| line.starts_with("??"));
     if untracked {
-        git_success(cwd, &["clean", "-fd", "--", path])?;
+        git_success(cwd, &["--literal-pathspecs", "clean", "-fd", "--", path])?;
     } else if ref_exists(cwd, "HEAD")?
         && git_capture(cwd, &["cat-file", "-e", &format!("HEAD:{path}")])?
             .status
@@ -206,6 +257,7 @@ pub fn discard(cwd: &Path, path: &str) -> anyhow::Result<()> {
         git_success(
             cwd,
             &[
+                "--literal-pathspecs",
                 "restore",
                 "--source=HEAD",
                 "--staged",
@@ -217,7 +269,7 @@ pub fn discard(cwd: &Path, path: &str) -> anyhow::Result<()> {
     } else {
         // No HEAD blob to restore to (a staged add, or a repository with no
         // commits yet): discarding removes the file from index and worktree.
-        git_success(cwd, &["rm", "-q", "-f", "--", path])?;
+        git_success(cwd, &["--literal-pathspecs", "rm", "-q", "-f", "--", path])?;
     }
     Ok(())
 }
@@ -1448,6 +1500,70 @@ mod host_tests {
         assert_ne!(first, second);
         assert_eq!(first.len(), second.len());
         std::fs::remove_dir_all(cwd).unwrap();
+    }
+
+    #[test]
+    fn nested_panel_actions_target_one_literal_repository_path() {
+        let root = repository();
+        let nested = root.join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let selected = "file[1].txt";
+        let paths = [
+            root.join(selected),
+            root.join("file1.txt"),
+            nested.join(selected),
+        ];
+        for path in &paths {
+            std::fs::write(path, "base\n").unwrap();
+        }
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-qm", "init"]);
+        run_git(&root, &["config", "diff.relative", "true"]);
+        for path in &paths {
+            std::fs::write(path, "edited\n").unwrap();
+        }
+        stage(&nested, selected).unwrap();
+        let panel = inspect(&nested, None).unwrap().unwrap();
+        assert_eq!(panel.staged.len(), 1);
+        assert_eq!(panel.staged[0].path, selected);
+        assert_eq!(panel.staged[0].additions, 1);
+        std::fs::write(&paths[0], "revised\n").unwrap();
+        stage(&nested, selected).unwrap();
+        let revised = inspect(&nested, None).unwrap().unwrap();
+        assert_ne!(panel.staged_revision, revised.staged_revision);
+        unstage(&nested, selected).unwrap();
+        assert!(inspect(&nested, None).unwrap().unwrap().staged.is_empty());
+        discard(&nested, selected).unwrap();
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "base\n");
+        for path in &paths[1..] {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), "edited\n");
+        }
+        assert!(discard(&nested, "../file1.txt").is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn nested_untracked_file_actions_preserve_other_matches() {
+        let original = repository();
+        let root = original.with_file_name(format!(
+            "{} space ",
+            original.file_name().unwrap().to_string_lossy()
+        ));
+        std::fs::rename(original, &root).unwrap();
+        let nested = root.join("src");
+        std::fs::create_dir(&nested).unwrap();
+        let selected = "new[1].txt";
+        let sibling = root.join("new1.txt");
+        std::fs::write(root.join(selected), "new\n").unwrap();
+        std::fs::write(&sibling, "keep\n").unwrap();
+        stage(&nested, selected).unwrap();
+        assert_eq!(git_stdout(&root, &["ls-files"]).unwrap(), selected);
+        unstage(&nested, selected).unwrap();
+        assert!(git_stdout(&root, &["ls-files"]).unwrap().is_empty());
+        discard(&nested, selected).unwrap();
+        assert!(!root.join(selected).exists());
+        assert_eq!(std::fs::read_to_string(sibling).unwrap(), "keep\n");
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

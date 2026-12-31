@@ -56,7 +56,7 @@ fn inspect_inner(cwd: &Path) -> anyhow::Result<Option<BranchSnapshot>> {
     }))
 }
 
-fn repository_root(cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
+pub(crate) fn repository_root(cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
     let repository_output = crate::command_env::search_path_command("git")
         .args(["rev-parse", "--show-toplevel"])
         .current_dir(cwd)
@@ -65,11 +65,9 @@ fn repository_root(cwd: &Path) -> anyhow::Result<Option<PathBuf>> {
     if !repository_output.status.success() {
         return Ok(None);
     }
-    let repository = PathBuf::from(
-        String::from_utf8_lossy(&repository_output.stdout)
-            .trim()
-            .to_owned(),
-    );
+    // Preserve whitespace that belongs to the checkout directory's name.
+    let root = std::str::from_utf8(&repository_output.stdout)?;
+    let repository = PathBuf::from(root.strip_suffix('\n').unwrap_or(root));
     Ok(Some(dunce::canonicalize(&repository).unwrap_or(repository)))
 }
 
