@@ -91,9 +91,15 @@ func TestAgentPromptQueueCommitsOnlyWithAuthority(t *testing.T) {
 	if err != nil || !strings.Contains(string(reloaded["queued_messages"]), `"agent"`) || !strings.Contains(string(reloaded["queued_messages"]), sender) {
 		t.Fatalf("saved queue: %s %v", reloaded["queued_messages"], err)
 	}
+	if !live.LocalPromptIdle(liveTestID) || !HasLocalPrompt(reloaded, sender, id) || HasLocalPrompt(reloaded, liveTestID, id) || HasLocalPrompt(reloaded, sender, sender) {
+		t.Fatal("idle wake lost task, sender or message identity")
+	}
 	remaining, err := live.CancelAgentQueuedPrompt(ctx, liveTestID, id, 5)
 	if err != nil || len(remaining) != 0 {
 		t.Fatalf("cancel: %s %v", remaining, err)
+	}
+	if after, err := live.Get(liveTestID); err != nil || HasLocalPrompt(after, sender, id) {
+		t.Fatalf("canceled prompt can still start a provider: %v", err)
 	}
 	const concurrentID = "00000000-0000-4000-8000-000000000006"
 	var wg sync.WaitGroup

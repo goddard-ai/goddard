@@ -454,6 +454,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		defer stop()
 		metadata.SidebarBoss = runtime.SidebarBoss
 	}
+	stopPromptStarts := runtime.StartLocalPromptWorker(runtimeCtx, func(err error) { fmt.Fprintf(stderr, "agent prompt startup: %v\n", err) })
+	defer stopPromptStarts()
 	if err := automations.RecoverRuns(runtimeCtx, state.DB); err != nil {
 		automations.Dispatch = nil
 		fmt.Fprintf(stderr, "automation dispatch disabled after recovery error: %v\n", err)

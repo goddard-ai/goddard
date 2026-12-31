@@ -91,7 +91,7 @@ func (m *StableRuntimeManager) withAgentPromptOwnerGates(ctx context.Context, so
 		return errors.New("agent prompt source is unavailable")
 	}
 	if active && owners[target] == nil {
-		return errors.New("agent prompt target is unavailable")
+		return ErrAgentPromptDenied
 	}
 	attachments := make([]*StableAttachment, 0, len(locked))
 	defer func() {

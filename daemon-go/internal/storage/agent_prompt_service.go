@@ -43,7 +43,7 @@ func agentPromptDelivery(fields map[string]json.RawMessage) (string, bool) {
 // ExperimentalAgentPromptIngressConfig requires transaction-local Boss and
 // task authorization and a nonblocking target publication and wake.
 // Steer publication is optional and requires a host-advertised capability;
-// idle-target startup and complete prompt semantics remain unsupported.
+// scheduling must defer any provider startup until outside the controller.
 type ExperimentalAgentPromptIngressConfig struct {
 	Settings  AgentPromptSettings
 	Authorize AgentPromptAuthorizer // populated on a scoped worker copy
@@ -53,7 +53,7 @@ type ExperimentalAgentPromptIngressConfig struct {
 	AcquireAuthority func(context.Context) (AgentPromptAuthorizer, func(), error)
 	// CheckTarget applies only to new admissions, after checking durable receipts.
 	CheckTarget  func(string) error
-	Schedule     func(string) error
+	Schedule     func(task, source, requestID string) error
 	PublishSteer func(string, string, string, string, json.RawMessage) error
 	ReleaseSteer func(string, string, string)
 }
@@ -143,7 +143,7 @@ func (m *StableRuntimeManager) handleAgentPromptIngress(ctx context.Context, con
 	var reportErr error
 	err = m.serveAgentPromptUnderControl(ctx, config.Settings, controller, service, source, target, request, func() uint64 { return uint64(time.Now().UnixMilli()) }, func(ctx context.Context, conn *sql.Conn) error {
 		return authorize(ctx, conn, source, target, request)
-	}, config.CheckTarget, config.Schedule, func(outcome json.RawMessage) error {
+	}, config.CheckTarget, func(task string) error { return config.Schedule(task, source, request.RequestID) }, func(outcome json.RawMessage) error {
 		_, reportErr = service.ServiceResult(ctx, epoch, request.RequestID, outcome)
 		return reportErr
 	})

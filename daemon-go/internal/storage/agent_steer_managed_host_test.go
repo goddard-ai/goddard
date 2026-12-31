@@ -704,7 +704,7 @@ func testManagedAgentSteerPreparationAgainstRustHost(t *testing.T, closeTurn, di
 				return ErrAgentPromptDenied
 			}
 			return nil
-		}, Schedule: func(string) error { t.Fatal("steer used the queue"); return nil }, PublishSteer: func(task, runtime, delivery, kind string, payload json.RawMessage) error {
+		}, Schedule: func(string, string, string) error { t.Fatal("steer used the queue"); return nil }, PublishSteer: func(task, runtime, delivery, kind string, payload json.RawMessage) error {
 			publications++
 			if !hub.EmitAgentSteerOnce(task, runtime, delivery, kind, payload) {
 				return ErrAgentPromptScheduleUnavailable

@@ -464,8 +464,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		if helper := os.Getenv("GODDARD_AGENT_CLI_BINARY"); helper != "" {
 			previous := runtime
-			runtime = "21000000-0000-4000-8000-000000000006"
-			send("21000000-0000-4000-8000-000000000007", startCommand, recipient)
+			// Leave the recipient idle. The durable queue must start it without a desktop.
 			const promptID = "21000000-0000-4000-8000-000000000008"
 			cmd := exec.CommandContext(ctx, helper, "prompt", recipient, "--text", "assistant-answer", "--delivery", "queue")
 			cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin", "GODDARD_TASK_ID=" + task, "GODDARD_RUNTIME_REQUEST_ID=" + promptID, "GODDARD_RUNTIME_INGRESS=" + filepath.Join(root, "agent-ingress", task, "ingress.json")}
@@ -481,6 +480,9 @@ func testCandidate(t *testing.T, host string) {
 			var n int
 			if err := db.QueryRowContext(ctx, `SELECT count(*) FROM messages WHERE session_id=? AND id=? AND role='user' AND content='assistant-answer'`, recipient, promptID).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("agent message count %d: %v", n, err)
+			}
+			if err := db.QueryRowContext(ctx, `SELECT daemon_runtime_id FROM go_stable_daemon_routes WHERE task_id=?`, recipient).Scan(&runtime); err != nil {
+				t.Fatal(err)
 			}
 			send("21000000-0000-4000-8000-000000000010", map[string]any{"type": "cancel"}, recipient)
 			send("21000000-0000-4000-8000-000000000009", map[string]any{"type": "closeSession"}, recipient)

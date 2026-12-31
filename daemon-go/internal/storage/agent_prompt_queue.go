@@ -125,3 +125,37 @@ func appendAgentMessage(snapshot map[string]json.RawMessage, id string, sender *
 	candidate["updated_at"], _ = json.Marshal(now)
 	return candidate, agent, nil
 }
+
+// LocalPromptIdle is a preflight only. Admission separately proves that no
+// durable host link exists and checks both task roles in the write transaction.
+func (s *LiveSessions) LocalPromptIdle(task string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.sessions[task]
+	return row != nil && metadataString(row, "status") == "idle" &&
+		(len(row["archived_at"]) == 0 || string(row["archived_at"]) == "null") &&
+		metadataString(row, "friend_peer_id") == "" && !metadataBool(row, "boss_managed") &&
+		!metadataBool(row, "incognito") && !metadataBool(row, "quarantined")
+}
+
+// HasLocalPrompt prevents a delayed wake from launching a provider for a
+// canceled prompt or an unrelated queued message.
+func HasLocalPrompt(row map[string]json.RawMessage, source, id string) bool {
+	items, err := savedQueue(row)
+	if err != nil || source == "" {
+		return false
+	}
+	for _, item := range items {
+		if item.id != id {
+			continue
+		}
+		value, ok := decodeQueuedMessage(item.raw)
+		if !ok {
+			return false
+		}
+		origin, _ := value["source"].(map[string]any)
+		agent, _ := origin["agent"].(map[string]any)
+		return agent["sentBy"] == source
+	}
+	return false
+}

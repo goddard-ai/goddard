@@ -94,6 +94,10 @@ func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Contex
 		return err
 	}
 
+	return b.startSavedRuntime(ctx, run.SessionID, row, columns, resolve, run.Workspace != "existing")
+}
+
+func (b *StableRuntimeBackend) startSavedRuntime(ctx context.Context, task string, row map[string]json.RawMessage, columns storage.SessionColumns, resolve func(context.Context, string) (string, error), newTask bool) error {
 	var cwd string
 	projects, _ := b.Sessions.CatalogSnapshot()
 	for _, project := range projects {
@@ -102,7 +106,7 @@ func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Contex
 			break
 		}
 	}
-	cwd, err = savedRegisteredWorkspace(ctx, row["workspace"], cwd, cwd)
+	cwd, err := savedRegisteredWorkspace(ctx, row["workspace"], cwd, cwd)
 	if err != nil {
 		return err
 	}
@@ -118,9 +122,9 @@ func (b *StableRuntimeBackend) startExistingAutomationRuntime(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	_, err = b.startRuntime(ctx, run.SessionID, runtime, storage.StableAdmissionOptions{
+	_, err = b.startRuntime(ctx, task, runtime, storage.StableAdmissionOptions{
 		Provider: columns.Provider, Model: columns.Model, ReasoningEffort: columns.ReasoningEffort,
-		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true, AutomationNewTask: run.Workspace != "existing",
+		Mode: mode, CWD: cwd, Binary: binary, ValidateConfiguration: true, AutomationNewTask: newTask,
 	}, false)
 	return err
 }

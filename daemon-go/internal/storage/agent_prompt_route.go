@@ -85,7 +85,7 @@ func (c *agentPromptRouteCertification) begin(ctx context.Context, conn *sql.Con
 			return err
 		}
 		if exists {
-			return errors.New("agent prompt target route is unavailable")
+			return ErrAgentPromptDenied
 		}
 	}
 	return conn.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&c.before)

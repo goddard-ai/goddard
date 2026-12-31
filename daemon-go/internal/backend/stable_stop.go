@@ -41,6 +41,7 @@ type stableStopRoute struct {
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
 	Maps                 *ProjectMaps
+	localPromptWake      chan localPromptWake
 	SidebarBoss          *SidebarBoss
 	StopRemovedEmployees func(context.Context, []string)
 	IdleGate             *transport.IdleShutdownGate

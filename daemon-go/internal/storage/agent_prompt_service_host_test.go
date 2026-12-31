@@ -175,7 +175,7 @@ func TestExperimentalAgentPromptIngressAgainstRustHost(t *testing.T) {
 			}
 			return nil
 		}, authorityGate.Unlock, nil
-	}, Schedule: func(task string) error {
+	}, Schedule: func(task, _, _ string) error {
 		if task != target {
 			return errors.New("wrong scheduled task")
 		}
