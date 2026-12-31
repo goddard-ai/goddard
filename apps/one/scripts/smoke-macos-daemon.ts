@@ -872,6 +872,94 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   console.log(`Nested project preview, stage, unstage, discard, commit and history passed over ${local ? 'local' : 'SSH'}.`)
 }
 
+// Hold Git after the ref update so the SSH link really closes before the
+// daemon can acknowledge the commit. Only the disposable clone uses this hook.
+async function checkSshCommitDisconnect(
+  client: WakuClient,
+  directory: string,
+  reconnect: () => Promise<WakuClient>,
+  taskId: string,
+  projectId: string,
+) {
+  const repository = join(directory, 'repository')
+  async function contextFor(link: WakuClient): Promise<CommitContext> {
+    const result = await link.request({ type: 'hydrateSession', sessionId: taskId })
+    if (result.type !== 'session' || !result.session || result.session.id !== taskId)
+      throw new Error('The SSH commit task was unavailable.')
+    const task = result.session
+    const target = remoteGitTarget('ssh-fixture', task, [{ id: projectId, path: repository }])
+    if (!target?.linked || git(target.cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim() !==
+        await realpath(join(repository, '.git')))
+      throw new Error('The SSH task did not select the disposable linked checkout.')
+    return {
+      client: link, task, cwd: target.cwd, base: target.base,
+      checkout: JSON.stringify([target.daemon, target.cwd]),
+      current: () => link.connected,
+    }
+  }
+  const context = await contextFor(client)
+  const { cwd, checkout } = context
+  const before = git(cwd, 'rev-parse', 'HEAD').trim()
+  const original = git(repository, 'status', '--porcelain')
+  const hooks = join(directory, 'commit-hooks')
+  await mkdir(hooks)
+  git(repository, 'config', 'user.name', 'Goddard Smoke Test')
+  git(repository, 'config', 'user.email', 'smoke@example.invalid')
+  git(repository, 'config', 'core.hooksPath', hooks)
+  await writeFile(join(hooks, 'post-commit'), `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
+touch committed
+for i in $(seq 1 300); do
+  test -f release && exit 0
+  sleep 0.1
+done
+exit 1
+`, { mode: 0o755 })
+  await writeFile(join(cwd, 'staged.txt'), 'SSH reviewed\n')
+  git(cwd, 'add', '--', 'staged.txt')
+  await writeFile(join(cwd, 'staged.txt'), 'SSH working copy\n')
+  const storage = fixtureStorage()
+  const key = 'goddard.one.pending-commit:' + checkout
+  const review = await loadCommitReview(context)
+  const message = 'SSH interrupted commit'
+  const attempt = runCommitAction(context, review, 'commit', message, false, storage)
+  let settled = false
+  const interrupted = attempt.then(() => false, () => true).finally(() => { settled = true })
+  let replacement: WakuClient
+  try {
+    const deadline = Date.now() + 15_000
+    while (!existsSync(join(hooks, 'committed'))) {
+      if (Date.now() >= deadline) throw new Error('The SSH commit did not reach the post-commit hook.')
+      if (settled) await attempt
+      await Bun.sleep(25)
+    }
+    if (settled) throw new Error('The commit settled before the SSH disconnect.')
+    replacement = await reconnect()
+    if (!(await interrupted)) throw new Error('The disconnected client acknowledged the SSH commit.')
+  } finally {
+    await writeFile(join(hooks, 'release'), '')
+  }
+  const receipt = storage.getItem(key)
+  const next = await contextFor(replacement)
+  if (!receipt || client.connected || next.checkout !== checkout)
+    throw new Error('The SSH reconnect lost the pending commit or changed the task checkout.')
+  const recovery = await loadCommitRecovery(next, receipt, storage)
+  if (recovery.intent?.headBefore !== before || recovery.subject !== message ||
+      recovery.head !== git(cwd, 'rev-parse', 'HEAD').trim())
+    throw new Error('The SSH replacement could not identify the commit and reviewed parent.')
+  const resumed = await resumeCommitReview(next, recovery, storage, receipt)
+  if (resumed.message || storage.length || git(cwd, 'rev-list', '--count', before + '..HEAD').trim() !== '1' ||
+      git(cwd, 'show', 'HEAD:staged.txt') !== 'SSH reviewed\n' ||
+      await readFile(join(cwd, 'staged.txt'), 'utf8') !== 'SSH working copy\n' ||
+      await readFile(join(cwd, 'unstaged.txt'), 'utf8') !== 'dirty SSH checkout\n' ||
+      git(cwd, 'diff', '--cached', '--name-only') !== '' ||
+      await readFile(join(cwd, 'untracked.txt'), 'utf8') !== 'untracked SSH file\n' ||
+      git(repository, 'status', '--porcelain') !== original || git(repository, 'rev-parse', 'HEAD').trim() !== before)
+    throw new Error('SSH recovery replayed the commit or changed unreviewed files.')
+  console.log('OpenSSH disconnected during post-commit and recovered one staged commit on the moved task.')
+  return replacement
+}
+
 async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
   const worktree = remote?.cwd ?? join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
@@ -3411,6 +3499,14 @@ async function runSmoke() {
     await checkArchiveRestoration(client, project, data)
     client.disconnect()
     await daemon.stop()
+    if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
+      const { task } = prepareNewTask(newTask(project.id), 'SSH commit fixture')
+      task.status = 'idle'
+      task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+      await checkSshRemote(resolve(bundle), task, project, 'valid', async (link, directory, reconnect) => {
+        await checkSshCommitDisconnect(link, directory, reconnect, task.id, project.id)
+      })
+    }
     console.log('Bundled daemon passed binary workspace reads, tracked GitHub files, paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
@@ -3660,6 +3756,7 @@ async function runSmoke() {
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
       await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
+        client = await checkSshCommitDisconnect(client, directory, reconnect, task.id, project.id)
         await checkNestedProject(client, join(directory, 'nested-review'), false)
         const repository = join(directory, 'git-review')
         const worktree = join(directory, 'git-review-worktree')
