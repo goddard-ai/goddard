@@ -1,12 +1,90 @@
 import { capturesGitCheckpoints } from './managed-chats'
 import { proxy, readonly } from 'onyxia/valtio'
-import type { AgentSession, Checkpoint, WakuClient } from '@waku/client'
+import { reportPromptWarning } from './prompt-warning'
+import {
+  WakuRpcError,
+  type AgentSession,
+  type Checkpoint,
+  type ResponsePayload,
+  type WakuClient,
+} from '@waku/client'
 
 export type CapturedTurnCheckpoint = {
   cwd: string
   turnId: string
   historyGeneration: number
-  checkpoint: Omit<Checkpoint, 'files'> & { files: readonly Readonly<Checkpoint['files'][number]>[] }
+  checkpoint: Omit<Checkpoint, 'files'> & {
+    files: readonly Readonly<Checkpoint['files'][number]>[]
+  }
+}
+
+type Observation = {
+  turn?: string
+  cwd?: string
+  failure?: WakuRpcError
+}
+
+function turnIdentity(task: AgentSession) {
+  const turn = task.turns?.at(-1)
+  if (!turn) return
+  return JSON.stringify([
+    task.project_id,
+    task.history_generation ?? 0,
+    turn.id,
+    turn.turn_count,
+    turn.status,
+    task.workspace?.kind === 'worktree' ? task.workspace.path : null,
+  ])
+}
+
+function checkpointDirectory(
+  task: AgentSession,
+  listed: AgentSession | undefined,
+  catalog: Extract<ResponsePayload, { type: 'taskState' }>,
+  observation: Observation,
+) {
+  const project = catalog.projects.find((item) => item.id === task.project_id)
+  if (!project) throw new Error('Could not find the task project for its checkpoint.')
+  // The task can transfer its checkout while hydration is in flight.
+  const workspace = task.workspace
+  const cwd = workspace?.kind === 'worktree' ? workspace.path : project.path
+  if (
+    !listed ||
+    !cwd ||
+    (observation.cwd !== undefined && observation.cwd !== cwd) ||
+    task.archived_at != null ||
+    listed.archived_at != null ||
+    listed.project_id !== task.project_id ||
+    listed.status !== task.status ||
+    (listed.turns?.length && turnIdentity(listed) !== observation.turn) ||
+    (listed.history_generation ?? 0) !== (task.history_generation ?? 0) ||
+    workspace?.kind === 'newWorktree' ||
+    listed.workspace?.kind === 'newWorktree' ||
+    (workspace?.kind === 'worktree'
+      ? workspace.adoptedBy ||
+        listed.workspace?.kind !== 'worktree' ||
+        listed.workspace.adoptedBy ||
+        listed.workspace.path !== cwd
+      : listed.workspace?.kind === 'worktree')
+  )
+    throw new Error('The task or workspace changed before the checkpoint could be captured.')
+  return cwd
+}
+
+// Only a hydrated transcript can establish that an interruption was read-only.
+// In planning mode the desktop ignores tools unless they reported actual edits.
+function captureMode(task: AgentSession, turn: AgentSession['turns'][number]) {
+  if (task.detail_loaded === false || turn.status !== 'interrupted') return 'full'
+  let usedTool = false
+  for (const block of task.transcript_blocks) {
+    if (block.turn_id !== turn.id || block.content.kind !== 'activities') continue
+    for (const activity of block.content.data) {
+      if (activity.file_changes?.length) return 'full'
+      if (['command', 'fileChange', 'tool'].includes(activity.kind)) usedTool = true
+    }
+  }
+  if (task.phase === 'planning') return 'skip'
+  return usedTool ? 'full' : 'untouched'
 }
 
 /** Capture endings observed by this connection before a queued turn starts. */
@@ -18,7 +96,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
   })
   let client: WakuClient | null = null
   let generation = 0
-  const observed = new Map<string, { turn?: string; cwd?: string }>()
+  const observed = new Map<string, Observation>()
   const pending = new Map<string, Promise<void>>()
   const statuses = new Map<string, string>()
 
@@ -56,7 +134,11 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         observed.set(task.id, {})
       }
       statuses.set(task.id, task.status)
-      if (!busy && observed.has(task.id) && previous !== task.status) {
+      const observation = observed.get(task.id)
+      if (!busy && observation && previous !== task.status) {
+        // A full completion event can identify the turn before hydration.
+        // List-only events leave that decision to the first detail response.
+        if (task.detail_loaded !== false) observation.turn ??= turnIdentity(task)
         capture(task.id)
       }
     }
@@ -86,6 +168,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
     const current = client
     const request = generation
     if (!current) return Promise.reject(new Error('The daemon is disconnected.'))
+    delete observedTurn.failure
     const operation = (async () => {
       const response = await current.request({ type: 'hydrateSession', sessionId: taskId })
       if (generation !== request) throw new Error('The daemon connection changed.')
@@ -101,6 +184,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
           delete state.captured[taskId]
         }
       }
+      if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
       if (!capturesGitCheckpoints(current, task)) return skipCapture()
       if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
         throw new Error('The task is still running.')
@@ -108,13 +192,7 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
       if (!turn || turn.status === 'running') throw new Error('The turn has not settled yet.')
       // A second client can advance or rewind between attempts without this
       // connection ever observing a busy status. Never retarget a failed capture.
-      const identity = JSON.stringify([
-        task.project_id,
-        task.history_generation ?? 0,
-        turn.id,
-        turn.turn_count,
-        task.workspace?.kind === 'worktree' ? task.workspace.path : null,
-      ])
+      const identity = turnIdentity(task)
       if (observedTurn.turn !== undefined && observedTurn.turn !== identity) {
         if (observed.get(taskId) === observedTurn) {
           observed.delete(taskId)
@@ -123,71 +201,47 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
         throw new Error('The original turn or checkout changed before checkpoint recovery.')
       }
       observedTurn.turn = identity
-      if (!turn.checkpoint) {
-        if (observed.get(taskId) !== observedTurn)
-          throw new Error('The task started another turn.')
+      if (!turn.checkpoint || turn.checkpoint.status === 'error') {
+        const mode = captureMode(task, turn)
+        if (mode === 'skip') return skipCapture()
+        if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
         state.capturing[taskId] = turn.id
         const catalog = await current.request({ type: 'loadTaskState' })
         if (generation !== request) throw new Error('The daemon connection changed.')
         if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
         const listed = catalog.sessions.find((item) => item.id === taskId)
         if (listed && !capturesGitCheckpoints(current, listed)) return skipCapture()
-        const project = catalog.projects.find((item) => item.id === task.project_id)
-        if (!project) throw new Error('Could not find the task project for its checkpoint.')
-        // The task can transfer its checkout while hydration is in flight.
-        const workspace = task.workspace
-        const cwd = workspace?.kind === 'worktree' ? workspace.path : project.path
-        if (
-          !listed ||
-          !cwd ||
-          (observedTurn.cwd !== undefined && observedTurn.cwd !== cwd) ||
-          task.archived_at != null ||
-          listed.archived_at != null ||
-          listed.project_id !== task.project_id ||
-          listed.status !== task.status ||
-          (listed.history_generation ?? 0) !== (task.history_generation ?? 0) ||
-          observed.get(taskId) !== observedTurn ||
-          workspace?.kind === 'newWorktree' ||
-          listed.workspace?.kind === 'newWorktree' ||
-          (workspace?.kind === 'worktree'
-            ? workspace.adoptedBy ||
-              listed.workspace?.kind !== 'worktree' ||
-              listed.workspace.adoptedBy ||
-              listed.workspace.path !== cwd
-            : listed.workspace?.kind === 'worktree')
-        )
-          throw new Error('The task or workspace changed before the checkpoint could be captured.')
+        if (observed.get(taskId) !== observedTurn) throw new Error('The task started another turn.')
+        const cwd = checkpointDirectory(task, listed, catalog, observedTurn)
         observedTurn.cwd = cwd
-        const untouched =
-          turn.status === 'interrupted' &&
-          !task.transcript_blocks.some(
-            (block) =>
-              block.turn_id === turn.id &&
-              block.content.kind === 'activities' &&
-              block.content.data.some(
-                (activity) =>
-                  (activity.file_changes?.length ?? 0) > 0 ||
-                  ['command', 'fileChange', 'tool'].includes(activity.kind),
-              ),
-          )
-        const captured = await current.request({
-          type: 'workspace',
-          operation: {
-            type: 'captureTurn',
-            cwd,
-            session_id: task.id,
-            turn_count: turn.turn_count,
-            untouched,
-            identity: { turn_id: turn.id, history_generation: task.history_generation ?? 0 },
-          },
-        })
+        const captured = await current
+          .request({
+            type: 'workspace',
+            operation: {
+              type: 'captureTurn',
+              cwd,
+              session_id: task.id,
+              turn_count: turn.turn_count,
+              untouched: mode === 'untouched',
+              identity: { turn_id: turn.id, history_generation: task.history_generation ?? 0 },
+            },
+          })
+          .catch((error: unknown) => {
+            if (error instanceof WakuRpcError) observedTurn.failure = error
+            throw error
+          })
         if (generation !== request) throw new Error('The daemon connection changed.')
         if (captured.type !== 'workspace' || captured.result.type !== 'checkpoint')
           throw new Error('The daemon did not return the turn checkpoint.')
-        if (observed.get(taskId) === observedTurn && captured.result.checkpoint?.status === 'ready') {
+        if (
+          observed.get(taskId) === observedTurn &&
+          captured.result.checkpoint?.status === 'ready'
+        ) {
           delete state.captured[taskId]
           state.captured[taskId] = {
-            cwd, turnId: turn.id, historyGeneration: task.history_generation ?? 0,
+            cwd,
+            turnId: turn.id,
+            historyGeneration: task.history_generation ?? 0,
             checkpoint: captured.result.checkpoint,
           }
           const tasks = Object.keys(state.captured)
@@ -210,5 +264,51 @@ export function createCheckpointCoordinator(onError?: (message: string) => void)
     return operation
   }
 
-  return { setClient, observe, ensure, retry, state: readonly(state) }
+  // Queue delivery waits for the capture attempt, whereas archive cleanup
+  // still requires a successful ensure. Only a definitive capture RPC failure
+  // may release a queue, after checking the turn and checkout again.
+  async function waitForQueue(taskId: string) {
+    const observation = observed.get(taskId)
+    const owner = client
+    if (!observation) return
+    if (!owner) throw new Error('The daemon is disconnected.')
+    if (!observation.failure || pending.has(taskId)) {
+      try {
+        return await ensure(taskId)
+      } catch (error) {
+        if (error !== observation.failure) throw error
+      }
+    }
+    const failure = observation.failure
+    const current = () =>
+      owner.connected &&
+      client === owner &&
+      observed.get(taskId) === observation &&
+      observation.failure === failure
+    if (!failure || !current()) throw new Error('The task changed during checkpoint capture.')
+    const [detail, catalog] = await Promise.all([
+      owner.request({ type: 'hydrateSession', sessionId: taskId }),
+      owner.request({ type: 'loadTaskState' }),
+    ])
+    const task = detail.type === 'session' && detail.session
+    if (
+      !current() ||
+      !task ||
+      task.id !== taskId ||
+      catalog.type !== 'taskState' ||
+      !['idle', 'failed'].includes(task.status) ||
+      turnIdentity(task) !== observation.turn
+    )
+      throw new Error('The task changed during checkpoint capture.')
+    const listed = catalog.sessions.find((row) => row.id === taskId)
+    if (!listed || !capturesGitCheckpoints(owner, task) || !capturesGitCheckpoints(owner, listed))
+      throw new Error('The task changed during checkpoint capture.')
+    checkpointDirectory(task, listed, catalog, observation)
+    reportPromptWarning(owner, taskId, {
+      key: 'errors.capture_turn_checkpoint',
+      error: failure.message,
+    })
+  }
+
+  return { setClient, observe, ensure, waitForQueue, retry, state: readonly(state) }
 }

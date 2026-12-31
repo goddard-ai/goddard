@@ -1336,7 +1336,7 @@ function DesktopWorkspace() {
           const flow = rewindFlowRef.current
           if (!flow || flow.pending(taskId))
             throw new Error('Check the pending rewind before sending follow-ups.')
-          await checkpoints.ensure(taskId)
+          await checkpoints.waitForQueue(taskId)
           if (flow.pending(taskId))
             throw new Error('Check the pending rewind before sending follow-ups.')
         },

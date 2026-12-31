@@ -32,7 +32,7 @@ export function createRemoteFollowUps(
         if (selection.state.hostId === hostId && selection.state.sessionId === task.id)
           await selection.live.open(client, task)
       },
-      checkpoints.ensure,
+      checkpoints.waitForQueue,
       { hostId, scope: () => recoveryScope },
       undefined,
       recovery.journal,

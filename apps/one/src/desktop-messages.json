@@ -5674,6 +5674,11 @@
     "ja": "ターン開始前のチェックポイントを取得できませんでした：%{error}",
     "zh-CN": "无法创建任务开始前的检查点：%{error}"
   },
+  "errors.capture_turn_checkpoint": {
+    "en": "Could not capture the turn checkpoint: %{error}",
+    "ja": "ターンのチェックポイントを取得できませんでした：%{error}",
+    "zh-CN": "无法创建本轮任务的检查点：%{error}"
+  },
   "errors.task_link_unknown": {
     "en": "That task could not be found",
     "ja": "そのタスクが見つかりませんでした",

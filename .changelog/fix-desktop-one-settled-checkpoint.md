@@ -1,0 +1,1 @@
+- One now resumes queued prompts after a confirmed snapshot failure on an unchanged task and skips unnecessary snapshots for interrupted read-only planning turns.
