@@ -17,4 +17,4 @@ frozenText?: string,
  * Each definitive rejection replaces the verdict claim identity. The
  * report ID remains the Boss Chat idempotency key.
  */
-deliveryId?: string, rejectedDeliveryId?: string, media?: Array<QaReportMedia>, repairs: Array<QaReportRepair>, };
+deliveryId?: string, rejectedDeliveryId?: string, media: Array<QaReportMedia>, repairs: Array<QaReportRepair>, };
