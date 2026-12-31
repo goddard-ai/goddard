@@ -380,10 +380,10 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import type { TerminalCommandReviews } from './terminal-command'
 import { composerTypingText } from './composer-type-focus'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
+import { terminalShortcutMatcher, isTerminalNavigation, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
-import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
+import { isTaskAction, type NavigationAction, type TaskAction } from './task-navigation-shortcuts'
 import { commandLabel, commandResult, launchSavedCommand } from './custom-commands'
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
@@ -4777,6 +4777,23 @@ function DesktopWorkspace() {
     setMode(undefined)
   }
 
+  function navigateWorkspace(action: NavigationAction) {
+    if (isTaskAction(action)) return runTaskShortcut(action)
+    if (action === 'back' || action === 'next') {
+      moveHistory(action === 'back' ? -1 : 1)
+      return true
+    }
+    const id = visibleSidebarIds(true)[Number(action.slice('sidebar.'.length)) - 1]
+    if (!id) return false
+    const remote = remoteDates.targets.get(id)
+    if (remote) selectRemoteTask(remote.target)
+    else {
+      navigationVersion.current++
+      setSelectedTaskId(id)
+    }
+    return true
+  }
+
   function runTaskShortcut(action: TaskAction | 'copy-directory') {
     if (phase !== 'connected' || !connectedClient?.connected || connectedClientRef.current !== connectedClient)
       return false
@@ -6946,6 +6963,10 @@ function DesktopWorkspace() {
     if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
     if (action === 'settings') {
       if (workspaceCatalogs.current) setDaemonSettings({ page: 'general' })
+      return
+    }
+    if (isTerminalNavigation(action)) {
+      if (desktopSelectionReady && connectedClient && taskState) navigateWorkspace(action)
       return
     }
     if (action === 'copy-directory') {
@@ -10079,22 +10100,7 @@ function DesktopWorkspace() {
         terminalFocused={() => !!(selectedTerminalId || focusedTerminalId || remoteTerminalFocused.current)}
         mode={commandPaletteOpen ? 'cycle' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
           ? 'sidebar' : 'workspace'}
-        navigate={action => {
-          if (isTaskAction(action)) return runTaskShortcut(action)
-          if (action === 'back' || action === 'next') {
-            moveHistory(action === 'back' ? -1 : 1)
-            return true
-          }
-          const id = visibleSidebarIds(true)[Number(action.slice('sidebar.'.length)) - 1]
-          if (!id) return false
-          const remote = remoteDates.targets.get(id)
-          if (remote) selectRemoteTask(remote.target)
-          else {
-            navigationVersion.current++
-            setSelectedTaskId(id)
-          }
-          return true
-        }}
+        navigate={navigateWorkspace}
         dormant={isDormant}
         project={task => {
           const target = switchRemotes.targets.get(task.id)

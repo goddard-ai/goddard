@@ -1,10 +1,23 @@
 import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-export type WorkspaceShortcut = 'focusComposer' | 'newTask' | 'newTaskIn' | 'newProject' | 'fps' | 'settings' | 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
+// Only direct navigation commands cross the WebKit bridge. The task
+// switcher also needs modifier release and owns a separate keyboard session.
+export type TerminalNavigation = 'back' | 'next' | 'latest-unseen' | 'park' | 'unread' | 'archive' | `sidebar.${number}`
+
+export function isTerminalNavigation(action: unknown): action is TerminalNavigation {
+  return (
+    action === 'back' || action === 'next' || action === 'latest-unseen' ||
+    action === 'park' || action === 'unread' || action === 'archive' ||
+    (typeof action === 'string' && /^sidebar\.[1-9]$/.test(action))
+  )
+}
+
+export type WorkspaceShortcut = TerminalNavigation | 'focusComposer' | 'newTask' | 'newTaskIn' | 'newProject' | 'fps' | 'settings' | 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
+    isTerminalNavigation(action) ||
     action === 'focusComposer' ||
     action === 'newTask' ||
     action === 'newTaskIn' ||

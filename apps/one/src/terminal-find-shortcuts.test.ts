@@ -147,3 +147,39 @@ test('only a docked terminal can return focus to a visible composer', () => {
   expect(custom.match({ ...key, key: 'y' }, false, true)).toBe('prefix')
   expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe('focusComposer')
 })
+
+test('terminal task navigation follows workspace bindings and leaves shell controls alone', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  for (const docked of [false, true]) {
+    const match = (key: string, modifiers = {}) =>
+      grid.match({ ...find, key, ...modifiers }, false, docked)
+    expect(match('[')).toBe('back')
+    expect(match(']')).toBe('next')
+    expect(match('d')).toBe('latest-unseen')
+    expect(match('D', { shiftKey: true })).toBe('park')
+    expect(match('Dead', { altKey: true, code: 'KeyU' })).toBe('unread')
+    expect(match('A', { shiftKey: true })).toBe('archive')
+    expect(match('A', { shiftKey: true, repeat: true })).toBe('prefix')
+    expect(match('1')).toBe('sidebar.1')
+    expect(match('9')).toBe('sidebar.9')
+    expect(match('0')).toBeNull()
+    expect(match('ArrowUp', { altKey: true })).toBeNull()
+    expect(match('π', { altKey: true, code: 'KeyP' })).toBeNull()
+    expect(match('d', { metaKey: false, ctrlKey: true })).toBeNull()
+  }
+})
+
+test('terminal task chords honor remaps, scope changes and conflicting commands', () => {
+  const bytes = profile(
+    { command_id: 'workspace.latest_unseen', operation: 'unbind' },
+    { command_id: 'workspace.mark_unread_next', operation: 'replace', sequence: [['cmd', 'y'], ['n']] },
+    { command_id: 'workspace.archive_task', operation: 'replace', sequence: [['cmd', 'o']] },
+  )
+  const grid = terminalGridMatcher(terminalGridBindings(bytes))
+  expect(grid.match({ ...find, key: 'd' }, false)).toBeNull()
+  expect(grid.match({ ...find, key: 'o' }, false)).toBe('prefix')
+  expect(grid.match({ ...find, key: 'y' }, false)).toBe('prefix')
+  expect(grid.match({ ...plain, key: 'n' }, false, true)).toBeNull()
+  expect(grid.match({ ...find, key: 'y' }, false, true)).toBe('prefix')
+  expect(grid.match({ ...plain, key: 'n' }, false, true)).toBe('park')
+})

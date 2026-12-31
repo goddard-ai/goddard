@@ -1,7 +1,8 @@
 import { fileShortcuts } from './file-shortcuts'
 import { composerShortcuts, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
-import { terminalShortcuts, type TerminalShortcut } from './terminal-shortcuts'
+import { taskNavigationProfile } from './task-navigation-shortcuts'
+import { isTerminalNavigation, terminalShortcuts, type TerminalShortcut } from './terminal-shortcuts'
 import { transcriptFindBindings, type FindAction } from './transcript-find-shortcuts'
 
 type FindKey = ShortcutKey & {
@@ -37,6 +38,9 @@ export function terminalGridBindings(
   return [
     ...commands,
     ...fileShortcuts(bytes).bindings,
+    ...taskNavigationProfile(bytes).terminal.flatMap(({ action, keys }) =>
+      isTerminalNavigation(action) ? [{ action, keys }] : [],
+    ),
     ...composerShortcuts(bytes, 'Terminal').map((keys) => ({
       action: 'focusComposer' as const,
       keys,

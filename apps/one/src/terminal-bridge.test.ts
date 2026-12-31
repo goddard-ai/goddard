@@ -133,6 +133,9 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   bridge.receive({ type: 'shortcut', shortcut: 'newTaskIn' })
   bridge.receive({ type: 'shortcut', shortcut: 'newProject' })
   bridge.receive({ type: 'shortcut', shortcut: 'focusComposer' })
+  const navigation = ['back', 'next', 'latest-unseen', 'park', 'unread', 'archive', 'sidebar.9']
+  for (const shortcut of [...navigation, 'sidebar.0', 'sidebar.10', 'pin', 'previous-turn', 'forward'])
+    bridge.receive({ type: 'shortcut', shortcut })
   bridge.receive({ type: 'shortcut', shortcut: 'other' })
   bridge.receive({ type: 'focus', focused: true })
   bridge.receive({ type: 'focus', focused: 'yes' })
@@ -143,7 +146,7 @@ test('terminal shortcut messages are restricted and ignored after close', async 
   bridge.receive({ type: 'shortcut', shortcut: 'close' })
   bridge.receive({ type: 'focus', focused: false })
   bridge.receive({ type: 'escape', action: 'clear', deadline: 1000 })
-  expect(shortcuts).toEqual(['close', 'cycle', 'focus', 'palette', 'finder', 'maximize', 'split', 'split-down', 'new', 'stop-task', 'sidebar', 'right', 'git', 'save', 'run-script', 'newTask', 'newTaskIn', 'newProject', 'focusComposer'])
+  expect(shortcuts).toEqual(['close', 'cycle', 'focus', 'palette', 'finder', 'maximize', 'split', 'split-down', 'new', 'stop-task', 'sidebar', 'right', 'git', 'save', 'run-script', 'newTask', 'newTaskIn', 'newProject', 'focusComposer', ...navigation])
   expect(focus).toEqual([true])
   expect(escapes).toEqual(['arm', 'hide'])
 })

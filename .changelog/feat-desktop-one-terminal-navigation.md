@@ -1,0 +1,1 @@
+- In One terminals, use workspace shortcuts to jump between tasks, move through history, mark tasks unread or archive them.
