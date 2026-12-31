@@ -3168,6 +3168,16 @@ function DesktopWorkspace() {
   const currentRemoteHistory = remoteHistory &&
     remoteHistory.identity === historyIdentity && remoteHistory.client === historyClient
     ? remoteHistory : null
+  function recordLocalPrompt(draft: ComposerDraft) {
+    if (!connectedClient || connectedClientRef.current !== connectedClient) return
+    if (draft.text?.trim()) lastSubmittedPrompt.current = { client: connectedClient, text: draft.text.trim() }
+    if (daemonConfig.kind !== 'unconfigured') return
+    try {
+      setRecentPrompts(recordRecentPrompt(localStorage, desktopPreferencesOwner, draft))
+    } catch {
+      setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
+    }
+  }
   function recordRemotePrompt(draft: ComposerDraft) {
     if (!remoteWorkspace || !historyHost || !historyIdentity || !historyClient) return
     const scope = currentRemoteHistory
@@ -10301,16 +10311,7 @@ function DesktopWorkspace() {
           <Composer
             promptHandle={localPrompt}
             onFirstPromptResolved={openStartedTask}
-            onSubmittedPrompt={(draft) => {
-              if (!connectedClient || connectedClientRef.current !== connectedClient) return
-              if (draft.text?.trim()) lastSubmittedPrompt.current = { client: connectedClient, text: draft.text.trim() }
-              if (daemonConfig.kind !== 'unconfigured') return
-              try {
-                setRecentPrompts(recordRecentPrompt(localStorage, desktopPreferencesOwner, draft))
-              } catch {
-                setWorkspaceError('The prompt was sent. Could not save it in recent prompts.')
-              }
-            }}
+            onSubmittedPrompt={recordLocalPrompt}
             draftOwner={daemonIdentity}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
@@ -10621,6 +10622,7 @@ function DesktopWorkspace() {
           task={chatTask} route={bossEmployee ? routeForEmployee(chatTask, currentPanelChat, true) : undefined}
           notify={pushNotice}
           refresh={sideTab ? refreshSideChats : refreshManaged}
+          onSubmittedPrompt={chatTarget ? recordRemotePrompt : recordLocalPrompt}
           editDraft={change => {
             if (!sideTab || !currentPanelChat()) throw new Error('The side chat changed.')
             setPanelTabs(editSideDraft(sideTab, change))

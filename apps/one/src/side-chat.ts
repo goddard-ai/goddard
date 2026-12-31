@@ -1,5 +1,6 @@
 import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
+import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import type { AnnotationSubmission } from './annotation-submission'
 import type { RemoteQueue } from './remote-follow-ups'
 import { retireWorkspace } from './workspace-use'
@@ -166,7 +167,10 @@ export function syncSideChats(
   return next
 }
 
-type PreparedSideChat = ReturnType<typeof prepareNewTask> & { expectedProjectPath: string }
+type PreparedSideChat = ReturnType<typeof prepareNewTask> & {
+  expectedProjectPath: string
+  originalAnnotations?: AnnotationSubmission
+}
 // Each tab owns a fresh parent binding which survives catalog and title updates.
 // A save acknowledgement can be lost even after the child appears in the catalog.
 const attempts = new WeakMap<SideChatTab['parent'], PreparedSideChat>()
@@ -224,6 +228,8 @@ export async function sendSidePrompt(
   annotations: AnnotationSubmission | undefined,
   continuing: boolean,
   owner: {
+    cwd?: string
+    suggestion?: boolean
     prepare?: (
       draft: AgentSession,
       text: string,
@@ -240,6 +246,25 @@ export async function sendSidePrompt(
       throw new Error('The side chat changed.')
   }
   check()
+  async function resolve(session: AgentSession, cwd?: string, liveSteer = false) {
+    if (continuing || owner.suggestion) return annotations
+    const presentation = commandPresentation(text, annotations)
+    if (!presentation || (!text.trimStart().startsWith('/') && !text.includes('[skill ')))
+      return presentation
+    const root = session.workspace?.kind === 'worktree' ? session.workspace.path : cwd
+    if (!root) throw new Error('The side chat checkout is unavailable.')
+    const result = await resolveAnnotatedCommand(
+      client,
+      session,
+      root,
+      text,
+      attachments,
+      presentation,
+      liveSteer && !annotations?.draft.annotations.length ? 'skills' : 'all',
+    )
+    check()
+    return result
+  }
   let attempt = attempts.get(tab.parent)
   if (!attempt && tab.initial && registered.has(tab.initial))
     throw new Error('Wait for the first side chat turn to appear.')
@@ -259,14 +284,17 @@ export async function sendSidePrompt(
       if (!owner.prepare) throw new Error('The side chat project is unavailable.')
       const prepared = await owner.prepare(task, text, check)
       check()
+      const presentation = await resolve(prepared.task, prepared.projectPath)
+      check()
       attempt = {
-        ...prepareNewTask(prepared.task, text, attachments, annotations),
+        ...prepareNewTask(prepared.task, text, attachments, presentation),
+        originalAnnotations: annotations,
         expectedProjectPath: prepared.projectPath,
       }
     } else if (
       attempt.text !== text.trim() ||
       JSON.stringify(attempt.attachments) !== JSON.stringify(attachments) ||
-      JSON.stringify(attempt.annotations) !== JSON.stringify(annotations)
+      JSON.stringify(attempt.originalAnnotations) !== JSON.stringify(annotations)
     ) {
       throw new Error('Review the first side chat prompt before retrying.')
     }
@@ -286,7 +314,7 @@ export async function sendSidePrompt(
       attachments,
       false,
       undefined,
-      annotations,
+      first.annotations,
       check,
       task.incognito ? undefined : ({ taskId, messageId }) => owner.record(taskId, messageId),
     )
@@ -297,14 +325,26 @@ export async function sendSidePrompt(
   check()
   if (!queue?.allowsComposerSend(task.id, client))
     throw new Error('Wait for side chat recovery before sending.')
-  const latest = await loadComposerTarget(client, task, steer)
+  let latest = await loadComposerTarget(client, task, steer)
   check()
   if (!ownsSideChat(tab.parent, latest)) throw new Error('The side chat changed.')
+  const liveSteer = steer && needsFollowUpQueue(latest)
+  const presentation = await resolve(latest, owner.cwd, liveSteer)
+  check()
+  if (presentation !== annotations) {
+    latest = await loadComposerTarget(client, latest, steer)
+    check()
+    if (
+      !queue.allowsComposerSend(task.id, client) ||
+      liveSteer !== (steer && needsFollowUpQueue(latest))
+    )
+      throw new Error('The side chat changed. Review the draft before sending.')
+  }
   if (needsFollowUpQueue(latest)) {
     if (continuing) throw new Error('The task already resumed.')
     const receipt = steer
-      ? await queue.enqueueSteer(latest, text, attachments, annotations)
-      : await queue.enqueue(latest, text, attachments, annotations)
+      ? await queue.enqueueSteer(latest, text, attachments, presentation)
+      : await queue.enqueue(latest, text, attachments, presentation)
     return latest.incognito ? undefined : receipt
   }
   return sendLocalComposerPrompt(
@@ -313,7 +353,7 @@ export async function sendSidePrompt(
     text,
     owner.observe,
     attachments,
-    annotations,
+    presentation,
     check,
     owner.record,
     continuing,

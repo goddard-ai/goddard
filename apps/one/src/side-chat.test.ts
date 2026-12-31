@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
+import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
 import { newTask, prepareNewTask } from './new-task'
 import {
   claimSidePrompt,
@@ -42,6 +43,30 @@ function fixture() {
         return { type: 'taskState', projects: [{ id: 'repo', path: '/repo' }] }
       if (command.type === 'attachSession')
         return { type: 'sessionRuntime', runtimeId: 'child-runtime' }
+      if (command.type === 'getSettings') return { type: 'settings', settings: {} }
+      if (command.type === 'workspace' && command.operation.type === 'discoverSlashCommands')
+        return {
+          type: 'workspace',
+          result: {
+            type: 'slashCommands',
+            commands: [
+              {
+                name: 'audit',
+                scope: 'Project',
+                template: 'Inspect $ARGUMENTS',
+                description: '',
+                argument_hint: null,
+              },
+              {
+                name: 'check',
+                scope: 'Skill',
+                template: null,
+                description: '',
+                argument_hint: null,
+              },
+            ],
+          },
+        }
       if (command.type === 'workspace') return { type: 'workspace', result: { type: 'ack' } }
       if (command.type === 'promptWithConfiguration') return { type: 'ack' }
       if (command.type === 'removeSession') return { type: 'ack' }
@@ -245,7 +270,7 @@ test('draft rename and Fast mode survive first turn preparation and stale edits 
 })
 
 test('first side prompt persists a started child and recovers the same IDs after a dropped save reply', async () => {
-  const { parent, child, tab, client } = fixture()
+  const { parent, child, tab, client, calls } = fixture()
   let stored: AgentSession | undefined
   const saves: AgentSession[] = []
   const prompts: Command[] = []
@@ -289,7 +314,7 @@ test('first side prompt persists a started child and recovers the same IDs after
         throw new Error('private drafts have no durable receipt')
       },
     })
-  await expect(send('review')).rejects.toThrow('lost save reply')
+  await expect(send('/audit changes')).rejects.toThrow('lost save reply')
   expect(prompts).toEqual([])
   const tabs = syncSideChats(
     openEmployeeTab({ tabs: [], selected: {} }, draft),
@@ -302,15 +327,16 @@ test('first side prompt persists a started child and recovers the same IDs after
   if (updated?.kind !== 'sideChat' || updated.initial) throw new Error('Expected catalog handoff')
   draft = updated
   await expect(send('different')).rejects.toThrow('first side chat prompt')
-  await send('review')
+  await send('/audit changes')
   expect(saves).toHaveLength(1)
+  expect(calls.filter(({ command }) => command.type === 'getSettings')).toHaveLength(1)
   expect(stored).toMatchObject({
     side_chat_of: parent.id,
-    messages: [{ content: 'review' }],
+    messages: [{ content: 'Inspect changes', display_content: '/audit changes' }],
     turns: [{ provider_turn_started: false }],
   })
   expect(prompts).toMatchObject([
-    { messageId: stored!.messages[0]!.id, turnId: stored!.turns[0]!.id, prompt: 'review' },
+    { messageId: stored!.messages[0]!.id, turnId: stored!.turns[0]!.id, prompt: 'Inspect changes' },
   ])
 })
 
@@ -324,4 +350,85 @@ test('the original /side argument stays plain text across remount and retry unti
   expect(isSideOpening(opening, 1)).toBe(true)
   expect(isSideOpening(opening, 2)).toBe(false)
   expect(isSideOpening(undefined, 1)).toBe(false)
+})
+
+test('side chats expand project commands and skills in the child checkout for direct, queued and steering messages', async () => {
+  const { client, child, tab, calls } = fixture()
+  const queued: Array<AnnotationSubmission | undefined> = []
+  const send = (text: string, steer = false, annotations?: AnnotationSubmission) =>
+    sendSidePrompt(client, tab, child, text, [], steer, annotations, false, {
+      cwd: '/repo',
+      current: () => true,
+      observe: async () => {},
+      record: () => {},
+      queue: async () => ({
+        allowsComposerSend: () => true,
+        enqueue: async (_task, _text, _files, info) => {
+          queued.push(info)
+          return 'queued'
+        },
+        enqueueSteer: async (_task, _text, _files, info) => {
+          queued.push(info)
+          return 'steer'
+        },
+      }),
+    })
+  await send('/audit files')
+  expect(calls.at(-1)?.command).toMatchObject({
+    type: 'promptWithConfiguration',
+    prompt: 'Inspect files',
+    presentation: { displayContent: '/audit files' },
+  })
+  expect(calls.find(({ command }) => command.type === 'workspace')?.command).toMatchObject({
+    operation: { type: 'discoverSlashCommands', provider: child.provider, project_root: '/work' },
+  })
+  child.status = 'working'
+  await send('/audit changes')
+  await send('/audit changes', true)
+  await send('/check files', true)
+  const note = prepareAnnotationSubmission(
+    [
+      {
+        id: 1,
+        message_id: 'm',
+        spans: [{ row: 'r', index: 0, start: 0, end: 4, text: 'code', block_break: false }],
+      },
+    ],
+    '/audit code',
+  )
+  await send('/audit code', true, note)
+  expect(queued).toMatchObject([
+    { providerBody: 'Inspect changes', bubble: '/audit changes' },
+    { providerBody: '/audit changes' },
+    { providerBody: '$check files' },
+    { providerBody: 'Inspect code', providerPrefix: note.providerPrefix, bubble: note.bubble },
+  ])
+})
+
+test('catalog discovery cannot send to a side chat moved to another parent', async () => {
+  const { child, tab, client, calls } = fixture()
+  const server = {
+    connected: true,
+    async request(command: Command) {
+      if (command.type === 'getSettings') child.side_chat_of = 'other'
+      return client.request(command)
+    },
+  } as unknown as WakuClient
+  await expect(
+    sendSidePrompt(server, tab, child, '/audit code', [], false, undefined, false, {
+      current: () => true,
+      observe: async () => {},
+      record: () => {},
+      queue: async () => ({
+        allowsComposerSend: () => true,
+        enqueue: async () => {
+          throw new Error('unexpected queue')
+        },
+        enqueueSteer: async () => {
+          throw new Error('unexpected steer')
+        },
+      }),
+    }),
+  ).rejects.toThrow('side chat changed')
+  expect(calls.some(({ command }) => command.type === 'promptWithConfiguration')).toBe(false)
 })

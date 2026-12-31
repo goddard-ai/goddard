@@ -1,0 +1,1 @@
+- One side chats now expand project commands and skills in their own checkout and include manually sent prompts in recent history outside private chats.

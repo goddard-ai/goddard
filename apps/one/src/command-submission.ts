@@ -78,6 +78,7 @@ export async function resolveAnnotatedCommand(
   text: string,
   attachments: readonly MessageAttachment[],
   annotations: AnnotationSubmission,
+  mode: 'all' | 'skills' = 'all',
 ): Promise<AnnotationSubmission> {
   if (annotations.requestAgentRename) return annotations
   const body = [text.trim(), attachments.map(attachmentPromptToken).join(' ')]
@@ -85,7 +86,11 @@ export async function resolveAnnotatedCommand(
     .join(' ')
   if (!body.startsWith('/') && !body.includes('[skill ')) return annotations
   const commands = await discoverTaskCommands(client, task, projectRoot)
-  const providerBody = resolveCommandSubmission(task.provider, body, commands)
+  const providerBody = resolveCommandSubmission(
+    task.provider,
+    body,
+    mode === 'skills' ? commands.filter((command) => command.scope === 'Skill') : commands,
+  )
   if (!providerBody.trim() && !annotations.providerPrefix)
     throw new Error('The command expanded to an empty message. The draft was kept.')
   return { ...annotations, providerBody }

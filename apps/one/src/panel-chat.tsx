@@ -41,6 +41,7 @@ type Props = Pick<
   | 'draftOwner'
   | 'draftDirectory'
   | 'onRename'
+  | 'onSubmittedPrompt'
   | 'onLand'
   | 'checkQueuedSave'
   | 'enterSteers'
@@ -384,6 +385,8 @@ export function PanelChat({
                   source === 'continue',
                   {
                     current,
+                    cwd: referencePath,
+                    suggestion: source === 'suggestion',
                     prepare: prepareSide,
                     queue: readyQueue,
                     record: composer.store.recordDirectPrompt,

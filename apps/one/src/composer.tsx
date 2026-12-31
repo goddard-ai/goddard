@@ -751,7 +751,8 @@ function EditableComposer({
       store.clearSubmitted(draftTarget, version)
       if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
       if (draftProjectId && !task.incognito && !task.auto_route) favorites.record?.(client, task)
-      if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
+      if (!task.incognito && !isSideOpening(openingSidePrompt, version))
+        onSubmittedPrompt?.({ text, attachments })
       return true
     } catch (cause) {
       if (!employeeRoute && cause instanceof PromptDeliveryUncertainError && !draftProjectId)
