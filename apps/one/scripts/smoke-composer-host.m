@@ -364,6 +364,28 @@ int main(int argc, const char **argv) {
         [edit.undoManager undo];
         CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀new!info+"]);
         sendCommand(@"edit", @{@"kind": @"detach"});
+        if (commands) {
+            [center postNotificationName:@"GoddardComposerMount" object:scroll userInfo:@{@"token": @"list"}];
+            NSMutableDictionary *listLoad = [commands[@"listLoad"] mutableCopy];
+            listLoad[@"version"] = @0;
+            sendCommand(@"list", listLoad);
+            GoddardComposerTextView *list = (id)scroll.documentView;
+            list.undoManager.groupsByEvent = NO;
+            [list.undoManager beginUndoGrouping];
+            pressKey(list, 36, NSEventModifierFlagShift);
+            [list.undoManager endUndoGrouping];
+            [list.undoManager undo];
+            [list.undoManager redo];
+            CHECK([list.string isEqual:@"8. \uFFFC\n9. \n10. \uFFFC\n11. tail"]);
+            CHECK(NSEqualRanges(list.selectedRange, NSMakeRange(8, 0)));
+            CHECK([list.draftSnapshot[@"pastes"][1][@"revision"] isEqual:@"two"]);
+            CHECK([list.draftSnapshot[@"start"] isEqual:@11]);
+            [list.undoManager beginUndoGrouping];
+            [list insertText:@"next" replacementRange:list.selectedRange];
+            [list.undoManager endUndoGrouping];
+            CHECK([list.draftSnapshot[@"text"] isEqual:@"8. logs\n9. next\n10. info\n11. tail"]);
+            sendCommand(@"list", @{@"kind": @"detach"});
+        }
         [center removeObserver:observer];
         CHECK(!scroll.window && !NSApp.active);
     }

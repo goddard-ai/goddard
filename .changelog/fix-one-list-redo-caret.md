@@ -1,0 +1,1 @@
+- Restore the caret in the new list item after redoing a numbered list edit in the One desktop composer.

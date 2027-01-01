@@ -358,14 +358,9 @@
     }
     NSUInteger cursor = [edit[@"cursor"] unsignedIntegerValue];
     if (chip != chips.count || cursor > self.string.length - range.length + text.length) return NO;
-    [self breakUndoCoalescing];
-    [self restoreSelectionOnUndo:selection];
-    self.updating = YES;
-    [self insertText:replacement replacementRange:range];
-    self.selectedRange = NSMakeRange(cursor, 0);
-    self.updating = NO;
-    [self breakUndoCoalescing];
-    [self publishEdit];
+    // Renumbering can extend past the caret. Restore the logical insertion
+    // point on redo, even when AppKit replaces several lines at once.
+    [self replaceRange:range withText:replacement selecting:NSMakeRange(cursor, 0)];
     return YES;
 }
 
