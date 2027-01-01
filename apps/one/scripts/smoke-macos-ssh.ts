@@ -7,7 +7,8 @@ import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentSession, Project, WakuClient } from '@waku/client'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
-import { createRemoteDaemons, RemoteAuthCancelled } from '../src/remote-daemons'
+import { remoteReconnectProbe } from './smoke-remote-reconnect'
+import { RemoteAuthCancelled } from '../src/remote-daemons'
 import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
@@ -443,7 +444,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     if (release === 'missing') {
       // Retire the actual OpenSSH master outside the registry. The closed
       // socket must trigger a silent retry without a manual connect call.
-      const registry = createRemoteDaemons(open)
+      const { registry, holdRefresh, verify } = remoteReconnectProbe(open)
       const catalogs = createDesktopWorkspaceCatalogs(registry, () => null)
       const initial = controls.length
       try {
@@ -476,6 +477,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         const resumeAutomation = await stageSshAutomation(original, 'remote:' + host.id, identity, directory)
         const resume = await startSshTerminal(original, task.id, directory)
         const resumeExited = await startSshTerminal(original, task.id, directory, true)
+        await holdRefresh(host.id)
         const stopped = await system.run('/usr/bin/ssh', [
           '-S', join(control, 'control'), '-O', 'exit', host.transport.destination,
         ], null, connectionDeadline())
@@ -514,6 +516,12 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         await resume(next)
         await resumeExited(next)
         await resumeAutomation(next, registry.identityFor(host.id)!)
+        const writer = await open(host, false, connectionDeadline())
+        try {
+          await verify(host.id, writer.client, project, task)
+        } finally {
+          await writer.close()
+        }
       } finally {
         catalogs.dispose()
         await registry.stop()

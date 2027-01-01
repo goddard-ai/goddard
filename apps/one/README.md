@@ -74,6 +74,13 @@ kept its attachment, and the unwanted worktree edit was reverted.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 
+To check remote reconnects alone, run
+`bun apps/one/scripts/smoke-macos-daemon.ts --remote-only`. Set
+`GODDARD_ONE_SMOKE_SSH=1` to include loopback SSH. The check disconnects
+a direct client or stops an SSH master, then delivers delayed callbacks
+from the old connection. The replacement must reconnect automatically
+and show a task title changed by a second client.
+
 To check prompt recovery alone, run
 `bun apps/one/scripts/smoke-macos-daemon.ts --prompt-only`. Set
 `GODDARD_ONE_SMOKE_SSH=1` to include loopback SSH. The SSH check drops

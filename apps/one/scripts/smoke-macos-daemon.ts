@@ -96,7 +96,8 @@ import { readFileImage } from '../src/file-image'
 import { workspaceEditorTarget } from '../src/workspace-tree-data'
 import { createFileEditors } from '../src/git-file-editors'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
-import { createRemoteDaemons } from '../src/remote-daemons'
+import { remoteReconnectProbe } from './smoke-remote-reconnect'
+import { createRemoteDaemons, openDirectRemote } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { loadComposerTarget, sendPrompt } from '../src/send-prompt'
@@ -131,7 +132,8 @@ const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
 const projectlessOnly = process.argv[2] === '--projectless-only'
 const projectsOnly = process.argv[2] === '--projects-only'
-const focused = projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const remoteOnly = process.argv[2] === '--remote-only'
+const focused = remoteOnly || projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -2793,6 +2795,39 @@ async function checkRemoteCodeBlock(
   }
 }
 
+async function checkDirectReconnect(project: Project, task: AgentSession) {
+  const home = join(data, 'direct-reconnect')
+  await mkdir(home)
+  const daemon = makeDaemon(home)
+  const { registry, holdRefresh, verify } = remoteReconnectProbe(openDirectRemote)
+  try {
+    const writer = await connect(daemon)
+    const { address } = await daemon.start()
+    const host = { id: 'direct', name: 'Direct', transport: { kind: 'direct' as const, address, token } }
+    const saved = await writer.request({
+      type: 'saveTaskState', projects: [project], sessions: [task],
+      liveSessionIds: [task.id], sessionTails: [],
+    })
+    if (saved.type !== 'taskStateSaved') throw new Error('Could not seed the direct remote.')
+    registry.setHosts([host])
+    registry.start()
+    await registry.connect(host.id)
+    const original = registry.clientFor(host.id)
+    if (!original?.connected) throw new Error('Missing initial direct remote connection.')
+    await holdRefresh(host.id)
+    original.disconnect()
+    const deadline = AbortSignal.timeout(10_000)
+    while (!deadline.aborted && !registry.clientFor(host.id)?.connected) await Bun.sleep(25)
+    const next = registry.clientFor(host.id)
+    if (!next?.connected || next === original) throw new Error('Direct remote failed to reconnect.')
+    await verify(host.id, writer, project, task)
+    console.log('Direct remote received live task changes after disconnect and delayed callbacks.')
+  } finally {
+    await registry.stop()
+    await daemon.stop()
+  }
+}
+
 async function checkDirectRemote(address: string, task: AgentSession, project: Project) {
   const peerData = join(data, 'peer')
   await mkdir(peerData)
@@ -4085,6 +4120,17 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (remoteOnly || !focused) {
+    const { task } = prepareNewTask(newTask(project.id), 'Reconnect smoke fixture')
+    task.status = 'idle'
+    task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+    await checkDirectReconnect(project, task)
+    if (remoteOnly) {
+      if (process.env.GODDARD_ONE_SMOKE_SSH === '1')
+        await checkSshRemote(resolve(bundle), task, project, 'missing')
+      return
+    }
   }
   if (sshOnly) {
     const { task } = prepareNewTask(newTask(project.id), 'SSH smoke fixture')
