@@ -1,3 +1,5 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
+
 export type GitRecoveryPanel = 'landing' | 'sync'
 export type TaskPanel = 'git' | 'right' | 'chooser' | 'files' | GitRecoveryPanel
 
@@ -16,7 +18,7 @@ export function panelShortcutAvailable(
 
 export function taskPanelElement() {
   return document.querySelector(
-    'aside[data-boss-resources], aside[data-boss-goals], aside[data-boss-commits], aside[aria-label="Plan"], aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"], aside[data-pasted-text-panel]:not([hidden])',
+    'aside[data-boss-resources], aside[data-boss-goals], aside[data-boss-commits], aside[aria-label="Plan"], aside[aria-label="Git"], aside[data-panel-chooser], aside[aria-label="Files"], aside[data-pasted-text-panel]:not([hidden])',
   ) as HTMLElement | null
 }
 
@@ -29,18 +31,20 @@ export function focusReviewTree(
   if (panel && active === panel) tree.focus()
 }
 
-const choices = [
-  { id: 'browser', label: 'Browser', description: 'Open a local app or URL' },
-  { id: 'terminal', label: 'Terminal', description: 'Start a shell in this workspace' },
-  { id: 'files', label: 'Files', description: 'Browse and read workspace files' },
-  { id: 'review', label: 'Review', description: 'Review file changes' },
-] as const
-export type PanelChoice = (typeof choices)[number]['id']
+const choices = ['browser', 'terminal', 'files', 'review'] as const
+export type PanelChoice = (typeof choices)[number]
 
-export function panelChoices(managed: boolean, terminal: boolean) {
-  return choices.filter(
-    ({ id }) => id === 'browser' || (!managed && (terminal || id !== 'terminal')),
-  )
+export function panelChoices(managed: boolean, terminal: boolean, locale: DesktopLocale = 'en') {
+  return choices
+    .filter(id => id === 'browser' || (!managed && (terminal || id !== 'terminal')))
+    .map(id => {
+      const key = id === 'review' ? 'diff' : id
+      return {
+        id,
+        label: desktopText(locale, `right_panel.${key}`),
+        description: desktopText(locale, `right_panel.${key}_description`),
+      }
+    })
 }
 
 export function rightPanelOpen(panel: TaskPanel | null) {

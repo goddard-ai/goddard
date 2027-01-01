@@ -5,7 +5,7 @@ import { DesktopLanguage, desktopText } from './desktop-language'
 import { gitControlShortcut, useGitReviewShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
-import { SurfaceActions, SurfaceStrip } from './surface-chooser'
+import { SurfaceActions } from './surface-chooser'
 import type { TerminalGitDraft } from './terminal-git'
 import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
@@ -88,7 +88,7 @@ import { matchesTaskReview, readWorkspaceReview, reviewTarget, type ReviewTarget
 const PrimaryButton = createButton(() => styles.primary)
 
 type GitPanelProps = {
-  gitHeader: ReactNode
+  checkoutHeader: ReactNode
   projectName?: string
   client: WakuClient
   checkoutCurrent?: (destination?: string) => boolean
@@ -160,9 +160,9 @@ export function GitPanel(props: GitPanelProps) {
         surface={enabled ? 'git' : 'review'}
         aria-label="Git"
         tabIndex={-1}
-        className={props.gitHeader ? styles.splitPanel : enabled ? styles.panel : styles.reviewPanel}
+        className={!enabled ? styles.reviewPanel : props.checkoutHeader ? styles.splitPanel : styles.panel}
       >
-        {props.gitHeader ?? <div className={styles.header}>
+        {props.checkoutHeader ?? <div className={styles.header}>
           <strong>{enabled ? 'Git' : 'Review'}</strong>
           {enabled && (
             <>
@@ -181,7 +181,7 @@ export function GitPanel(props: GitPanelProps) {
 }
 
 function ReadyGitPanel({
-  gitHeader,
+  checkoutHeader,
   projectName,
   enabled,
   checkout,
@@ -1138,8 +1138,7 @@ function ReadyGitPanel({
   if (reviewOpen)
     return (
       <DesktopSidePanel ref={gitPane} surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
-        {gitHeader}
-        {rightPanel && <SurfaceStrip />}
+        {checkoutHeader}
         <WorkspaceReview
           key={JSON.stringify([treeOwner, surfaceId, cwd, privateFiles, reviewOpen.request?.id])}
           tree={workspaceTreeState(treeOwner, surfaceId, cwd)}
@@ -1168,8 +1167,7 @@ function ReadyGitPanel({
   if (fileTarget)
     return (
       <DesktopSidePanel aria-label="Git" tabIndex={-1} className={styles.panel}>
-        {gitHeader}
-        {rightPanel && <SurfaceStrip />}
+        {checkoutHeader}
         <GitFilePreview
           projectName={projectName}
           client={client}
@@ -1265,11 +1263,11 @@ function ReadyGitPanel({
   if (files)
     return (
       <DesktopSidePanel aria-label="Files" tabIndex={-1} className={styles.filesPanel}>
-        {gitHeader}
-        {initialFiles ? <SurfaceStrip /> : <header className={styles.header}>
-          <strong>Files</strong>
+        {checkoutHeader}
+        {!initialFiles && <header className={styles.header}>
+          <strong>{desktopText(locale, 'right_panel.files')}</strong>
           <button type="button" onClick={() => setFiles(null)}>
-            Close
+            {desktopText(locale, 'common.close')}
           </button>
         </header>}
         <WorkspaceTree
@@ -1319,7 +1317,7 @@ function ReadyGitPanel({
         else if (shortcut === 'search') historySearch.current?.focus()
       }}
     >
-      {gitHeader}
+      {checkoutHeader}
       <GitPanelTop>
         {overview && (
           <>
@@ -1352,7 +1350,7 @@ function ReadyGitPanel({
         )}
         <div className={overview ? styles.hiddenChanges : styles.changes}>
           <div className={styles.header}>
-            {!gitHeader && <strong>{snapshot?.branch ?? 'Git'}</strong>}
+            {!checkoutHeader && <strong>{snapshot?.branch ?? 'Git'}</strong>}
             <button ref={reviewButton} type="button" onClick={() => openChanges(null)}>
               {desktopText(locale, 'git_panel.open_changes')}
             </button>
@@ -1363,7 +1361,7 @@ function ReadyGitPanel({
             >
               {desktopText(locale, 'common.refresh')}
             </button>
-            {!gitHeader && (
+            {!checkoutHeader && (
               <button type="button" onClick={onClose}>
                 {desktopText(locale, 'common.close')}
               </button>

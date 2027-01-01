@@ -56,20 +56,17 @@ function PanelToggle({ action, open, toggle, children }: {
   )
 }
 
-export function GitPanelHeader({ terminal, toggle, children }: {
-  children?: ReactNode
+export function GitPanelHeader({ terminal, toggle }: {
   terminal: boolean
   toggle: (panel: TaskPanel) => void
 }) {
   const locale = useContext(DesktopLanguage)
   return (
     <header className={styles.header} style={{ height: gitHeaderHeight }}>
-      {children ? <div className={styles.tabs}>{children}</div> : (
-        <span className={styles.title}>
-          <GitActionIcon name="branch" size={13} />
-          <span>{desktopText(locale, 'git_panel.title')}</span>
-        </span>
-      )}
+      <span className={styles.title}>
+        <GitActionIcon name="branch" size={13} />
+        <span>{desktopText(locale, 'git_panel.title')}</span>
+      </span>
       {terminal
         ? <GitPanelToggle open toggle={() => toggle('git')} />
         : <TaskPanelToggles panel="git" toggle={panel => {

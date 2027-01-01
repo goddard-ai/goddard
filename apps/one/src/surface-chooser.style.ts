@@ -1,16 +1,31 @@
 import { css, cva } from '../styled-system/css/index.mjs'
 export default {
+  header: css({
+    display: 'flex',
+    alignItems: 'center',
+    boxSizing: 'border-box',
+    height: '48px',
+    flex: 'none',
+    minWidth: 0,
+    width: '100%',
+    padding: '0 14px 0 10px',
+    gap: '6px',
+    borderBottom: '1px solid var(--hairline)',
+  }),
+  controls: css({
+    display: 'flex',
+    alignItems: 'center',
+    flex: 'none',
+    gap: '8px',
+  }),
   strip: css({
     display: 'flex',
     alignItems: 'center',
-    height: '48px',
-    paddingX: '8px',
-    gap: '6px',
-    flexShrink: 0,
-    width: '100%',
+    height: '100%',
+    gap: '4px',
+    flex: 1,
     minWidth: 0,
     overflowX: 'auto',
-    borderBottom: '1px solid var(--hairline)',
   }),
   tab: css({
     display: 'flex',
@@ -23,8 +38,10 @@ export default {
     borderRadius: '8px',
     flexShrink: 0,
     color: 'var(--text-secondary)',
-    _hover: { background: 'var(--composer)' },
-    '&[data-active=true]': { background: 'var(--selected)', color: 'var(--text)' },
+    cursor: 'default',
+    '&[data-pinned=true]': { minWidth: '80px' },
+    _hover: { background: 'var(--overlay, var(--composer))' },
+    '&[data-active=true]': { background: 'var(--overlay-strong, var(--selected))', color: 'var(--text)' },
   }),
   select: css({
     display: 'flex',
@@ -88,7 +105,14 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  frame: css({
+    display: 'flex',
+    flexDirection: 'column',
+    minHeight: 0,
+    borderLeft: '1px solid var(--hairline)',
+  }),
   panel: css({
+    flex: 1,
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
@@ -96,7 +120,6 @@ export default {
     paddingBottom: '32px',
     minHeight: 0,
     overflowY: 'auto',
-    borderLeft: '1px solid var(--hairline)',
   }),
   content: css({
     display: 'flex',

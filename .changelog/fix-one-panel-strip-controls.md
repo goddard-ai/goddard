@@ -1,0 +1,1 @@
+- In the One preview, Git and right panel controls stay beside the scrolling tabs. The panel chooser, tab labels and add-tab options follow the desktop language.

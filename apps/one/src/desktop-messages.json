@@ -6279,15 +6279,60 @@
     "ja": "ワークツリーは作成されましたが、Git LFS ファイルはポインタスタブです — その中で `git lfs pull` を実行して内容を取得してください",
     "zh-CN": "工作树已创建，但 Git LFS 文件仍是指针存根 — 在其中运行 `git lfs pull` 以获取实际内容"
   },
+  "right_panel.browser": {
+    "en": "Browser",
+    "ja": "ブラウザ",
+    "zh-CN": "浏览器"
+  },
   "right_panel.terminal": {
     "en": "Terminal",
     "ja": "ターミナル",
     "zh-CN": "终端"
   },
+  "right_panel.files": {
+    "en": "Files",
+    "ja": "ファイル",
+    "zh-CN": "文件"
+  },
+  "right_panel.diff": {
+    "en": "Review",
+    "ja": "レビュー",
+    "zh-CN": "审阅"
+  },
   "right_panel.toggle": {
     "en": "Toggle right panel",
     "ja": "右パネルの表示を切り替える",
     "zh-CN": "显示或隐藏右侧面板"
+  },
+  "right_panel.open_surface": {
+    "en": "Open a surface",
+    "ja": "パネルを開く",
+    "zh-CN": "打开一个面板"
+  },
+  "right_panel.choose_surface": {
+    "en": "Choose what to show in the right panel",
+    "ja": "右パネルに表示する内容を選択します",
+    "zh-CN": "选择要在右侧面板中显示的内容"
+  },
+  "right_panel.browser_description": {
+    "en": "Open a local app or URL",
+    "ja": "ローカルアプリまたは URL を開きます",
+    "zh-CN": "打开本地应用或网址"
+  },
+  "right_panel.terminal_description": {
+    "en": "Start a shell in this workspace",
+    "ja": "このワークスペースでシェルを起動します",
+    "zh-CN": "在此工作区中启动 Shell"
+  },
+  "right_panel.files_description": {
+    "en": "Browse and read workspace files",
+    "ja": "ワークスペースのファイルを閲覧します",
+    "zh-CN": "浏览并阅读工作区文件"
+  },
+  "right_panel.diff_description": {
+    "en": "Review file changes",
+    "ja": "ファイルの変更をレビューします",
+    "zh-CN": "审阅文件更改"
   },
   "right_panel.goals": {
     "en": "Tasks",

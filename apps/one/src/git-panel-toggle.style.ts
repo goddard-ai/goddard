@@ -10,12 +10,6 @@ export default {
     color: 'var(--text-tertiary)',
     borderBottom: '1px solid var(--hairline)',
   }),
-  tabs: css({
-    flex: 1,
-    minWidth: 0,
-    marginLeft: '-12px',
-    '& > div': { borderBottom: 0 },
-  }),
   title: css({
     flex: 1,
     display: 'flex',

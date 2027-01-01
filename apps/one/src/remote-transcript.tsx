@@ -155,7 +155,7 @@ export function RemoteTranscript({
   workspace: RemoteWorkspace
   readDelay: number
   panel: TaskPanel | null
-  togglePanel: (panel: TaskPanel) => void
+  togglePanel?: (panel: TaskPanel) => void
   compact: CompactTarget | null
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
@@ -501,8 +501,8 @@ export function RemoteTranscript({
           } : undefined}
           onReview={onReview} onCommit={onEnvironmentCommit} />
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
-        {panel !== 'git' && <FpsCounter />}
-        {git && panel !== 'git' && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
+        {togglePanel && <FpsCounter />}
+        {git && togglePanel && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (
           <button
             type="button"

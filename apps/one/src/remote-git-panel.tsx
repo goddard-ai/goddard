@@ -61,7 +61,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
 }
 
 export function RemoteGitPanel({
-  gitHeader,
+  checkoutHeader,
   projectName,
   workspace,
   onClose,
@@ -75,7 +75,7 @@ export function RemoteGitPanel({
   onReviewConsumed,
   onFileOpenConsumed,
 }: {
-  gitHeader: ReactNode
+  checkoutHeader: ReactNode
   workspace: RemoteWorkspace
   projectName: (id: string, hostId: string) => string | undefined
   onClose: () => void
@@ -105,9 +105,9 @@ export function RemoteGitPanel({
           surface={rightPanel ? 'review' : 'git'}
           aria-label="Git"
           tabIndex={-1}
-          className={gitHeader ? styles.splitPanel : rightPanel ? styles.reviewPanel : styles.panel}
+          className={rightPanel ? styles.reviewPanel : checkoutHeader ? styles.splitPanel : styles.panel}
         >
-          {gitHeader ?? <div className={styles.header}>
+          {checkoutHeader ?? <div className={styles.header}>
             <strong>{rightPanel ? 'Review' : 'Git'}</strong>
             <button type="button" onClick={onClose}>
               Close
@@ -135,7 +135,7 @@ export function RemoteGitPanel({
   const current = (expectedBase?: string) => git.current(expectedBase) && owner.current()
   return (
     <GitPanel
-      gitHeader={gitHeader}
+      checkoutHeader={checkoutHeader}
       key={remoteGitPanelKey(target, task.id)}
       {...target}
       projectName={projectName(task.project_id, hostId)}

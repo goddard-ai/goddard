@@ -9,6 +9,7 @@ import type { TaskReviews } from './git-reviewed-patch'
 import type { GitFileTarget } from './git-file-content'
 import { pinnedBossTab, type PanelTab, type SavedReviewSource } from './panel-tabs'
 import {
+  type ReactNode,
   createContext,
   useCallback,
   useContext,
@@ -20,7 +21,8 @@ import { Menu, Tooltip } from 'one/ui'
 import home from './desktop-home.style'
 import { createButton } from 'onyxia/pandacss'
 import { DesktopSidePanel } from './desktop-side-panel'
-import { panelChoices, type PanelChoice } from './task-panel'
+import { TaskPanelToggles } from './git-panel-toggle'
+import { panelChoices, taskPanelElement, type PanelChoice, type TaskPanel } from './task-panel'
 import styles from './surface-chooser.style'
 
 const Card = createButton(styles.card)
@@ -39,6 +41,7 @@ const paths = {
 }
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
+  togglePanel: (panel: TaskPanel) => void
   commitReviews: TaskReviews | null
   editorScope?: FileEditorScope
   active: string | undefined
@@ -93,6 +96,28 @@ function FileTabButton({
   )
 }
 
+function SurfaceHeader({ children }: { children?: ReactNode }) {
+  const actions = useContext(SurfaceActions)
+  if (!actions) return null
+  const git = actions.tabs.some(tab => tab.id === actions.active && tab.kind === 'git')
+  return (
+    <header className={styles.header}>
+      <div className={styles.strip} role="group" aria-label="Right panel tabs">
+        {children}
+      </div>
+      <div className={styles.controls}>
+        <TaskPanelToggles
+          panel={git ? 'git' : 'right'}
+          toggle={panel => {
+            if (git && panel === 'git') taskPanelElement()?.focus()
+            else actions.togglePanel(panel)
+          }}
+        />
+      </div>
+    </header>
+  )
+}
+
 export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } = {}) {
   const locale = useContext(DesktopLanguage)
   const actions = useContext(SurfaceActions)
@@ -104,7 +129,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
   if (!actions?.active) return null
   let pasteIndex = 0
   return (
-    <div className={styles.strip} role="group" aria-label="Right panel tabs">
+    <SurfaceHeader>
       {actions.tabs.map((tab) => {
         const active = actions.active === tab.id
         const editorScope = tab.kind === 'employeeFile' ? tab.editor : actions.editorScope
@@ -113,12 +138,12 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
           (tab.kind === 'git' ? desktopText(locale, 'git_panel.title') : tab.kind === 'paste'
             ? desktopText(locale, 'composer.pasted_block')
             : tab.kind === 'browser'
-              ? tab.url.replace(/^https:\/\//, '') || 'Browser'
+              ? tab.url.replace(/^https:\/\//, '') || desktopText(locale, 'right_panel.browser')
               : tab.kind === 'files'
-                ? 'Files'
+                ? desktopText(locale, 'right_panel.files')
                 : tab.kind === 'review'
-                  ? 'Review'
-                  : 'Terminal')
+                  ? desktopText(locale, 'right_panel.diff')
+                  : desktopText(locale, 'right_panel.terminal'))
         const accessibleLabel = tab.kind === 'paste' ? `${label} ${++pasteIndex}` : label
         return (
           <div
@@ -126,6 +151,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
             ref={active ? current : undefined}
             className={styles.tab}
             data-active={active}
+            data-pinned={pinnedBossTab(tab)}
           >
             {editorScope && tab.file?.target.source === 'worktree' ? (
               <FileTabButton
@@ -194,16 +220,17 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
         )
       })}
       {!!actions.choices.length && <SurfaceMenu />}
-    </div>
+    </SurfaceHeader>
   )
 }
 
 function SurfaceMenu() {
+  const locale = useContext(DesktopLanguage)
   const actions = useContext(SurfaceActions)
   if (!actions) return null
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label="Add panel tab" className={styles.add}>
+      <Menu.Trigger aria-label={desktopText(locale, 'right_panel.open_surface')} className={styles.add}>
         <svg
           width="14"
           height="14"
@@ -242,40 +269,44 @@ function SurfaceMenu() {
 }
 
 export function SurfaceChooser() {
+  const locale = useContext(DesktopLanguage)
   const actions = useContext(SurfaceActions)
   if (!actions) return null
   const { choices, choose } = actions
   return (
-    <DesktopSidePanel aria-label="Open a surface" tabIndex={-1} className={styles.panel}>
-      <div className={styles.content}>
-        <span className={styles.heading}>Open a surface</span>
-        <span className={styles.subtitle}>Choose what to show in the right panel</span>
-        {[0, 2].map(
-          (start) =>
-            start < choices.length && (
-              <div className={styles.row} key={start}>
-                {choices.slice(start, start + 2).map(({ id, label, description }) => (
-                  <Card key={id} type="button" onClick={() => choose(id)}>
-                    <svg
-                      width="18"
-                      height="18"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      aria-hidden="true"
-                    >
-                      <path d={paths[id]} />
-                    </svg>
-                    <span className={styles.label}>{label}</span>
-                    <span className={styles.description}>{description}</span>
-                  </Card>
-                ))}
-              </div>
-            ),
-        )}
+    <DesktopSidePanel data-panel-chooser aria-label={desktopText(locale, 'right_panel.open_surface')} tabIndex={-1} className={styles.frame}>
+      <SurfaceHeader />
+      <div className={styles.panel}>
+        <div className={styles.content}>
+          <span className={styles.heading}>{desktopText(locale, 'right_panel.open_surface')}</span>
+          <span className={styles.subtitle}>{desktopText(locale, 'right_panel.choose_surface')}</span>
+          {[0, 2].map(
+            (start) =>
+              start < choices.length && (
+                <div className={styles.row} key={start}>
+                  {choices.slice(start, start + 2).map(({ id, label, description }) => (
+                    <Card key={id} type="button" onClick={() => choose(id)}>
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d={paths[id]} />
+                      </svg>
+                      <span className={styles.label}>{label}</span>
+                      <span className={styles.description}>{description}</span>
+                    </Card>
+                  ))}
+                </div>
+              ),
+          )}
+        </div>
       </div>
     </DesktopSidePanel>
   )

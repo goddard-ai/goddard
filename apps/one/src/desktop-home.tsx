@@ -8852,11 +8852,11 @@ function DesktopWorkspace() {
   const bossPanel = activeTab && (activeTab.kind === 'employee' || pinnedBossTab(activeTab) || activeTab.kind === 'submittedDiff')
   const rightVisible = bossPanel || browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
-  const gitHeader = taskPanel === 'git' && gitToggleEnabled && (!selectedTerminalId || terminalPanel)
-    ? <GitPanelHeader terminal={!!selectedTerminalId} toggle={toggleTaskPanel}>
-        {gitTab && <SurfaceStrip />}
-      </GitPanelHeader>
-    : null
+  const checkoutHeader = gitTab || activeTab?.kind === 'files' || activeTab?.kind === 'review'
+    ? <SurfaceStrip />
+    : taskPanel === 'git' && gitToggleEnabled && (!selectedTerminalId || terminalPanel)
+      ? <GitPanelHeader terminal={!!selectedTerminalId} toggle={toggleTaskPanel} />
+      : null
   const overlayPanelWidth = rightVisible || gitTab
     ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
   const member = panelTask && !selectedTerminalId && !projectFile && !githubPageOpen
@@ -9049,6 +9049,8 @@ function DesktopWorkspace() {
     ))
   }, [sideLabel, panelScope, chatSessions, chatProjects, chatDaemon, remoteSelected, chatTarget?.identity])
   const chatFile = !githubPageOpen && !projectFile && !selectedTerminalId && activeTab?.kind === 'employeeFile' ? activeTab : undefined
+  const panelHasControls = !!(checkoutHeader || chatTab || chatFile || (activeTab && rightVisible) ||
+    (taskPanel === 'chooser' && taskPanelAvailable))
   const chatSessionId = chatTab?.taskId ?? chatFile?.editor.taskId
   const chatSession = chatSessionId ? panelSessions.find(session => session.id === chatSessionId) ?? sideTab?.initial : undefined
   const chatTask = sideTab && (!chatSession || !ownsSideChat(sideTab.parent,chatSession)) ? undefined : chatSession
@@ -9895,6 +9897,7 @@ function DesktopWorkspace() {
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
         commitReviews: reviews,
+        togglePanel: toggleTaskPanel,
         editorScope: bossWorkspace?.editor ?? (panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
           taskId: panelTask.id,
           privateTask: !!panelTask.incognito,
@@ -9909,6 +9912,7 @@ function DesktopWorkspace() {
         choices: taskPanelAvailable ? panelChoices(
           !!(remoteSelected ? remoteRow?.task : selectedTask)?.boss_managed,
           !!remoteSelected || draftTask?.id !== selectedTask?.id,
+          desktopPreferences.locale,
         ) : [],
         choose: chooseSurface,
       }}>
@@ -9933,7 +9937,7 @@ function DesktopWorkspace() {
           : { client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
         focusTask={selectedTerminalId ? focusStandaloneTerminal : focusPanelTask}
-        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !backgroundVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
+        panelControls={!panelHasControls && !taskPanel && panelClient && panelCwd
           ? <><FpsCounter /><TaskPanelToggles panel={null} toggle={toggleTaskPanel} /></> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
         hidden={showWatch || githubPageOpen}
@@ -10001,7 +10005,7 @@ function DesktopWorkspace() {
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
             panel={rightVisible ? 'right' : taskPanel}
-            togglePanel={toggleTaskPanel}
+            togglePanel={panelHasControls ? undefined : toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
             findRequest={transcriptFindOpen ? transcriptFind : null}
@@ -10056,8 +10060,8 @@ function DesktopWorkspace() {
                 toggle={toggleTaskTerminal}
               />
             )}
-          {!gitHeader && !selectedTerminalId && !remoteSelected && <FpsCounter />}
-          {!gitHeader && (gitCwd || bossChat) && connectedClient && (
+          {!panelHasControls && !selectedTerminalId && !remoteSelected && <FpsCounter />}
+          {!panelHasControls && (gitCwd || bossChat) && connectedClient && (
             <TaskPanelToggles panel={rightVisible ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && !showTranscript && (
@@ -10178,7 +10182,7 @@ function DesktopWorkspace() {
                   terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
                   terminal.shell.workingDirectory
                 )}
-                {!gitHeader && terminalGitAvailable && ambientGit?.pane === terminal.id && (
+                {!checkoutHeader && terminalGitAvailable && ambientGit?.pane === terminal.id && (
                   <GitPanelToggle open={taskPanel === 'git'} toggle={() => toggleTaskPanel('git')} />
                 )}
                 {selectedTerminalId && !split && terminalIsVisible(terminal) && <><FpsCounter />{paneMenu(terminal)}</>}
@@ -11333,7 +11337,7 @@ function DesktopWorkspace() {
       {!githubPageOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
         !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
-          gitHeader={gitHeader}
+          checkoutHeader={checkoutHeader}
           projectName={projectName}
           key={JSON.stringify([taskPanel, activeTab?.id])}
           workspace={remoteWorkspace}
@@ -11438,7 +11442,7 @@ function DesktopWorkspace() {
       )}
       {terminalPanel && terminalFiles && ambientGit?.pane && (
         <GitPanel
-          gitHeader={gitHeader}
+          checkoutHeader={checkoutHeader}
           key={JSON.stringify([terminalPanel.daemon, terminalPanel.cwd, terminalPanel.visit.root, ambientGit.scope, privateTerminal])}
           client={terminalPanel.visit.client}
           cwd={terminalPanel.cwd}
@@ -11477,7 +11481,7 @@ function DesktopWorkspace() {
       )}
       {!githubPageOpen && !projectFile && !bossDocument && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
-          gitHeader={gitHeader}
+          checkoutHeader={checkoutHeader}
           key={JSON.stringify([daemonIdentity, localReview?.key ?? [selectedTask.id, gitCwd], taskPanel, activeTab?.id])}
           checkoutCurrent={destination => {
             const task = selectedTaskRef.current

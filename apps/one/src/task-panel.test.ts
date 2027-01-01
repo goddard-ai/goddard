@@ -50,6 +50,16 @@ test('direct review and file requests skip the chooser without replacing a recov
   }
 })
 
+test('surface cards and the add-tab menu use the desktop language without changing IDs', () => {
+  const japanese = panelChoices(false, true, 'ja')
+  expect(japanese.map(item => item.label)).toEqual(['ブラウザ', 'ターミナル', 'ファイル', 'レビュー'])
+  expect(japanese.at(-1)).toEqual({ id: 'review', label: 'レビュー', description: 'ファイルの変更をレビューします' })
+  const chinese = panelChoices(false, false, 'zh-CN')
+  expect(chinese.map(item => item.id)).toEqual(['browser', 'files', 'review'])
+  expect(chinese.at(-1)?.label).toBe('审阅')
+  expect(panelChoices(true, true, 'ja')).toEqual(japanese.slice(0, 1))
+})
+
 test('Close addresses the topmost workspace layer before the window', () => {
   const empty = {
     blocked: false,
