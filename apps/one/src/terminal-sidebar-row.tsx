@@ -52,7 +52,7 @@ export function TerminalSidebarRow({
   now: number
   id: string
   drag: {
-    start(id: string): boolean
+    start(id: string, previousFocus: HTMLElement | null, release: () => void): boolean
     move(x: number, y: number): void
     end(x: number, y: number, cancel: boolean): void
     keyboard(id: string): void
@@ -88,7 +88,9 @@ export function TerminalSidebarRow({
     : terminalFallbackLocation(cwd, packageInfo?.shell ?? null, packageInfo?.home ?? null)
   const age = terminalSidebarAge(startedAt, now)
   const done = useRef(false)
-  const pointer = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null)
+  const pointer = useRef<{
+    id: number; x: number; y: number; dragging: boolean; previousFocus: HTMLElement | null
+  } | null>(null)
   const suppressClick = useRef(false)
   function finish(cancel = false) {
     if (done.current) return
@@ -133,12 +135,13 @@ export function TerminalSidebarRow({
             select()
           }}
           onPointerDown={(event) => {
-            if (event.button !== 0 || (event.target as Element).closest('button')) return
+            if (event.button !== 0 || pointer.current?.dragging || (event.target as Element).closest('button')) return
             pointer.current = {
               id: event.pointerId,
               x: event.clientX,
               y: event.clientY,
               dragging: false,
+              previousFocus: document.activeElement as HTMLElement | null,
             }
           }}
           onPointerMove={(event) => {
@@ -148,7 +151,13 @@ export function TerminalSidebarRow({
               !current.dragging &&
               Math.hypot(event.clientX - current.x, event.clientY - current.y) >= 5
             ) {
-              current.dragging = drag.start(id)
+              const row = event.currentTarget
+              current.dragging = drag.start(id, current.previousFocus, () => {
+                if (pointer.current !== current) return
+                pointer.current = null
+                suppressClick.current = false
+                if (row.hasPointerCapture(current.id)) row.releasePointerCapture(current.id)
+              })
               if (current.dragging) {
                 suppressClick.current = true
                 event.currentTarget.setPointerCapture(event.pointerId)
@@ -159,8 +168,9 @@ export function TerminalSidebarRow({
           }}
           onPointerUp={(event) => {
             const current = pointer.current
+            if (current?.id !== event.pointerId) return
             pointer.current = null
-            if (current?.id === event.pointerId && current.dragging) {
+            if (current.dragging) {
               drag.end(event.clientX, event.clientY, false)
               setTimeout(() => {
                 suppressClick.current = false
@@ -169,15 +179,17 @@ export function TerminalSidebarRow({
           }}
           onPointerCancel={(event) => {
             const current = pointer.current
+            if (current?.id !== event.pointerId) return
             pointer.current = null
-            if (current?.id === event.pointerId && current.dragging)
+            if (current.dragging)
               drag.end(event.clientX, event.clientY, true)
             suppressClick.current = false
           }}
           onLostPointerCapture={(event) => {
             const current = pointer.current
+            if (current?.id !== event.pointerId) return
             pointer.current = null
-            if (current?.id === event.pointerId && current.dragging) {
+            if (current.dragging) {
               drag.end(event.clientX, event.clientY, true)
               suppressClick.current = false
             }

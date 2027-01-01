@@ -96,3 +96,45 @@ export function confirmedClosingPanes<T extends Member & { closing?: boolean }>(
   if (targets.some((pane) => pane.closing)) return
   return targets
 }
+
+type DragRow = { anchor: { id: string }; members: readonly { id: string }[] }
+
+export function sameDragGroup(row: DragRow | undefined, ids: readonly string[]) {
+  return !!row && row.members.length === ids.length &&
+    row.members.every((member, index) => member.id === ids[index])
+}
+
+// Keep pane IDs in the snapshot, never the shell objects. A shell may exit
+// while a drag is previewing a different terminal.
+export function captureTerminalPreview(
+  rows: readonly DragRow[],
+  state: { selected: string | null; dock: string | null; zoom: string | null; focus: string | null },
+) {
+  function group(id: string | null) {
+    const row = id && rows.find(row => row.members.some(member => member.id === id))
+    return row ? row.members.map(member => member.id) : []
+  }
+  return { ...state, selectedGroup: group(state.selected), dockGroup: group(state.dock) }
+}
+
+export function restoreTerminalPreview(
+  rows: readonly DragRow[],
+  snapshot: ReturnType<typeof captureTerminalPreview>,
+) {
+  const live = new Map(rows.flatMap(row => row.members.map(member => [member.id, row] as const)))
+  function survivor(id: string | null, group: string[]) {
+    if (id && live.has(id)) return id
+    return group.find(member => live.has(member)) ?? null
+  }
+  const selected = survivor(snapshot.selected, snapshot.selectedGroup)
+  const dock = survivor(snapshot.dock, snapshot.dockGroup)
+  const active = selected ?? dock
+  const row = active ? live.get(active) : undefined
+  const { zoom, focus } = snapshot
+  return {
+    selected,
+    dock,
+    zoom: selected && row && row.members.length > 1 && zoom && live.get(zoom) === row ? zoom : null,
+    focus: focus && live.has(focus) && (!row || live.get(focus) === row) ? focus : active,
+  }
+}

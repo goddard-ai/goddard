@@ -213,7 +213,7 @@ import { ComputerOverlay } from './computer-overlay'
 import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
-import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
+import { captureTerminalPreview, restoreTerminalPreview, sameDragGroup, confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDesktopDaemonState } from './desktop-daemon-state'
 import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
@@ -880,7 +880,7 @@ function DesktopWorkspace() {
   const [terminalDragRevision, setTerminalDragRevision] = useState(0)
   const terminalDrag = useRef<{
     source: string; members: string[]; navigation: number; preview: string | null
-    selected: string | null; dock: string | null; panel: boolean; zoom: string | null; focus: string | null
+    origin: ReturnType<typeof captureTerminalPreview>; panel: boolean; release?: () => void
     previousFocus: HTMLElement | null
   } | null>(null)
   const [paneZoom, setPaneZoom] = useState<string | null>(null)
@@ -7098,15 +7098,21 @@ function DesktopWorkspace() {
     }
     return null
   }
-  function startTerminalDrag(id: string) {
+  function startTerminalDrag(
+    id: string,
+    previousFocus = document.activeElement as HTMLElement | null,
+    release?: () => void,
+  ) {
     const row = sidebarTerminals.find(({ anchor }) => anchor.id === id)
-    if (!row || terminalToClose || !connectedClient?.connected) return false
+    if (!row || terminalDrag.current || terminalToClose || !connectedClient?.connected) return false
     terminalDrag.current = {
       source: id, members: row.members.map((item) => item.id), navigation: navigationVersion.current,
-      preview: null, selected: selectedTerminalId, dock: standaloneDock,
-      panel: terminalPanelVisible, zoom: paneZoom, focus: paneFocus,
-      previousFocus: document.activeElement as HTMLElement | null,
+      preview: null, panel: terminalPanelVisible, previousFocus, release,
+      origin: captureTerminalPreview(sidebarTerminals, {
+        selected: selectedTerminalId, dock: standaloneDock, zoom: paneZoom, focus: paneFocus,
+      }),
     }
+    setTerminalDragRevision(value => value + 1)
     return true
   }
   function moveTerminalDrag(x: number, y: number) {
@@ -7137,13 +7143,14 @@ function DesktopWorkspace() {
     terminalDrag.current = null
     setTerminalDrop(null)
     if (!drag) return
+    drag.release?.()
     setTerminalDragRevision((value) => value + 1)
     const current = drag.navigation === navigationVersion.current
     const source = sidebarTerminals.find(({ anchor }) => anchor.id === drag.source)
     const targetId = !cancel && current ? terminalDropAt(x, y) : null
     const target = sidebarTerminals.find(({ members }) => members.some((item) => item.id === targetId))
     const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
-    const unchanged = source && JSON.stringify(source.members.map((item) => item.id)) === JSON.stringify(drag.members)
+    const unchanged = sameDragGroup(source, drag.members)
     const joined = source && target && source.anchor.remote?.transport === target.anchor.remote?.transport &&
       unchanged && !terminalToClose && connectedClient?.connected
       ? joinPaneGroups(paneGroups, target.anchor.id, source.anchor.id, limit)
@@ -7161,16 +7168,34 @@ function DesktopWorkspace() {
       source.members.length + target.members.length > limit)
       setWorkspaceError(desktopText(desktopPreferences.locale, 'terminal.split_at_max', { max: limit }))
     if (drag.preview && current) {
-      setSelectedTerminalId(drag.selected)
-      setStandaloneDock(drag.dock)
+      const restored = restoreTerminalPreview(sidebarTerminals, drag.origin)
+      setSelectedTerminalId(restored.selected)
+      setStandaloneDock(restored.dock)
       setTerminalPanelVisible(drag.panel)
-      setPaneZoom(drag.zoom)
-      setPaneFocus(drag.focus)
+      setPaneZoom(restored.zoom)
+      setPaneFocus(restored.focus)
     }
     if (current) requestAnimationFrame(() => {
-      if (navigationVersion.current === drag.navigation) drag.previousFocus?.focus()
+      if (!terminalDrag.current && navigationVersion.current === drag.navigation &&
+          drag.previousFocus && document.body?.contains(drag.previousFocus)) drag.previousFocus.focus()
     })
   }
+  // Losing the source row can bypass pointerup and lostpointercapture.
+  // Always release the persistence guard, even after navigation.
+  useLayoutEffect(() => {
+    const drag = terminalDrag.current
+    if (!drag) return
+    const source = sidebarTerminals.find(row => row.anchor.id === drag.source)
+    if (drag.navigation !== navigationVersion.current || !sidebarVisible ||
+        (!terminalsExpanded && !source?.anchor.pinned) || !sameDragGroup(source, drag.members) ||
+        (drag.preview && !sidebarTerminals.some(row => row.anchor.id === drag.preview)) ||
+        !connectedClient?.connected || terminalToClose) return endTerminalDrag(0, 0, true)
+    const cancel = () => {
+      if (terminalDrag.current === drag) endTerminalDrag(0, 0, true)
+    }
+    window.addEventListener('blur', cancel)
+    return () => window.removeEventListener('blur', cancel)
+  })
   function keyboardTerminalJoin(id: string) {
     const element = document.querySelector('[data-terminal-drop]')
     if (!element || !startTerminalDrag(id)) return

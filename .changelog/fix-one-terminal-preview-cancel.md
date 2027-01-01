@@ -1,0 +1,1 @@
+- Canceling a terminal drag in the One preview restores surviving panes and releases the drag when the source disappears or the window loses focus.

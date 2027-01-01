@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
 import {
+  captureTerminalPreview,
+  restoreTerminalPreview,
+  sameDragGroup,
   confirmedTerminalRow,
   confirmedClosingPanes,
   moveTerminalGroupAfter,
@@ -111,4 +114,35 @@ test('a remote group confirmation cannot close a changed group or a pane already
   expect(confirmedClosingPanes(panes, [], ids)).toBeUndefined()
   const busy = panes.map((pane) => ({ ...pane, closing: pane.id === 'b' }))
   expect(confirmedClosingPanes(busy, groups, ids)).toBeUndefined()
+})
+
+test('canceling a terminal preview returns to live split members, never a departed shell', () => {
+  const rows = terminalRows(['a', 'b', 'c', 'card', 'other'].map(id => item(id)), groups)
+  const origin = { selected: 'a', dock: 'card', zoom: 'b', focus: 'a' }
+  const snapshot = captureTerminalPreview(rows, origin)
+  expect(restoreTerminalPreview(rows, snapshot)).toEqual(origin)
+  const survivors = terminalRows([item('b'), item('c'), item('other')], splitPane([], 'b', 'c', true))
+  expect(restoreTerminalPreview(survivors, snapshot)).toEqual({
+    selected: 'b', dock: null, zoom: 'b', focus: 'b',
+  })
+  expect(restoreTerminalPreview(terminalRows([item('c')], []), snapshot)).toEqual({
+    selected: 'c', dock: null, zoom: null, focus: 'c',
+  })
+  expect(restoreTerminalPreview(terminalRows([item('other')], []), snapshot)).toEqual({
+    selected: null, dock: null, zoom: null, focus: null,
+  })
+})
+
+test('an interrupted drag restores the prior card and rejects changed source groups', () => {
+  const rows = terminalRows([item('a'), item('b'), item('c')], groups)
+  const saved = captureTerminalPreview(rows, { selected: null, dock: 'a', zoom: null, focus: 'c' })
+  const remaining = terminalRows([item('b'), item('c')], splitPane([], 'b', 'c', false))
+  expect(restoreTerminalPreview(remaining, saved)).toEqual({
+    selected: null, dock: 'b', zoom: null, focus: 'c',
+  })
+  expect(sameDragGroup(rows[0], ['a', 'b', 'c'])).toBe(true)
+  expect(sameDragGroup(rows[0], ['a'])).toBe(false)
+  expect(sameDragGroup(rows[0], ['a', 'c', 'b'])).toBe(false)
+  expect(sameDragGroup(remaining[0], ['a', 'b', 'c'])).toBe(false)
+  expect(sameDragGroup(undefined, ['a'])).toBe(false)
 })
