@@ -5,6 +5,7 @@ type CommitIntent = {
   version: 1
   taskId?: string
   branchBefore?: string
+  stagedRevisionBefore?: string
   push?: boolean
   message: string
   includeUnstaged: boolean
@@ -17,17 +18,22 @@ export function commitBranchWarning(intent: CommitIntent | null, branch: string 
 }
 
 // A receipt describes the attempted commit. Its subject is only a draft
-// for the same non-private task while the reviewed branch and parent are unchanged.
+// for the same non-private task while the reviewed branch, parent and index are unchanged.
 export function recoverCommitDraft(
   intent: CommitIntent | null,
   task: Pick<AgentSession, 'id' | 'incognito'> | null,
   head: string | null | undefined,
   branch?: string,
+  stagedRevision?: string,
 ) {
   if (!task || task.incognito || !intent?.taskId || intent.taskId !== task.id)
     return { message: '', include: true }
-  // Older receipts have no branch. Keep their original parent-only check.
-  if (intent.branchBefore !== undefined && intent.branchBefore !== branch)
+  // Older receipts and daemons can lack these guards. Never downgrade a
+  // recorded revision to a parent-only check when reconnecting.
+  if (
+    (intent.branchBefore !== undefined && intent.branchBefore !== branch) ||
+    (intent.stagedRevisionBefore !== undefined && intent.stagedRevisionBefore !== stagedRevision)
+  )
     return { message: '', include: false }
   return {
     message: head !== undefined && intent.headBefore === head ? intent.message : '',
@@ -43,9 +49,10 @@ export function confirmedPanelDraft(
   task: Pick<AgentSession, 'id' | 'incognito'> | null,
   head: string | null | undefined,
   branch: string | undefined,
+  stagedRevision?: string,
 ) {
   if (typeof previous === 'string') return previous
-  return recoverCommitDraft(intent, task, head, branch).message ? intent : null
+  return recoverCommitDraft(intent, task, head, branch, stagedRevision).message ? intent : null
 }
 
 /** An empty history is distinct from an unavailable history. */
@@ -74,6 +81,7 @@ export function saveCommitIntent(
   push = false,
   taskId?: string,
   branchBefore?: string,
+  stagedRevisionBefore?: string,
 ): string {
   if (storage.getItem(key) !== null)
     throw new Error('A commit already needs review. Check the Git history before trying again.')
@@ -81,6 +89,7 @@ export function saveCommitIntent(
     version: 1,
     ...(taskId ? { taskId } : {}),
     branchBefore,
+    stagedRevisionBefore,
     message,
     includeUnstaged,
     headBefore,
@@ -155,6 +164,8 @@ export function parseCommitIntent(
       (taskId === undefined || (typeof taskId === 'string' && taskId.length > 0)) &&
       (intent.branchBefore === undefined ||
         (typeof intent.branchBefore === 'string' && intent.branchBefore.length > 0)) &&
+      (intent.stagedRevisionBefore === undefined ||
+        (typeof intent.stagedRevisionBefore === 'string' && intent.stagedRevisionBefore.length > 0)) &&
       (intent.push === undefined || typeof intent.push === 'boolean') &&
       typeof intent.message === 'string' &&
       typeof intent.includeUnstaged === 'boolean' &&

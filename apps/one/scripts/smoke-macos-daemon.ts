@@ -565,6 +565,18 @@ async function checkFirstCommit(client: WakuClient) {
   }
 }
 
+function disconnectBeforeCommit(client: WakuClient) {
+  return {
+    get connected() { return client.connected },
+    subscribeConnectionState: client.subscribeConnectionState.bind(client),
+    async request(...args: Parameters<WakuClient['request']>) {
+      if (args[0].type === 'workspace' && args[0].operation.type === 'commit')
+        throw new Error('Fixture disconnected before commit dispatch.')
+      return client.request(...args)
+    },
+  } as WakuClient
+}
+
 async function checkCommitBranchRecovery(context: CommitContext, storage: Storage) {
   const { cwd, checkout, client } = context
   const owner = {
@@ -600,15 +612,7 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
   if (!workspace.borrowed || storage.length || git(cwd, 'rev-parse', 'HEAD') !== before ||
       git(cwd, 'status', '--porcelain') !== status)
     throw new Error('A change of checkout ownership did not preserve review state.')
-  const interrupted = {
-    get connected() { return client.connected },
-    subscribeConnectionState: client.subscribeConnectionState.bind(client),
-    async request(...args: Parameters<WakuClient['request']>) {
-      if (args[0].type === 'workspace' && args[0].operation.type === 'commit')
-        throw new Error('Fixture disconnected before commit dispatch.')
-      return client.request(...args)
-    },
-  } as WakuClient
+  const interrupted = disconnectBeforeCommit(client)
   await rejects(
     runCommitAction({ ...owner, client: interrupted }, review, 'commit', 'Original branch only', true, storage),
     /before commit dispatch/,
@@ -658,6 +662,7 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
     const panel = await resumePanelCommitReview(owner, await loadCommitReview(owner), panelStorage, receipt)
     const draft = confirmedPanelDraft(
       null, recovery.intent, owner.task, panel.reviewed.head ?? panel.historyHead, panel.reviewed.branch,
+      panel.reviewed.staged_revision,
     )
     if (draft || panelStorage.length)
       throw new Error('Panel confirmation retained a draft belonging to the previous branch.')
@@ -1209,6 +1214,19 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
       git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
       await readFile(stagedPath, 'utf8') !== 'working copy change\n')
     throw new Error('A missing history reply changed the worktree, index or commit journal.')
+  const retryOwner = {
+    ...context,
+    task: context.task ?? prepareNewTask(newTask(crypto.randomUUID()), 'Index recovery').task,
+  }
+  const retryStorage = fixtureStorage()
+  await rejects(
+    runCommitAction({ ...retryOwner, client: disconnectBeforeCommit(client) },
+      initialReview, 'commit', 'Original index only', false, retryStorage),
+    /before commit dispatch/,
+  )
+  const retryReceipt = retryStorage.getItem('goddard.one.pending-commit:' + context.checkout)
+  if (!retryReceipt) throw new Error('Missing interrupted staged commit.')
+  const retry = await loadCommitRecovery(retryOwner, retryReceipt, retryStorage)
   await writeFile(stagedPath, 'different staged bytes\n')
   git(worktree, 'add', '--', 'staged.txt')
   await writeFile(stagedPath, 'working copy change\n')
@@ -1217,6 +1235,13 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     reviewed.staged_revision === changedIndex.reviewed.staged_revision ||
     JSON.stringify(reviewed.staged) !== JSON.stringify(changedIndex.reviewed.staged))
     throw new Error('The staged revision did not distinguish a same-count index edit.')
+  const retryResult = await resumeCommitReview(retryOwner, retry, retryStorage, retryReceipt)
+  if (retry.intent?.stagedRevisionBefore !== reviewed.staged_revision ||
+      retryResult.message || retryResult.include || retryStorage.length ||
+      git(worktree, 'rev-parse', 'HEAD') !== base ||
+      git(worktree, 'show', ':staged.txt') !== 'different staged bytes\n' ||
+      await readFile(stagedPath, 'utf8') !== 'working copy change\n')
+    throw new Error('Same-count index replacement reused a draft or changed checkout state.')
   await rejects(
     runCommitAction(legacyContext, legacyReview, 'commit', 'Stale legacy staged bytes', false, storage),
     /Files changed since review/,

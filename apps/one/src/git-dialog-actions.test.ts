@@ -822,6 +822,24 @@ test('recovery restores only the owning task subject on an unchanged HEAD', asyn
   }
 })
 
+test('restaging at the same HEAD cannot reuse an interrupted commit subject', async () => {
+  const f = fixture()
+  f.context.task = { id: 'owner' } as AgentSession
+  f.state.lost = true
+  await expect(f.run('commit', 'Original index')).rejects.toThrow('Disconnected')
+  const receipt = [...f.values.values()][0]!
+  const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+  expect(recovery.intent?.stagedRevisionBefore).toBe('index')
+  // Replace the staged blob while preserving file names and line counts.
+  f.state.next = { ...f.state.next, staged_revision: 'replacement' }
+  const resumed = await resumeCommitReview(f.context, recovery, f.storage, receipt)
+  expect(resumed.review.reviewed.staged_revision).toBe('replacement')
+  expect(resumed.message).toBe('')
+  expect(resumed.include).toBeFalse()
+  expect(f.values.size).toBe(0)
+  expect(f.calls.filter(op => op.type === 'commit')).toHaveLength(1)
+})
+
 test('a different branch at the same HEAD never inherits an interrupted commit draft', async () => {
   const f = fixture()
   f.context.task = { id: 'owner' } as AgentSession

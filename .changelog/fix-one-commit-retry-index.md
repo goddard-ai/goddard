@@ -1,0 +1,1 @@
+- After an interrupted commit, the One macOS preview leaves the retry message blank if the staged revision changed.

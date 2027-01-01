@@ -79,6 +79,31 @@ test('branch-bound draft recovery requires the reviewed branch even before the f
     expect(parseCommitIntent(JSON.stringify({ ...intent, branchBefore }), task.id)).toBeNull()
 })
 
+test('panel recovery keeps the staged revision guard after confirmation', () => {
+  const task = { id: 'owner', incognito: false }
+  const intent = {
+    version: 1 as const,
+    taskId: task.id,
+    message: 'Reviewed patch',
+    includeUnstaged: true,
+    headBefore: 'abc',
+    branchBefore: 'topic',
+    stagedRevisionBefore: 'first',
+  }
+  const draft = confirmedPanelDraft(null, intent, task, 'abc', 'topic', 'first')
+  if (typeof draft === 'string') throw new Error('Missing index guard')
+  expect(draft).toBe(intent)
+  for (const revision of ['second', undefined]) {
+    expect(confirmedPanelDraft(null, intent, task, 'abc', 'topic', revision)).toBeNull()
+    expect(recoverCommitDraft(draft, task, 'abc', 'topic', revision)).toEqual({
+      message: '',
+      include: false,
+    })
+  }
+  for (const stagedRevisionBefore of ['', null, 42])
+    expect(parseCommitIntent(JSON.stringify({ ...intent, stagedRevisionBefore }), task.id)).toBeNull()
+})
+
 test('panel confirmation discards rejected attempts and preserves explicit edits', () => {
   const task = { id: 'owner', incognito: false }
   const intent = {

@@ -422,6 +422,7 @@ function ReadyGitPanel({
         task,
         snapshot?.head ?? baseline?.historyHead,
         snapshot?.branch,
+        snapshot?.staged_revision,
       ).message
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState<CommitBaseline & {
@@ -846,6 +847,7 @@ function ReadyGitPanel({
           false,
           task?.id,
           reviewed.branch,
+          reviewed.staged_revision,
         )
         // From dispatch onward only the receipt can authorize recovery.
         if (tabDraft) tabDraft.current = null
@@ -996,6 +998,7 @@ function ReadyGitPanel({
           task,
           refreshed.reviewed.head ?? refreshed.historyHead,
           refreshed.reviewed.branch,
+          refreshed.reviewed.staged_revision,
         )
       })
     } catch (cause) {
