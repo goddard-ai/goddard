@@ -291,6 +291,7 @@ test('reviewing a sibling sync only clears the inspected attempt on a clean unch
     'disconnect',
     'receipt',
     'navigation',
+    'terminal',
     'none',
   ]) {
     const f = fixture()
@@ -313,7 +314,10 @@ test('reviewing a sibling sync only clears the inspected attempt on a clean unch
       if (change === 'receipt') f.storage.setItem(key, 'replacement')
       if (change === 'navigation') f.state.active = false
     }
-    const confirmation = reviewBaseSync(f.scope, target!, f.storage, review)
+    const scope = change === 'terminal'
+      ? { ...f.scope, verifyRoot: async () => f.types().length === 1 }
+      : f.scope
+    const confirmation = reviewBaseSync(scope, target!, f.storage, review)
     if (change === 'none') {
       await confirmation
       expect(f.storage.getItem(key)).toBeNull()

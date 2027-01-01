@@ -387,3 +387,15 @@ test('a docked shell keeps commit and sync while task actions use the original w
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
 })
+
+test('terminal palette pulls stop before dispatch when the terminal changes repositories', async () => {
+  for (const action of ['pull', 'pull-rebase'] as const) {
+    const { client, storage, calls, state } = fixture()
+    await expect(runPaletteGit(
+      client, '/remote/task', 'main', action, storage, 'key', () => state.current,
+      undefined, undefined, 'en', async () => false,
+    )).rejects.toThrow('terminal checkout changed')
+    expect(calls.some(operation => operation.type === 'pullUpstream')).toBe(false)
+    expect(state.raw).toBeNull()
+  }
+})

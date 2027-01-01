@@ -351,6 +351,7 @@ export async function reviewBaseSync(
     const { head, origin_url: origin } = snapshot
     if (confirmed) {
       if (confirmed.head !== head || confirmed.origin !== origin) throw new Error(changed)
+      if (scope.verifyRoot && (!(await scope.verifyRoot()) || !visit.current())) throw new Error(changed)
       replaceSyncRecord(storage, key, record, null)
     }
     return { record, cwd, head, origin }
@@ -397,7 +398,9 @@ export async function syncCheckout(
     if (scope.verifyRoot && (!(await scope.verifyRoot()) || !visit.current()))
       throw new Error('The terminal checkout changed. Reopen the sync picker.')
     if (recovery?.kind === 'abort')
-      return await runGitSync(client, cwd, null, recovery, storage, key, visit.current)
+      return await runGitSync(client, cwd, null, recovery, storage, key, visit.current, {
+        verifyRoot: scope.verifyRoot,
+      })
     const reply = await client.request({
       type: 'workspace',
       operation: { type: 'inspectGitPanel', cwd, base: null },
@@ -418,6 +421,7 @@ export async function syncCheckout(
       storage,
       key,
       visit.current,
+      { verifyRoot: scope.verifyRoot },
     )
     if (result === null) return null
 
@@ -505,6 +509,8 @@ export async function preparePickerResolution(
     async function recheck() {
       if (!active()) throw new Error('The selected sync conflict changed.')
       await checkPickerConflict(scope.client, target.cwd, record)
+      if (scope.verifyRoot && (!active() || !(await scope.verifyRoot())))
+        throw new Error('The terminal checkout changed. Review the conflict again.')
       if (!active()) throw new Error('The selected sync conflict changed.')
     }
     await recheck()

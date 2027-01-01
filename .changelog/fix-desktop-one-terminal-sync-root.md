@@ -1,0 +1,1 @@
+- In One, switching repositories during a terminal sync stops pending pulls and conflict actions before they change the previous checkout.

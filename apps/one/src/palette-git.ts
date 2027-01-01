@@ -259,7 +259,7 @@ export function paletteGit(
               localStorage,
               key,
               visit.current,
-              { locale },
+              { locale, verifyRoot },
             )
           }
         } else {
@@ -307,7 +307,7 @@ export function paletteGit(
         localStorage,
         key,
         visit.current,
-        { locale },
+        { locale, verifyRoot },
       )
       recordOperation(client, task, 'rebase')
       if (result === null && (autoWorktree || autoResolve) && visit.current()) {
@@ -433,6 +433,7 @@ export async function runPaletteGit(
       if (!active() || !branch?.can_pull || branch.current !== expectedBranch)
         throw new Error('The suggested pull is no longer available. Check the branch.')
     }
+    if (verifyRoot && (!(await verifyRoot()) || !active())) throw new Error('The terminal checkout changed.')
     // The daemon checks cleanliness and divergence when handling the fast-forward request.
     const response = await client.request({
       type: 'workspace',
@@ -464,7 +465,9 @@ export async function runPaletteGit(
     return 'Push completed.'
   }
   if (!snapshot.upstream) throw new Error('This branch has no upstream.')
-  return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot, picker }, storage, key, current)
+  return runGitSync(client, cwd, base, { kind: 'sync', reviewed: snapshot, picker }, storage, key, current, {
+    locale, verifyRoot,
+  })
 }
 
 type RecoveryAction = 'abort' | 'merge' | 'resolved' | 'review' | 'save'

@@ -580,7 +580,7 @@ function ReadyGitPanel({
         localStorage,
         syncKey,
         visit.current,
-        { canInspectConflict: () => !visit.interrupted() && ownsCheckout(), locale },
+        { canInspectConflict: () => !visit.interrupted() && ownsCheckout(), locale, verifyRoot },
       )
       if (kind === 'sync') recordOperation(client, task, 'sync')
       setNotice(result)

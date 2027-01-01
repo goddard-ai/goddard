@@ -325,7 +325,8 @@ export async function runGitSync(
   storage: Storage,
   key: string,
   current: () => boolean,
-  { canInspectConflict = current, locale = 'en' }: {
+  { canInspectConflict = current, locale = 'en', verifyRoot }: {
+    verifyRoot?: () => Promise<boolean>
     canInspectConflict?: () => boolean
     locale?: DesktopLocale
   } = {},
@@ -380,10 +381,11 @@ export async function runGitSync(
     requireCurrent()
   }
   if ('record' in action) {
+    if (previous?.conflict) await checkStoppedCheckout(client, cwd, previous, true)
+    requireCurrent()
+    if (verifyRoot && !(await verifyRoot())) throw new Error('The terminal checkout changed.')
+    requireCurrent()
     if (previous?.conflict) {
-      await checkStoppedCheckout(client, cwd, previous, true)
-      requireCurrent()
-
       // Once an abort has been dispatched, an interrupted request is not retryable as a rebase conflict.
       update(JSON.stringify({ attempt: crypto.randomUUID(), target: previous.target }))
     }
@@ -432,6 +434,10 @@ export async function runGitSync(
     if (status.result.status?.uncommitted_changes)
       throw new Error(desktopText(locale, 'git_panel.rebase_worktree_dirty'))
   }
+  // An acknowledged abort belongs to the previous operation. Check the
+  // terminal again before creating a new receipt for a merge retry.
+  if (verifyRoot && !(await verifyRoot())) throw new Error('The terminal checkout changed.')
+  requireCurrent()
   const attempt = crypto.randomUUID()
   update(JSON.stringify({ attempt, target }))
   requireCurrent()

@@ -1386,6 +1386,29 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const pickerTarget = {
     cwd: worktree, branch: 'smoke-worktree', upstream: 'origin/smoke-worktree', current: true,
   }
+  // Leave both branches diverged while the terminal's directory becomes
+  // a separate repository between the opening and final identity probes.
+  const shell = await mkdtemp(join(worktree, 'terminal-sync-'))
+  const parentRoot = await inspectGitRoot(client, shell)
+  if (!parentRoot || await realpath(parentRoot) !== await realpath(worktree))
+    throw new Error('Terminal sync did not resolve the original worktree.')
+  let nested = false
+  await rejects(syncCheckout({
+    ...pickerScope,
+    async verifyRoot() {
+      const root = await inspectGitRoot(client, shell)
+      if (!nested) {
+        git(shell, 'init', '-b', 'main')
+        nested = true
+      }
+      return root === parentRoot
+    },
+  }, pickerTarget, false, storage), /terminal checkout changed/)
+  if (!nested || storage.length || git(worktree, 'rev-parse', 'HEAD') !== beforeSync ||
+      git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD'))
+    throw new Error('A stale terminal sync changed history or left an attempt pending.')
+  await rename(shell, join(data, crypto.randomUUID()))
+  console.log('Terminal root change left both sides of the diverged branch untouched.')
   await syncCheckout(pickerScope, pickerTarget, false, storage)
   const published = git(upstream, 'rev-parse', 'refs/heads/smoke-worktree')
   if (published === beforeSync || published !== git(worktree, 'rev-parse', 'HEAD') ||

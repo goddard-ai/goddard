@@ -576,9 +576,8 @@ test('Enter selects the resolved project while Shift-Enter prepares its tracked 
 
 test('a terminal checkout change blocks picker sync and a later change stops publish after pull', async () => {
   for (const afterPull of [false, true]) {
-    const { scope, storage, calls, records } = fixture()
-    let checks = 0
-    const terminal = { ...scope, verifyRoot: async () => ++checks === 1 && afterPull }
+    const { scope, state, storage, calls, records } = fixture()
+    const terminal = { ...scope, verifyRoot: async () => afterPull && !state.pulled }
     await expect(syncCheckout(terminal, target, false, storage)).rejects.toThrow('checkout changed')
     expect(calls.some(call => call.type === 'pullUpstream')).toBe(afterPull)
     expect(calls.some(call => call.type === 'push')).toBe(false)
@@ -592,13 +591,61 @@ test('terminal root drift preserves a stopped sync without creating a resolution
   state.conflict = true
   state.progress = 'rebase'
   await syncCheckout(scope, target, false, storage)
-  const terminal = { ...scope, verifyRoot: async () => false }
-  const stopped = pickerConflict(terminal, target.cwd, storage)!
   const before = [...records]
-  const prompts: string[] = []
-  await expect(preparePickerResolution(stopped, storage, async prompt => {
-    prompts.push(prompt)
-  })).rejects.toThrow('terminal checkout changed')
-  expect(prompts).toEqual([])
-  expect([...records]).toEqual(before)
+  for (const drift of ['before inspection', 'during inspection', 'during draft creation']) {
+    let sameRoot = drift !== 'before inspection'
+    const terminal = {
+      ...scope,
+      async verifyRoot() {
+        const result = sameRoot
+        if (drift === 'during inspection') sameRoot = false
+        return result
+      },
+    }
+    const stopped = pickerConflict(terminal, target.cwd, storage)!
+    const prompts: string[] = []
+    let opened = false
+    await expect(preparePickerResolution(stopped, storage, async (prompt, _active, recheck) => {
+      opened = true
+      sameRoot = false
+      await recheck()
+      prompts.push(prompt)
+    })).rejects.toThrow('terminal checkout changed')
+    expect(opened).toBe(drift === 'during draft creation')
+    expect(prompts).toEqual([])
+    expect([...records]).toEqual(before)
+  }
+})
+
+test('terminal sync stops before journaling a pull when checkout inspection changes the root', async () => {
+  const { scope, state, storage, calls, records } = fixture()
+  let sameRoot = true
+  state.inspect = () => { sameRoot = false }
+  const terminal = { ...scope, verifyRoot: async () => sameRoot }
+  await expect(syncCheckout(terminal, target, false, storage)).rejects.toThrow('checkout changed')
+  expect(calls.some(op => op.type === 'pullUpstream')).toBe(false)
+  expect(records.size).toBe(0)
+})
+
+test('terminal recovery preserves a stopped rebase until abort, then guards the merge separately', async () => {
+  for (const drift of ['before abort', 'after abort']) {
+    const { scope, state, storage, calls, records } = fixture()
+    state.conflict = true
+    state.progress = 'rebase'
+    await syncCheckout(scope, target, false, storage)
+    const stopped = pickerConflict(scope, target.cwd, storage)!
+    state.conflict = false
+    calls.length = 0
+    const terminal = {
+      ...scope,
+      verifyRoot: async () => !calls.some(op =>
+        op.type === (drift === 'before abort' ? 'inspectBranchMetadata' : 'abortSync')),
+    }
+    await expect(syncCheckout(terminal, target, true, storage, {
+      kind: 'merge', record: stopped.record,
+    })).rejects.toThrow('checkout changed')
+    expect(calls.some(op => op.type === 'abortSync')).toBe(drift === 'after abort')
+    expect(calls.some(op => op.type === 'pullUpstream' || op.type === 'push')).toBe(false)
+    expect([...records.values()]).toEqual(drift === 'before abort' ? [stopped.record] : [])
+  }
 })
