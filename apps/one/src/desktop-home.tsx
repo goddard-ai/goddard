@@ -987,7 +987,9 @@ function DesktopWorkspace() {
     })
     refreshWorkspace.current?.()
   }
-  const [projectlessPending, setProjectlessPending] = useState(false)
+  const projectlessRequest = useRef<WakuClient | null>(null)
+  const [projectlessOwner, setProjectlessOwner] = useState<WakuClient | null>(null)
+  const projectlessPending = !!connectedClient && projectlessOwner === connectedClient
   const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task' | 'incognito'>(false)
   const workspaceFollowers = useRef(new Map<string, () => boolean>())
   const terminalActions = useRef(new Map<string, TerminalActions>())
@@ -4325,9 +4327,9 @@ function DesktopWorkspace() {
       Object.values(localCatalog.current.draftTasks), projectlessProjects, taskState?.sessions ?? [],
       (id) => preparedDrafts.current.has(id),
     )
-    const created = option || reusable ? null : await createProjectlessProject(source.client)
-    const project = created ?? reusable ?? option!.project
-    if (!active()) return
+    const created = option || reusable ? null : await createProjectlessProject(source.client, active)
+    const project = created ?? reusable ?? option?.project
+    if (!project || !active()) return
     if (created) {
       setTaskState((state) => state && !state.projects.some((row) => row.id === created.id)
         ? { ...state, projects: [...state.projects, created] } : state)
@@ -4362,24 +4364,33 @@ function DesktopWorkspace() {
   }
 
   async function startProjectless(focus = false, linkedPrompt?: string, incognito = false) {
-    if (!connectedClient || projectlessPending) return
+    if (!connectedClient?.connected || projectlessRequest.current === connectedClient ||
+        connectedClientRef.current !== connectedClient) return
     const version = ++navigationVersion.current
-    setProjectlessPending(true)
+    const current = () => connectedClientRef.current === connectedClient && connectedClient.connected
+    projectlessRequest.current = connectedClient
+    setProjectlessOwner(connectedClient)
     setWorkspaceError(null)
     try {
-      const project = await createProjectlessProject(connectedClient)
-      setTaskState((current) =>
-        current && !current.projects.some((item) => item.id === project.id)
-          ? { ...current, projects: [...current.projects, project] }
-          : current,
+      const project = await createProjectlessProject(connectedClient, current)
+      if (!project || !current()) return
+      setTaskState((state) =>
+        current() && state && !state.projects.some((item) => item.id === project.id)
+          ? { ...state, projects: [...state.projects, project] }
+          : state,
       )
-      if (navigationVersion.current === version && connectedClientRef.current === connectedClient)
+      if (navigationVersion.current === version)
         startDraft(project.id, focus, { linkedPrompt, incognito })
+      else if (linkedPrompt)
+        setWorkspaceError('Could not confirm the draft destination. Open the link again in the intended project.')
       refreshWorkspace.current?.()
     } catch (cause) {
-      setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
+      if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
     } finally {
-      setProjectlessPending(false)
+      if (projectlessRequest.current === connectedClient) {
+        projectlessRequest.current = null
+        setProjectlessOwner(null)
+      }
     }
   }
 

@@ -1,15 +1,32 @@
 import type { Project, WakuClient } from '@waku/client'
 
 /** Create the daemon-host workspace and register its project before starting a draft. */
-export async function createProjectlessProject(client: WakuClient): Promise<Project> {
+export async function createProjectlessProject(
+  client: WakuClient,
+  current: () => boolean,
+): Promise<Project | undefined> {
+  // A workspace may already exist on the old host. Never continue its
+  // registration or publish its result through a replacement connection.
+  try {
+    if (!current()) return
+    const project = await registerProjectlessProject(client, current)
+    if (current()) return project
+  } catch (cause) {
+    if (current()) throw cause
+  }
+}
+
+async function registerProjectlessProject(client: WakuClient, active: () => boolean) {
   const response = await client.request({
     type: 'workspace',
     operation: { type: 'createProjectlessWorkspace', prompt: null },
   })
+  if (!active()) return
   if (response.type !== 'workspace' || response.result.type !== 'projectlessWorkspace')
     throw new Error('The daemon could not create a workspace.')
   const path = response.result.cwd
   const current = await client.request({ type: 'loadTaskState' })
+  if (!active()) return
   if (current.type !== 'taskState')
     throw new Error(
       `The workspace was created at ${path}, but the task catalog could not be loaded.`,

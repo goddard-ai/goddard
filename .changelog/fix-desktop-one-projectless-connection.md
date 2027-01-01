@@ -1,0 +1,1 @@
+- Reconnecting while starting a task without a project no longer lets the previous connection add a workspace or show a stale error in the One desktop preview.

@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { isProjectlessPath } from './projectless'
+import type { WakuClient } from '@waku/client'
+import { createProjectlessProject, isProjectlessPath } from './projectless'
 
 test('legacy daemon homes, dated folders and new projectless paths stay out of ordinary projects', () => {
   const root = '/home/alec/.goddard/projects'
@@ -13,4 +14,46 @@ test('legacy daemon homes, dated folders and new projectless paths stay out of o
   expect(isProjectlessPath('C:/home/.waku/2025-01-01/task', 'C:/home/.goddard/projects/')).toBe(
     true,
   )
+})
+
+test('a replacement connection stops projectless registration at each daemon boundary', async () => {
+  const operations = ['workspace', 'loadTaskState', 'saveTaskState']
+  for (const stop of [...operations, 'never']) {
+    let current = true
+    const calls: string[] = []
+    const client = {
+      async request({ type }: { type: string }) {
+        calls.push(type)
+        if (stop === type) current = false
+        if (type === 'workspace')
+          return { type, result: { type: 'projectlessWorkspace', cwd: '/old/workspace' } }
+        if (type === 'loadTaskState') return { type: 'taskState', sessions: [], projects: [] }
+        return { type: 'taskStateSaved' }
+      },
+    } as unknown as WakuClient
+    const project = await createProjectlessProject(client, () => current)
+    expect(calls).toEqual(
+      stop === 'never' ? operations : operations.slice(0, operations.indexOf(stop) + 1),
+    )
+    if (stop === 'never') expect(project?.path).toBe('/old/workspace')
+    else expect(project).toBeUndefined()
+  }
+})
+
+test('a late registration failure only reaches the workspace that requested it', async () => {
+  for (const replaced of [true, false]) {
+    let current = true
+    const client = {
+      async request({ type }: { type: string }) {
+        if (type === 'workspace')
+          return { type, result: { type: 'projectlessWorkspace', cwd: '/old/workspace' } }
+        if (type === 'loadTaskState') return { type: 'taskState', sessions: [], projects: [] }
+        current = !replaced
+        throw new Error('registration failed')
+      },
+    } as unknown as WakuClient
+    const result = createProjectlessProject(client, () => current)
+    if (replaced) expect(await result).toBeUndefined()
+    else await expect(result).rejects.toThrow('registration failed')
+  }
 })
