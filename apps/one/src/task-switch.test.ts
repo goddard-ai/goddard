@@ -3,7 +3,9 @@ import type { AgentSession } from '@waku/client'
 import {
   confirmTask,
   moveTaskCursor,
+  projectVisitOrder,
   recentTasks,
+  reconcileTaskCursor,
   saveRecentTasks,
   taskCursor,
 } from './task-switch'
@@ -110,4 +112,44 @@ test('imports recent_sessions once per local scope, excluding private tasks from
   ).toEqual(['c', 'a'])
   expect(recentTasks(storage, 'external')).toEqual([])
   expect(recentTasks(storage, 'other', () => ({ ...legacy(), app_state_version: 2 }))).toEqual([])
+})
+
+test('live removals keep the highlighted task or its nearest surviving neighbor in opening order', () => {
+  const cursor = { original: 'a', ids: ['a', 'b', 'c', 'd', 'e'], index: 2 }
+  const catalog = (ids: string[]) => new Map(ids.map((id) => [id, task(id)]))
+  expect(reconcileTaskCursor(cursor, catalog(['e', 'd', 'c', 'b', 'a', 'new']), live)).toBe(cursor)
+  const before = reconcileTaskCursor(cursor, catalog(['d', 'b', 'c', 'e']), live)!
+  expect(before).toEqual({ original: 'a', ids: ['b', 'c', 'd', 'e'], index: 1 })
+  const next = reconcileTaskCursor(before, catalog(['e', 'b', 'd']), (row) => row.id === 'd')!
+  expect(next).toEqual({ original: 'a', ids: ['b', 'e'], index: 1 })
+  expect(confirmTask(next, 'a', [task('e')], live)).toBe('e')
+  expect(confirmTask(next, 'b', [task('e')], live)).toBeUndefined()
+  const last = reconcileTaskCursor(next, catalog(['b']), live)!
+  expect(last).toEqual({ original: 'a', ids: ['b'], index: 0 })
+  expect(reconcileTaskCursor(last, catalog(['new']), live)).toBeNull()
+})
+
+test('a new visit in a stale window preserves sibling visits and project order after restart', () => {
+  let raw: string | null = null
+  const storage = {
+    getItem: () => raw,
+    setItem: (_: string, value: string) => {
+      raw = value
+    },
+  }
+  const rows = ['a', 'b', 'c', 'private'].map((id) =>
+    task(id, 1, { project_id: id + '-project', incognito: id === 'private' }),
+  )
+  saveRecentTasks(storage, 'local', ['a'], rows)
+  const stale = recentTasks(storage, 'local')
+  saveRecentTasks(storage, 'local', ['b', 'a'], rows)
+  saveRecentTasks(storage, 'local', ['c', 'private', ...stale], rows)
+  const reopened = recentTasks(storage, 'local')
+  expect(reopened).toEqual(['c', 'b', 'a'])
+  expect(Array.from(projectVisitOrder(undefined, rows, reopened).keys())).toEqual([
+    'c-project',
+    'b-project',
+    'a-project',
+  ])
+  expect(taskCursor(rows, live, reopened, 'c', false)?.ids.slice(0, 3)).toEqual(['c', 'b', 'a'])
 })

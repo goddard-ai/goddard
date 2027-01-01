@@ -49,7 +49,10 @@ export function saveRecentTasks(
     // An unreadable list was already reported at restore. Let the next visit repair it.
     previous = new Set()
   }
-  const saved = recent.filter(
+  // Only the head is a new visit. Another window can have changed the
+  // persisted order since this switcher loaded its in-memory history.
+  const order = recent.length ? new Set([recent[0]!, ...previous, ...recent]) : new Set<string>()
+  const saved = [...order].filter(
     (id) =>
       allowed.has(id) ||
       (id.startsWith('["remote-terminal-v1:') && !known.has(id) && previous.has(id)),
@@ -88,6 +91,25 @@ export function taskCursor(
   if (!ids.length) return null
   const index = reverse ? ids.length - 1 : ids[0] === original && ids.length > 1 ? 1 : 0
   return { ids, index, original }
+}
+
+// Keep the opening order while Control is held. If the highlighted row
+// disappears, prefer its next surviving neighbor, then the previous one.
+export function reconcileTaskCursor(
+  cursor: TaskCursor,
+  tasks: ReadonlyMap<string, AgentSession>,
+  dormant: (task: AgentSession) => boolean,
+): TaskCursor | null {
+  let index = 0
+  const ids = cursor.ids.filter((id, position) => {
+    const task = tasks.get(id)
+    if (!task || !switchable(task, dormant)) return false
+    if (position < cursor.index) index++
+    return true
+  })
+  if (!ids.length) return null
+  if (ids.length === cursor.ids.length) return cursor
+  return { ...cursor, ids, index: Math.min(index, ids.length - 1) }
 }
 
 export function moveTaskCursor(cursor: TaskCursor, action: TaskMovement) {

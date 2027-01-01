@@ -1,7 +1,7 @@
 import type { AgentSession } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import { proxy, ref, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import {
   taskNavigationMatcher,
@@ -18,6 +18,7 @@ import {
   confirmTask,
   moveTaskCursor,
   recentTasks,
+  reconcileTaskCursor,
   saveRecentTasks,
   taskCursor,
   type TaskCursor,
@@ -212,6 +213,12 @@ export function TaskSwitcher({
     () => (visible ? new Map(tasks.map((task) => [task.id, task])) : null),
     [visible, tasks],
   )
+  useLayoutEffect(() => {
+    if (!visit || !byId || blocked || active.visit !== visit) return
+    const next = reconcileTaskCursor(active.visit, byId, dormant)
+    if (!next) finish(false)
+    else if (next !== active.visit) active.visit = ref({ ...active.visit, ...next })
+  }, [visit, byId, dormant, blocked])
   if (!visit || !byId) return null
   return (
     <div className={shared.overlay} onMouseDown={() => finish(false)}>
@@ -237,10 +244,12 @@ export function TaskSwitcher({
                   buttons.current[index] = button
                 }}
                 onMouseMove={() => {
-                  if (active.visit && active.visit.index !== index)
+                  if (active.visit === visit && active.visit.index !== index)
                     active.visit = ref({ ...active.visit, index })
                 }}
-                onClick={() => finish(true, index)}
+                onClick={() => {
+                  if (active.visit?.ids[index] === id) finish(true, index)
+                }}
               >
                 <span className={shared.name}>{title}</span>
                 {name && <span className={styles.project}>{name}</span>}

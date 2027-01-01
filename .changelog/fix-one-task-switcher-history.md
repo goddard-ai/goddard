@@ -1,0 +1,1 @@
+- Control-Tab keeps the highlight on an available task when a row disappears. Recent task and project order now retains visits from other windows after restart.
