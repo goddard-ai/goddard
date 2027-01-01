@@ -112,7 +112,7 @@ import { readGitTop, writeGitTop } from './git-panel-height'
 import { fileEditorLayout, filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import {
-  readDesktopSidebarLayout, writeDesktopSidebarLayout, sidebarWidthLimit,
+  readDesktopSidebarLayout, writeDesktopSidebarLayout, sidebarWidthLimit, sidebarScrollPosition,
   SIDEBAR_MIN_WIDTH, SIDEBAR_DEFAULT_WIDTH, type DesktopSidebarLayout,
 } from './desktop-sidebar-layout'
 import {
@@ -2061,6 +2061,7 @@ function DesktopWorkspace() {
   const [gitTopHeight, setGitTopHeight] = useState(280)
   const [desktopGitWidth, setDesktopGitWidth] = useState<number | null>(null)
   const [sidebarLayout, setSidebarLayout] = useState<DesktopSidebarLayout | null>(null)
+  const sidebarScroll = useRef<ReturnType<typeof sidebarScrollPosition> | null>(null)
   const sidebarVisible = sidebarLayout?.visible ?? true
   const sidebarMaximum = sidebarWidthLimit(workspaceWidth)
   const sidebarWidth = Math.min(sidebarMaximum, sidebarLayout?.width ?? SIDEBAR_DEFAULT_WIDTH)
@@ -2093,8 +2094,24 @@ function DesktopWorkspace() {
     setDesktopFilesWidth(readDesktopPanelWidth(localStorage, selectionScope, 'files', legacy))
     setGitTopHeight(readGitTop(localStorage, selectionScope, legacyState))
     setDesktopGitWidth(readDesktopPanelWidth(localStorage, selectionScope, 'git', legacy))
+    const scroll = sidebarScrollPosition(localStorage, selectionScope, legacyState)
+    sidebarScroll.current = scroll
     setLoadedPanelScope(selectionScope)
+    return () => {
+      scroll.flush()
+      sidebarScroll.current = null
+    }
   }, [selectionScope])
+  // Restore once the catalog has populated the list, including after a
+  // reconnect or sidebar remount. Streaming task changes must not snap it back.
+  const sidebarReady = sidebarVisible && phase === 'connected' && !!taskState &&
+    !!selectionScope && loadedPanelScope === selectionScope
+  useLayoutEffect(() => {
+    if (!sidebarReady || !sidebarContent.current || !sidebarScroll.current) return
+    const scroll = sidebarScroll.current
+    sidebarContent.current.scrollTop = scroll.top
+    return scroll.flush
+  }, [sidebarReady, selectionScope])
   useEffect(() => {
     if (!selectionScope || !sidebarLayout) return
     try {
@@ -5464,7 +5481,10 @@ function DesktopWorkspace() {
     if (next === sidebarHistory) return
     setSidebarHistory(next)
     writeSidebarHistory(desktopPreferencesOwner, next)
-    if (resetScroll && sidebarContent.current) sidebarContent.current.scrollTop = 0
+    if (resetScroll) {
+      sidebarScroll.current?.record(0)
+      if (sidebarContent.current) sidebarContent.current.scrollTop = 0
+    }
   }
 
   const firstDate = displayedDates.findIndex(group => group.tasks.length > 0)
@@ -9267,7 +9287,14 @@ function DesktopWorkspace() {
           </div>
           <span className="connection-state">{connectionLabel}</span>
         </header>
-        <div ref={sidebarContent} className="sidebar-content" data-testid="sidebar-content">
+        <div
+          ref={sidebarContent}
+          className="sidebar-content"
+          data-testid="sidebar-content"
+          onScroll={(event) => {
+            if (sidebarReady) sidebarScroll.current?.record(event.currentTarget.scrollTop)
+          }}
+        >
           <button
             type="button"
             className={styles.sidebarSearch}
@@ -11309,6 +11336,7 @@ function DesktopWorkspace() {
       )}
       <AppCloseDialog
         flushDrafts={async () => {
+          sidebarScroll.current?.flush()
           await Promise.allSettled([drafts$.flushDirty(), flushRemoteDrafts(remoteWorkspace?.remotes)])
         }}
         managed={daemonConfig.kind === 'unconfigured'}

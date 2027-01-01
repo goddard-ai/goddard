@@ -1,0 +1,1 @@
+- The One desktop preview remembers the sidebar scroll position when you hide it or reopen the app.
