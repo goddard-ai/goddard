@@ -439,7 +439,7 @@ export async function syncCheckout(
       if (!pulled.can_push || !pulled.head) throw new Error(changed)
       if (scope.verifyRoot && (!(await scope.verifyRoot()) || !canPublish())) throw new Error(changed)
       await pushReviewedBranch(
-        client, cwd, null, { reviewed: pulled, historyHead: undefined }, canPublish, 'sync',
+        client, cwd, null, { reviewed: pulled, historyHead: undefined }, canPublish, 'sync', scope.verifyRoot,
       )
     }
     return result

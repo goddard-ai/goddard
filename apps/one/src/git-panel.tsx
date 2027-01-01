@@ -665,7 +665,7 @@ function ReadyGitPanel({
     const visit = watchGitCheckout(client, mutationCurrent)
     try {
       if (verifyRoot) await checkTerminalRoot()
-      await pushReviewedBranch(client, cwd, base, baseline, visit.current)
+      await pushReviewedBranch(client, cwd, base, baseline, visit.current, 'standalone', verifyRoot)
       recordOperation(client, task, 'push')
       setNotice(desktopText(locale, 'commit.pushed'))
     } catch (cause) {
@@ -755,7 +755,7 @@ function ReadyGitPanel({
       if (verifyRoot) await checkTerminalRoot()
       if (!current()) throw new Error('The selected checkout changed.')
       const { subject: commitMessage, headBefore } = await preparePanelCommit(
-        { client, cwd, base, checkout, task, current },
+        { client, cwd, base, checkout, task, current, verifyRoot },
         { ...review, workingPatch: includeUnstaged && confirmAll ? confirmAll.workingPatch : null },
         reviews,
         includeUnstaged,
@@ -913,7 +913,7 @@ function ReadyGitPanel({
     try {
       if (verifyRoot) await checkTerminalRoot()
       const refreshed = await resumePanelCommitReview({
-        client, cwd, base, task, checkout,
+        client, cwd, base, task, checkout, verifyRoot,
         current: () => activeCheckout() && incognito.current === Boolean(task?.incognito),
       }, baseline, localStorage, pendingCommit, syncState)
       if (!activeCheckout()) return

@@ -1,0 +1,1 @@
+- In One, a terminal stops a pending commit or push if its folder becomes a separate Git repository during review.

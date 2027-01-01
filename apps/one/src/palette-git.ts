@@ -265,7 +265,7 @@ export function paletteGit(
         } else {
           if (recovery) return
           result = await runPaletteGit(client, cwd, base, action, localStorage, key,
-            visit.current, autoResolve ? cwd : undefined, expectedBranch, locale)
+            visit.current, autoResolve ? cwd : undefined, expectedBranch, locale, verifyRoot)
           recordOperation(client, task, action === 'push' ? 'push' : 'sync')
           if (result === null && autoResolve && visit.current()) {
             stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner, verifyRoot }, cwd, localStorage)
@@ -423,6 +423,7 @@ export async function runPaletteGit(
   picker?: string,
   expectedBranch?: string,
   locale: DesktopLocale = 'en',
+  verifyRoot?: () => Promise<boolean>,
 ) {
   const active = () => client.connected && current() && storage.getItem(key) === null
   if (!active()) throw new Error('The selected checkout or pending sync changed.')
@@ -459,7 +460,7 @@ export async function runPaletteGit(
       throw new Error('The suggested push branch changed. Check the checkout.')
     const historyHead = snapshot.head ? undefined : await readCommitHead(client, cwd)
     if (!active()) throw new Error('Could not confirm the selected checkout.')
-    await pushReviewedBranch(client, cwd, base, { reviewed: snapshot, historyHead }, active)
+    await pushReviewedBranch(client, cwd, base, { reviewed: snapshot, historyHead }, active, 'standalone', verifyRoot)
     return 'Push completed.'
   }
   if (!snapshot.upstream) throw new Error('This branch has no upstream.')

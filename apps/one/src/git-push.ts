@@ -54,8 +54,11 @@ export async function pushReviewedBranch(
   review: Pick<CommitBaseline, 'reviewed' | 'historyHead'>,
   current: () => boolean,
   mode: 'standalone' | 'sync' | 'shortcut' = 'standalone',
+  verifyRoot?: () => Promise<boolean>,
 ) {
   await verifyReviewedPush(client, cwd, base, review, current, mode)
+  if (verifyRoot && (!current() || !(await verifyRoot())))
+    throw new Error('The terminal checkout changed. Review the branch before pushing.')
   if (!current()) throw new Error('The checkout changed before pushing.')
   try {
     const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })

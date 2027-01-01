@@ -51,6 +51,7 @@ import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, ty
 import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { captureTaskCheckout } from '../src/palette-git'
+import { inspectGitRoot } from '../src/git-file-content'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
@@ -884,6 +885,31 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   const editor = await commitEditorPath({ client, cwd, local }, file, current)
   if (editor !== (local ? await realpath(selected) : null))
     throw new Error('The nested project commit resolved the wrong editor destination.')
+  // A terminal in src initially belongs to the parent. Simulate another
+  // shell running git init just after the daemon answers the first probe.
+  git(root, 'add', '--', 'file1.txt')
+  const parent = { ...context, cwd: root }
+  const stagedParent = await loadCommitReview(parent)
+  const originalRoot = await inspectGitRoot(client, cwd)
+  if (!originalRoot || await realpath(originalRoot) !== await realpath(root))
+    throw new Error('The terminal did not start in the parent checkout.')
+  let initialized = false
+  await rejects(runCommitAction({
+    ...parent,
+    async verifyRoot() {
+      const found = await inspectGitRoot(client, cwd)
+      if (!initialized) {
+        git(cwd, 'init', '-b', 'main')
+        initialized = true
+      }
+      return found === originalRoot
+    },
+  }, stagedParent, 'commit', 'Stale terminal target', false, storage), /terminal checkout changed/)
+  if (!initialized || storage.length || git(root, 'rev-parse', 'HEAD').trim() !== sha ||
+      git(root, 'diff', '--cached', '--name-only').trim() !== 'file1.txt' ||
+      git(root, 'show', ':file1.txt') !== 'keep sibling\n')
+    throw new Error('The stale terminal commit changed parent history, staging or recovery state.')
+  console.log('Nested terminal root change preserved the parent commit and staged edit.')
   console.log(`Nested project preview, stage, unstage, discard, commit and history passed over ${local ? 'local' : 'SSH'}.`)
 }
 

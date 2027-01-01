@@ -1407,3 +1407,43 @@ test('standalone panel reviews protect palette commits without leaking to a task
   }
   expect(mountedCommitReviews(context)).toBeUndefined()
 })
+
+test('a nested terminal repository appearing during final review prevents commit and push', async () => {
+  for (const action of ['commit', 'both', 'push'] as const) {
+    const f = fixture()
+    let sameRoot = true
+    Object.assign(f.context, { verifyRoot: async () => sameRoot })
+    f.state.afterInspect = () => { sameRoot = false }
+    await expect(f.run(action)).rejects.toThrow('checkout changed')
+    expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+    expect(f.values.size).toBe(0)
+  }
+})
+
+test('terminal panel stops a typed commit if the repository changes during history checks', async () => {
+  const f = fixture()
+  const review = await loadCommitReview(f.context)
+  let sameRoot = true
+  const context = { ...f.context, task: null, verifyRoot: async () => sameRoot }
+  f.state.afterHead = () => { sameRoot = false }
+  await expect(preparePanelCommit(context, review, [], false, 'typed', () => {}))
+    .rejects.toThrow('checkout changed')
+})
+
+test('terminal recovery keeps the original receipt when the root changes during confirmation', async () => {
+  for (const panel of [false, true]) {
+    const f = fixture()
+    const key = 'goddard.one.pending-commit:remote'
+    f.values.set(key, 'receipt')
+    const review = await loadCommitReview(f.context)
+    const recovery = await loadCommitRecovery(f.context, 'receipt', f.storage)
+    let sameRoot = true
+    const context = { ...f.context, verifyRoot: async () => sameRoot }
+    f.state.afterInspect = () => { sameRoot = false }
+    await expect(panel
+      ? resumePanelCommitReview(context, review, f.storage, 'receipt')
+      : resumeCommitReview(context, recovery, f.storage, 'receipt'),
+    ).rejects.toThrow('checkout changed')
+    expect(f.values.get(key)).toBe('receipt')
+  }
+})

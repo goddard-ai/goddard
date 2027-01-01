@@ -220,6 +220,8 @@ async function refreshCommitReview<T extends CommitBaseline>(
   try {
     if (!visit.current()) throw new Error(changed)
     const review = await load({ ...context, current: visit.current })
+    if (context.verifyRoot && (!visit.current() || !(await context.verifyRoot())))
+      throw new Error(changed)
     const head = review.reviewed.head ?? review.historyHead
     if (!visit.current() || !samePushTarget(recovery.target, review.reviewed) ||
         head !== recovery.head)
@@ -273,6 +275,10 @@ async function inspectCommitReview(
     if (!current()) throw new Error('The selected checkout changed.')
   }
   const next = await panel(context)
+  // An external git init can change which repository owns a terminal
+  // directory while the original parent still matches every patch and HEAD.
+  if (context.verifyRoot && (!current() || !(await context.verifyRoot())))
+    throw new Error('The terminal checkout changed. Reopen Git to review it.')
   return { next, headBefore }
 }
 
@@ -395,7 +401,7 @@ export async function runCommitAction(
     if (context.verifyRoot && (!(await context.verifyRoot()) || !current()))
       throw new Error('The terminal checkout changed. Reopen the dialog to review it.')
     if (action === 'push') {
-      await pushReviewedBranch(client, cwd, base, review, current)
+      await pushReviewedBranch(client, cwd, base, review, current, 'standalone', context.verifyRoot)
       recordOperation(client, task, 'push')
       return { notice: desktopText(locale, 'commit.pushed') }
     }
