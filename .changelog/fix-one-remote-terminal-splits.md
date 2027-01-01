@@ -1,0 +1,1 @@
+- The One preview keeps remote terminal groups larger than three panes expanded and preserves the focused split when restoring a task tab.

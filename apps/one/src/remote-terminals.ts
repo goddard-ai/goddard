@@ -35,6 +35,10 @@ type Pane = {
   shell: TerminalShellState
 }
 
+export function remoteSplitLimit(zoomed: boolean, panes: number) {
+  return zoomed || panes > taskPaneLimit ? paneLimit : taskPaneLimit
+}
+
 function createDock(owner: string, cwd: string) {
   // Output tails change several times per second. Keep them outside the
   // layout subscription so they never trigger session storage writes.
@@ -110,6 +114,26 @@ function createDock(owner: string, cwd: string) {
     state.visible = !!id
     state.focus++
   }
+  function panelTabs() {
+    return terminalRows(state.panes, state.groups)
+      .filter(({ members }) => members.length <= taskPaneLimit)
+      .map(({ anchor, members }) => ({
+        id: anchor.id,
+        label: anchor.title,
+        commandIcon: anchor.command?.icon ?? anchor.commandIcon,
+        members: members.map(item => item.id),
+      }))
+  }
+  function restoreTab(id: string) {
+    if (!state.panes.some(item => item.id === id && !item.closing)) return
+    const members = paneIds(paneGroup(state.groups, id))
+    // The tab addresses the group, while selection and keyboard focus belong to a pane.
+    if (members.length > taskPaneLimit) return
+    const keepFocus = members.includes(state.selected) &&
+      state.panes.some(item => item.id === state.selected && !item.closing)
+    if (keepFocus && state.visible) state.focus++
+    else select(keepFocus ? state.selected : id)
+  }
   function spawn(
     directory: string,
     split?: { source: string; down: boolean; limit: number },
@@ -156,7 +180,10 @@ function createDock(owner: string, cwd: string) {
     if (!source) return spawn(cwd)
     const parent = state.panes.find((item) => item.id === source)
     if (!parent || parent.closing) return
-    const limit = state.zoom === source ? paneLimit : taskPaneLimit
+    const limit = remoteSplitLimit(
+      state.zoom === source,
+      paneIds(paneGroup(state.groups, source)).length,
+    )
     spawn(splitDirectory(state.panes, state.groups, source) || cwd, { source, down, limit })
   }
   function newTerminal(focused: string) {
@@ -253,6 +280,8 @@ function createDock(owner: string, cwd: string) {
     followers: new Map<string, () => boolean>(),
     key: crypto.randomUUID(),
     state,
+    panelTabs,
+    restoreTab,
     restoreLayout,
     saveLayout,
     open,

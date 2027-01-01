@@ -424,3 +424,82 @@ test('background saved commands preserve focus, settle once, and reveal failures
   expect(dock.finishCommand(closed.id, 1)).toBeUndefined()
   expect(dock.state.selected).toBe(interrupted.id)
 })
+
+test('expanded remote groups leave the strip, cycle with other tabs and return at three panes', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const other = dock.state.selected
+  dock.open()
+  const anchor = dock.state.selected
+  dock.open(anchor)
+  dock.open(anchor)
+  const third = dock.state.selected
+  dock.state.zoom = third
+  dock.open(third)
+  const fourth = dock.state.selected
+  expect(dock.panelTabs().map(tab => tab.id)).toEqual([other])
+  dock.cycle()
+  expect(dock.state.selected).toBe(other)
+  dock.cycle()
+  expect(dock.state.selected).toBe(anchor)
+  dock.open(fourth)
+  expect(dock.state.panes).toHaveLength(6)
+  dock.close(dock.state.selected)
+  dock.close(fourth)
+  expect(dock.panelTabs().map(tab => tab.id)).toEqual([other, anchor])
+  expect(dock.panelTabs()[1]?.members).toHaveLength(3)
+})
+
+test('remote tab restoration retains split focus and skips an oversized saved tab', () => {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+  } as Storage
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const anchor = dock.state.selected
+  dock.open(anchor)
+  const child = dock.state.selected
+  dock.state.visible = false
+  dock.restoreTab(anchor)
+  expect(dock.state.visible).toBe(true)
+  expect(dock.state.selected).toBe(child)
+  dock.state.zoom = child
+  dock.restoreTab(anchor)
+  expect(dock.state.zoom).toBe(child)
+  dock.open(child)
+  dock.state.zoom = child
+  dock.open(child)
+  const fourth = dock.state.selected
+  for (const pane of dock.state.panes) pane.started = true
+  dock.saveLayout(storage, 'host')
+  const restored = remoteDock({}, 'task', '/repo')
+  restored.restoreLayout(storage, 'host')
+  restored.restoreTab(anchor)
+  expect(restored.state.visible).toBe(false)
+  expect(restored.panelTabs()).toEqual([])
+  restored.cycle()
+  expect(restored.state.visible).toBe(true)
+  expect(restored.state.selected).toBe(fourth)
+  expect(paneIds(paneGroup(restored.state.groups, fourth))).toHaveLength(4)
+})
+
+test('returning to a remote tab focuses a live split and never a closing child', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const anchor = dock.state.selected
+  dock.open(anchor)
+  const child = dock.state.selected
+  const focus = dock.state.focus
+  dock.restoreTab(anchor)
+  expect(dock.state.focus).toBe(focus + 1)
+  expect(dock.state.selected).toBe(child)
+  dock.state.panes[1]!.closing = true
+  dock.restoreTab(anchor)
+  expect(dock.state.selected).toBe(anchor)
+  dock.restoreTab(child)
+  expect(dock.state.selected).toBe(anchor)
+})

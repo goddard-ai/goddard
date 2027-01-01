@@ -18,7 +18,7 @@ export const DesktopSidePanelLayout = createContext<{
   syncRemoteTabs: (rows: TerminalTab[], selected: string | null, reveal?: boolean) => void
   showSideTerminal: boolean
   terminalWidth: number
-  setRemoteDockVisible: (visible: boolean) => void
+  setRemoteDockSurface: (surface: 'side' | 'floating' | null) => void
   width: number | null
   gitTopHeight: number
   setGitTopHeight: (height: number) => void

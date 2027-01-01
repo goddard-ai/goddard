@@ -1131,7 +1131,7 @@ function DesktopWorkspace() {
   const [panelModes, setPanelModes] = useState<Record<string, TaskPanel | null | undefined>>({})
   const [sideTerminalScopes, setSideTerminalScopes] = useState<ReadonlySet<string>>(() => new Set())
   const terminalRequest = useRef<string | null>(null)
-  const [remoteDockVisible, setRemoteDockVisible] = useState(false)
+  const [remoteDockSurface, setRemoteDockSurface] = useState<'side' | 'floating' | null>(null)
   const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === panelScope), [panelTabs.tabs, panelScope])
   const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[panelScope])
   const goalsTab = pageTabs.find(tab => tab.kind === 'bossGoals')
@@ -7426,7 +7426,7 @@ function DesktopWorkspace() {
   }
 
   const sideTerminal = sideTerminalScopes.has(pageScope) && !selectedTerminalId &&
-    (remoteSelected ? remoteDockVisible : !standaloneDock && !!frames.size)
+    (remoteSelected ? remoteDockSurface === 'side' : !standaloneDock && !!frames.size)
   const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !githubPageOpen && !projectFile
   const terminalHeaderKeys = useTerminalHeaderKeys()
   const dockEscape = terminalEscapeGroup(terminals, visibleIds, terminalEscapeArm)
@@ -7739,12 +7739,19 @@ function DesktopWorkspace() {
     }
   }, [layoutOwner, loadedPanel, terminalStorage, pageTabs, selectedTab?.id, mode, maximized, terminalDragRevision])
 
+  const remoteTabId = remoteSelected && activeTab?.kind === 'terminal' ? activeTab.id : null
   const syncRemoteTabs = useCallback((rows: TerminalTab[], selected: string | null, reveal = false) => {
     const requested = (reveal || terminalRequest.current === pageScope) && !!selected
-    if (requested) setPanelModes(current => current[pageScope] === undefined ? current : {...current, [pageScope]: undefined})
+    const dockable = selected && rows.some(row => row.members.includes(selected))
+    // Removing an oversized group must not activate the neighboring terminal over it.
+    const removed = remoteTabId && !rows.some(row => row.members.includes(remoteTabId))
+    if (requested || (removed && selected && !dockable)) {
+      const next = dockable ? undefined : null
+      setPanelModes(current => current[pageScope] === next ? current : {...current, [pageScope]: next})
+    }
     if (requested) terminalRequest.current = null
     setPanelTabs(current => syncTerminalTabs(current, pageScope, rows, requested ? selected : null))
-  }, [pageScope])
+  }, [pageScope, remoteTabId])
   useEffect(() => {
     if (remoteSelected || !sideTerminalScopes.has(pageScope) || !selectedTaskId || !gitCwd) return
     // Wait for the ownership pass to replace the old pane IDs before syncing tabs.
@@ -7761,9 +7768,8 @@ function DesktopWorkspace() {
 
   // Closing a browser or review can reveal a different shell than the last focused one.
   useEffect(() => {
-    if (activeTab?.kind !== 'terminal') return
-    if (remoteSelected) remoteTerminal.current?.({ type: 'select', id: activeTab.id })
-    else if (selectedTaskId && taskPanelTerminals.tabs.has(activeTab.id)) {
+    if (remoteSelected || activeTab?.kind !== 'terminal') return
+    if (selectedTaskId && taskPanelTerminals.tabs.has(activeTab.id)) {
       setTerminalByTask(current => current[selectedTaskId] === activeTab.id ? current :
         {...current,[selectedTaskId]:activeTab.id})
       setTerminalPanelVisible(true)
@@ -8229,7 +8235,7 @@ function DesktopWorkspace() {
     const remote = !!remoteSelected && !selectedTerminalId
     const pane = remote ? remoteTerminalFocused.current :
       focusedTerminalId && frames.has(focusedTerminalId) ? focusedTerminalId : null
-    const floating = remote ? remoteDockVisible && !sideTerminalScopes.has(pageScope)
+    const floating = remote ? remoteDockSurface === 'floating'
       : !selectedTerminalId && !!surface && terminalIsVisible(surface) && !showSideTerminal
     const target = workspaceCloseTarget({
       blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen ||
@@ -9366,7 +9372,7 @@ function DesktopWorkspace() {
         maximum: sideWidthLimit,
         remoteTerminalSide: !!remoteSelected && sideTerminalScopes.has(pageScope),
         hideSideTerminal: () => setMode(null),
-        activeRemoteTerminal: remoteSelected && activeTab?.kind === 'terminal' ? activeTab.id : null,
+        activeRemoteTerminal: remoteTabId,
         syncRemoteTabs,
         remoteCommandId: taskToastVisible && taskToast.remotePage ? taskToast.runId : undefined,
         remoteCommandFinished: (id, command, code, preview) => {
@@ -9380,7 +9386,7 @@ function DesktopWorkspace() {
         },
         showSideTerminal,
         terminalWidth,
-        setRemoteDockVisible,
+        setRemoteDockSurface,
         openEditor: loadedPanelScope === selectionScope ? editorLayout.open : undefined,
         setWidth: editorLayout.resize,
       }}>

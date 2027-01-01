@@ -1,7 +1,7 @@
 import { terminalCloseTarget } from './terminal-dock-shortcuts'
 import { useTerminalHeaderKeys } from './use-terminal-header-keys'
 import { terminalEscapeGroup } from '../terminal/escape'
-import { confirmedClosingPanes, terminalRows } from './terminal-sidebar'
+import { confirmedClosingPanes } from './terminal-sidebar'
 import { SurfaceStrip } from './surface-chooser'
 import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-panel'
 import dockStyles from './remote-terminal-dock.style'
@@ -11,7 +11,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { forgetRemoteDock, rememberRemoteDock, type RemoteTerminalLocation } from './remote-terminal-move'
 import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteWorkspace } from './remote-workspace-mount'
-import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
+import { remoteSplitLimit, type RemoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import type { TerminalActions } from './terminal-checkout'
 import { isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { TerminalView } from './terminal-view.macos'
@@ -21,7 +21,7 @@ import { TerminalPaneMenu } from './terminal-pane-menu'
 import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote-terminal-close'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHistory } from './terminal-history.macos'
-import { paneFrames, paneGroup, paneIds, paneLimit, removePane, taskPaneLimit } from './terminal-panes'
+import { paneFrames, paneGroup, paneIds, removePane, taskPaneLimit } from './terminal-panes'
 import { applyTerminalShellEvent, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import styles from './desktop-home.style'
 
@@ -214,31 +214,33 @@ export function RemoteTerminalDock({
   const { state } = dock
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
   const layout = useContext(DesktopSidePanelLayout)
-  const side = layout?.remoteTerminalSide && !zoom
+  const group = paneGroup([...groups], selected)
+  const ids = paneIds(group)
+  const large = ids.length > taskPaneLimit
+  const expanded = large || !!zoom
+  const side = layout?.remoteTerminalSide && !expanded
   const restoredTab = layout?.activeRemoteTerminal
   useEffect(() => {
-    if (restoredTab && state.panes.some(item => item.id === restoredTab && !item.closing) &&
-        (!state.visible || state.selected !== restoredTab)) dock.select(restoredTab)
+    if (restoredTab) dock.restoreTab(restoredTab)
   }, [dock, restoredTab])
   const syncTabs = layout?.remoteTerminalSide ? layout.syncRemoteTabs : undefined
   function reportTabs(reveal = false) {
     if (!syncTabs) return
-    const rows = terminalRows(state.panes, state.groups).map(({ anchor, members }) => ({
-      id: anchor.id, label: anchor.title,
-      commandIcon: anchor.command?.icon ?? anchor.commandIcon, members: members.map(item => item.id),
-    }))
-    syncTabs(rows, state.visible ? state.selected : null, reveal)
+    syncTabs(dock.panelTabs(), state.visible ? state.selected : null, reveal)
   }
-  useLayoutEffect(() => reportTabs(), [syncTabs, state, panes, groups, selected, visible])
-  const reportVisible = layout?.setRemoteDockVisible
+  const previousLarge = useRef<RemoteDock | null>(null)
   useLayoutEffect(() => {
-    reportVisible?.(visible && (!zoom || !layout?.remoteTerminalSide))
-    return () => reportVisible?.(false)
-  }, [reportVisible, visible, zoom, layout?.remoteTerminalSide])
+    // Closing a fourth pane or moving one out returns the surviving split to the strip.
+    reportTabs(previousLarge.current === dock && visible && !large)
+    previousLarge.current = visible && large ? dock : null
+  }, [syncTabs, dock, panes, groups, selected, visible, large])
+  const reportSurface = layout?.setRemoteDockSurface
+  useLayoutEffect(() => {
+    reportSurface?.(visible ? side ? 'side' : 'floating' : null)
+    return () => reportSurface?.(null)
+  }, [reportSurface, visible, side])
   const [closing, setClosing] = useState<string[] | null>(null)
   const [armed, setArmed] = useState({ id: '', deadline: 0 })
-  const group = paneGroup([...groups], selected)
-  const ids = paneIds(group)
   const terminalHeaderKeys = useTerminalHeaderKeys()
   const dockEscape = terminalEscapeGroup(panes, ids, armed)
   const frames = paneFrames(zoom || group)
@@ -265,7 +267,7 @@ export function RemoteTerminalDock({
     if (!git.current() || closing) return
     if (typeof action === 'object') {
       if (!state.panes.some(item => item.id === action.id && !item.closing)) return
-      if (action.type === 'select') dock.select(action.id)
+      if (action.type === 'select') dock.restoreTab(action.id)
       else requestPaneClose(action.type === 'closeGroup'
         ? paneIds(paneGroup(state.groups, action.id))
         : [action.id])
@@ -349,13 +351,13 @@ export function RemoteTerminalDock({
       <div
         className={
           !visible || (side && !layout?.showSideTerminal) ? styles.hiddenTerminalSurface
-            : side ? styles.sideTerminal : zoom ? dockStyles.expanded : styles.paneDock
+            : side ? styles.sideTerminal : expanded ? dockStyles.expanded : styles.paneDock
         }
         data-panel-width={side || undefined}
-        style={side ? { width: layout?.terminalWidth } : split ? { height: cardHeight } : undefined}
+        style={side ? { width: layout?.terminalWidth } : split && !expanded ? { height: cardHeight } : undefined}
       >
         {side && <SurfaceStrip />}
-        <div className={side || split || zoom ? styles.paneGroup : styles.paneDock} style={split && !side ? { height: cardHeight } : undefined}>
+        <div className={side || split || zoom ? styles.paneGroup : styles.paneDock} style={split && !side && !expanded ? { height: cardHeight } : undefined}>
         {panes.map((item, index) => {
           const { id } = item
           const pane = state.panes[index]!
@@ -406,7 +408,7 @@ export function RemoteTerminalDock({
                     actions={
                       <TerminalPaneMenu
                         grouped={ids.length > 1}
-                        full={ids.length >= (zoom === id ? paneLimit : taskPaneLimit)}
+                        full={ids.length >= remoteSplitLimit(zoom === id, ids.length)}
                         maximized={zoom === id}
                         standalone={false}
                         split={(down) => dock.open(id, down)}
