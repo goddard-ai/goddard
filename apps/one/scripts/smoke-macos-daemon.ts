@@ -116,12 +116,13 @@ const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
 const automationsOnly = process.argv[2] === '--automations-only'
 const archiveOnly = process.argv[2] === '--archive-only'
 const integrationsOnly = process.argv[2] === '--integrations-only'
+const sshOnly = process.argv[2] === '--ssh-only'
 const gitOnly = process.argv[2] === '--git-only'
 const recoveryOnly = process.argv[2] === '--recovery-only'
 const promptOnly = recoveryOnly || process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
-const focused = automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const focused = sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -3745,6 +3746,81 @@ async function checkSshPrompts(directory: string, reconnect: () => Promise<WakuC
   )
 }
 
+async function checkSshSuite(local: WakuClient, task: AgentSession, project: Project) {
+  for (const release of ['missing', 'valid', 'bad-checksum'] as const)
+    await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
+      client = await checkSshCommitDisconnect(client, directory, reconnect, task.id, project.id)
+      await checkNestedProject(client, join(directory, 'nested-review'), false)
+      const repository = join(directory, 'git-review')
+      const worktree = join(directory, 'git-review-worktree')
+      await createRepository(repository)
+      git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
+      await checkWorktreeCommit(client, repository, {
+        client, cwd: worktree, base: 'main', task: null, checkout: worktree,
+        current: () => client.connected,
+      })
+
+      const rewindBranch = 'smoke-rewind'
+      const rewindCheckout = join(directory, 'rewind-worktree')
+      git(repository, 'worktree', 'add', '-b', rewindBranch, rewindCheckout, 'main')
+      const rewindProject = { ...project, id: crypto.randomUUID(), path: repository }
+      const { task: prepared } = prepareNewTask(newTask(rewindProject.id), 'Rewind over SSH')
+      const rewindTask: AgentSession = {
+        ...prepared,
+        status: 'idle',
+        messages: [...prepared.messages, {
+          id: crypto.randomUUID(),
+          turn_id: prepared.turns[0]!.id,
+          role: 'assistant',
+          content: searchFixture,
+          created_at: project.created_at + 1,
+          streaming: false,
+        }],
+        turns: prepared.turns.map((turn) => ({ ...turn, status: 'completed' })),
+        workspace: {
+          kind: 'worktree', path: rewindCheckout, name: rewindBranch,
+          branch: rewindBranch, baseBranch: 'main',
+        },
+      }
+      const seeded = await client.request({
+        type: 'saveTaskState', projects: [rewindProject], sessions: [rewindTask],
+        liveSessionIds: [rewindTask.id], sessionTails: [],
+      })
+      if (seeded.type !== 'taskStateSaved')
+        throw new Error('Could not seed the SSH rewind task.')
+      await checkSavedSshCommand(local, client, rewindTask.id, rewindCheckout)
+      console.log('Saved desktop command ran in the SSH worktree without changing remote settings.')
+      const siblingHead = git(worktree, 'rev-parse', 'HEAD')
+      await checkRetainedSearch(client, rewindTask)
+      await checkRewind(client, rewindTask, rewindCheckout)
+      const afterRewind = await client.request({
+        type: 'findTranscript',
+        request: { sessionId: rewindTask.id, query: searchPhrase },
+      })
+      if (afterRewind.type !== 'transcriptFind' || !afterRewind.result.complete ||
+          !afterRewind.result.indexComplete || afterRewind.result.matches.length)
+        throw new Error('SSH search did not confirm removal of the rewound reply.')
+      if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
+        throw new Error('SSH rewind changed the sibling worktree.')
+
+      const verifyForkAndRewind = await checkResponseFork(client, rewindProject, directory, git, reconnect)
+      const verifyRecovery = await verifyForkAndRewind(await reconnect())
+      const recovered = await reconnect()
+      await verifyRecovery(recovered)
+      await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
+      await checkTerminal(await reconnect(), directory, reconnect)
+      await checkTerminalExit(await reconnect(), directory, reconnect)
+      await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
+      const attentionDirectory = join(directory, 'attention')
+      await mkdir(attentionDirectory)
+      const attentionCheckout = join(attentionDirectory, 'project')
+      await createRepository(attentionCheckout)
+      await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect, openSibling)
+      await checkSshPrompts(directory, reconnect)
+    })
+  console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
+}
+
 async function runSmoke() {
   const repository = join(data, 'repository')
   await createRepository(repository)
@@ -3756,6 +3832,20 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (sshOnly) {
+    const { task } = prepareNewTask(newTask(project.id), 'SSH smoke fixture')
+    task.status = 'idle'
+    task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+    const daemon = makeDaemon()
+    const local = await connect(daemon)
+    try {
+      await checkSshSuite(local, task, project)
+    } finally {
+      local.disconnect()
+      await daemon.stop()
+    }
+    return
   }
   if (automationsOnly || !focused) {
     const home = join(data, 'automations-home')
@@ -4134,80 +4224,7 @@ async function runSmoke() {
   restoredQueue.setClient(null)
   const { address } = await restarted.start()
   await checkDirectRemote(address, task, project)
-  if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
-    for (const release of ['missing', 'valid', 'bad-checksum'] as const)
-      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
-        client = await checkSshCommitDisconnect(client, directory, reconnect, task.id, project.id)
-        await checkNestedProject(client, join(directory, 'nested-review'), false)
-        const repository = join(directory, 'git-review')
-        const worktree = join(directory, 'git-review-worktree')
-        await createRepository(repository)
-        git(repository, 'worktree', 'add', '-b', 'smoke-worktree', worktree)
-        await checkWorktreeCommit(client, repository, {
-          client, cwd: worktree, base: 'main', task: null, checkout: worktree,
-          current: () => client.connected,
-        })
-
-        const rewindBranch = 'smoke-rewind'
-        const rewindCheckout = join(directory, 'rewind-worktree')
-        git(repository, 'worktree', 'add', '-b', rewindBranch, rewindCheckout, 'main')
-        const rewindProject = { ...project, id: crypto.randomUUID(), path: repository }
-        const { task: prepared } = prepareNewTask(newTask(rewindProject.id), 'Rewind over SSH')
-        const rewindTask: AgentSession = {
-          ...prepared,
-          status: 'idle',
-          messages: [...prepared.messages, {
-            id: crypto.randomUUID(),
-            turn_id: prepared.turns[0]!.id,
-            role: 'assistant',
-            content: searchFixture,
-            created_at: project.created_at + 1,
-            streaming: false,
-          }],
-          turns: prepared.turns.map((turn) => ({ ...turn, status: 'completed' })),
-          workspace: {
-            kind: 'worktree', path: rewindCheckout, name: rewindBranch,
-            branch: rewindBranch, baseBranch: 'main',
-          },
-        }
-        const seeded = await client.request({
-          type: 'saveTaskState', projects: [rewindProject], sessions: [rewindTask],
-          liveSessionIds: [rewindTask.id], sessionTails: [],
-        })
-        if (seeded.type !== 'taskStateSaved')
-          throw new Error('Could not seed the SSH rewind task.')
-        await checkSavedSshCommand(second, client, rewindTask.id, rewindCheckout)
-        console.log('Saved desktop command ran in the SSH worktree without changing remote settings.')
-        const siblingHead = git(worktree, 'rev-parse', 'HEAD')
-        await checkRetainedSearch(client, rewindTask)
-        await checkRewind(client, rewindTask, rewindCheckout)
-        const afterRewind = await client.request({
-          type: 'findTranscript',
-          request: { sessionId: rewindTask.id, query: searchPhrase },
-        })
-        if (afterRewind.type !== 'transcriptFind' || !afterRewind.result.complete ||
-            !afterRewind.result.indexComplete || afterRewind.result.matches.length)
-          throw new Error('SSH search did not confirm removal of the rewound reply.')
-        if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
-          throw new Error('SSH rewind changed the sibling worktree.')
-
-        const verifyForkAndRewind = await checkResponseFork(client, rewindProject, directory, git, reconnect)
-        const verifyRecovery = await verifyForkAndRewind(await reconnect())
-        const recovered = await reconnect()
-        await verifyRecovery(recovered)
-        await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
-        await checkTerminal(await reconnect(), directory, reconnect)
-        await checkTerminalExit(await reconnect(), directory, reconnect)
-        await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
-        const attentionDirectory = join(directory, 'attention')
-        await mkdir(attentionDirectory)
-        const attentionCheckout = join(attentionDirectory, 'project')
-        await createRepository(attentionCheckout)
-        await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect, openSibling)
-        await checkSshPrompts(directory, reconnect)
-      })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
-  }
+  if (process.env.GODDARD_ONE_SMOKE_SSH === '1') await checkSshSuite(second, task, project)
   await checkPagedHistory(second)
   await checkNestedProject(second, join(data, 'nested-review'), true)
   await checkFirstCommit(second)
