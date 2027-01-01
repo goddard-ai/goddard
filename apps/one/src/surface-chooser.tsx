@@ -5,6 +5,7 @@ import { commandIcons } from './command-icons'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
 import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
+import type { TaskReviews } from './git-reviewed-patch'
 import type { GitFileTarget } from './git-file-content'
 import { pinnedBossTab, type PanelTab, type SavedReviewSource } from './panel-tabs'
 import {
@@ -38,6 +39,7 @@ const paths = {
 }
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
+  commitReviews: TaskReviews | null
   editorScope?: FileEditorScope
   active: string | undefined
   rememberSource: (id: string, source: SavedReviewSource) => void

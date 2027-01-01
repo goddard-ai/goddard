@@ -1,0 +1,1 @@
+- The One preview checks for edits made since review even after switching from Review to Git or opening the commit dialog from another tab.

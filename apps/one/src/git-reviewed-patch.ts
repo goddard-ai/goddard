@@ -16,8 +16,45 @@ type ReviewOwner = {
 }
 type PanelReviews = { current: readonly ReviewedPatch[] }
 
-// Right-panel Review and the commit dialog are siblings. Register only the
-// mounted owner, including when the optional Git panel is disabled.
+// Review and Git unmount each other. Keep the inspected patches with their
+// open tabs, but never persist them or reuse them across checkout changes.
+export type TaskReviews = {
+  scope: string
+  revision: string
+  client: WakuClient
+  key: string
+  reviews: PanelReviews
+}
+
+export function taskCommitReviews(
+  previous: TaskReviews | undefined,
+  scope: string,
+  revision: string,
+  owner: ReviewOwner,
+): TaskReviews {
+  const key = reviewKey(owner)
+  if (previous?.scope === scope && previous.revision === revision &&
+      previous.client === owner.client && previous.key === key) return previous
+  return { scope, revision, client: owner.client, key, reviews: { current: [] } }
+}
+
+export function matchingCommitReviews(saved: TaskReviews | null | undefined, owner: ReviewOwner) {
+  return saved?.client === owner.client && saved.key === reviewKey(owner) ? saved.reviews : undefined
+}
+
+export function pruneTaskReviews(
+  saved: Map<string, TaskReviews>,
+  tabs: readonly { scope: string; kind: string }[],
+) {
+  if (!saved.size) return
+  const live = new Set<string>()
+  for (const tab of tabs)
+    if (tab.kind === 'git' || tab.kind === 'review') live.add(tab.scope)
+  for (const scope of saved.keys()) if (!live.has(scope)) saved.delete(scope)
+}
+
+// Register only the selected task for the sibling commit dialog, including
+// when the optional Git panel is disabled.
 const panels = new WeakMap<WakuClient, Map<string, PanelReviews>>()
 
 function reviewKey({ checkout, task }: ReviewOwner) {

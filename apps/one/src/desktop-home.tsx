@@ -300,6 +300,7 @@ import {
   type TranscriptSelection,
 } from './transcript-annotation'
 import { GitPanel } from './git-panel'
+import { pruneTaskReviews, registerCommitReviews, taskCommitReviews, type TaskReviews } from './git-reviewed-patch'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
 import { PastedTextPanel, type OpenPastedTextPanel } from './pasted-text-attachment'
@@ -7570,6 +7571,26 @@ function DesktopWorkspace() {
       setPanelTabs(state => syncPlanTab(state, panelScope, planPath, planReady))
   }, [panelScope, panelTask?.id, planPath, planReady])
   const panelCwd = remoteSelected ? paletteRemoteTarget?.cwd : gitCwd
+  const [savedReviews] = useState(() => new Map<string, TaskReviews>())
+  const reviewCheckout = panelCwd && !selectedTerminalId && panelTask &&
+    pageTabs.some(tab => tab.kind === 'git' || tab.kind === 'review')
+    ? JSON.stringify([remoteSelected ? paletteRemoteTarget?.daemon : daemonIdentity, panelCwd]) : null
+  const reviewRevision = reviewCheckout && paletteTaskCheckout(
+    panelTask as AgentSession, remoteSelected ? paletteRemoteTarget?.projectPath ?? null : taskProjectPath ?? null,
+  )
+  const reviews = useMemo(() => {
+    if (!reviewCheckout || !reviewRevision || !panelClient || !panelTask) return null
+    return taskCommitReviews(savedReviews.get(panelScope), panelScope, reviewRevision,
+      { client: panelClient, checkout: reviewCheckout, task: panelTask })
+  }, [panelScope, panelClient, reviewCheckout, reviewRevision])
+  useLayoutEffect(() => pruneTaskReviews(savedReviews, panelTabs.tabs), [panelTabs.tabs])
+  useLayoutEffect(() => {
+    if (!reviews || !reviewCheckout || !panelTask) return
+    savedReviews.set(panelScope, reviews)
+    return registerCommitReviews({
+      client: reviews.client, checkout: reviewCheckout, task: panelTask,
+    }, reviews.reviews)
+  }, [reviews, panelScope, reviewCheckout])
   const panelStorageScope = remoteSelected ? paletteRemoteScope : selectionScope
   const panelTaskId = !selectedTerminalId && panelTask && panelTaskEligible(panelTask) &&
     (remoteSelected ? remoteRow?.target.identity === panelIdentity : !draftTask)
@@ -9863,6 +9884,7 @@ function DesktopWorkspace() {
       }}>
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
+        commitReviews: reviews,
         editorScope: bossWorkspace?.editor ?? (panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
           taskId: panelTask.id,
           privateTask: !!panelTask.incognito,

@@ -32,6 +32,7 @@ import { preparePanelCommit, resumePanelCommitReview } from './git-dialog-action
 import { unconfirmedPickerTarget, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import {
   finishCommitReviews,
+  matchingCommitReviews,
   rememberCommitReview,
   registerCommitReviews,
   type ReviewedPatch,
@@ -509,13 +510,14 @@ function ReadyGitPanel({
     }
     setFileTarget(target)
   }
+  const sharedReviews = matchingCommitReviews(surfaces?.commitReviews, { client, checkout, task })
   const commitReviews = useMemo<{ current: readonly ReviewedPatch[] }>(
-    () => terminal?.draft.reviews ?? { current: [] },
-    [client, checkout, surfaceId, task?.incognito, terminal?.draft],
+    () => sharedReviews ?? terminal?.draft.reviews ?? { current: [] },
+    [sharedReviews, client, checkout, surfaceId, task?.incognito, terminal?.draft],
   )
   useLayoutEffect(
-    () => registerCommitReviews({ client, checkout, task }, commitReviews),
-    [commitReviews],
+    () => sharedReviews ? undefined : registerCommitReviews({ client, checkout, task }, commitReviews),
+    [commitReviews, sharedReviews],
   )
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
     commitReviews.current = rememberCommitReview(commitReviews.current, reviewed)

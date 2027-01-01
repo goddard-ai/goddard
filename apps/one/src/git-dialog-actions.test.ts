@@ -1,7 +1,14 @@
 import { createTerminalGitDraft } from './terminal-git'
 import { watchCommitReview } from './git-commit-visit'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
-import { mountedCommitReviews, registerCommitReviews } from './git-reviewed-patch'
+import {
+  matchingCommitReviews,
+  mountedCommitReviews,
+  pruneTaskReviews,
+  rememberCommitReview,
+  registerCommitReviews,
+  taskCommitReviews,
+} from './git-reviewed-patch'
 import { actionJournal } from './action-journal'
 import { suggestions } from './suggestion-settings'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
@@ -1039,6 +1046,63 @@ test('dialog refreshes task views after push, commit and a lost reply but skips 
 function panelPatch(source: 'staged' | 'unstaged' | 'uncommitted', patch = '-old\n+one\n') {
   return { data: { source, patch, numstat: '1\t1\tworking', completeContext: true } }
 }
+
+test('switching from Review to Git retains the patch guard for the panel and commit dialog', async () => {
+  const f = fixture()
+  const context = f.context
+  context.task.id = 'task'
+  const first = taskCommitReviews(undefined, 'local:task', 'topic', context)
+  first.reviews.current = [panelPatch('staged', '-old\n+two\n')]
+  const saved = new Map([[first.scope, first]])
+  pruneTaskReviews(saved, [{ scope: first.scope, kind: 'git' }])
+  const next = taskCommitReviews(saved.get(first.scope), first.scope, 'topic', context)
+  const reviews = matchingCommitReviews(next, context)!
+  expect(reviews).toBe(first.reviews)
+  const close = registerCommitReviews(context, reviews)
+  try {
+    const review = await loadCommitReview(context)
+    await expect(
+      preparePanelCommit(context, review, reviews.current, false, 'subject', () => {}),
+    ).rejects.toThrow('since review')
+    await expect(
+      runCommitAction(context, review, 'both', 'subject', false, f.storage),
+    ).rejects.toThrow('since review')
+    expect(f.calls.some(op => ['generateCommitMessage', 'commit', 'push'].includes(op.type))).toBe(false)
+    expect(f.values.size).toBe(0)
+
+    reviews.current = rememberCommitReview(reviews.current, panelPatch('staged'))
+    await runCommitAction(context, review, 'commit', 'subject', false, f.storage)
+    expect(f.calls.filter(op => op.type === 'commit')).toHaveLength(1)
+    expect(first.reviews.current).toEqual([])
+  } finally {
+    close()
+  }
+})
+
+test('parked patches belong only to live review tabs on the original client and checkout', () => {
+  const { context } = fixture()
+  context.task.id = 'task'
+  const first = taskCommitReviews(undefined, 'local', 'topic', context)
+  first.reviews.current = [panelPatch('staged')]
+  for (const other of [
+    { ...context, client: fixture().context.client },
+    { ...context, checkout: '/other' },
+    { ...context, task: { ...context.task, id: 'other' } },
+    { ...context, task: { ...context.task, incognito: false } },
+  ]) {
+    expect(matchingCommitReviews(first, other)).toBeUndefined()
+    expect(taskCommitReviews(first, 'local', 'topic', other).reviews.current).toEqual([])
+  }
+  expect(taskCommitReviews(first, 'local', 'rebased', context).reviews.current).toEqual([])
+  const remote = taskCommitReviews(first, 'remote', 'topic', context)
+  expect(remote.reviews.current).toEqual([])
+  const saved = new Map([[first.scope, first], [remote.scope, remote]])
+  pruneTaskReviews(saved, [{ scope: first.scope, kind: 'review' }, { scope: remote.scope, kind: 'files' }])
+  expect(saved.get(first.scope)).toBe(first)
+  expect(saved.has(remote.scope)).toBe(false)
+  pruneTaskReviews(saved, [])
+  expect(saved.size).toBe(0)
+})
 
 test('the commit dialog rejects edits made after panel review but before opening the dialog', async () => {
   for (const action of ['generate', 'commit', 'both'] as const) {
