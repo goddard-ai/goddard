@@ -1,0 +1,1 @@
+- The One macOS preview continues processing task completions while its window is inactive and waits for fresh task data after reconnecting.

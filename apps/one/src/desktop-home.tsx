@@ -213,6 +213,7 @@ import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
+import { createDesktopDaemonState } from './desktop-daemon-state'
 import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
@@ -450,7 +451,6 @@ import '../app/global.css'
 import '../app/theme-palettes.css'
 
 type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
-type ConnectionPhase = 'unconfigured' | 'connecting' | 'connected' | 'disconnected' | 'error'
 
 const daemonConfig = externalDaemonConfig(ProcessInfo.processInfo.environment)
 const daemonIdentity = daemonConfig.kind === 'external' ? daemonConfig.address : 'local'
@@ -731,14 +731,14 @@ function DesktopWorkspace() {
     [],
   )
   const [retryCount, setRetryCount] = useState(0)
-  const [phase, setPhase] = useState<ConnectionPhase>(
-    daemonConfig.kind === 'invalid' ? 'error' : 'connecting',
-  )
-  const [taskState, setTaskState] = useState<TaskState | null>(null)
+  const [daemon] = useState(() => createDesktopDaemonState(
+    daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
+  ))
+  const { phase, error, connectedClient, taskState, catalogCurrent } = useSnapshot(daemon.state)
+  const { setStatus, setConnectedClient, setTaskState, publishCatalog } = daemon
   const [focusedProjectId, setFocusedProjectId] = useState<string | null>(null)
   const focusedProject =
     taskState?.projects.find((project) => project.id === focusedProjectId) ?? null
-  const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const [dictation] = useState(() => createComposerDictation(dictationMicrophone))
   useEffect(() => {
     dictation.setInputDevice(desktopPreferences.voiceInputDeviceUid)
@@ -1370,9 +1370,6 @@ function DesktopWorkspace() {
     }>(),
   )
   const [uncertainTaskIds, setUncertainTaskIds] = useState<Set<string>>(() => new Set())
-  const [error, setError] = useState<string | null>(
-    daemonConfig.kind === 'invalid' ? daemonConfig.message : null,
-  )
   const [workspaceError, setWorkspaceError] = useState<string | null>(null)
   const positions = useRef(new Map<string, TranscriptPosition>())
   const positionScope = useRef<string | null>(null)
@@ -1607,11 +1604,11 @@ function DesktopWorkspace() {
   }, [remoteWorkspace])
 
   useEffect(() => {
-    if (connectedClient && taskState) {
+    if (connectedClient && catalogCurrent && taskState) {
       checkpoints.observe(taskState.sessions)
       followUps$.scan(taskState.sessions)
     }
-  }, [connectedClient, taskState, followUps$, checkpoints])
+  }, [connectedClient, catalogCurrent, taskState, followUps$, checkpoints])
 
   useEffect(() => {
     if (!connectedClient) return
@@ -1625,7 +1622,7 @@ function DesktopWorkspace() {
   }, [connectedClient, taskNotifications])
 
   useEffect(() => {
-    if (connectedClient && taskState)
+    if (connectedClient && catalogCurrent && taskState)
       taskNotifications.observe(
         taskState.sessions,
         taskState.projects,
@@ -1635,6 +1632,7 @@ function DesktopWorkspace() {
       )
   }, [
     connectedClient,
+    catalogCurrent,
     taskState,
     taskNotifications,
     selectedTaskId,
@@ -1711,10 +1709,7 @@ function DesktopWorkspace() {
   }, [connectedClient, taskState, unseen$])
 
   useEffect(() => {
-    if (daemonConfig.kind === 'invalid') {
-      setPhase('error')
-      return
-    }
+    if (daemonConfig.kind === 'invalid') return
     let active = true
     let latestRefresh = 0
     let connection: ReturnType<typeof createDaemonConnection> | undefined
@@ -1738,12 +1733,10 @@ function DesktopWorkspace() {
       refreshWorkspace.current = null
       setConnectedClient(null)
       if (recoveryAttempts >= 5) {
-        setPhase('error')
-        setError('The daemon could not be restarted.')
+        setStatus('error', 'The daemon could not be restarted.')
         return
       }
-      setPhase('disconnected')
-      setError('The daemon stopped. Reconnecting…')
+      setStatus('disconnected', 'The daemon stopped. Reconnecting…')
       const delay = Math.min(500 * 2 ** recoveryAttempts++, 8000)
       recoveryTimer = setTimeout(() => {
         recoveryTimer = undefined
@@ -1756,8 +1749,7 @@ function DesktopWorkspace() {
         : undefined
     setTaskState(null)
     setWorkspaceError(null)
-    setPhase('connecting')
-    setError(null)
+    setStatus('connecting', null)
     const connect = async () => {
       const generation = ++connectionGeneration
       const current = () => active && generation === connectionGeneration
@@ -1781,6 +1773,7 @@ function DesktopWorkspace() {
         let refreshPending = false
         let fresh = true
         const refresh = async () => {
+          if (!current() || daemon.state.connectedClient !== client) return
           if (refreshing) {
             refreshPending = true
             return
@@ -1807,9 +1800,9 @@ function DesktopWorkspace() {
                 )
                 const journal = fresh ? await recoveryJournal : null
                 if (current() && requestNumber === latestRefresh) {
+                  if (!publishCatalog(client, next)) return
                   const firstCatalog = fresh
                   fresh = false
-                  setTaskState(next)
                   setWorkspaceError(null)
                   lostRuntimeRecovery.observe(
                     client,
@@ -1845,8 +1838,7 @@ function DesktopWorkspace() {
         connection = createDaemonConnection(client, {
           onStatus: (status, message) => {
             if (current()) {
-              setPhase(status)
-              setError(message)
+              setStatus(status, message)
             }
           },
           onConnected: () => {
@@ -1865,8 +1857,7 @@ function DesktopWorkspace() {
               }
             })().catch(() => {
               if (current()) {
-                setPhase('error')
-                setError('Could not apply daemon exposure settings.')
+                setStatus('error', 'Could not apply daemon exposure settings.')
               }
             })
           },
@@ -1886,8 +1877,7 @@ function DesktopWorkspace() {
         if (!current()) return
         if (managed && recoveryAttempts > 0) scheduleRecovery()
         else {
-          setPhase('error')
-          setError(cause instanceof Error ? cause.message : 'Could not start the daemon.')
+          setStatus('error', cause instanceof Error ? cause.message : 'Could not start the daemon.')
         }
       }
     }
@@ -1904,7 +1894,7 @@ function DesktopWorkspace() {
       connection?.stop()
       void managed?.stop().catch(() => {})
     }
-  }, [retryCount])
+  }, [retryCount, daemon, setStatus, setConnectedClient, setTaskState, publishCatalog])
 
   useEffect(() => {
     if (searchLanding && selectedTaskId !== searchLanding.taskId) setSearchLanding(null)
