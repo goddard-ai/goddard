@@ -1,0 +1,1 @@
+- Keep earlier typing in the One desktop undo history when editing a pasted text chip or removing one of several chips.

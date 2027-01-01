@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { replaceInlinePaste } from './composer-inline-pastes'
 import { createComposerSession, type ComposerFieldProps } from './composer-session'
 import type { ComposerEditorEvent } from './composer-editor'
 import type { ComposerSelection } from './composer-edit-history'
@@ -60,6 +61,9 @@ async function fixture() {
         },
         insertPaste(version, start, end, text, pastes) {
           events.push(JSON.stringify({ version, start, end, text, pastes }))
+        },
+        replacePaste(version, revision, text, nextRevision, label) {
+          events.push(JSON.stringify({ version, revision, text, nextRevision, label }))
         },
         finishCut(version, start, end) {
           events.push(`cut-${version}-${start}-${end}`)
@@ -275,5 +279,62 @@ test('native paste classifies only an accepted fold and leaves the final-chip ha
   receive({ kind: 'changed', version: 4, draft })
   expect(events).toHaveLength(3)
   expect(loads).toHaveLength(1)
+  editor.detach()
+})
+
+test('editing a chip classifies only its accepted replacement without reloading the draft', async () => {
+  const { editor, props, receive, events, loads } = await fixture()
+  props.editPaste = () => {}
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  const source = { revision: 'one', text: 'logs' }
+  const edit = replaceInlinePaste(initial.text, initial.pastes, source, 'a\nb')!
+  const revision = edit.pastes[0]!.revision
+  expect(editor.replacePaste(source, edit)).toBe(true)
+  expect(events).toHaveLength(2)
+  expect(JSON.parse(events[1]!)).toEqual({
+    version: 1,
+    revision: 'one',
+    text: 'a\nb',
+    nextRevision: revision,
+    label: 'Pasted text (2 lines)',
+  })
+  receive({
+    kind: 'changed',
+    version: 2,
+    draft: {
+      text: edit.value,
+      pastes: edit.pastes,
+      start: edit.cursor,
+      end: edit.cursor,
+    },
+  })
+  expect(events[2]).toBe('classify-' + revision)
+  expect(loads).toHaveLength(1)
+  const remove = replaceInlinePaste(edit.value, edit.pastes, { revision, text: 'a\nb' }, ' ')!
+  expect(editor.replacePaste({ revision, text: 'a\nb' }, remove)).toBe(false)
+  expect(editor.replacePaste(source, edit)).toBe(true)
+  expect(events).toHaveLength(3)
+  editor.detach()
+})
+
+test('deleting one of two chips targets only that revision and ignores a replaced draft', async () => {
+  const { editor, props, receive, events } = await fixture()
+  props.editPaste = () => {}
+  const draft = {
+    ...initial,
+    text: '😀logs!info',
+    pastes: [...initial.pastes, { start: 7, end: 11, revision: 'two' }],
+  }
+  props.change(draft.text, draft.pastes)
+  receive({ kind: 'loaded', version: 1, draft })
+  editor.attach({} as HTMLDivElement)
+  const source = { revision: 'one', text: 'logs' }
+  const edit = replaceInlinePaste(draft.text, draft.pastes, source, '')!
+  expect(editor.replacePaste(source, edit)).toBe(true)
+  expect(JSON.parse(events[1]!)).toEqual({ version: 1, revision: 'one', text: '' })
+  props.change(initial.text, initial.pastes)
+  expect(editor.replacePaste(source, edit)).toBe(true)
+  expect(events).toHaveLength(2)
   editor.detach()
 })

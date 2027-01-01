@@ -1261,7 +1261,10 @@ function EditableComposer({
     const current = store.drafts[draftTarget.id]
     if (replacement !== undefined && current?.pastes && field.value === current.draft.text) {
       const edit = replaceInlinePaste(field.value, current.pastes, editingPaste, replacement)
-      if (edit) applyTextEdit(field, { ...edit, fold: !!replacement.trim() })
+      if (edit) {
+        if (nativeField.replacePaste?.(editingPaste, edit)) return
+        applyTextEdit(field, { ...edit, fold: !!replacement.trim() })
+      }
     }
     field.focus()
   }

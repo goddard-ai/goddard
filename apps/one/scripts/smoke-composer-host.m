@@ -324,6 +324,46 @@ int main(int argc, const char **argv) {
         CHECK([insert.draftSnapshot[@"pastes"][1][@"revision"] isEqual:@"fresh"]);
         CHECK(NSEqualRanges(insert.selectedRange, NSMakeRange(8, 0)));
         sendCommand(@"insert", @{@"kind": @"detach"});
+        [center postNotificationName:@"GoddardComposerMount" object:scroll userInfo:@{@"token": @"edit"}];
+        sendCommand(@"edit", @{@"kind": @"load", @"version": @0, @"editable": @YES, @"canEditPaste": @YES,
+            @"draft": @{@"text": @"😀logs!info", @"pastes": @[paste, other], @"start": @11, @"end": @11}});
+        GoddardComposerTextView *edit = (id)scroll.documentView;
+        edit.undoManager.groupsByEvent = NO;
+        [edit.undoManager beginUndoGrouping];
+        [edit insertText:@"+" replacementRange:edit.selectedRange];
+        [edit.undoManager endUndoGrouping];
+        NSMutableDictionary *change = [@{@"kind": @"replacePaste", @"version": @1, @"revision": @"paste",
+            @"text": @"new", @"nextRevision": @"updated", @"label": @"Pasted text"} mutableCopy];
+        sendCommand(@"edit", change);
+        change[@"version"] = @2;
+        change[@"revision"] = @"missing";
+        sendCommand(@"edit", change);
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀logs!info+"]);
+        change[@"revision"] = @"paste";
+        [edit.undoManager beginUndoGrouping];
+        sendCommand(@"edit", change);
+        [edit.undoManager endUndoGrouping];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀new!info+"]);
+        CHECK([edit.draftSnapshot[@"pastes"][0][@"revision"] isEqual:@"updated"]);
+        CHECK(!edit.draftSnapshot[@"pastes"][0][@"category"]);
+        CHECK(NSEqualRanges(edit.selectedRange, NSMakeRange(3, 0)));
+        [edit.undoManager undo];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀logs!info+"]);
+        CHECK([edit.draftSnapshot[@"pastes"][0][@"category"] isEqual:@"Logs"]);
+        CHECK(NSEqualRanges(edit.selectedRange, NSMakeRange(6, 0)));
+        [edit.undoManager undo];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀logs!info"]);
+        [edit.undoManager redo];
+        [edit.undoManager redo];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀new!info+"]);
+        [edit.undoManager beginUndoGrouping];
+        sendCommand(@"edit", @{@"kind": @"replacePaste", @"version": @7, @"revision": @"updated", @"text": @""});
+        [edit.undoManager endUndoGrouping];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀!info+"]);
+        CHECK([edit.draftSnapshot[@"pastes"][0][@"revision"] isEqual:@"other"]);
+        [edit.undoManager undo];
+        CHECK([edit.draftSnapshot[@"text"] isEqual:@"😀new!info+"]);
+        sendCommand(@"edit", @{@"kind": @"detach"});
         [center removeObserver:observer];
         CHECK(!scroll.window && !NSApp.active);
     }

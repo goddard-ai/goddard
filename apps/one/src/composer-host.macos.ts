@@ -91,6 +91,15 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     ) {
       command({ kind: 'insertPaste', version, start, end, ...composerPastePayload(text, pastes) })
     },
+    replacePaste(
+      version: number,
+      revision: string,
+      text: string,
+      nextRevision?: string,
+      label?: string,
+    ) {
+      command({ kind: 'replacePaste', version, revision, text, nextRevision, label })
+    },
     finishCut(version: number, start: number, end: number) {
       command({ kind: 'finishCut', version, start, end })
     },

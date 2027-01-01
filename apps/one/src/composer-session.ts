@@ -4,7 +4,7 @@ import type { ComposerEditorEvent } from './composer-editor'
 import { composerSelection, type ComposerSelection } from './composer-edit-history'
 import { pastePreview, type PasteHover } from './paste-preview'
 import type { DraftPaste } from './panel-tabs'
-import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
+import { pasteLabel, type InlinePaste, type replaceInlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
 export type PasteEditorTarget = DraftPaste & { left: number; top: number; bottom: number }
 export type NativePaste = (text: string, chips?: true | readonly InlinePaste[]) => boolean
@@ -279,6 +279,29 @@ export function createComposerSession(
     },
     get focused() {
       return focused
+    },
+    replacePaste(source: DraftPaste, edit: NonNullable<ReturnType<typeof replaceInlinePaste>>) {
+      const current = props()
+      if (!host || detached || current.input.current !== field) return false
+      // Don't replay a stale edit through the textarea fallback.
+      if (loading || !loaded || !matches(loaded, current.read())) return true
+      const chip = loaded.pastes.find((paste) => paste.revision === source.revision)
+      if (!chip || loaded.text.slice(chip.start, chip.end) !== source.text) return true
+      if (!edit.pastes.length) return false
+      const text = edit.value.slice(chip.start, edit.cursor)
+      const next = edit.pastes.find(
+        (paste) => paste.start === chip.start && paste.end === edit.cursor,
+      )
+      if (text && !next) return true
+      classifyRevision = next?.revision
+      host.replacePaste(
+        version,
+        source.revision,
+        text,
+        next?.revision,
+        text ? pasteLabel(text) : undefined,
+      )
+      return true
     },
     request(selection: ComposerSelection) {
       requested = selection

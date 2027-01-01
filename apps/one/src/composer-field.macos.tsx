@@ -83,6 +83,7 @@ export function useComposerField(props: ComposerFieldProps) {
   return {
     sync: () => session.current?.sync(),
     focused: () => session.current?.focused ?? false,
+    replacePaste: editor?.replacePaste,
     request: (selection: ComposerSelection) => session.current?.request(selection),
     element: editor && (
       <div ref={editor.attach} className={styles.input}>

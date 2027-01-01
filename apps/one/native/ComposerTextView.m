@@ -549,12 +549,12 @@
     return [super performKeyEquivalent:event];
 }
 
-- (void)replaceSelection:(NSAttributedString *)replacement selecting:(NSRange)inside {
+- (void)replaceRange:(NSRange)range withText:(NSAttributedString *)replacement selecting:(NSRange)inside {
     NSRange selection = self.selectedRange;
     [self breakUndoCoalescing];
     [self restoreSelectionOnUndo:selection];
     self.updating = YES;
-    [self insertText:replacement replacementRange:selection];
+    [self insertText:replacement replacementRange:range];
     self.selectedRange = inside;
     self.updating = NO;
     // Register last so the selection is restored after the text on redo.
@@ -579,7 +579,7 @@
         [replacement insertAttributedString:[self.textStorage attributedSubstringFromRange:selection]
             atIndex:1];
         NSRange inside = NSMakeRange(selection.location + 1, selection.length);
-        [self replaceSelection:replacement selecting:inside];
+        [self replaceRange:selection withText:replacement selecting:inside];
         return YES;
     }
     return NO;
@@ -707,6 +707,28 @@
         [self publish:self.hasMarkedText ? @"composing" : @"conflict"];
         return;
     }
+    if ([kind isEqual:@"replacePaste"]) {
+        if (!self.editable || !self.canEditPaste || self.selectedRanges.count != 1) return;
+        NSString *text = command[@"text"], *revision = command[@"revision"];
+        if (![text isKindOfClass:NSString.class] || !revision.length) return;
+        // The caret may have moved while the paste editor was open.
+        __block NSUInteger target = NSNotFound;
+        [self enumeratePastes:NSMakeRange(0, self.string.length) usingBlock:^(GoddardPasteAttachment *paste, NSUInteger index) {
+            if ([paste.revision isEqual:revision]) target = index;
+        }];
+        if (target == NSNotFound) return;
+        NSAttributedString *replacement = [[NSAttributedString alloc] initWithString:@""];
+        if (text.length) {
+            NSString *next = command[@"nextRevision"], *label = command[@"label"];
+            if (!next.length || [next isEqual:revision] || !label.length) return;
+            replacement = [NSAttributedString attributedStringWithAttachment:
+                [self attachment:text label:label revision:next]];
+        }
+        [self replaceRange:NSMakeRange(target, 1) withText:replacement
+            selecting:NSMakeRange(target + replacement.length, 0)];
+        [self.window makeFirstResponder:self];
+        return;
+    }
     if ([kind isEqual:@"finishCut"] || [kind isEqual:@"insertPaste"]) {
         // Clipboard writes cross the bridge. The text version alone does
         // not protect a selection moved while the write was in flight.
@@ -723,7 +745,7 @@
             replacement = [self attributedText:command[@"text"] pastes:command[@"pastes"]];
             if (!replacement) return;
         }
-        [self replaceSelection:replacement
+        [self replaceRange:self.selectedRange withText:replacement
             selecting:NSMakeRange(self.selectedRange.location + replacement.length, 0)];
         return;
     }
