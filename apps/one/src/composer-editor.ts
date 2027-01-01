@@ -38,6 +38,16 @@ export type ComposerEditorEvent =
       draft: { text: string; start: number; end: number; pastes: InlinePaste[] }
     }
 
+export function composerPastePayload(text: string, pastes: readonly InlinePaste[]) {
+  return {
+    text,
+    pastes: pastes.map((paste) => ({
+      ...paste,
+      label: pasteLabel(text.slice(paste.start, paste.end), paste.category),
+    })),
+  }
+}
+
 // Native versions belong to one editor mount. They are independent of the
 // draft store's versions, which also advance for attachments and annotations.
 export function composerEditorLoad(
@@ -56,15 +66,7 @@ export function composerEditorLoad(
     pairs: composerPairs,
     label,
     bindings: composerEditorBindings(text, start, end, pastes),
-    draft: {
-      text,
-      start,
-      end,
-      pastes: pastes.map((paste) => ({
-        ...paste,
-        label: pasteLabel(text.slice(paste.start, paste.end), paste.category),
-      })),
-    },
+    draft: { ...composerPastePayload(text, pastes), start, end },
   }
 }
 

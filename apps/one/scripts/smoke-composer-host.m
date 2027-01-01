@@ -287,6 +287,43 @@ int main(int argc, const char **argv) {
         CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀info+"]);
         CHECK(NSEqualRanges(cut.selectedRange, NSMakeRange(2, 0)));
         sendCommand(@"cut", @{@"kind": @"detach"});
+        [center postNotificationName:@"GoddardComposerMount" object:scroll userInfo:@{@"token": @"insert"}];
+        sendCommand(@"insert", load);
+        GoddardComposerTextView *insert = (id)scroll.documentView;
+        insert.undoManager.groupsByEvent = NO;
+        [insert.undoManager beginUndoGrouping];
+        sendCommand(@"insert", @{@"kind": @"insertPaste", @"version": @1, @"start": @6, @"end": @6,
+            @"text": @"abc", @"pastes": @[]});
+        [insert.undoManager endUndoGrouping];
+        CHECK([insert.draftSnapshot[@"text"] isEqual:@"😀logsabc!"]);
+        CHECK(NSEqualRanges(insert.selectedRange, NSMakeRange(6, 0)));
+        NSDictionary *replace = @{@"kind": @"insertPaste", @"version": @2, @"start": @6, @"end": @9,
+            @"text": @"😀logs!info", @"pastes": @[
+                @{@"start": @2, @"end": @6, @"label": @"Logs", @"category": @"Logs", @"revision": @"fresh"},
+                other
+            ]};
+        sendCommand(@"insert", replace);
+        CHECK([insert.draftSnapshot[@"text"] isEqual:@"😀logsabc!"]);
+        insert.selectedRange = NSMakeRange(3, 3);
+        [insert.undoManager beginUndoGrouping];
+        sendCommand(@"insert", replace);
+        [insert.undoManager endUndoGrouping];
+        CHECK([insert.string isEqual:@"😀\uFFFC😀\uFFFC!\uFFFC!"]);
+        CHECK([insert.draftSnapshot[@"text"] isEqual:@"😀logs😀logs!info!"]);
+        CHECK([insert.draftSnapshot[@"pastes"][1][@"revision"] isEqual:@"fresh"]);
+        CHECK([insert.draftSnapshot[@"pastes"][1][@"category"] isEqual:@"Logs"]);
+        CHECK([insert.draftSnapshot[@"pastes"][2][@"start"] isEqual:@13]);
+        CHECK(NSEqualRanges(insert.selectedRange, NSMakeRange(8, 0)));
+        [insert.undoManager undo];
+        CHECK([insert.draftSnapshot[@"text"] isEqual:@"😀logsabc!"]);
+        CHECK(NSEqualRanges(insert.selectedRange, NSMakeRange(3, 3)));
+        [insert.undoManager undo];
+        CHECK([insert.draftSnapshot[@"text"] isEqual:@"😀logs!"]);
+        [insert.undoManager redo];
+        [insert.undoManager redo];
+        CHECK([insert.draftSnapshot[@"pastes"][1][@"revision"] isEqual:@"fresh"]);
+        CHECK(NSEqualRanges(insert.selectedRange, NSMakeRange(8, 0)));
+        sendCommand(@"insert", @{@"kind": @"detach"});
         [center removeObserver:observer];
         CHECK(!scroll.window && !NSApp.active);
     }

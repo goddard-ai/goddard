@@ -34,6 +34,9 @@ async function fixture() {
     copyForCut() {
       return false
     },
+    classifyPaste(revision) {
+      events.push('classify-' + revision)
+    },
     paste() {
       events.push('paste')
     },
@@ -54,6 +57,9 @@ async function fixture() {
         },
         relabel(revision, category, label) {
           events.push([revision, category, label].join(':'))
+        },
+        insertPaste(version, start, end, text, pastes) {
+          events.push(JSON.stringify({ version, start, end, text, pastes }))
         },
         finishCut(version, start, end) {
           events.push(`cut-${version}-${start}-${end}`)
@@ -231,5 +237,43 @@ test('a chip cut keeps native undo only after a successful copy while another ch
   receive({ ...cut, version: 3, end: 6 })
   expect(events).toEqual(['ready', 'cut-2-2-7', 'cmd-x'])
   expect(loads).toHaveLength(2)
+  editor.detach()
+})
+
+test('native paste classifies only an accepted fold and leaves the final-chip handoff to the textarea', async () => {
+  const { editor, props, receive, loads, events } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  const paste = { kind: 'paste' as const, version: 1, start: 2, end: 6 }
+  props.paste = (insert) => {
+    expect(insert('plain')).toBe(false)
+  }
+  receive(paste)
+  expect(events).toEqual(['ready'])
+  const text = 'line\n'.repeat(20)
+  props.paste = (insert) => {
+    expect(insert(text, true)).toBe(true)
+  }
+  receive(paste)
+  expect(events).toHaveLength(2)
+  const command = JSON.parse(events[1])
+  const revision = command.pastes[0].revision
+  expect(command).toEqual({
+    version: 1,
+    start: 2,
+    end: 6,
+    text,
+    pastes: [{ start: 0, end: text.length, revision }],
+  })
+  expect(revision).not.toBe('one')
+  const end = text.length + 2
+  const draft = { text: '😀' + text + '!', start: end, end, pastes: [{ start: 2, end, revision }] }
+  receive({ kind: 'changed', version: 2, draft })
+  expect(props.read().text).toBe(draft.text)
+  expect(events.at(-1)).toBe('classify-' + revision)
+  receive({ kind: 'changed', version: 3, draft: initial })
+  receive({ kind: 'changed', version: 4, draft })
+  expect(events).toHaveLength(3)
+  expect(loads).toHaveLength(1)
   editor.detach()
 })

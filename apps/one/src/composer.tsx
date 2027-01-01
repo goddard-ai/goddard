@@ -75,7 +75,7 @@ import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import type { ComposerPaste } from './panel-tabs'
 import { PasteEditor } from './paste-editor'
-import type { PasteEditorTarget } from './composer-session'
+import type { NativePaste, PasteEditorTarget } from './composer-session'
 import { useComposerField } from './composer-field.macos'
 import { composerClipboard, clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -873,15 +873,18 @@ function EditableComposer({
     const after = { value: edit.value, start: edit.cursor, end: edit.cursor, pastes }
     const next = writeSelection(field, after, completionCurrent)
     editHistory.record(current, next, before, after)
-    if (edit.fold && !task.side_chat_of && client?.connected) {
+    if (edit.fold) {
       const chip = pastes?.find(paste => paste.end === edit.cursor)
-      if (!chip) return
-      const visit = attachmentVisit.capture()
-      const active = () => mounted.current && currentClient.current === client && visit()
-      void store.classifyPaste(client, draftTarget, chip.revision, active).then(updated => {
-        if (updated && active()) nativeField.sync()
-      })
+      if (chip) classifyPaste(chip.revision)
     }
+  }
+  function classifyPaste(revision: string) {
+    if (task.side_chat_of || !client?.connected) return
+    const visit = attachmentVisit.capture()
+    const active = () => mounted.current && currentClient.current === client && visit()
+    void store.classifyPaste(client, draftTarget, revision, active).then(updated => {
+      if (updated && active()) nativeField.sync()
+    })
   }
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
@@ -1080,7 +1083,7 @@ function EditableComposer({
       void submit(false, promptId)
     }
   }
-  function pasteText(text: string, preventDefault: () => void, native = false) {
+  function pasteText(text: string, preventDefault: () => void, native?: NativePaste) {
     const field = input.current as HTMLTextAreaElement | null
     if (!field || !text) return
     const connected = client?.connected && !pickingRef.current
@@ -1097,9 +1100,10 @@ function EditableComposer({
       submit: clip.submit,
     } : composerPasteEdit(text, words, field)
     if (paste.kind === 'native') {
-      if (native) applyTextEdit(field, {
+      if (native && !native(text)) applyTextEdit(field, {
         value: field.value.slice(0, start) + text + field.value.slice(field.selectionEnd ?? start),
         cursor: start + text.length,
+        insertedPastes: [],
       })
       return
     }
@@ -1117,6 +1121,10 @@ function EditableComposer({
       return
     }
     if (paste.kind === 'insert') {
+      if (native && !paste.submit) {
+        const chips = 'insertedPastes' in paste ? paste.insertedPastes : paste.fold
+        if (native(paste.value.slice(start, paste.cursor), chips)) return
+      }
       applyTextEdit(field, paste)
       if (!paste.submit) return
     }
@@ -1275,13 +1283,14 @@ function EditableComposer({
       })
     },
     copyForCut: copyClipboardPastes,
-    paste() {
+    classifyPaste,
+    paste(insert) {
       const { paths, image, text } = composerClipboard()
       if (paths.length) attachPasted((client, current) => importClipboardFiles(client, paths, current))
       else if (image) attachPasted(async (client, current) => [
         await importAttachmentBytes(client, 'image.png', 'image/png', new Uint8Array(image), current),
       ])
-      else pasteText(text, () => {}, true)
+      else pasteText(text, () => {}, insert)
     },
     key(key, metaKey, repeat, shiftKey) {
       handleComposerKey({ key, metaKey, shiftKey, repeat, ctrlKey: false, altKey: false,

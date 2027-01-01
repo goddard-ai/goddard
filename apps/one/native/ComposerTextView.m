@@ -80,17 +80,18 @@
     return paste;
 }
 
-- (BOOL)loadText:(NSString *)text pastes:(NSArray<NSDictionary *> *)pastes {
-    if (self.hasMarkedText) return NO;
+- (NSAttributedString *)attributedText:(NSString *)text pastes:(NSArray<NSDictionary *> *)pastes {
+    NSMutableDictionary *attributes = self.typingAttributes.mutableCopy;
+    [attributes removeObjectForKey:NSAttachmentAttributeName];
     NSMutableAttributedString *next = [[NSMutableAttributedString alloc] initWithString:text
-        attributes:self.typingAttributes];
+        attributes:attributes];
     NSUInteger limit = text.length;
     // Replace from the end so all input ranges stay in expanded coordinates.
     for (NSDictionary *range in pastes.reverseObjectEnumerator) {
         NSUInteger start = [range[@"start"] unsignedIntegerValue];
         NSUInteger end = [range[@"end"] unsignedIntegerValue];
         NSString *label = range[@"label"], *revision = range[@"revision"];
-        if (start >= end || end > limit || !label.length || !revision.length) return NO;
+        if (start >= end || end > limit || !label.length || !revision.length) return nil;
         NSRange slice = NSMakeRange(start, end - start);
         GoddardPasteAttachment *paste = [self attachment:[text substringWithRange:slice]
             label:label revision:revision];
@@ -99,6 +100,13 @@
             [NSAttributedString attributedStringWithAttachment:paste]];
         limit = start;
     }
+    return next;
+}
+
+- (BOOL)loadText:(NSString *)text pastes:(NSArray<NSDictionary *> *)pastes {
+    if (self.hasMarkedText) return NO;
+    NSAttributedString *next = [self attributedText:text pastes:pastes];
+    if (!next) return NO;
     [self breakUndoCoalescing];
     [self.undoManager removeAllActions];
     [self.textStorage setAttributedString:next];
@@ -699,14 +707,24 @@
         [self publish:self.hasMarkedText ? @"composing" : @"conflict"];
         return;
     }
-    if ([kind isEqual:@"finishCut"]) {
+    if ([kind isEqual:@"finishCut"] || [kind isEqual:@"insertPaste"]) {
         // Clipboard writes cross the bridge. The text version alone does
         // not protect a selection moved while the write was in flight.
-        if (!self.editable || self.selectedRanges.count != 1 || !self.selectedRange.length) return;
+        if (!self.editable || self.selectedRanges.count != 1) return;
         NSDictionary *range = self.expandedSelection;
         if (![command[@"start"] isEqual:range[@"start"]] || ![command[@"end"] isEqual:range[@"end"]]) return;
-        [self replaceSelection:[[NSAttributedString alloc] initWithString:@""]
-            selecting:NSMakeRange(self.selectedRange.location, 0)];
+        NSAttributedString *replacement;
+        if ([kind isEqual:@"finishCut"]) {
+            if (!self.selectedRange.length) return;
+            replacement = [[NSAttributedString alloc] initWithString:@""];
+        } else {
+            if (![command[@"text"] isKindOfClass:NSString.class] || ![command[@"text"] length] ||
+                ![command[@"pastes"] isKindOfClass:NSArray.class]) return;
+            replacement = [self attributedText:command[@"text"] pastes:command[@"pastes"]];
+            if (!replacement) return;
+        }
+        [self replaceSelection:replacement
+            selecting:NSMakeRange(self.selectedRange.location + replacement.length, 0)];
         return;
     }
     if ([kind isEqual:@"select"]) {

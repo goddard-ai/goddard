@@ -1,0 +1,1 @@
+- Pasting into a draft with paste chips in the One desktop preview now preserves earlier edits and the selected text for Undo.

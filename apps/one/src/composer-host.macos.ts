@@ -4,6 +4,7 @@ import { isPackagedPreview } from './desktop-directory.macos'
 import {
   composerEditorBindings,
   composerEditorLoad,
+  composerPastePayload,
   type ComposerEditorEvent,
 } from './composer-editor'
 import type { ComposerSelection } from './composer-edit-history'
@@ -80,6 +81,15 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     },
     relabel(revision: string, category: string, label: string) {
       command({ kind: 'relabel', revision, category, label })
+    },
+    insertPaste(
+      version: number,
+      start: number,
+      end: number,
+      text: string,
+      pastes: Parameters<typeof composerPastePayload>[1],
+    ) {
+      command({ kind: 'insertPaste', version, start, end, ...composerPastePayload(text, pastes) })
     },
     finishCut(version: number, start: number, end: number) {
       command({ kind: 'finishCut', version, start, end })

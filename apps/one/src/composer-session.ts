@@ -7,6 +7,7 @@ import type { DraftPaste } from './panel-tabs'
 import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
 export type PasteEditorTarget = DraftPaste & { left: number; top: number; bottom: number }
+export type NativePaste = (text: string, chips?: true | readonly InlinePaste[]) => boolean
 export type ComposerFieldProps = {
   owner: object
   input: RefObject<HTMLElement | null>
@@ -21,7 +22,8 @@ export type ComposerFieldProps = {
   openPaste(source: DraftPaste): void
   editPaste?(source: PasteEditorTarget): void
   copyForCut(selection: ComposerSelection): boolean
-  paste(): void
+  paste(insert: NativePaste): void
+  classifyPaste(revision: string): void
   key(key: string, meta: boolean, repeat: boolean, shift: boolean): void
 }
 
@@ -54,6 +56,7 @@ export function createComposerSession(
     if (hovering) preview?.(null)
     hovering = false
   }
+  let classifyRevision: string | undefined
   let loading = false
   let focused = false
   let picker = false
@@ -178,6 +181,10 @@ export function createComposerSession(
             return category && !paste.category ? { ...paste, category } : paste
           }),
         )
+        const revision = classifyRevision
+        classifyRevision = undefined
+        if (revision && loaded.pastes.some((paste) => paste.revision === revision))
+          current.classifyPaste(revision)
         sync()
         current.select()
       } else if (matches(loaded, current.read())) {
@@ -225,8 +232,20 @@ export function createComposerSession(
           current.copyForCut({ value: loaded.text, start, end, pastes: current.read().pastes })
         )
           host.finishCut(event.version, start, end)
-      } else if (event.kind === 'paste') current.paste()
-      else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)
+      } else if (event.kind === 'paste') {
+        if (!current.enabled || event.version !== version) return
+        const { start, end } = event
+        const keepsChip = loaded.pastes.some((chip) => chip.end <= start || chip.start >= end)
+        current.paste((text, chips = []) => {
+          // Removing the last chip hands undo back to the textarea.
+          if (!keepsChip && chips !== true && !chips.length) return false
+          classifyRevision = chips === true ? crypto.randomUUID() : undefined
+          const pastes =
+            chips === true ? [{ start: 0, end: text.length, revision: classifyRevision! }] : chips
+          host?.insertPaste(event.version, start, end, text, pastes)
+          return true
+        })
+      } else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)
       else if (event.kind === 'return') current.key('Enter', event.metaKey, event.repeat, false)
       else
         current.key(
