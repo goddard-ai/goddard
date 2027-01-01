@@ -1,0 +1,1 @@
+- The One macOS preview can now load and save local drafts, settings and recovery records using native storage.

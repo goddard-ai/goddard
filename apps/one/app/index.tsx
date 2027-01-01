@@ -1,3 +1,4 @@
+import '../src/install-desktop-storage'
 import { One } from 'one'
 import { desktopLinks } from '../src/desktop-deep-link'
 import Home from '../src/desktop-home'
