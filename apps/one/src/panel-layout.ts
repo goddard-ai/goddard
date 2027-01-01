@@ -81,6 +81,7 @@ export function encodePanelLayout(
     if (
       tab.scope !== owner.scope ||
       tab.kind === 'browser' ||
+      tab.kind === 'git' ||
       tab.kind === 'employee' ||
       tab.kind === 'employeeFile' ||
       pinnedBossTab(tab) ||

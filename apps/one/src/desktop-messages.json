@@ -7094,6 +7094,11 @@
     "ja": "Git パネルの表示を切り替える",
     "zh-CN": "显示或隐藏 Git 面板"
   },
+  "git_panel.title": {
+    "en": "Git",
+    "ja": "Git",
+    "zh-CN": "Git"
+  },
   "git_panel.sync_changes": {
     "en": "Sync changes",
     "ja": "変更を同期",

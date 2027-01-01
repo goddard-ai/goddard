@@ -1,5 +1,30 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
+  header: css({
+    display: 'flex',
+    alignItems: 'center',
+    flex: 'none',
+    boxSizing: 'border-box',
+    padding: '0 14px 0 12px',
+    gap: '8px',
+    color: 'var(--text-tertiary)',
+    borderBottom: '1px solid var(--hairline)',
+  }),
+  tabs: css({
+    flex: 1,
+    minWidth: 0,
+    marginLeft: '-12px',
+    '& > div': { borderBottom: 0 },
+  }),
+  title: css({
+    flex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    '& > span': { color: 'var(--text)' },
+    fontSize: 'calc(13px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+  }),
   toggle: css({
     display: 'flex',
     alignItems: 'center',

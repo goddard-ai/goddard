@@ -1,11 +1,13 @@
 import type { WakuClient } from '@waku/client'
 import type { LandingCatalog } from './landing-receipt'
 import type { LandingOwner, LandingResolution } from './auto-resolve-landing'
+import { GitActionIcon } from './git-action-icon'
+import { gitHeaderHeight } from './git-panel-height'
 import { Tooltip } from 'one/ui'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import styles from './git-panel-toggle.style'
 import type { PickerConflict } from './palette-sync'
-import type { TaskPanel } from './task-panel'
+import { taskPanelElement, type TaskPanel } from './task-panel'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
 import { createContext, useContext, type ReactNode } from 'react'
 
@@ -51,6 +53,30 @@ function PanelToggle({ action, open, toggle, children }: {
         {label}{hint && ' ' + hint}
       </Tooltip.Popup>
     </Tooltip.Root>
+  )
+}
+
+export function GitPanelHeader({ terminal, toggle, children }: {
+  children?: ReactNode
+  terminal: boolean
+  toggle: (panel: TaskPanel) => void
+}) {
+  const locale = useContext(DesktopLanguage)
+  return (
+    <header className={styles.header} style={{ height: gitHeaderHeight }}>
+      {children ? <div className={styles.tabs}>{children}</div> : (
+        <span className={styles.title}>
+          <GitActionIcon name="branch" size={13} />
+          <span>{desktopText(locale, 'git_panel.title')}</span>
+        </span>
+      )}
+      {terminal
+        ? <GitPanelToggle open toggle={() => toggle('git')} />
+        : <TaskPanelToggles panel="git" toggle={panel => {
+            if (panel === 'git') taskPanelElement()?.focus()
+            else toggle(panel)
+          }} />}
+    </header>
   )
 }
 

@@ -21,9 +21,9 @@ test('Git split imports legacy desktop height and persists adjustments by scope'
 
 test('fitting the split keeps room for history without overwriting the requested height', () => {
   expect(gitTopLimit(210)).toBe(140)
-  expect(gitTopLimit(500)).toBe(360)
+  expect(gitTopLimit(500)).toBe(312)
   expect(gitTopLimit(2000)).toBe(1200)
-  expect(fitGitTop(470, gitTopLimit(500))).toBe(360)
+  expect(fitGitTop(470, gitTopLimit(500))).toBe(312)
   expect(fitGitTop(470, gitTopLimit(700))).toBe(470)
   expect(fitGitTop(-1)).toBe(280)
 })

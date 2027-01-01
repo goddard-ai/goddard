@@ -44,11 +44,16 @@ export type PanelTab = {
   | { kind: 'background'; workId: string; runtimeId: string }
   | TaskPullRequestTab
   | PastedTextTab
+  | { kind: 'git'; draft: { current: { owner: string; message: string } | null } }
   | { kind: 'browser'; url: string }
   | { kind: Exclude<PanelChoice, 'browser'> }
 )
 
 export type PanelTabs = { tabs: PanelTab[]; selected: Record<string, string> }
+
+export function gitPanelTab(scope: string): Extract<PanelTab, { kind: 'git' }> {
+  return { scope, id: 'git:' + scope, kind: 'git', draft: { current: null } }
+}
 
 export function openPanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
   const existing = state.tabs.find((item) => item.scope === tab.scope && item.id === tab.id)

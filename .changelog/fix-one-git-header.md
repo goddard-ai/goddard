@@ -1,0 +1,1 @@
+- The One preview opens Git alongside other task tabs, retains unsent commit messages across tab switches, and reserves space for commit history when resizing.

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   closePanelTab,
+  gitPanelTab,
   openPanelTab,
   openPanelDocument,
   panelFile,
@@ -18,6 +19,21 @@ const other: PanelTab = { ...browser, id: 'other', scope: 'remote:alpha' }
 const state = [browser, other, files, review].reduce<PanelTabs>(openPanelTab, {
   tabs: [],
   selected: {},
+})
+
+test('Git keeps one draft per open tab across switches and forgets it when closed', () => {
+  const git = gitPanelTab(scope)
+  const opened = openPanelTab(state, git)
+  git.draft.current = { owner: 'checkout', message: 'work in progress' }
+  const switched = openPanelTab(opened, files)
+  const reopened = openPanelTab(switched, gitPanelTab(scope))
+  expect(reopened.selected[scope]).toBe(git.id)
+  expect(reopened.tabs.filter(tab => tab.kind === 'git')).toEqual([git])
+  expect(gitPanelTab(other.scope).draft.current).toBeNull()
+  const closed = closePanelTab(reopened, git)
+  expect(closed.selected[scope]).toBe(review.id)
+  const fresh = openPanelTab(closed, gitPanelTab(scope))
+  expect(fresh.tabs.find(tab => tab.kind === 'git')?.draft.current).toBeNull()
 })
 
 test('mixed tabs reuse singletons without reordering or changing the other owner', () => {

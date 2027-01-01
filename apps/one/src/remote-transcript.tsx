@@ -501,8 +501,8 @@ export function RemoteTranscript({
           } : undefined}
           onReview={onReview} onCommit={onEnvironmentCommit} />
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
-        <FpsCounter />
-        {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
+        {panel !== 'git' && <FpsCounter />}
+        {git && panel !== 'git' && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (
           <button
             type="button"

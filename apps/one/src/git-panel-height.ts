@@ -1,9 +1,10 @@
+export const gitHeaderHeight = 48
 export const gitTopMinimum = 140
 const maximum = 1200
 const defaultHeight = 280
 
 export function gitTopLimit(available: number) {
-  return available > 0 ? Math.max(gitTopMinimum, Math.min(maximum, available - 140)) : maximum
+  return available > 0 ? Math.max(gitTopMinimum, Math.min(maximum, available - gitHeaderHeight - 140)) : maximum
 }
 
 export function fitGitTop(height: number, limit = maximum) {

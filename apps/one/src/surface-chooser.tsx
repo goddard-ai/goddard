@@ -1,3 +1,4 @@
+import { GitActionIcon } from './git-action-icon'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { appearanceIcons } from './appearance-icons'
 import { commandIcons } from './command-icons'
@@ -107,7 +108,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
         const editorScope = tab.kind === 'employeeFile' ? tab.editor : actions.editorScope
         const label =
           tab.label ||
-          (tab.kind === 'paste'
+          (tab.kind === 'git' ? desktopText(locale, 'git_panel.title') : tab.kind === 'paste'
             ? desktopText(locale, 'composer.pasted_block')
             : tab.kind === 'browser'
               ? tab.url.replace(/^https:\/\//, '') || 'Browser'
@@ -144,6 +145,8 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                   commandIcons[tab.commandIcon](13)
                 ) : tab.kind === 'plan' || tab.kind === 'planFile' ? (
                   <FileTypeIcon name={tab.path} size={13} />
+                ) : tab.kind === 'git' ? (
+                  <GitActionIcon name="branch" size={13} />
                 ) : tab.file ? (
                   <FileTypeIcon name={tab.file.target.path} size={13} />
                 ) : (

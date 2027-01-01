@@ -1163,6 +1163,7 @@ const keys = [
   'transcript.show_fewer_files',
   'transcript.showing_first_files',
   'git_panel.toggle',
+  'git_panel.title',
   'right_panel.toggle',
   'git_panel.files',
   'git_panel.view_on_github',

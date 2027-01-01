@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { recordOperation } from './action-journal'
 import { abortLabel, conflictSummary, retryBaseDraft } from './git-conflict-text'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -86,6 +87,7 @@ import { matchesTaskReview, readWorkspaceReview, reviewTarget, type ReviewTarget
 const PrimaryButton = createButton(() => styles.primary)
 
 type GitPanelProps = {
+  gitHeader: ReactNode
   projectName?: string
   client: WakuClient
   checkoutCurrent?: (destination?: string) => boolean
@@ -142,7 +144,14 @@ export function GitPanel(props: GitPanelProps) {
   }, [waiting, checkout])
   const focusScope = JSON.stringify([checkout, props.task ? props.task.id : `terminal:${props.terminal.pane}`])
   const focus = useTaskPanelHandoff(focusScope, !!waiting)
-  if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} enabled={enabled} />
+  if (!waiting) return (
+    <ReadyGitPanel
+      key={JSON.stringify([focusScope, props.treeOwner, props.task?.incognito])}
+      {...props}
+      checkout={checkout}
+      enabled={enabled}
+    />
+  )
   if (!enabled && !props.rightPanel) return null
   return (
     <WaitingTaskPanel focus={focus} scope={focusScope}>
@@ -150,9 +159,9 @@ export function GitPanel(props: GitPanelProps) {
         surface={enabled ? 'git' : 'review'}
         aria-label="Git"
         tabIndex={-1}
-        className={enabled ? styles.panel : styles.reviewPanel}
+        className={props.gitHeader ? styles.splitPanel : enabled ? styles.panel : styles.reviewPanel}
       >
-        <div className={styles.header}>
+        {props.gitHeader ?? <div className={styles.header}>
           <strong>{enabled ? 'Git' : 'Review'}</strong>
           {enabled && (
             <>
@@ -163,7 +172,7 @@ export function GitPanel(props: GitPanelProps) {
           <button type="button" onClick={props.onClose}>
             Close
           </button>
-        </div>
+        </div>}
         <p role="status">Loading changes…</p>
       </DesktopSidePanel>
     </WaitingTaskPanel>
@@ -171,6 +180,7 @@ export function GitPanel(props: GitPanelProps) {
 }
 
 function ReadyGitPanel({
+  gitHeader,
   projectName,
   enabled,
   checkout,
@@ -387,13 +397,19 @@ function ReadyGitPanel({
     () => (task && !task.incognito ? parseCommitIntent(pendingCommit, task.id) : null),
     [surfaceId, task?.incognito, pendingCommit],
   )
+  const surfaces = useContext(SurfaceActions)
+  const activeTab = enabled && task ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : null
+  const tabDraft = activeTab?.kind === 'git' ? activeTab.draft : null
+  const draftOwner = JSON.stringify([treeOwner, surfaceId, checkout, privateFiles])
   // A user edit (including clearing the input) always wins over receipt text.
   const [draft, setMessage] = useState<string | typeof commitIntent>(
-    () => uncertain ? null : terminal?.draft.message ?? null,
+    () => uncertain ? null : terminal?.draft.message ??
+      (tabDraft?.current?.owner === draftOwner ? tabDraft.current.message : null),
   )
   useLayoutEffect(() => {
     if (terminal) terminal.draft.message = typeof draft === 'string' ? draft : ''
-  }, [terminal?.draft, draft])
+    if (tabDraft && (uncertain || tabDraft.current?.owner !== draftOwner)) tabDraft.current = null
+  }, [terminal?.draft, draft, tabDraft, draftOwner, uncertain])
   const message = typeof draft === 'string'
     ? draft
     : recoverCommitDraft(
@@ -463,7 +479,6 @@ function ReadyGitPanel({
         setActionError(cause instanceof Error ? cause.message : 'Could not reveal file.')
     }
   }
-  const surfaces = useContext(SurfaceActions)
   const fileOwner = panelFileOwner(treeScope ?? treeOwner, surfaceId, cwd, privateFiles)
   const reviewTab = rightPanel ? surfaces?.tabs.find(tab => tab.kind === 'review' && tab.id === surfaces.active) : undefined
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
@@ -826,6 +841,7 @@ function ReadyGitPanel({
         )
         // From dispatch onward only the receipt can authorize recovery.
         if (terminal) terminal.draft.message = ''
+        if (tabDraft) tabDraft.current = null
       } catch {
         const existing = readPendingCommit(commitKey)
         setPendingCommit(existing)
@@ -1120,6 +1136,7 @@ function ReadyGitPanel({
   if (reviewOpen)
     return (
       <DesktopSidePanel ref={gitPane} surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
+        {gitHeader}
         {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
           key={JSON.stringify([treeOwner, surfaceId, cwd, privateFiles, reviewOpen.request?.id])}
@@ -1149,6 +1166,7 @@ function ReadyGitPanel({
   if (fileTarget)
     return (
       <DesktopSidePanel aria-label="Git" tabIndex={-1} className={styles.panel}>
+        {gitHeader}
         {rightPanel && <SurfaceStrip />}
         <GitFilePreview
           projectName={projectName}
@@ -1245,6 +1263,7 @@ function ReadyGitPanel({
   if (files)
     return (
       <DesktopSidePanel aria-label="Files" tabIndex={-1} className={styles.filesPanel}>
+        {gitHeader}
         {initialFiles ? <SurfaceStrip /> : <header className={styles.header}>
           <strong>Files</strong>
           <button type="button" onClick={() => setFiles(null)}>
@@ -1298,6 +1317,7 @@ function ReadyGitPanel({
         else if (shortcut === 'search') historySearch.current?.focus()
       }}
     >
+      {gitHeader}
       <GitPanelTop>
         {overview && (
           <>
@@ -1330,20 +1350,22 @@ function ReadyGitPanel({
         )}
         <div className={overview ? styles.hiddenChanges : styles.changes}>
           <div className={styles.header}>
-            <strong>{snapshot?.branch ?? 'Git'}</strong>
+            {!gitHeader && <strong>{snapshot?.branch ?? 'Git'}</strong>}
             <button ref={reviewButton} type="button" onClick={() => openChanges(null)}>
-              Review
+              {desktopText(locale, 'git_panel.open_changes')}
             </button>
             <button
               type="button"
               disabled={loading || pending}
               onClick={refreshCheckout}
             >
-              Refresh
+              {desktopText(locale, 'common.refresh')}
             </button>
-            <button type="button" onClick={onClose}>
-              Close
-            </button>
+            {!gitHeader && (
+              <button type="button" onClick={onClose}>
+                {desktopText(locale, 'common.close')}
+              </button>
+            )}
           </div>
           {error && <p role="alert">{error}</p>}
           {actionError && <p role="alert">{actionError}</p>}
@@ -1442,7 +1464,10 @@ function ReadyGitPanel({
                 placeholder={desktopText(locale, 'commit.message_placeholder')}
                 value={message}
                 readOnly={pending}
-                onValueChange={setMessage}
+                onValueChange={value => {
+                  if (tabDraft) tabDraft.current = { owner: draftOwner, message: value }
+                  setMessage(value)
+                }}
               />
               <PrimaryButton aria-busy={!!pendingLabel} disabled={primaryDisabled} onClick={() => void runPrimary()}>
                 <GitActionIcon

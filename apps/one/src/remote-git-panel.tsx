@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { GitRecoveryPanel } from './task-panel'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import type { TaskReviewRequest } from './workspace-review-data'
@@ -60,6 +61,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
 }
 
 export function RemoteGitPanel({
+  gitHeader,
   projectName,
   workspace,
   onClose,
@@ -73,6 +75,7 @@ export function RemoteGitPanel({
   onReviewConsumed,
   onFileOpenConsumed,
 }: {
+  gitHeader: ReactNode
   workspace: RemoteWorkspace
   projectName: (id: string, hostId: string) => string | undefined
   onClose: () => void
@@ -102,14 +105,14 @@ export function RemoteGitPanel({
           surface={rightPanel ? 'review' : 'git'}
           aria-label="Git"
           tabIndex={-1}
-          className={rightPanel ? styles.reviewPanel : styles.panel}
+          className={gitHeader ? styles.splitPanel : rightPanel ? styles.reviewPanel : styles.panel}
         >
-          <div className={styles.header}>
+          {gitHeader ?? <div className={styles.header}>
             <strong>{rightPanel ? 'Review' : 'Git'}</strong>
             <button type="button" onClick={onClose}>
               Close
             </button>
-          </div>
+          </div>}
           <p role="status">
             {owner.state === 'legacy'
               ? 'A pending Git operation was saved before remote identity was recorded. Confirm this is the original remote before reviewing it.'
@@ -132,6 +135,7 @@ export function RemoteGitPanel({
   const current = (expectedBase?: string) => git.current(expectedBase) && owner.current()
   return (
     <GitPanel
+      gitHeader={gitHeader}
       key={remoteGitPanelKey(target, task.id)}
       {...target}
       projectName={projectName(task.project_id, hostId)}

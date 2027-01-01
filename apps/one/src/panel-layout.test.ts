@@ -9,7 +9,7 @@ import {
   restorePanelTabs,
   type PanelOwner,
 } from './panel-layout'
-import { rememberPanelSource, type PanelTab } from './panel-tabs'
+import { gitPanelTab, rememberPanelSource, type PanelTab } from './panel-tabs'
 
 const owner: PanelOwner = {
   scope: 'task:t',
@@ -73,6 +73,15 @@ test('restore remaps selection past runtime surfaces and omits browser data, tit
   expect(saved.tabs[0].file?.owner).toBe(savedFileOwner)
   expect(read(encodePanelLayout(owner, tabs, 'web', undefined))?.selected).toBe(tabs[0].id)
   expect(read(encodePanelLayout(owner, [tabs[1]], 'web', undefined))?.mode).toBe('chooser')
+})
+test('Git tabs stay in memory and do not move the persisted selection', () => {
+  const git = gitPanelTab(owner.scope)
+  git.draft.current = { owner: 'checkout', message: 'private message' }
+  const raw = encodePanelLayout(owner, [git, ...tabs], shell, undefined)
+  expect(raw).not.toContain('private message')
+  expect(read(raw)?.selected).toBe(shell)
+  expect(read(raw)?.tabs.map(tab => tab.kind)).toEqual(['files', 'terminal', 'review'])
+  expect(read(encodePanelLayout(owner, [git], git.id, undefined))?.mode).toBe('chooser')
 })
 test('hidden layouts and Git visibility remain independent of tab selection', () => {
   expect(read(encodePanelLayout(owner, tabs, shell, null))?.mode).toBeNull()

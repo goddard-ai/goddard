@@ -97,7 +97,7 @@ import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  panelFile, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  panelFile, gitPanelTab, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSApplication, NSWorkspace } from 'one/macos/AppKit'
@@ -415,7 +415,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, panelShortcutAvailable, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
-import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, GitPanelToggleEnabled, GitPanelToggle, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
+import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, GitPanelToggleEnabled, GitPanelHeader, GitPanelToggle, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
@@ -1152,7 +1152,13 @@ function DesktopWorkspace() {
     if (panelTabs.tabs.some(tab => tab.kind === 'paste' && !tab.current()))
       setPanelTabs(dropStalePastes)
   })
-  const taskPanel: TaskPanel | null = mode ?? (activeTab?.kind === 'files' ? 'files'
+  useEffect(() => {
+    if (!desktopPreferences.gitPanel)
+      setPanelTabs(state => state.tabs.reduce((next, tab) =>
+        tab.kind === 'git' ? closePanelTab(next, tab) : next, state))
+  }, [desktopPreferences.gitPanel])
+  const gitTab = activeTab?.kind === 'git'
+  const taskPanel: TaskPanel | null = mode ?? (gitTab ? 'git' : activeTab?.kind === 'files' ? 'files'
     : activeTab?.kind === 'review' ? 'right' : null)
   function setMode(next: TaskPanel | null | undefined) {
     setPanelModes(current => ({ ...current, [panelScope]: next }))
@@ -1168,7 +1174,9 @@ function DesktopWorkspace() {
   }
   function setTaskPanel(update: TaskPanel | null | typeof requestedTaskPanel) {
     const next = typeof update === 'function' ? update(taskPanel) : update
-    if (next === 'files' || next === 'right') {
+    if (next === 'git' && !selectedTerminalId && mode !== 'git') {
+      activateTab(gitPanelTab(panelScope))
+    } else if (next === 'files' || next === 'right') {
       const kind = next === 'files' ? 'files' : 'review'
       activateTab({ scope: panelScope, id: kind + ':' + panelScope, kind })
     } else setMode(next)
@@ -7848,6 +7856,13 @@ function DesktopWorkspace() {
     const panel = taskPanelElement()
     const focused = panel?.contains(document.activeElement)
     if (next === 'git') {
+      // Legacy standalone layouts take focus on the first shortcut.
+      // The Git tab toggles immediately, even from the composer.
+      if (mode === 'git' && !selectedTerminalId && panel && !focused) {
+        panelShortcutFocus.current = { previous: document.activeElement as HTMLElement | null }
+        panel.focus()
+        return
+      }
       setReviewRequest(null)
       setFileToOpen(null)
       setRemoteFileRequest(null)
@@ -7985,7 +8000,9 @@ function DesktopWorkspace() {
       const opened = visitTask()
       void opened.then(success => {
         if (!success || !current()) return
-        setPanelModes(modes => ({ ...modes, [scope]: desktopPreferences.gitPanel ? 'git' : 'landing' }))
+        if (desktopPreferences.gitPanel)
+          setPanelTabs(state => openPanelTab(state, gitPanelTab(scope)))
+        setPanelModes(modes => ({ ...modes, [scope]: desktopPreferences.gitPanel ? undefined : 'landing' }))
       })
     }
     const roster = host ? chatHosts.find(row => row.hostId === host.hostId &&
@@ -8804,7 +8821,12 @@ function DesktopWorkspace() {
   const bossPanel = activeTab && (activeTab.kind === 'employee' || pinnedBossTab(activeTab) || activeTab.kind === 'submittedDiff')
   const rightVisible = bossPanel || browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
-  const overlayPanelWidth = rightVisible
+  const gitHeader = taskPanel === 'git' && gitToggleEnabled && (!selectedTerminalId || terminalPanel)
+    ? <GitPanelHeader terminal={!!selectedTerminalId} toggle={toggleTaskPanel}>
+        {gitTab && <SurfaceStrip />}
+      </GitPanelHeader>
+    : null
+  const overlayPanelWidth = rightVisible || gitTab
     ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
   const member = panelTask && !selectedTerminalId && !projectFile && !githubPageOpen
     ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
@@ -9243,8 +9265,8 @@ function DesktopWorkspace() {
             setWorkspaceError('Could not save the Git panel height.')
           }
         },
-        gitWidth: desktopGitWidth,
-        setGitWidth: setDesktopGitWidth,
+        gitWidth: gitTab ? desktopFilesWidth : desktopGitWidth,
+        setGitWidth: gitTab ? editorLayout.resize : setDesktopGitWidth,
         maximum: sideWidthLimit,
         remoteTerminalSide: !!remoteSelected && sideTerminalScopes.has(pageScope),
         hideSideTerminal: () => setMode(null),
@@ -10002,8 +10024,8 @@ function DesktopWorkspace() {
                 toggle={toggleTaskTerminal}
               />
             )}
-          {!selectedTerminalId && !remoteSelected && <FpsCounter />}
-          {(gitCwd || bossChat) && connectedClient && (
+          {!gitHeader && !selectedTerminalId && !remoteSelected && <FpsCounter />}
+          {!gitHeader && (gitCwd || bossChat) && connectedClient && (
             <TaskPanelToggles panel={rightVisible ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && !showTranscript && (
@@ -10124,7 +10146,7 @@ function DesktopWorkspace() {
                   terminal.shell.workingDirectory.split('/').filter(Boolean).at(-1) ||
                   terminal.shell.workingDirectory
                 )}
-                {terminalGitAvailable && ambientGit?.pane === terminal.id && (
+                {!gitHeader && terminalGitAvailable && ambientGit?.pane === terminal.id && (
                   <GitPanelToggle open={taskPanel === 'git'} toggle={() => toggleTaskPanel('git')} />
                 )}
                 {selectedTerminalId && !split && terminalIsVisible(terminal) && <><FpsCounter />{paneMenu(terminal)}</>}
@@ -11279,6 +11301,7 @@ function DesktopWorkspace() {
       {!githubPageOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
         !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
+          gitHeader={gitHeader}
           projectName={projectName}
           key={JSON.stringify([taskPanel, activeTab?.id])}
           workspace={remoteWorkspace}
@@ -11383,6 +11406,7 @@ function DesktopWorkspace() {
       )}
       {terminalPanel && terminalFiles && ambientGit?.pane && (
         <GitPanel
+          gitHeader={gitHeader}
           key={JSON.stringify([terminalPanel.daemon, terminalPanel.cwd, terminalPanel.visit.root, ambientGit.scope, privateTerminal])}
           client={terminalPanel.visit.client}
           cwd={terminalPanel.cwd}
@@ -11421,6 +11445,7 @@ function DesktopWorkspace() {
       )}
       {!githubPageOpen && !projectFile && !bossDocument && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
+          gitHeader={gitHeader}
           key={JSON.stringify([daemonIdentity, localReview?.key ?? [selectedTask.id, gitCwd], taskPanel, activeTab?.id])}
           checkoutCurrent={destination => {
             const task = selectedTaskRef.current
