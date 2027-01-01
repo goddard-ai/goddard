@@ -1,7 +1,7 @@
 import type { RefObject } from 'react'
 import type { mountComposerEditor } from './composer-host.macos'
 import type { ComposerEditorEvent } from './composer-editor'
-import { composerSelection, type ComposerSelection } from './composer-edit-history'
+import { composerSelection, type ComposerEdit, type ComposerSelection } from './composer-edit-history'
 import { pastePreview, type PasteHover } from './paste-preview'
 import type { DraftPaste } from './panel-tabs'
 import { pasteLabel, type InlinePaste, type replaceInlinePaste } from './composer-inline-pastes'
@@ -15,7 +15,7 @@ export type ComposerFieldProps = {
   label: string
   picker: boolean
   read(): { text: string; pastes: readonly InlinePaste[] }
-  change(text: string, pastes: readonly InlinePaste[]): void
+  change(text: string, pastes: readonly InlinePaste[], handoff?: ComposerEdit): void
   focus(): void
   blur(): void
   select(): void
@@ -162,6 +162,11 @@ export function createComposerSession(
         fail()
         return
       }
+      // Backspace, Delete and typing over the last attachment destroy this
+      // view's AppKit undo stack. Snapshot the expanded range before moving it.
+      const before = event.kind === 'changed' && loaded?.pastes.length && !event.draft.pastes.length
+        ? { ...composerSelection(field.value, field), pastes: current.read().pastes }
+        : undefined
       clearTimeout(timer)
       loading = false
       version = event.version
@@ -180,6 +185,7 @@ export function createComposerSession(
             const category = categories.get(paste.revision)
             return category && !paste.category ? { ...paste, category } : paste
           }),
+          before && { before, after: { ...composerSelection(field.value, field), pastes: [] } },
         )
         const revision = classifyRevision
         classifyRevision = undefined

@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { replaceInlinePaste } from './composer-inline-pastes'
 import { createComposerSession, type ComposerFieldProps } from './composer-session'
 import type { ComposerEditorEvent } from './composer-editor'
-import type { ComposerSelection } from './composer-edit-history'
+import { createComposerEditHistory, type ComposerSelection } from './composer-edit-history'
 
 const initial = {
   text: '😀logs!',
@@ -11,7 +11,7 @@ const initial = {
   end: 6,
 }
 
-async function fixture() {
+async function fixture(requested?: ComposerSelection) {
   let receive!: (event: ComposerEditorEvent) => void
   let draft: ReturnType<ComposerFieldProps['read']> = initial
   const loads: ComposerSelection[] = []
@@ -78,6 +78,7 @@ async function fixture() {
     () => events.push('failed'),
     (hover) => events.push(hover ? [hover.text, hover.x, hover.y].join(':') : 'hide'),
   )
+  if (requested) editor.request(requested)
   await Promise.resolve()
   return { editor, props, receive, loads, events }
 }
@@ -113,6 +114,50 @@ test('return expanded selection to the textarea after deleting the final chip', 
   receive({ kind: 'changed', version: 3, draft: initial })
   expect(props.read()).toEqual({ text: '😀!', pastes: [] })
   expect(events).toEqual(['ready', 'Tab', 'cmd-c', 'paste', 'cmd-Enter', 'detach'])
+})
+
+test('an undo selection supplied before AppKit mounts takes precedence over the textarea caret', async () => {
+  const restored = { value: initial.text, start: 2, end: 6, pastes: initial.pastes }
+  const { editor, loads } = await fixture(restored)
+  expect(loads).toEqual([restored])
+  editor.detach()
+
+  const stale = await fixture({ ...restored, value: 'another draft' })
+  expect(stale.loads[0]).toMatchObject({ value: initial.text, start: 7, end: 7 })
+  stale.editor.detach()
+})
+
+test('undo and redo cross the final chip deletion and replacement after native detach', async () => {
+  for (const [start, end, replacement] of [
+    [6, 6, ''], // Backspace
+    [2, 2, ''], // Forward delete
+    [2, 6, 'x'], // Type over the selected attachment
+  ] as const) {
+    const { editor, props, receive } = await fixture()
+    const history = createComposerEditHistory()
+    const change = props.change
+    props.change = (text, pastes, handoff) => {
+      change(text, pastes)
+      history.nativeEdit(1, 2, handoff)
+    }
+    receive({ kind: 'loaded', version: 1, draft: initial })
+    editor.attach({} as HTMLDivElement)
+    receive({ kind: 'selection', version: 1, start, end })
+    // Classification can finish between the last selection event and deletion.
+    const labeled = [{ ...initial.pastes[0]!, category: 'Wireframe feedback' }]
+    change(initial.text, labeled)
+    const text = '😀' + replacement + '!'
+    const cursor = 2 + replacement.length
+    receive({ kind: 'changed', version: 2, draft: { text, start: cursor, end: cursor, pastes: [] } })
+    editor.detach()
+    const restored: ComposerSelection[] = []
+    const write = (selection: ComposerSelection) => 2 + restored.push(selection)
+    expect(history.move(2, text, false, write)).toBeTrue()
+    expect(restored[0]).toMatchObject({ value: initial.text, start, end, pastes: labeled })
+    expect(history.move(3, initial.text, true, write)).toBeTrue()
+    expect(restored[1]).toMatchObject({ value: text, start: cursor, end: cursor, pastes: [] })
+    expect(history.move(5, text, false, write)).toBeFalse()
+  }
 })
 
 test('a competing edit cannot overwrite a replaced draft with identical text', async () => {

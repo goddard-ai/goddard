@@ -57,14 +57,14 @@ export function wrapComposerSelection(
   return { before, after }
 }
 
-type Edit = { before: ComposerSelection; after: ComposerSelection }
+export type ComposerEdit = { before: ComposerSelection; after: ComposerSelection }
 type Version = number | undefined
 
-// One's macOS controlled value setter replaces textStorage directly. Remember
-// those replacements only. Native typing and its undo stay in the field.
+// Keep controlled replacements and edits that unmount the native field.
+// Otherwise AppKit owns typing, selection and undo.
 export function createComposerEditHistory() {
-  const undo: Edit[] = []
-  const redo: Edit[] = []
+  const undo: ComposerEdit[] = []
+  const redo: ComposerEdit[] = []
   let version: Version
 
   function sync(current: Version) {
@@ -90,7 +90,8 @@ export function createComposerEditHistory() {
         }
       }
     },
-    nativeEdit(current: Version, next: number) {
+    nativeEdit(current: Version, next: number, handoff?: ComposerEdit) {
+      if (handoff) return this.record(current, next, handoff.before, handoff.after)
       sync(current)
       version = next
       redo.length = 0

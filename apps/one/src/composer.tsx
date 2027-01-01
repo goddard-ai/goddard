@@ -67,6 +67,7 @@ import {
   composerSelection,
   createComposerEditHistory,
   wrapComposerSelection,
+  type ComposerEdit,
   type ComposerSelection,
 } from './composer-edit-history'
 import { composerListKey, composerSubmitAction, draftListEdit } from './composer-list'
@@ -1244,11 +1245,11 @@ function EditableComposer({
   }
   function blurComposer() { picker.onBlur(); filePicker.onBlur(); workItemPicker.onBlur() }
   function selectComposer() { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }
-  function changeComposer(text: string, pastes?: readonly InlinePaste[]) {
+  function changeComposer(text: string, pastes?: readonly InlinePaste[], handoff?: ComposerEdit) {
     if (!editable) return
     const previous = store.drafts[draftTarget.id]?.version
     editText(text, false, pastes)
-    editHistory.nativeEdit(previous, store.drafts[draftTarget.id]!.version)
+    editHistory.nativeEdit(previous, store.drafts[draftTarget.id]!.version, handoff)
   }
   const [pasteEditor, setPasteEditor] = useState<(PasteEditorTarget & { owner: typeof editHistory }) | null>(null)
   const editingPaste = pasteEditor?.owner === editHistory && editable &&

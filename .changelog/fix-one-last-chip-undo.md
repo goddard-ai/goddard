@@ -1,0 +1,1 @@
+- Undo and redo in the One macOS composer now restore the final pasted-text chip and its selection after deleting it or typing over it.

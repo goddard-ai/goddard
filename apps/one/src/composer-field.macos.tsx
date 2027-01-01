@@ -31,6 +31,7 @@ export function useComposerField(props: ComposerFieldProps) {
   const session = useRef<ReturnType<typeof createComposerSession> | null>(null)
   const [active, setActive] = useState<typeof session.current>(null)
   const restore = useRef<object | null>(null)
+  const pending = useRef<{ owner: object; selection: ComposerSelection } | null>(null)
   const selection = useRef<ComposerSelection | null>(null)
   function restoreTextarea(editor: NonNullable<typeof session.current>) {
     if (!editor.focused) return
@@ -60,6 +61,9 @@ export function useComposerField(props: ComposerFieldProps) {
       },
       setHover,
     )
+    // Undo can restore the first chip before the textarea applies its caret.
+    if (pending.current?.owner === props.owner) editor.request(pending.current.selection)
+    pending.current = null
     session.current = editor
     return () => {
       restoreTextarea(editor)
@@ -84,7 +88,10 @@ export function useComposerField(props: ComposerFieldProps) {
     sync: () => session.current?.sync(),
     focused: () => session.current?.focused ?? false,
     replacePaste: editor?.replacePaste,
-    request: (selection: ComposerSelection) => session.current?.request(selection),
+    request(selection: ComposerSelection) {
+      if (session.current) session.current.request(selection)
+      else pending.current = selection.pastes?.length ? { owner: props.owner, selection } : null
+    },
     element: editor && (
       <div ref={editor.attach} className={styles.input}>
         <macOS.AppKitView view={editor.view} style={{ flex: 1, minHeight: 56 }} />
