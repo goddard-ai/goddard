@@ -1,0 +1,1 @@
+- The One macOS preview recognizes a delayed rewind replacement after a lost reply without requiring a reconnect or resending the message.

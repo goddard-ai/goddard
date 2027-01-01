@@ -311,6 +311,46 @@ test('an uncertain replacement is checked immediately and only the current conne
   expect(commands).toEqual(Array(4).fill({ type: 'hydrateSession', sessionId: 'task' }))
 })
 
+test('a late replacement is recognized without reconnect, replay, or unbounded polling', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await flow.execute(item.client, item.target, 'edited', item.version, async () => {
+    throw new Error('lost reply')
+  })
+  const pending = flow.pending('task')!
+  const { messageId, turnId } = pending.replacement!
+  const message = { id: messageId, turn_id: turnId, role: 'user', content: 'edited' }
+  for (const arrives of [true, false]) {
+    const commands: unknown[] = []
+    const client = {
+      subscribeConnectionState(listener: (state: string) => void) {
+        listener('connected')
+        return () => {}
+      },
+      async request(command: unknown) {
+        commands.push(command)
+        const messages = arrives && commands.length > 1 ? [message] : []
+        return { type: 'session', session: { id: 'task', history_generation: 4, messages } }
+      },
+    } as unknown as WakuClient
+    const results: boolean[] = []
+    const settled = Promise.withResolvers<void>()
+    const stop = watchRewindReplacement(client, flow, pending, result => {
+      results.push(result.recorded)
+      if (results.length === (arrives ? 3 : 4)) settled.resolve()
+    }, [0, 0])
+    try {
+      await settled.promise
+      await Bun.sleep(0)
+      expect(results).toEqual(arrives ? [false, false, true] : [false, false, false, false])
+      expect(commands).toEqual(Array(arrives ? 2 : 3).fill({ type: 'hydrateSession', sessionId: 'task' }))
+      expect(flow.pending('task')).toEqual(pending)
+    } finally {
+      stop()
+    }
+  }
+})
+
 test('rewind refuses a message changed while the editor was open', async () => {
   const item = fixture()
   const flow = createRewindWorkflow(item.storage, 'daemon')

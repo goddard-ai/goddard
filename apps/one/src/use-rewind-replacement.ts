@@ -16,13 +16,14 @@ export function watchRewindReplacement(
   flow: Flow,
   pending: PendingRewind,
   publish: (result: Observation) => void,
+  settleDelays: readonly number[] = [1000, 4000, 15000],
 ) {
   if (pending.phase !== 'sending' || !pending.replacement) return () => {}
   let visit = 0
   let retry: ReturnType<typeof setTimeout> | undefined
   const expected = JSON.stringify(pending)
   const current = () => JSON.stringify(flow.pending(pending.target.taskId)) === expected
-  async function check(epoch: number) {
+  async function check(epoch: number, misses = 0) {
     try {
       if (epoch !== visit || !current()) return
       const result = await inspectRewindReplacement(client, pending).then(
@@ -34,7 +35,14 @@ export function watchRewindReplacement(
       )
       if (epoch !== visit || !current()) return
       publish(result)
-      if (!('error' in result)) return
+      if (!('error' in result)) {
+        // Hydration can beat a still-running send. Bound successful misses so
+        // an unsent replacement doesn't keep loading the full transcript.
+        const delay = settleDelays[misses]
+        if (!result.recorded && delay !== undefined && epoch === visit)
+          retry = setTimeout(() => void check(epoch, misses + 1), delay)
+        return
+      }
     } catch (cause) {
       if (epoch !== visit) return
       publish({
@@ -42,7 +50,7 @@ export function watchRewindReplacement(
         error: cause instanceof Error ? cause.message : 'Could not read rewind recovery.',
       })
     }
-    retry = setTimeout(() => void check(epoch), 5000)
+    if (epoch === visit) retry = setTimeout(() => void check(epoch, misses), 5000)
   }
   function invalidate() {
     visit++
