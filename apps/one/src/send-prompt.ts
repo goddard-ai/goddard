@@ -390,9 +390,17 @@ async function submitPrompt(
   const move = task.workspace_move ?? (task.workspace?.kind === 'worktree' && task.workspace_moved_from
     ? { from: task.workspace_moved_from, to: cwd, projectSwitch: false }
     : null)
-  if (move && move.to !== cwd) throw new Error('The task moved again. Reopen it before sending.')
+  // A project switch followed by a worktree move leaves both notices
+  // pending. Direct the provider from its original checkout to the final one.
+  let providerMove = move
+  if (move && move.to !== cwd) {
+    if (!move.projectSwitch || task.workspace?.kind !== 'worktree' ||
+        move.to !== project.path || task.workspace_moved_from !== project.path)
+      throw new Error('The task moved again. Reopen it before sending.')
+    providerMove = { ...move, to: cwd }
+  }
   const expanded = resend?.content ?? expandKnownComposerWorkItems(client, mentionCwd, prompt)
-  const providerPrompt = move ? moveNotice(move) + '\n\n' + expanded : expanded
+  const providerPrompt = providerMove ? moveNotice(providerMove) + '\n\n' + expanded : expanded
   if (selected.workspace?.kind === 'newWorktree') copyComposerWorkItems(client, mentionCwd, cwd)
   const attached = await client.request({ type: 'attachSession' }, task.id)
   if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
@@ -566,11 +574,12 @@ async function submitPrompt(
               current.messages.some(row => row.id === messageId && row.turn_id === turnId && row.role === 'user'))) &&
           current.history_generation === task.history_generation &&
           (current.workspace?.kind === 'worktree' ? current.workspace.path : project.path) === cwd &&
+          (current.workspace_moved_from ?? null) === (task.workspace_moved_from ?? null) &&
           (task.workspace_move
             ? current.workspace_move?.from === move.from && current.workspace_move.to === move.to &&
               !!current.workspace_move.projectSwitch === !!move.projectSwitch &&
               !!current.workspace_move.crossRepo === !!move.crossRepo
-            : !current.workspace_move && current.workspace_moved_from === move.from)) {
+            : !current.workspace_move)) {
         await client.request({
           type: 'saveTaskState',
           projects: [],

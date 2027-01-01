@@ -1,0 +1,1 @@
+- In the One preview, you can send a prompt after switching projects and immediately moving the task into a worktree. The provider receives the final checkout path.

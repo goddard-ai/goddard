@@ -121,7 +121,24 @@ export async function checkMovedPrompts(
   const inputs = await providerInputs(cwd)
   equal(inputs.length, expected.length)
   ok(inputs[0]?.includes(repository) && inputs[0].includes(cwd) && inputs[0].endsWith(first))
-  if (!loseReply) equal(inputs[1], second)
+  if (!loseReply) {
+    equal(inputs[1], second)
+    return
+  }
+
+  const resumed = await switchDaemon(false)
+  await sendPrompt(resumed, await read(resumed), second, async () => {})
+  const confirmed = await waitForTurn(() => read(resumed), second)
+  ok(!confirmed.workspace_moved_from)
+  const third = 'Verify the final change'
+  await sendPrompt(resumed, confirmed, third, async () => {})
+  await waitForTurn(() => read(resumed), third)
+  const final = await read(await switchDaemon(false))
+  ok(!final.workspace_moved_from)
+  deepEqual(final.messages.filter(row => row.role === 'user').map(row => row.content),
+    ['Before moving', first, second, third])
+  const after = await providerInputs(cwd)
+  deepEqual(after, [inputs[0], inputs[0].slice(0, -first.length) + second, third])
 }
 
 export async function checkProjectSwitchRestart(
@@ -201,7 +218,21 @@ export async function checkProjectSwitchRestart(
   equal(returnedInputs.length, 1)
   ok(returnedInputs[0]?.includes('your working directory is now ' + repository) &&
     returnedInputs[0].includes(destination) && returnedInputs[0].endsWith(third))
-  const switchedAgain = await read(await restart())
+  const latestClient = await restart()
+  const switchedAgain = await read(latestClient)
   equal(switchedAgain.project_id, other.id)
   deepEqual(switchedAgain.workspace_move, moved.workspace_move)
+
+  await moveTaskToWorktree(latestClient, switchedAgain, destination, () => latestClient.connected)
+  const linked = await read(latestClient)
+  ok(linked.workspace?.kind === 'worktree')
+  const fourth = 'Continue in the linked checkout'
+  await sendPrompt(latestClient, linked, fourth, async () => {})
+  const settled = await waitForTurn(() => read(latestClient), fourth)
+  ok(!settled.workspace_move && !settled.workspace_moved_from)
+  const linkedInputs = await providerInputs(linked.workspace.path)
+  const finalInput = linkedInputs.at(-1)
+  ok(finalInput?.includes('your working directory is now ' + linked.workspace.path) &&
+    finalInput.includes('before, ' + repository) && finalInput.includes('different repository') &&
+    finalInput.endsWith(fourth))
 }

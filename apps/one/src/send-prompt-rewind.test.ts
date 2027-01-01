@@ -185,6 +185,48 @@ test.each(['accepted', 'other message', 'other turn', 'later revision'] as const
   },
 )
 
+test('a project switch followed by a worktree move directs the provider to the final checkout', async () => {
+  const item = fixture(null)
+  item.selected.workspace_move = { from: '/old', to: '/repo', projectSwitch: true, crossRepo: true }
+  item.selected.workspace_moved_from = '/repo'
+  await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+  expect(item.requests.find(row => row.type === 'start')).toMatchObject({ options: { cwd: '/work' } })
+  const sent = item.requests.find(row => row.type === 'promptWithConfiguration')
+  expect(sent).toMatchObject({
+    prompt: expect.stringContaining('your working directory is now /work'),
+    presentation: { content: 'Continue', displayContent: 'Continue' },
+  })
+  expect(sent).toMatchObject({ prompt: expect.stringContaining('different repository') })
+  expect(sent).toMatchObject({ prompt: expect.stringContaining('before, /old') })
+  expect(item.requests.at(-1)).toMatchObject({
+    type: 'saveTaskState',
+    sessions: [{ workspace_move: null, workspace_moved_from: null }],
+  })
+})
+
+test.each([
+  ['/repo', undefined, true],
+  ['/repo', '/unrelated', true],
+  ['/unrelated', '/unrelated', true],
+  ['/repo', '/repo', false],
+] as const)('rejects mismatched pending moves (%s, %s, %s)', async (to, from, projectSwitch) => {
+  const item = fixture(null)
+  item.selected.workspace_move = { from: '/old', to, projectSwitch }
+  item.selected.workspace_moved_from = from
+  await expect(sendPrompt(item.client, item.selected, 'Continue', async () => {})).rejects.toThrow('moved again')
+  expect(item.calls).not.toContain('promptWithConfiguration')
+  expect(item.calls).not.toContain('saveTaskState')
+})
+
+test('a delayed acknowledgement preserves a changed worktree origin after switching projects', async () => {
+  const item = fixture(2, task => ({ ...task, workspace_moved_from: '/another' }))
+  item.selected.workspace_move = { from: '/old', to: '/repo', projectSwitch: true }
+  item.selected.workspace_moved_from = '/repo'
+  await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+  expect(item.calls).toContain('promptWithConfiguration')
+  expect(item.calls).not.toContain('saveTaskState')
+})
+
 test('an acknowledged prompt cannot clear a newer workspace move', async () => {
   const item = fixture(2, (task) => ({ ...task, metadata_revision: 3, workspace_moved_from: '/newer' }))
   item.selected.workspace_moved_from = '/old'
