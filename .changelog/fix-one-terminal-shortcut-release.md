@@ -1,0 +1,1 @@
+- Keep terminal task switching and picker shortcuts active when available commands change in One.

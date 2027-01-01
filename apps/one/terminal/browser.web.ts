@@ -92,9 +92,9 @@ window.addEventListener('mousedown', (event) => {
     !!event.target.closest('.term-grid')
 })
 const gridBindings = window.terminalShortcuts ?? terminalGridBindings()
-let shortcuts = terminalGridMatcher(availableBindings(gridBindings, { inbox: false, projects: false, issue: false }))
+const shortcuts = terminalGridMatcher(availableBindings(gridBindings, { inbox: false, projects: false, issue: false }))
 window.terminalAvailableShortcuts = (scope) => {
-  shortcuts = terminalGridMatcher(availableBindings(gridBindings, scope))
+  shortcuts.updateBindings(availableBindings(gridBindings, scope))
 }
 let findQuery = ''
 window.addEventListener('blur', () => {

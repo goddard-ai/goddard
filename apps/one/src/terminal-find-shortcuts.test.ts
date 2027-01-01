@@ -132,6 +132,22 @@ test('File commands respect docked overrides, global chords and PTY focus change
   }
 })
 
+test('terminal shortcuts retain the task switcher when a server becomes available', () => {
+  const bindings = terminalGridBindings()
+  const scope = { inbox: false, projects: false, issue: false }
+  const grid = terminalGridMatcher(availableBindings(bindings, scope))
+  const server = { ...find, key: 'o', altKey: true }
+  expect(grid.match(server, false)).toBeNull()
+  expect(grid.match({ ...plain, key: 'Tab', ctrlKey: true }, false)).toBe('switch-forward')
+  grid.updateBindings(availableBindings(bindings, { ...scope, server: true }))
+  expect(grid.switching()).toBe(true)
+  expect(grid.release({ key: 'Control', ctrlKey: false })).toBe(true)
+  expect(grid.release({ key: 'Control', ctrlKey: false })).toBe(false)
+  expect(grid.match(server, false)).toBe('openServer')
+  grid.updateBindings(availableBindings(bindings, scope))
+  expect(grid.match(server, false)).toBeNull()
+})
+
 test('only a docked terminal can return focus to a visible composer', () => {
   const key = { ...find, key: 'l' }
   const grid = terminalGridMatcher(terminalGridBindings())
@@ -151,9 +167,11 @@ test('only a docked terminal can return focus to a visible composer', () => {
       ],
     },
   )
-  const custom = terminalGridMatcher(terminalGridBindings(bytes))
+  const bindings = terminalGridBindings(bytes)
+  const custom = terminalGridMatcher(bindings)
   expect(custom.match(key, false, true)).toBeNull()
   expect(custom.match({ ...key, key: 'y' }, false, true)).toBe('prefix')
+  custom.updateBindings([...bindings])
   expect(custom.match({ ...plain, key: 'π', code: 'KeyP', altKey: true }, false, true)).toBe(
     'focusComposer',
   )

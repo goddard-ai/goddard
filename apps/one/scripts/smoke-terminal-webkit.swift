@@ -321,6 +321,12 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     window.pressGrid('Enter', 'Enter', {shiftKey:true});
                     window.pressGrid(' ', 'Space', {ctrlKey:true});
                     window.pressGrid('g', 'KeyG', {ctrlKey:true});
+                    for (const [key, code] of [['@','Digit2'], ['^','Digit6'], ['_','Minus'], ['?', 'Slash']])
+                        window.pressGrid(key, code, {ctrlKey:true, shiftKey:true});
+                    for (const key of ['Backspace', 'Enter', 'Escape'])
+                        window.pressGrid(key, key, {ctrlKey:true});
+                    for (const key of ['F1', 'F2', 'F3', 'F4', 'F5', 'F12', 'Insert', 'Delete', 'PageUp', 'PageDown'])
+                        window.pressGrid(key, key);
                     window.pressGrid('ArrowUp', 'ArrowUp');
                     window.terminalWrite(btoa('\\x1b[?1h'));
                     window.pressGrid('ArrowUp', 'ArrowUp');
@@ -392,11 +398,14 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     const releaseOption = () => document.dispatchEvent(
                         new KeyboardEvent('keyup', {key: 'Alt', metaKey: true, cancelable: true})
                     );
-                    if (picker(true) || picker(true) || releaseOption() || !releaseOption() ||
+                    const refreshCommands = server => window.terminalAvailableShortcuts({
+                        inbox:false, projects:false, issue:false, server
+                    });
+                    if (picker(true) || picker(true) || refreshCommands(true) || releaseOption() || !releaseOption() ||
                         picker(false) || press('Escape', 'Escape', {}) || !releaseOption())
                         return 'Terminal branch or workspace picker handoff failed.';
                     if (press('Tab', 'Tab', control) || press('Tab', 'Tab', {...control, shiftKey: true}) ||
-                        press('End', 'End', control) || release() || !release() ||
+                        press('End', 'End', control) || refreshCommands(false) || release() || !release() ||
                         press('Tab', 'Tab', control) || press('Escape', 'Escape', control) || !release())
                         return 'Terminal task switch lost a movement, cancellation or Control release.';
                     if (press('d', 'KeyD', {}) || press('d', 'KeyD', {repeat: true}) ||
@@ -407,7 +416,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         new KeyboardEvent('keyup', {key: 'Meta', code: 'MetaLeft', cancelable: true})
                     );
                     if (press('.', 'Period', {}) || press('.', 'Period', {repeat: true}) ||
-                        press('ArrowUp', 'ArrowUp', {}) || releaseCommand() || !releaseCommand() ||
+                        press('ArrowUp', 'ArrowUp', {}) || refreshCommands(true) || releaseCommand() || !releaseCommand() ||
                         press('.', 'Period', {}) || press('Escape', 'Escape', {}) || !releaseCommand() ||
                         press('>', 'Period', {shiftKey: true}) || !releaseCommand())
                         return 'Terminal access picker lost a step, cancellation or Command release.';
@@ -525,6 +534,9 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     let expectedInput = [
         "\u{1b}b", "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
         "\u{1b}[Z", "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
+        "\0", "\u{1e}", "\u{1f}", "\u{7f}", "\u{7f}", "\r", "\u{1b}",
+        "\u{1b}OP", "\u{1b}OQ", "\u{1b}OR", "\u{1b}OS", "\u{1b}[15~", "\u{1b}[24~",
+        "\u{1b}[2~", "\u{1b}[3~", "\u{1b}[5~", "\u{1b}[6~",
         "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "東京", "\u{3}", "\r",
     ]
     guard smoke.pastes == ["plain\ntext", "α\nβ\u{1b}[201~"] else {

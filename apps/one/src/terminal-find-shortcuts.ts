@@ -99,7 +99,7 @@ export function terminalGridBindings(
   ]
 }
 
-export function terminalGridMatcher(bindings: GridBinding[]) {
+function gridScopes(bindings: GridBinding[]) {
   function scope(rows: GridBinding[]) {
     return {
       searching: rows,
@@ -114,6 +114,11 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   )
   const side = scope(grid.filter((row) => !row.floatingOnly))
   const modal = bindings.filter((row) => isTerminalSwitch(row.action))
+  return { standalone, dock, side, modal }
+}
+
+export function terminalGridMatcher(bindings: GridBinding[]) {
+  let scopes = gridScopes(bindings)
   const sequence = shortcutSequence<GridAction>(
     new Set<GridAction>([
       ...fontActions,
@@ -136,6 +141,13 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
   }
   return {
     reset,
+    // Availability changes (for example a newly detected localhost server)
+    // must not discard an overlay waiting for its modifier release.
+    updateBindings(next: GridBinding[]) {
+      if (bindings.length === next.length && bindings.every((row, i) => row === next[i])) return
+      bindings = next
+      scopes = gridScopes(next)
+    },
     switching: () => switching || cyclingAccess || !!picker,
     releasePicker(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'altKey'>): TerminalPicker | null {
       if (!picker || (event.key !== 'Meta' && event.key !== 'Alt') || (event.metaKey && event.altKey)) return null
@@ -170,7 +182,7 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
         }
       }
       if (switching) {
-        const action = sequence.match(optionLetter(event), !!event.isComposing, modal)
+        const action = sequence.match(optionLetter(event), !!event.isComposing, scopes.modal)
         if (action === 'switch-confirm' || action === 'switch-cancel') reset()
         return action ?? 'prefix'
       }
@@ -182,7 +194,7 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
           return event.key === 'Escape' ? 'access-cancel' : 'access-release'
         }
       }
-      const active = !docked ? standalone : floating ? dock : side
+      const active = !docked ? scopes.standalone : floating ? scopes.dock : scopes.side
       const action = sequence.match(
         event.code === 'Period' && event.key === '>'
           ? {
