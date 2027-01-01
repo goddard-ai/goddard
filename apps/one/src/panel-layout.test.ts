@@ -76,7 +76,7 @@ test('restore remaps selection past runtime surfaces and omits browser data, tit
 })
 test('Git tabs stay in memory and do not move the persisted selection', () => {
   const git = gitPanelTab(owner.scope)
-  git.draft.current = { owner: 'checkout', message: 'private message' }
+  git.draft.current = { owner: 'checkout', branch: 'topic', message: 'private message' }
   const raw = encodePanelLayout(owner, [git, ...tabs], shell, undefined)
   expect(raw).not.toContain('private message')
   expect(read(raw)?.selected).toBe(shell)

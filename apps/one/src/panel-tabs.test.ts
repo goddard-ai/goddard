@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   closePanelTab,
   gitPanelTab,
+  gitTabMessage,
   openPanelTab,
   openPanelDocument,
   panelFile,
@@ -25,7 +26,7 @@ const state = [browser, other, files, review].reduce<PanelTabs>(openPanelTab, {
 test('Git keeps one draft per open tab across switches and forgets it when closed', () => {
   const git = gitPanelTab(scope)
   const opened = openPanelTab(state, git)
-  git.draft.current = { owner: 'checkout', message: 'work in progress' }
+  git.draft.current = { owner: 'checkout', branch: 'topic', message: 'work in progress' }
   const switched = openPanelTab(opened, files)
   const reopened = openPanelTab(switched, gitPanelTab(scope))
   expect(reopened.selected[scope]).toBe(git.id)
@@ -179,4 +180,13 @@ test('terminal tabs follow command icons across anchor replacement without retai
   const shell = syncTerminalTabs(changed, scope, [{ id: 'b', label: 'Shell', members: ['b'] }], null)
   expect(shell.tabs.at(-1)?.commandIcon).toBeUndefined()
   expect(shell.selected[scope]).toBe('b')
+})
+
+test('a parked commit message follows the reviewed checkout and the live branch', () => {
+  const draft = { owner: 'original', branch: 'topic', message: 'fix checkout' }
+  expect(gitTabMessage(draft, 'original', undefined)).toBeNull()
+  expect(gitTabMessage(draft, 'original', 'other')).toBeNull()
+  expect(gitTabMessage(draft, 'changed ownership', 'topic')).toBeNull()
+  expect(gitTabMessage(draft, 'original', 'topic')).toBe('fix checkout')
+  expect(gitTabMessage({ ...draft, message: '' }, 'original', 'topic')).toBe('')
 })

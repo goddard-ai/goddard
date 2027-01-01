@@ -1,0 +1,1 @@
+- Git tabs in the One preview keep an unsent commit message tied to its original task checkout and branch.

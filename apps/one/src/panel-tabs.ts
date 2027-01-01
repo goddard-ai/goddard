@@ -22,6 +22,14 @@ export type PastedTextTab = {
   restoreFocus: () => void
 }
 
+export type GitTabDraft = { owner: string; branch: string; message: string }
+
+// The daemon's branch can change independently of the task metadata. Keep
+// the edit in memory, but only offer it on the checkout where it was typed.
+export function gitTabMessage(draft: GitTabDraft, owner: string, branch: string | undefined) {
+  return draft.owner === owner && draft.branch === branch ? draft.message : null
+}
+
 export type PanelTab = {
   id: string
   scope: string
@@ -45,7 +53,7 @@ export type PanelTab = {
   | { kind: 'background'; workId: string; runtimeId: string }
   | TaskPullRequestTab
   | PastedTextTab
-  | { kind: 'git'; draft: { current: { owner: string; message: string } | null } }
+  | { kind: 'git'; draft: { current: GitTabDraft | null } }
   | { kind: 'browser'; url: string }
   | { kind: Exclude<PanelChoice, 'browser'> }
 )

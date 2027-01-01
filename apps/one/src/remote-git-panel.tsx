@@ -133,10 +133,12 @@ export function RemoteGitPanel({
       </WaitingTaskPanel>
     )
   const current = (expectedBase?: string) => git.current(expectedBase) && owner.current()
+  const checkoutRevision = remoteGitPanelKey(target, task.id)
   return (
     <GitPanel
       checkoutHeader={checkoutHeader}
-      key={remoteGitPanelKey(target, task.id)}
+      key={checkoutRevision}
+      checkoutRevision={checkoutRevision}
       {...target}
       projectName={projectName(task.project_id, hostId)}
       editorOwner={remoteFinderEditorOwner(git.identity)}

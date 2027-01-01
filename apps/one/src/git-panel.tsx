@@ -4,7 +4,7 @@ import { abortLabel, conflictSummary, retryBaseDraft } from './git-conflict-text
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { gitControlShortcut, useGitReviewShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
-import { panelFile } from './panel-tabs'
+import { gitTabMessage, panelFile, type GitTabDraft } from './panel-tabs'
 import { SurfaceActions } from './surface-chooser'
 import type { TerminalGitDraft } from './terminal-git'
 import type { GitRecoveryPanel } from './task-panel'
@@ -112,10 +112,12 @@ type GitPanelProps = {
   onClose: () => void
 } & ({
   task: AgentSession
+  checkoutRevision: string | null
   terminal?: never
   onResolveConflict: (prompt: string, destination?: string, recheck?: () => Promise<void>) => Promise<void>
 } | {
   task: null
+  checkoutRevision?: never
   terminal: {
     pane: string
     privateTask: boolean
@@ -185,6 +187,7 @@ function ReadyGitPanel({
   projectName,
   enabled,
   checkout,
+  checkoutRevision,
   checkoutCurrent,
   client,
   cwd,
@@ -401,20 +404,23 @@ function ReadyGitPanel({
   const surfaces = useContext(SurfaceActions)
   const activeTab = enabled && task ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : null
   const tabDraft = activeTab?.kind === 'git' ? activeTab.draft : null
-  const draftOwner = JSON.stringify([treeOwner, surfaceId, checkout, privateFiles])
+  const draftOwner = JSON.stringify([treeOwner, surfaceId, checkout, privateFiles, checkoutRevision])
   // A user edit (including clearing the input) always wins over receipt text.
-  const [draft, setMessage] = useState<string | typeof commitIntent>(
+  const [draft, setMessage] = useState<string | GitTabDraft | typeof commitIntent>(
     () => uncertain ? null : terminal?.draft.message ??
-      (tabDraft?.current?.owner === draftOwner ? tabDraft.current.message : null),
+      (tabDraft?.current?.owner === draftOwner ? tabDraft.current : null),
   )
   useLayoutEffect(() => {
     if (terminal) terminal.draft.message = typeof draft === 'string' ? draft : ''
     if (tabDraft && (uncertain || tabDraft.current?.owner !== draftOwner)) tabDraft.current = null
   }, [terminal?.draft, draft, tabDraft, draftOwner, uncertain])
-  const message = typeof draft === 'string'
-    ? draft
+  const currentDraft = draft && typeof draft === 'object' && 'owner' in draft
+    ? gitTabMessage(draft, draftOwner, snapshot?.branch)
+    : draft
+  const message = typeof currentDraft === 'string'
+    ? currentDraft
     : recoverCommitDraft(
-        uncertain ? commitIntent : draft,
+        uncertain ? commitIntent : currentDraft,
         task,
         snapshot?.head ?? baseline?.historyHead,
         snapshot?.branch,
@@ -826,7 +832,9 @@ function ReadyGitPanel({
       )
       if (!current()) throw new Error('The selected checkout changed.')
       if (!message.trim()) {
-        setMessage(commitMessage)
+        setMessage(tabDraft
+          ? { owner: draftOwner, branch: reviewed.branch, message: commitMessage }
+          : commitMessage)
         setPendingLabel(desktopText(locale, 'commit.committing'))
       }
       try {
@@ -980,15 +988,19 @@ function ReadyGitPanel({
       }, baseline, localStorage, pendingCommit, syncState)
       if (!activeCheckout()) return
       setBaseline(refreshed)
-      setMessage((previous) =>
-        confirmedPanelDraft(
+      setMessage((previous) => {
+        if (previous && typeof previous === 'object' && 'owner' in previous) {
+          if (gitTabMessage(previous, draftOwner, refreshed.reviewed.branch) !== null) return previous
+          previous = null
+        }
+        return confirmedPanelDraft(
           previous,
           commitIntent,
           task,
           refreshed.reviewed.head ?? refreshed.historyHead,
           refreshed.reviewed.branch,
-        ),
-      )
+        )
+      })
     } catch (cause) {
       if (activeCheckout())
         setActionError(cause instanceof Error ? cause.message : 'Could not confirm commit history.')
@@ -1465,8 +1477,11 @@ function ReadyGitPanel({
                 value={message}
                 readOnly={pending}
                 onValueChange={value => {
-                  if (tabDraft) tabDraft.current = { owner: draftOwner, message: value }
-                  setMessage(value)
+                  if (tabDraft) {
+                    const edit = { owner: draftOwner, branch: snapshot.branch, message: value }
+                    tabDraft.current = edit
+                    setMessage(edit)
+                  } else setMessage(value)
                 }}
               />
               <PrimaryButton aria-busy={!!pendingLabel} disabled={primaryDisabled} onClick={() => void runPrimary()}>

@@ -11550,6 +11550,7 @@ function DesktopWorkspace() {
         <GitPanel
           checkoutHeader={checkoutHeader}
           key={JSON.stringify([daemonIdentity, localReview?.key ?? [selectedTask.id, gitCwd], taskPanel, activeTab?.id])}
+          checkoutRevision={localReview?.key ?? null}
           checkoutCurrent={destination => {
             const task = selectedTaskRef.current
             return connectedClientRef.current === connectedClient && !!task && !!localReview &&
