@@ -160,6 +160,31 @@ test('the first prompt after a checkout move informs the provider without changi
   })
 })
 
+test.each(['accepted', 'other message', 'other turn', 'later revision'] as const)(
+  'move acknowledgement after metadata changes requires the submitted message and turn: %s',
+  async scenario => {
+    const item = fixture(2, task => {
+      const sent = item.requests.find(row => row.type === 'promptWithConfiguration') as unknown as {
+        messageId: string
+        turnId: string
+      }
+      return {
+        ...task,
+        metadata_revision: scenario === 'later revision' ? 4 : 3,
+        messages: [{
+          id: scenario === 'other message' ? 'other' : sent.messageId,
+          turn_id: scenario === 'other turn' ? 'other' : sent.turnId,
+          role: 'user',
+          content: 'Continue',
+        } as AgentSession['messages'][number]],
+      }
+    })
+    item.selected.workspace_moved_from = '/old'
+    await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+    expect(item.calls.includes('saveTaskState')).toBe(scenario === 'accepted')
+  },
+)
+
 test('an acknowledged prompt cannot clear a newer workspace move', async () => {
   const item = fixture(2, (task) => ({ ...task, metadata_revision: 3, workspace_moved_from: '/newer' }))
   item.selected.workspace_moved_from = '/old'

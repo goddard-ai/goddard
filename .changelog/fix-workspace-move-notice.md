@@ -1,0 +1,1 @@
+- After a restart, the next prompt tells the provider when a task has moved to another worktree or project. The One preview also stops repeating the notice after a confirmed send.

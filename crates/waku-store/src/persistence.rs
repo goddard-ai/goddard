@@ -3596,6 +3596,10 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     session.queued_messages = stored.queued_messages;
     session.response_fork_origin = stored.response_fork_origin;
     session.workspace = stored.workspace;
+    // The list row has only the checkout. Both pending provider notices
+    // live in the detail blob and must follow the workspace across restarts.
+    session.workspace_moved_from = stored.workspace_moved_from;
+    session.workspace_move = stored.workspace_move;
     session.side_chat_of = stored.side_chat_of;
     session.provider_cursor = stored.provider_cursor;
     session.antigravity_acp = stored.antigravity_acp;
@@ -6077,6 +6081,7 @@ mod tests {
             adopted_by: None,
             borrowed: true,
         };
+        state.sessions[0].workspace_moved_from = Some(PathBuf::from("/tmp/project"));
         state.sessions[0].begin_turn("Ask");
         state.sessions[0].push_message(MessageRole::Assistant, "an answer");
         state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
@@ -6106,6 +6111,7 @@ mod tests {
         );
         // ...and none of what it does not.
         assert!(!session.detail_loaded);
+        assert!(session.workspace_moved_from.is_none());
         assert!(session.messages.is_empty());
         assert!(session.turns.is_empty());
         // A skeleton still counts as started, since only started sessions
@@ -6118,6 +6124,10 @@ mod tests {
         reopened.hydrate(&mut restored.sessions[0]).unwrap();
         let session = &restored.sessions[0];
         assert!(session.detail_loaded);
+        assert_eq!(
+            session.workspace_moved_from,
+            state.sessions[0].workspace_moved_from
+        );
         assert_eq!(session.turns.len(), 1);
         assert_eq!(
             session.workspace,
@@ -6137,6 +6147,34 @@ mod tests {
                 .any(|message| message.content == "an answer")
         );
         assert!(!session.quarantined);
+
+        fs::remove_dir_all(directory).ok();
+    }
+
+    #[test]
+    fn hydrate_restores_pending_project_switch_until_acknowledged() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/new"));
+        let session = &mut state.sessions[0];
+        session.begin_turn("Before switching");
+        session.finish_active_turn(crate::model::TurnStatus::Completed);
+        let notice = crate::model::WorkspaceMove {
+            from: PathBuf::from("/tmp/old"),
+            to: PathBuf::from("/tmp/new"),
+            project_switch: true,
+            cross_repo: true,
+        };
+        session.workspace_move = Some(notice.clone());
+        store.save(&mut state).unwrap();
+
+        let reopened = store_in(&directory);
+        let mut restored = load_hydrated(&reopened);
+        assert_eq!(restored.sessions[0].workspace_move.take(), Some(notice));
+        restored.mark_session_dirty(restored.sessions[0].id);
+        reopened.save(&mut restored).unwrap();
+        let acknowledged = load_hydrated(&store_in(&directory));
+        assert!(acknowledged.sessions[0].workspace_move.is_none());
 
         fs::remove_dir_all(directory).ok();
     }

@@ -559,7 +559,11 @@ async function submitPrompt(
       const latest = await client.request({ type: 'hydrateSession', sessionId: task.id })
       const current = latest.type === 'session' ? latest.session : null
       if (current?.id === task.id && current.project_id === task.project_id &&
-          current.metadata_revision === task.metadata_revision &&
+          // Accepting the prompt can advance metadata by one revision. Only
+          // accept that change when the exact submitted turn is persisted.
+          (current.metadata_revision === task.metadata_revision ||
+            (current.metadata_revision === (task.metadata_revision ?? 0) + 1 &&
+              current.messages.some(row => row.id === messageId && row.turn_id === turnId && row.role === 'user'))) &&
           current.history_generation === task.history_generation &&
           (current.workspace?.kind === 'worktree' ? current.workspace.path : project.path) === cwd &&
           (task.workspace_move

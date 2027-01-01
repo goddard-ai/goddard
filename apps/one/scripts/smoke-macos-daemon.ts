@@ -19,6 +19,7 @@ import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
+import { checkMovedPrompts } from './smoke-move'
 import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt, checkStoppedQueue, checkWorkspaceRecovery } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkIntegrations } from './smoke-integrations'
@@ -133,7 +134,8 @@ const terminalOnly = process.argv[2] === '--terminal-only'
 const projectlessOnly = process.argv[2] === '--projectless-only'
 const projectsOnly = process.argv[2] === '--projects-only'
 const remoteOnly = process.argv[2] === '--remote-only'
-const focused = remoteOnly || projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const moveOnly = process.argv[2] === '--move-only'
+const focused = moveOnly || remoteOnly || projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -4120,6 +4122,27 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (moveOnly || !focused) {
+    const app = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
+    for (const loseReply of [false, true]) {
+      const home = join(data, loseReply ? 'uncertain' : 'accepted')
+      await mkdir(home)
+      const checkout = join(home, 'repository')
+      await createRepository(checkout)
+      let owner: ReturnType<typeof makeDaemon> | undefined
+      try {
+        await checkMovedPrompts(home, checkout, async previous => {
+          await owner?.stop()
+          owner = makeDaemon(home, previous && app ? join(resolve(app), 'Contents/MacOS/Goddard') : executable)
+          return connect(owner)
+        }, loseReply, !!app)
+      } finally {
+        await owner?.stop()
+      }
+      console.log('Moved task survived daemon switches with', loseReply ? 'an uncertain reply.' : 'two accepted prompts.')
+    }
+    if (moveOnly) return
   }
   if (remoteOnly || !focused) {
     const { task } = prepareNewTask(newTask(project.id), 'Reconnect smoke fixture')
