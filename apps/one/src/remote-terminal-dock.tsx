@@ -224,20 +224,19 @@ export function RemoteTerminalDock({
   // The tab can mount before the PTY roster. Retry on arrival without refocusing
   // on each subsequent title, shell, or output update.
   const restoredTab = activeTab && panes.some(pane => pane.id === activeTab) ? activeTab : null
-  useEffect(() => {
-    if (restoredTab) dock.restoreTab(restoredTab)
-  }, [dock, restoredTab])
   const syncTabs = layout?.remoteTerminalSide ? layout.syncRemoteTabs : undefined
   function reportTabs(reveal = false) {
     if (!syncTabs) return
     syncTabs(dock.panelTabs(), state.visible ? state.selected : null, reveal, restoring)
   }
-  const previousLarge = useRef<RemoteDock | null>(null)
+  const previousPanel = useRef<{ dock: RemoteDock; tab: string | null; large: boolean } | null>(null)
   useLayoutEffect(() => {
+    const previous = previousPanel.current?.dock === dock ? previousPanel.current : null
+    const revealCommand = dock.reconcilePanel(previous?.tab === restoredTab ? null : restoredTab)
     // Closing a fourth pane or moving one out returns the surviving split to the strip.
-    reportTabs(previousLarge.current === dock && visible && !large)
-    previousLarge.current = visible && large ? dock : null
-  }, [syncTabs, dock, panes, groups, selected, visible, large, restoring])
+    reportTabs(revealCommand || (!!previous?.large && visible && !large))
+    previousPanel.current = { dock, tab: restoredTab, large: visible && large }
+  }, [syncTabs, dock, panes, groups, selected, visible, large, restoring, restoredTab])
   const reportSurface = layout?.setRemoteDockSurface
   useLayoutEffect(() => {
     reportSurface?.(visible ? side ? 'side' : 'floating' : null)

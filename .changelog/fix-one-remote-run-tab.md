@@ -1,0 +1,1 @@
+- Running a remote code block in the One preview selects its terminal tab even when the previous session is still restoring.

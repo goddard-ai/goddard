@@ -108,7 +108,11 @@ function createDock(owner: string, cwd: string) {
       [{ id: owner }],
     )
   }
+  // Transcript and palette Run actions can arrive before the dock mounts.
+  // The reveal belongs only to this live selection, never to a saved layout.
+  let commandToReveal: string | undefined
   function select(id: string) {
+    commandToReveal = undefined
     state.selected = id
     state.zoom = ''
     state.visible = !!id
@@ -163,6 +167,19 @@ function createDock(owner: string, cwd: string) {
     if (groups) state.groups = groups
     if (!background) select(id)
     return state.panes.at(-1)
+  }
+  function runCommand(command: CustomCommand) {
+    const pane = spawn(cwd, undefined, command)
+    commandToReveal = pane?.id
+    return pane
+  }
+  function reconcilePanel(restoredTab?: string | null) {
+    const pending = commandToReveal
+    commandToReveal = undefined
+    if (pending && state.visible && state.selected === pending &&
+        state.panes.some(item => item.id === pending && !item.closing)) return true
+    if (restoredTab) restoreTab(restoredTab)
+    return false
   }
   function finishCommand(id: string, code: number | null) {
     const pane = state.panes.find(item => item.id === id)
@@ -291,7 +308,8 @@ function createDock(owner: string, cwd: string) {
     commandClaim: (id: string) => claims.get(id),
     commandPreview: (id: string) => previews.get(id),
     commandReviews,
-    runCommand: (command: CustomCommand) => spawn(cwd, undefined, command),
+    runCommand,
+    reconcilePanel,
     select,
     close,
     restore,

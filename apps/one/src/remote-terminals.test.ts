@@ -503,3 +503,37 @@ test('returning to a remote tab focuses a live split and never a closing child',
   dock.restoreTab(child)
   expect(dock.state.selected).toBe(anchor)
 })
+
+test('a foreground Run wins over late panel restoration exactly once and stays local to its dock', () => {
+  const host = {}
+  const dock = remoteDock(host, 'task', '/worktree')
+  const other = remoteDock(host, 'task', '/other')
+  const command = {
+    id: 'run',
+    icon: 'terminal' as const,
+    name: 'bash',
+    script: 'echo test',
+    close_on_success: false,
+  }
+  dock.open()
+  const previous = dock.state.selected
+  const run = dock.runCommand(command)!
+  expect(other.reconcilePanel()).toBe(false)
+  expect(dock.reconcilePanel(previous)).toBe(true)
+  expect(dock.state.selected).toBe(run.id)
+  expect(dock.reconcilePanel()).toBe(false)
+  expect(dock.reconcilePanel(previous)).toBe(false)
+  expect(dock.state.selected).toBe(previous)
+  dock.runSavedCommand(command)
+  expect(dock.reconcilePanel()).toBe(false)
+  expect(dock.state.selected).toBe(previous)
+
+  const superseded = dock.runCommand(command)!
+  dock.select(previous)
+  dock.select(superseded.id)
+  expect(dock.reconcilePanel()).toBe(false)
+  const closing = dock.runCommand(command)!
+  closing.closing = true
+  expect(dock.reconcilePanel(previous)).toBe(false)
+  expect(dock.state.selected).toBe(previous)
+})
