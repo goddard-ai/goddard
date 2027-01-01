@@ -163,6 +163,14 @@ Both applications are named `Goddard.app`, so copying the preview over an
 existing installation replaces that installation. The preview uses its own
 bundle identifier.
 
+Use the same `GODDARD_DEV_DATA_DIR` path each time you reopen a managed
+preview. One uses that path to identify saved drafts, pending message
+records and unread replies. Changing the path, even to an alias for the
+same folder, selects a different profile. Before upgrading an earlier
+preview that shared one local profile, finish any pending sends and copy
+out saved drafts you need. The earlier records stay in storage, but One
+cannot determine which preview directory should inherit them.
+
 To return to the Rust desktop after trying the isolated preview, quit the
 preview and open your existing installation. Keep the preview data directory
 separate from the Rust installation's data. Preview-created tasks stay in

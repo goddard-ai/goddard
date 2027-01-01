@@ -249,3 +249,19 @@ test('startup with no parked or interrupted drafts skips host settings and catal
     }),
   ).toEqual({ imported: 0, failed: 0, skipped: 0 })
 })
+
+test('a copied preview imports its own saved drafts and deletion markers', () => {
+  const { storage, catalog, row, state, key } = fixture()
+  const alpha = JSON.stringify(['local', '/alpha'])
+  const beta = JSON.stringify(['local', '/beta'])
+  const slot = (owner: string) => savedDraftKey(owner, row.project_id, row.target.sessionId)
+  importLegacySavedDrafts(storage, state, catalog, undefined, alpha)
+  const saved = readSaved(storage, slot(alpha))[0]!
+  expect(saved.id).toBe(row.id)
+  changeSaved(storage, slot(alpha), saved, { type: 'delete' })
+  importLegacySavedDrafts(storage, state, catalog, undefined, beta)
+  importLegacySavedDrafts(storage, state, catalog, undefined, alpha)
+  expect(readSaved(storage, slot(beta))[0]?.id).toBe(row.id)
+  expect(readSaved(storage, slot(alpha))).toEqual([])
+  expect(readSaved(storage, key)).toEqual([])
+})

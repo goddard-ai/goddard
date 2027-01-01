@@ -162,6 +162,7 @@ export function importLegacySavedDrafts(
   state: unknown,
   catalog: Catalog,
   source?: RemoteDraftHosts | (() => RemoteDraftHosts),
+  localOwner = 'local',
 ) {
   if (
     !object(state) ||
@@ -220,7 +221,7 @@ export function importLegacySavedDrafts(
       continue
     }
     seen.add(row.id)
-    const key = savedDraftKey(owner, row.project_id, slot)
+    const key = savedDraftKey(owner === 'local' ? localOwner : owner, row.project_id, slot)
     const rows = groups.get(key) ?? []
     const { text, attachments, annotations } = row.draft
     rows.push({

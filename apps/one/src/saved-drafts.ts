@@ -172,12 +172,19 @@ function write(
 export function notifyDraftsChanged() {
   for (const reload of listeners) reload()
 }
-const consumedKey = (id: string) => 'goddard.consumedLegacyDraft.v1.' + id
+function consumedKey(key: string, id: string) {
+  const [owner] = JSON.parse(key.slice(prefix.length))
+  // A GPUI draft UUID can be present in several copies of state.json.
+  // Preserve existing markers for the default profile and remote hosts.
+  return owner.startsWith('["local",')
+    ? 'goddard.consumedLegacyDraft.v2.' + JSON.stringify([owner, id])
+    : 'goddard.consumedLegacyDraft.v1.' + id
+}
 export function mergeLegacyDrafts(storage: Storage, key: string, candidates: SavedDraft[]) {
   const existing = readSaved(storage, key)
   const known = new Set(existing.map((row) => row.id))
   const incoming = candidates.filter(
-    (row) => !known.has(row.id) && storage.getItem(consumedKey(row.id)) === null,
+    (row) => !known.has(row.id) && storage.getItem(consumedKey(key, row.id)) === null,
   )
   if (incoming.length)
     write(
@@ -386,7 +393,7 @@ export function changeSaved(
   if (action.type === 'delete') {
     // Mark before removing. A failed slot write leaves the existing row authoritative.
     if (row.legacy) {
-      const marker = consumedKey(row.id)
+      const marker = consumedKey(key, row.id)
       storage.setItem(marker, '1')
       if (storage.getItem(marker) !== '1') throw new Error('Could not record draft removal.')
     }

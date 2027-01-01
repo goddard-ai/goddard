@@ -1,0 +1,1 @@
+- Separate One preview data directories now keep saved drafts, pending messages and unread replies apart, even when they contain copies of the same project.

@@ -1384,16 +1384,19 @@ function DesktopWorkspace() {
   const localCatalog = useRef({ taskState, draftTasks })
   const inboxTasks = useMemo(() => () => localCatalog.current.taskState?.sessions ?? [], [])
   localCatalog.current = { taskState, draftTasks }
+  // Copied daemon directories can contain identical project and task IDs.
+  // Keep message journals and drafts with their profile, independently of
+  // the checkout identity used for Git operation recovery.
   const daemonServices = useMemo(
     () =>
       createDaemonServiceRegistry({
         changed: (identity) => {
-          if (identity === daemonIdentity) refreshWorkspace.current?.()
+          if (identity === desktopPreferencesOwner) refreshWorkspace.current?.()
         },
         isSelected: (identity, task) =>
-          identity === daemonIdentity && selectedTaskRef.current?.id === task.id,
+          identity === desktopPreferencesOwner && selectedTaskRef.current?.id === task.id,
         beforeDispatch: async (identity, taskId, checkpoints) => {
-          if (identity !== daemonIdentity) throw new Error('The daemon connection changed.')
+          if (identity !== desktopPreferencesOwner) throw new Error('The daemon connection changed.')
           const flow = rewindFlowRef.current
           if (!flow || flow.pending(taskId))
             throw new Error('Check the pending rewind before sending follow-ups.')
@@ -1402,7 +1405,7 @@ function DesktopWorkspace() {
             throw new Error('Check the pending rewind before sending follow-ups.')
         },
         checkMutation: (identity, taskId) => {
-          if (identity !== daemonIdentity) throw new Error('The daemon connection changed.')
+          if (identity !== desktopPreferencesOwner) throw new Error('The daemon connection changed.')
           if (!rewindFlowRef.current || rewindFlowRef.current.pending(taskId))
             throw new Error('Check the pending rewind before changing follow-ups.')
         },
@@ -1410,7 +1413,7 @@ function DesktopWorkspace() {
       }),
     [],
   )
-  const services = daemonServices.forDaemon(daemonIdentity)
+  const services = daemonServices.forDaemon(desktopPreferencesOwner)
   const {
     transcript: transcript$,
     drafts: drafts$,
@@ -1702,7 +1705,7 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     if (!connectedClient || !taskState) return
-    unseen$.setDaemon(daemonIdentity)
+    unseen$.setDaemon(desktopPreferencesOwner)
     unseen$.seed(taskState.sessions)
   }, [connectedClient, taskState, unseen$])
 
@@ -2001,6 +2004,7 @@ function DesktopWorkspace() {
             legacy,
             taskState,
             readMacDraftHosts,
+            desktopPreferencesOwner,
           )
           if (result.failed) setWorkspaceError('Some saved drafts could not be imported.')
         }
@@ -6103,7 +6107,7 @@ function DesktopWorkspace() {
     const { remote, client } = target
     const source = connectedTaskCatalogs().find((row) =>
       row.hostId === remote?.hostId && row.client === client)
-    const owner = remote ? JSON.stringify(['remote', remote.hostId]) : daemonIdentity
+    const owner = remote ? JSON.stringify(['remote', remote.hostId]) : desktopPreferencesOwner
     const key = JSON.stringify([owner, target.projectId])
     if (removingProjects.current.has(key)) return
     if (!source?.current() || !target.current()) {
@@ -8041,7 +8045,7 @@ function DesktopWorkspace() {
       }}
       covered={host ? catalogs!.selection.live : live$}
       width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
-      owner={host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity}
+      owner={host ? JSON.stringify(['remote', host.hostId]) : desktopPreferencesOwner}
       directory={{
         name: projectName(task.project_id, host?.hostId) ?? project?.name ?? 'No project',
         sessions: sessions ?? [task],
@@ -8427,7 +8431,7 @@ function DesktopWorkspace() {
       projects: readonly Pick<Project, 'id' | 'name'>[]
       sessions: readonly (Parameters<typeof remoteTaskVisit>[2] & DraftSource['directory']['sessions'][number])[]
     }, host?: RemoteChatHost) {
-      const owner = host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity
+      const owner = host ? JSON.stringify(['remote', host.hostId]) : desktopPreferencesOwner
       const store = host ? remoteDraftStore(host.identity) : drafts$
       for (const project of catalog.projects) {
         const storageKey = savedDraftKey(owner, project.id, '')
@@ -10829,7 +10833,7 @@ function DesktopWorkspace() {
             composerKeys={composerKeys}
             onFirstPromptResolved={openStartedTask}
             onSubmittedPrompt={recordLocalPrompt}
-            draftOwner={daemonIdentity}
+            draftOwner={desktopPreferencesOwner}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
             openPastedText={connectedClient ? (attachment, restoreFocus) => openPastedTextPanel(
               connectedClient,
@@ -11166,7 +11170,7 @@ function DesktopWorkspace() {
             ? remoteWorkspace?.catalogs.followUps.watch(chatTarget.hostId, chatTarget.identity, id) ?? null
             : followUps$}
           current={currentPanelChat} store={chatTarget ? remoteDraftStore(chatTarget.identity) : drafts$}
-          draftOwner={chatTarget ? JSON.stringify(['remote', chatTarget.hostId]) : daemonIdentity}
+          draftOwner={chatTarget ? JSON.stringify(['remote', chatTarget.hostId]) : desktopPreferencesOwner}
           draftDirectory={{
             name: projectName(chatTask?.project_id ?? '', chatTarget?.hostId) ?? desktopText(desktopPreferences.locale, 'project.choose_project'),
             sessions: panelSessions, canStart: false, open: visitPanelTask,
