@@ -642,13 +642,32 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
   const syncKey = 'goddard.one.pending-sync:' + checkout
   combined.setItem(key, receipt)
   combined.setItem(syncKey, 'pending:sync')
-  await resumePanelCommitReview(owner, review, combined, receipt, 'pending:sync')
+  const restored = await resumePanelCommitReview(owner, review, combined, receipt, 'pending:sync')
+  if (restored.recoveredIntent?.message !== 'Original branch only')
+    throw new Error('The unchanged working copy lost its Commit All draft.')
   if (combined.getItem(key) !== null || combined.getItem(syncKey) !== 'pending:sync')
     throw new Error('Confirming commit history did not preserve the separate sync receipt.')
   await rejects(
     runCommitAction(owner, review, 'commit', 'Blocked during sync recovery', true, combined),
     /pending Git operations/,
   )
+
+  const workingFile = join(cwd, 'unstaged.txt')
+  const original = await readFile(workingFile, 'utf8')
+  const retry = fixtureStorage()
+  retry.setItem(key, receipt)
+  const previous = await loadCommitRecovery(owner, receipt, retry)
+  try {
+    await writeFile(workingFile, 'same-count replacement\n')
+    const result = await resumeCommitReview(owner, previous, retry, receipt)
+    if (!previous.intent?.workingRevisionBefore || result.message || result.include ||
+        result.review.reviewed.staged_revision !== review.reviewed.staged_revision ||
+        git(cwd, 'rev-parse', 'HEAD') !== before || git(cwd, 'status', '--porcelain') !== status ||
+        await readFile(workingFile, 'utf8') !== 'same-count replacement\n')
+      throw new Error('Unstaged replacement reused the previous subject or changed the checkout.')
+  } finally {
+    await writeFile(workingFile, original)
+  }
 
   // Rename only this disposable fixture branch, leaving HEAD and both diffs identical.
   git(cwd, 'branch', '-m', 'renamed-for-recovery')

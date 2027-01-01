@@ -822,6 +822,88 @@ test('recovery restores only the owning task subject on an unchanged HEAD', asyn
   }
 })
 
+test('Commit All recovery compares the working patch without storing its contents', async () => {
+  for (const surface of ['panel', 'dialog']) {
+    for (const change of ['same', 'edited', 'unavailable', 'clean', 'numstat']) {
+      const f = mixedChanges()
+      f.context.task = { id: 'owner' } as AgentSession
+      f.state.lost = true
+      f.state.patch = '-old\n+private contents\n'
+      const review = await loadCommitReview(f.context)
+      await expect(runCommitAction(f.context, review, 'commit', 'Reviewed all', true, f.storage))
+        .rejects.toThrow('Disconnected')
+      const receipt = [...f.values.values()][0]!
+      expect(receipt).not.toContain('private contents')
+      const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+      expect(recovery.intent?.workingRevisionBefore).toMatch(/^[0-9a-f]{64}$/)
+      if (change === 'edited') f.state.patch = '-old\n+replacement text\n'
+      if (change === 'unavailable') f.state.patch = null
+      if (change === 'numstat') f.state.numstat = '2\t1\tworking'
+      if (change === 'clean') {
+        f.state.next = { ...f.state.next, unstaged: [] }
+        f.state.unstaged = false
+      }
+      const expected = change === 'same' ? 'Reviewed all' : ''
+      if (surface === 'panel') {
+        const next = await resumePanelCommitReview(f.context, review, f.storage, receipt)
+        expect(next.recoveredIntent?.message ?? '').toBe(expected)
+      } else {
+        const next = await resumeCommitReview(f.context, recovery, f.storage, receipt)
+        expect(next.message).toBe(expected)
+        expect(next.include).toBe(change === 'same')
+      }
+      expect(f.values.size).toBe(0)
+      expect(f.calls.filter(op => op.type === 'commit')).toHaveLength(1)
+    }
+  }
+})
+
+test('Commit All distinguishes a clean working copy from newly unstaged edits', async () => {
+  const f = fixture()
+  f.context.task = { id: 'owner' } as AgentSession
+  f.state.lost = true
+  const review = await loadCommitReview(f.context)
+  await expect(runCommitAction(f.context, review, 'commit', 'Clean when reviewed', true, f.storage))
+    .rejects.toThrow('Disconnected')
+  const receipt = [...f.values.values()][0]!
+  const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+  expect(recovery.intent?.workingRevisionBefore).toBe('clean')
+  f.state.next = mixedChanges().state.next
+  f.state.unstaged = true
+  const next = await resumeCommitReview(f.context, recovery, f.storage, receipt)
+  expect(next.message).toBe('')
+  expect(next.include).toBeFalse()
+})
+
+test('panel Commit All binds non-private drafts to the verified working patch', async () => {
+  const f = mixedChanges()
+  f.state.next = { ...f.state.next, staged: [] }
+  f.state.staged = false
+  const review = await loadCommitReview(f.context)
+  const prepare = () => preparePanelCommit(f.context, review, [], true, 'Subject', () => {})
+  f.context.task = { id: 'owner', incognito: true } as AgentSession
+  expect((await prepare()).workingRevisionBefore).toBeUndefined()
+  f.context.task = { id: 'owner' } as AgentSession
+  const revision = (await prepare()).workingRevisionBefore
+  expect(revision).toMatch(/^[0-9a-f]{64}$/)
+  expect((await prepare()).workingRevisionBefore).toBe(revision)
+})
+
+test('a staged-only retry ignores unrelated working changes and skips the panel patch read', async () => {
+  const f = mixedChanges()
+  f.context.task = { id: 'owner' } as AgentSession
+  f.state.lost = true
+  const review = await loadCommitReview(f.context)
+  await expect(runCommitAction(f.context, review, 'commit', 'Index only', false, f.storage))
+    .rejects.toThrow('Disconnected')
+  const receipt = [...f.values.values()][0]!
+  f.calls.length = 0
+  f.state.patch = '-old\n+replacement\n'
+  const next = await resumePanelCommitReview(f.context, review, f.storage, receipt)
+  expect(next.recoveredIntent?.message).toBe('Index only')
+  expect(f.calls.some(op => op.type === 'collectReviewDiff')).toBeFalse()
+})
+
 test('restaging at the same HEAD cannot reuse an interrupted commit subject', async () => {
   const f = fixture()
   f.context.task = { id: 'owner' } as AgentSession

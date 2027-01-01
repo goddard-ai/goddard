@@ -6,6 +6,7 @@ type CommitIntent = {
   taskId?: string
   branchBefore?: string
   stagedRevisionBefore?: string
+  workingRevisionBefore?: string
   push?: boolean
   message: string
   includeUnstaged: boolean
@@ -82,6 +83,7 @@ export function saveCommitIntent(
   taskId?: string,
   branchBefore?: string,
   stagedRevisionBefore?: string,
+  workingRevisionBefore?: string,
 ): string {
   if (storage.getItem(key) !== null)
     throw new Error('A commit already needs review. Check the Git history before trying again.')
@@ -90,6 +92,7 @@ export function saveCommitIntent(
     ...(taskId ? { taskId } : {}),
     branchBefore,
     stagedRevisionBefore,
+    workingRevisionBefore,
     message,
     includeUnstaged,
     headBefore,
@@ -166,6 +169,9 @@ export function parseCommitIntent(
         (typeof intent.branchBefore === 'string' && intent.branchBefore.length > 0)) &&
       (intent.stagedRevisionBefore === undefined ||
         (typeof intent.stagedRevisionBefore === 'string' && intent.stagedRevisionBefore.length > 0)) &&
+      (intent.workingRevisionBefore === undefined ||
+        (intent.includeUnstaged && typeof intent.workingRevisionBefore === 'string' &&
+          /^(clean|[a-f0-9]{64})$/.test(intent.workingRevisionBefore))) &&
       (intent.push === undefined || typeof intent.push === 'boolean') &&
       typeof intent.message === 'string' &&
       typeof intent.includeUnstaged === 'boolean' &&

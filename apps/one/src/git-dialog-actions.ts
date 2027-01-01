@@ -165,6 +165,22 @@ function commitCounts(
   return { ...snapshot, additions: snapshot.additions + additions }
 }
 
+// Match the same fields as verifyReviewedPatch without keeping file contents
+// in the recovery journal. An absent patch is distinct from a clean tree.
+async function workingRevision(review: CommitReview) {
+  if (!review.reviewed.unstaged.length) return 'clean'
+  if (!review.workingPatch) return undefined
+  const { patch, numstat, completeContext } = review.workingPatch.data
+  const bytes = new TextEncoder().encode(JSON.stringify([patch, numstat, completeContext]))
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function attemptWorkingRevision(context: CommitContext, review: CommitReview, include: boolean) {
+  if (!include || !context.task?.id || context.task.incognito) return undefined
+  return workingRevision(review)
+}
+
 type Recovery = Awaited<ReturnType<typeof loadCommitRecovery>>
 
 // Acknowledging a receipt does not authorize a retry. Rebuild both patch
@@ -176,14 +192,19 @@ export async function resumeCommitReview(
   receipt: string,
 ) {
   const { review, head } = await refreshCommitReview(
-    context, recovery, storage, receipt, scope => readCommitReview(scope, true),
+    context, recovery, storage, receipt, async scope => {
+      const review = await readCommitReview(scope, true)
+      const expected = recovery.intent?.workingRevisionBefore
+      const matchesWorking = !expected || expected === (await workingRevision(review))
+      return { ...review, matchesWorking }
+    },
   )
+  if (!review.matchesWorking) return { review, message: '', include: false }
   const { branch, staged_revision } = review.reviewed
   return { review, ...recoverCommitDraft(recovery.intent, context.task, head, branch, staged_revision) }
 }
 
-// The panel already shows the checkout and does not need the dialog's
-// counts or working-copy patch. Refresh only the baseline it will use.
+// Only interrupted Commit All drafts need a working-copy read in the panel.
 export async function resumePanelCommitReview(
   context: CommitContext,
   baseline: CommitBaseline,
@@ -192,9 +213,25 @@ export async function resumePanelCommitReview(
   displayedSync: string | null = null,
 ) {
   const head = baseline.reviewed.head ?? baseline.historyHead
+  const intent = context.task?.id && !context.task.incognito
+    ? parseCommitIntent(receipt, context.task.id)
+    : null
   const { review } = await refreshCommitReview(
     context, { target: baseline.reviewed, head }, storage, receipt,
-    async scope => captureCommitBaseline(scope.client, scope.cwd, await panel(scope), true),
+    async scope => {
+      const next = await captureCommitBaseline(scope.client, scope.cwd, await panel(scope), true)
+      const expected = intent?.workingRevisionBefore
+      if (!expected) return { ...next, recoveredIntent: intent }
+      if (!scope.current()) throw new Error('The checkout changed during recovery.')
+      const workingPatch = next.reviewed.unstaged.length
+        ? await readWorkspaceReview(scope.client, scope.cwd, 'unstaged').then(
+            data => ({ data }),
+            () => null,
+          )
+        : null
+      const revision = await workingRevision({ ...next, workingPatch })
+      return { ...next, recoveredIntent: revision === expected ? intent : null }
+    },
     // The panel can show both receipts. Sync recovery itself requires a clear
     // commit journal, so allow confirming history without dismissing that sync.
     displayedSync,
@@ -328,8 +365,9 @@ export async function preparePanelCommit(
 
   const subject =
     message.trim() || (await generateSubject(context, include, locale, () => verify(true)))
+  const workingRevisionBefore = await attemptWorkingRevision(context, review, include)
   const headBefore = await verify(false)
-  return { subject, headBefore }
+  return { subject, headBefore, workingRevisionBefore }
 }
 
 async function generateSubject(
@@ -443,6 +481,7 @@ export async function runCommitAction(
       await verify()
       return { subject }
     }
+    const workingRevisionBefore = await attemptWorkingRevision(context, review, include)
     const { next, headBefore } = await verify()
     if (!reviewCurrent()) throw new Error('The selected checkout changed.')
     const push = action === 'both'
@@ -459,6 +498,7 @@ export async function runCommitAction(
       task?.id,
       reviewed.branch,
       reviewed.staged_revision,
+      workingRevisionBefore,
     )
     const reply = await client.request({
       type: 'workspace',

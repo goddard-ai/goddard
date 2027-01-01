@@ -820,7 +820,7 @@ function ReadyGitPanel({
     try {
       if (verifyRoot) await checkTerminalRoot()
       if (!current()) throw new Error('The selected checkout changed.')
-      const { subject: commitMessage, headBefore } = await preparePanelCommit(
+      const { subject: commitMessage, headBefore, workingRevisionBefore } = await preparePanelCommit(
         { client, cwd, base, checkout, task, current, verifyRoot },
         { ...review, workingPatch: includeUnstaged && confirmAll ? confirmAll.workingPatch : null },
         reviews,
@@ -830,6 +830,12 @@ function ReadyGitPanel({
         locale,
       )
       if (!current()) throw new Error('The selected checkout changed.')
+      if (message && currentDraft && typeof currentDraft !== 'string' &&
+          currentDraft.workingRevisionBefore &&
+          currentDraft.workingRevisionBefore !== (includeUnstaged ? workingRevisionBefore : 'clean')) {
+        setMessage(null)
+        throw new Error('The working copy changed. Review the changes and enter a new commit message.')
+      }
       if (!message.trim()) {
         setMessage(tabDraft
           ? { owner: draftOwner, branch: reviewed.branch, message: commitMessage }
@@ -848,6 +854,7 @@ function ReadyGitPanel({
           task?.id,
           reviewed.branch,
           reviewed.staged_revision,
+          workingRevisionBefore,
         )
         // From dispatch onward only the receipt can authorize recovery.
         if (tabDraft) tabDraft.current = null
@@ -981,7 +988,7 @@ function ReadyGitPanel({
     setActionError(null)
     try {
       if (verifyRoot) await checkTerminalRoot()
-      const refreshed = await resumePanelCommitReview({
+      const { recoveredIntent, ...refreshed } = await resumePanelCommitReview({
         client, cwd, base, task, checkout, verifyRoot,
         current: () => activeCheckout() && incognito.current === Boolean(task?.incognito),
       }, baseline, localStorage, pendingCommit, syncState)
@@ -994,7 +1001,7 @@ function ReadyGitPanel({
         }
         return confirmedPanelDraft(
           previous,
-          commitIntent,
+          recoveredIntent,
           task,
           refreshed.reviewed.head ?? refreshed.historyHead,
           refreshed.reviewed.branch,

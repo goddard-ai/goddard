@@ -1,0 +1,1 @@
+- The One macOS preview checks the working patch before restoring a Commit All draft after an interruption.
