@@ -51,6 +51,13 @@ jobs:
         run: bun test apps/one/src apps/one/scripts apps/one/terminal packages/waku-client/src
       - name: Check One client
         run: bun run --filter @waku/one check
+      - name: Check cold and repeated macOS links
+        run: |
+          if [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]]; then
+            bun apps/one/scripts/smoke-macos-links.ts
+          else
+            echo "::warning::The One link probe requires macOS 26 or later."
+          fi
       - name: Build One macOS app
         env:
           RELEASE_PROFILE: ${{ inputs.release_profile && '1' || '0' }}

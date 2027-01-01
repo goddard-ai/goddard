@@ -36,6 +36,13 @@ bun run --filter @waku/one check
 bun run --filter @waku/one build
 ```
 
+To check link handling after a One upgrade on macOS 26 or later, run
+`bun apps/one/scripts/smoke-macos-links.ts`. This builds a background app
+with the preview router settings and Goddard’s link listener. It uses a
+temporary URL scheme and leaves your installed apps and data alone. The
+check expects one delivery at launch and two more when the same link is
+opened twice, with the workspace mounted throughout.
+
 The macOS app is written to
 `apps/one/.one/native/macos/Goddard.app`. The build bundles the Rust daemon,
 agent CLI, runtime host, JavaScript REPL, and Computer Use helper. The
