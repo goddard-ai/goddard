@@ -4048,6 +4048,7 @@ async function checkSshSuite(local: WakuClient, task: AgentSession, project: Pro
       await verifyRecovery(recovered)
       await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
       await checkTerminal(await reconnect(), directory, reconnect)
+      await checkInterruptedTerminalReplay(await reconnect(), directory)
       await checkTerminalExit(await reconnect(), directory, reconnect)
       await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
       const attentionDirectory = join(directory, 'attention')

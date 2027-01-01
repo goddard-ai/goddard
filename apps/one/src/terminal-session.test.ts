@@ -550,6 +550,7 @@ test('a late terminal tail after a reconnect timeout skips painted bytes and sta
   const emit = (text: string) =>
     listen({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
   let claims = 0
+  const writes: string[] = []
   const client = {
     connected: true,
     subscribe(_id: string, _runtime: string, listener: typeof listen) {
@@ -559,6 +560,9 @@ test('a late terminal tail after a reconnect timeout skips painted bytes and sta
     subscribeConnectionState(listener: typeof connection) {
       connection = listener
       return () => {}
+    },
+    async notify({ data }: { data: string }) {
+      writes.push(atob(data))
     },
     async request({ type }: { type: string }) {
       if (type === 'resizeTerminal') {
@@ -587,10 +591,15 @@ test('a late terminal tail after a reconnect timeout skips painted bytes and sta
   await expect(terminal.pendingAttachment!).rejects.toThrow('claim timed out')
   emit('painted:offline')
   expect(terminal.attached).toBeFalse()
+  const stale = terminal.inputEpoch
+  await expect(terminal.write(Uint8Array.of(65))).rejects.toThrow('claim timed out')
   emit('live')
   connection('disconnected')
   connection('connected')
   await terminal.pendingAttachment
+  await terminal.write(Uint8Array.of(66), stale)
+  await terminal.write(Uint8Array.of(67))
+  expect(writes).toEqual(['C'])
   expect(tails).toEqual(['painted:offline', 'live:next'])
   expect(screen).toEqual(['live painted', 'claim timed out', 'tail :offline', 'live live', 'tail :next'])
   await terminal.close()

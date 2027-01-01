@@ -5,13 +5,14 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { TerminalSession } from '../src/terminal-session'
 
-// Exercise a real PTY and its destructive output-tail drain. Interrupt only
-// delivery of the claim acknowledgement to the session, after the daemon has
-// already handed the saved bytes to this connection.
+// Exercise a real PTY and its destructive output-tail drain. Lose the claim
+// acknowledgement both before and after the session sees the saved bytes.
 export async function checkInterruptedTerminalReplay(client: WakuClient, directory: string) {
   const id = crypto.randomUUID()
   let claims = 0
   let loseRestoreReply = false
+  let held: (() => void)[] | undefined
+  const timeout = 'Simulated reconnect timeout before terminal output.'
   let recovered = ''
   let screen = ''
   let failure: string | undefined
@@ -21,13 +22,19 @@ export async function checkInterruptedTerminalReplay(client: WakuClient, directo
     get connected() {
       return client.connected
     },
-    subscribe: client.subscribe.bind(client),
+    subscribe(session: string, runtime: string, listener: Parameters<WakuClient['subscribe']>[2]) {
+      return client.subscribe(session, runtime, event => {
+        if (held) held.push(() => listener(event))
+        else listener(event)
+      })
+    },
     subscribeConnectionState: client.subscribeConnectionState.bind(client),
     notify: client.notify.bind(client),
     async request(...args: Parameters<WakuClient['request']>) {
       const response = await client.request(...args)
       if (args[0].type !== 'resizeTerminal') return response
       if (response.type !== 'ack') throw new Error('Terminal replay claim failed.')
+      if (held) throw new Error(timeout)
       if (loseRestoreReply) {
         loseRestoreReply = false
         throw new Error('Simulated restore timeout.')
@@ -107,6 +114,38 @@ export async function checkInterruptedTerminalReplay(client: WakuClient, directo
     )
     if (resets || markers.join(',') !== 'before-disconnect,first-tail,second-tail,result-kept')
       throw new Error('Interrupted replay lost, duplicated or reordered terminal output.')
+
+    // Hold delivery past the failed request. The first real tail includes
+    // text already on screen as well as output produced while disconnected.
+    await send(
+      `printf '\\npainted-%s\\n' "$marker"; while [ ! -f ${gate('release')} ]; do sleep 0.02; done; ` +
+        `printf '\\noffline-%s\\n' "$marker"; touch ${gate('offline')}; ` +
+        `while [ ! -f ${gate('live')} ]; do sleep 0.02; done; printf '\\nlive-%s\\n' "$marker"`,
+    )
+    await waitFor(() => screen.includes('painted-kept'), 'The shell did not print the prefix.')
+    client.disconnect()
+    await release('release')
+    await waitFor(() => ready('offline'), 'The offline marker was not written.')
+    held = []
+    await client.connect()
+    await rejects(terminal.pendingAttachment!, /Simulated reconnect timeout/)
+    if (failure !== timeout || terminal.attached || screen.includes('offline-kept') || !held.length)
+      throw new Error('The late PTY output did not stay pending through the timeout.')
+    failure = undefined
+    const delayed = held
+    held = undefined
+    for (const deliver of delayed) deliver()
+    await waitFor(() => screen.includes('offline-kept'), 'The late PTY tail was lost.')
+    await release('live')
+    await waitFor(() => screen.includes('live-kept'), 'Live output stopped after the timeout.')
+    client.disconnect()
+    await client.connect()
+    await send('printf "\\nreclaimed-%s\\n" "$marker"')
+    await waitFor(() => screen.includes('reclaimed-kept'), 'The next claim did not restore input.')
+    const seen = screen.match(/(?:painted|offline|live|reclaimed)-kept/g)
+    if (String(recovered) !== timeout || resets ||
+        seen?.join(',') !== 'painted-kept,offline-kept,live-kept,reclaimed-kept')
+      throw new Error('A late PTY tail duplicated output, reset the screen or lost the shell.')
 
     // Exceed the daemon’s 256 KiB retention window while disconnected. Only
     // the retained suffix belongs on the reset screen.
