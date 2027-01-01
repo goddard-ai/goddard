@@ -8163,40 +8163,52 @@ function DesktopWorkspace() {
     restored: !!restored,
     server: hasServer,
   }), [desktopPreferences.automationsEnabled, desktopPreferences.githubInbox, desktopPreferences.projectsPage, browserProjects.length, lastIssue, restored, hasServer])
-  const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
-  // Never finish a Close chord on a different surface.
-  useLayoutEffect(() => terminalKeys.current?.reset(), [
-    pageScope, selectedTab?.id, taskPanel, surfaceId, focusedTerminalId, projectFile, commandPaletteOpen, githubPage,
-  ])
+  const [shortcutProfile, setShortcutProfile] = useState<{
+    terminal: ReturnType<typeof desktopTerminalShortcuts>
+    git: ReturnType<typeof desktopGitBindings>
+  }>()
+  useEffect(() => {
+    setShortcutProfile({ terminal: desktopTerminalShortcuts(), git: desktopGitBindings() })
+  }, [])
+  const terminalBindings = useMemo(() => shortcutProfile &&
+    availableBindings(shortcutProfile.terminal, availableShortcuts), [shortcutProfile, availableShortcuts])
   const shortcutWorktree = findTask?.workspace?.kind === 'worktree' ? findTask.workspace : null
   const shortcutDaemon = remoteSelected && remoteRow
     ? JSON.stringify(['remote', remoteRow.target.hostId, remoteRow.target.projectId])
     : daemonIdentity
   const shortcutCheckout = shortcutWorktree && JSON.stringify([shortcutDaemon, shortcutWorktree.path])
+  const canBindLand = !!(shortcutCheckout && findClient && shortcutProfile?.git.some(({ action }) => action === 'land-changes'))
+  const terminalKeys = useMemo(() => {
+    if (!shortcutProfile) return null
+    const { git } = shortcutProfile
+    return terminalShortcutMatcher([], canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'))
+  }, [shortcutProfile, canBindLand])
+  useLayoutEffect(() => {
+    if (terminalBindings) terminalKeys?.updateBindings(terminalBindings)
+  }, [terminalKeys, terminalBindings])
+  // Never finish a Close or Git chord on a different surface or checkout.
+  useLayoutEffect(() => terminalKeys?.reset(), [
+    terminalKeys, pageScope, selectedTab?.id, taskPanel, surfaceId, focusedTerminalId, projectFile,
+    commandPaletteOpen, githubPage, connectedClient, findClient, shortcutCheckout,
+    shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy,
+  ])
   useEffect(() => {
-    const git = desktopGitBindings()
-    const canBindLand = shortcutCheckout && findClient && git.some(({ action }) => action === 'land-changes')
-    const keys = terminalShortcutMatcher(
-      availableBindings(desktopTerminalShortcuts(), availableShortcuts),
-      canBindLand ? git : git.filter(({ action }) => action !== 'land-changes'),
-    )
-    terminalKeys.current = keys
-    const stop = canBindLand
-      ? watchGitShortcutScope(findClient, shortcutCheckout, keys.reset)
+    if (!terminalKeys) return
+    const stop = canBindLand && findClient && shortcutCheckout
+      ? watchGitShortcutScope(findClient, shortcutCheckout, terminalKeys.reset)
       : undefined
-    window.addEventListener('blur', keys.reset)
+    window.addEventListener('blur', terminalKeys.reset)
     return () => {
-      window.removeEventListener('blur', keys.reset)
+      window.removeEventListener('blur', terminalKeys.reset)
       stop?.()
-      terminalKeys.current = null
     }
-  }, [availableShortcuts, pageScope, connectedClient, findClient, shortcutCheckout, shortcutWorktree?.baseBranch, shortcutWorktree?.adoptedBy])
+  }, [terminalKeys, canBindLand, findClient, shortcutCheckout])
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (event.defaultPrevented || event.isComposing) {
-        terminalKeys.current?.reset()
+        terminalKeys?.reset()
         return
       }
       const fontsOnly = scriptPicker || projectPickerOpen || promptTemplateBody !== null ||
@@ -8217,7 +8229,7 @@ function DesktopWorkspace() {
         (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId)
       const overlay = fontsOnly ? 'fonts' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
         ? 'finder' : commandPaletteOpen ? 'palette' : undefined
-      const action = terminalKeys.current?.match(event, !!terminalScope, overlay)
+      const action = terminalKeys?.match(event, !!terminalScope, overlay)
       if (isFontAction(action)) {
         event.preventDefault()
         event.stopPropagation()
@@ -8225,7 +8237,7 @@ function DesktopWorkspace() {
         return
       }
       if (action && document.querySelector('[role="alertdialog"]')) {
-        terminalKeys.current?.reset()
+        terminalKeys?.reset()
         return
       }
       if (action === 'finder') {
@@ -8261,7 +8273,7 @@ function DesktopWorkspace() {
       if (action) {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
             document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
-          terminalKeys.current?.reset()
+          terminalKeys?.reset()
           return
         }
         if (action === 'land-changes') {
@@ -12107,7 +12119,7 @@ function DesktopWorkspace() {
           onGoToInbox={desktopPreferences.githubInbox ? () => openInbox(paletteTerminalId ?? undefined) : undefined}
           onUnarchive={row => void unarchiveFromPalette(row)}
           undoArchive={archive.undo && { receipts: archive.receipts, run: () => void undoArchive('palette') }}
-          terminalBindings={terminalKeys.current?.bindings}
+          terminalBindings={terminalBindings}
           onSplitTerminal={(down) => {
             if (remoteSelected && !selectedTerminalId) {
               remoteTerminal.current?.(down ? 'split-down' : 'split')

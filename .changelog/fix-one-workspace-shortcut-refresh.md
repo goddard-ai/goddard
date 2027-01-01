@@ -1,0 +1,1 @@
+- Preserve unfinished workspace shortcuts as notices change in One and refresh command palette hints at the same time.

@@ -228,9 +228,9 @@ export function workspaceGitBindings(bytes?: ArrayBuffer): Binding<WorkspaceGitA
   ]
 }
 
-export function terminalShortcutMatcher(
+function shortcutScopes(
   bindings: ReturnType<typeof terminalShortcuts>,
-  git: Binding<WorkspaceGitAction>[] = [],
+  git: Binding<WorkspaceGitAction>[],
 ) {
   // The same chord belongs to Push Base outside the terminal.
   const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...git]
@@ -239,9 +239,27 @@ export function terminalShortcutMatcher(
     ({ action }) => action === 'palette' || action === 'finder' || isFontAction(action),
   )
   const finder = palette.filter(({ action }) => action !== 'palette')
+  return { workspace, fonts, palette, finder }
+}
+
+export function terminalShortcutMatcher(
+  bindings: ReturnType<typeof terminalShortcuts>,
+  git: Binding<WorkspaceGitAction>[] = [],
+) {
+  let scopes = shortcutScopes(bindings, git)
   const sequence = shortcutSequence<TerminalShortcut | WorkspaceGitAction>(new Set(fontActions))
   return {
-    bindings,
+    get bindings() {
+      return bindings
+    },
+    updateBindings(next: ReturnType<typeof terminalShortcuts>) {
+      const updated = shortcutScopes(next, git)
+      sequence.rebind(bindings, next)
+      for (const scope of ['workspace', 'fonts', 'palette', 'finder'] as const)
+        sequence.rebind(scopes[scope], updated[scope])
+      scopes = updated
+      bindings = next
+    },
     reset: sequence.reset,
     match(
       event: ShortcutKey & {
@@ -253,6 +271,7 @@ export function terminalShortcutMatcher(
       inTerminal: boolean,
       overlay?: 'palette' | 'finder' | 'fonts',
     ) {
+      const { workspace, fonts, palette, finder } = scopes
       const active =
         overlay === 'fonts'
           ? fonts

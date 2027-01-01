@@ -381,14 +381,18 @@ test('Land Changes is opt-in and cannot dispatch from a terminal or overlay', ()
       ],
     }),
   ).buffer as ArrayBuffer
-  const keys = terminalShortcutMatcher(terminalShortcuts(saved), workspaceGitBindings(saved))
+  const bindings = terminalShortcuts(saved)
+  const keys = terminalShortcutMatcher(bindings, workspaceGitBindings(saved))
+  const scope = { projects: false, inbox: false, issue: false }
   expect(keys.match(cmd('u'), true)).toBeNull()
   expect(keys.match(cmd('u'), false, 'palette')).toBeNull()
   expect(keys.match(cmd('u'), false, 'finder')).toBeNull()
   expect(keys.match(cmd('u'), false)).toBe('prefix')
   keys.reset()
+  keys.updateBindings(availableBindings(bindings, scope))
   expect(keys.match(cmd('l'), false)).toBeNull()
   expect(keys.match(cmd('u'), false)).toBe('prefix')
+  keys.updateBindings(availableBindings(bindings, { ...scope, server: true }))
   expect(keys.match(cmd('l'), false)).toBe('land-changes')
   expect(keys.match({ ...cmd('l'), repeat: true }, false)).toBeNull()
 })
@@ -475,6 +479,52 @@ test('localhost bindings follow the notice, including physical Option-O and the 
       expect(matcher.match({ ...key, isComposing: true }, false)).toBeNull()
       expect(matcher.match({ ...tab, repeat: true }, false)).toBe(server ? 'prefix' : null)
     }
+  }
+})
+
+test('workspace and terminal chords survive unrelated availability updates within one scope', () => {
+  const keys = profile({
+    command_id: 'app.toggle_sidebar',
+    operation: 'replace',
+    sequence: [['cmd', 'y'], ['b']],
+  })
+  const scope = { projects: false, inbox: false, issue: false }
+  const normal = availableBindings(keys, scope)
+  const notice = availableBindings(keys, { ...scope, restored: true })
+  const end = { ...cmd('b'), metaKey: false }
+  for (const terminal of [true, false]) {
+    const matcher = terminalShortcutMatcher(normal)
+    expect(matcher.match(cmd('y'), terminal)).toBe('prefix')
+    matcher.updateBindings(notice)
+    expect(workspaceShortcutHint(matcher.bindings, 'viewRestored')).toBe('⌘⌥O')
+    expect(matcher.match(end, terminal)).toBe('sidebar')
+    expect(matcher.match(cmd('y'), terminal)).toBe('prefix')
+    matcher.updateBindings(normal)
+    expect(workspaceShortcutHint(matcher.bindings, 'viewRestored')).toBeUndefined()
+    expect(matcher.match(end, !terminal)).toBeNull()
+    expect(matcher.match(cmd('y'), terminal)).toBe('prefix')
+    matcher.reset()
+    matcher.updateBindings(notice)
+    expect(matcher.match(end, terminal)).toBeNull()
+  }
+})
+
+test('a restore notice cannot transfer an unfinished localhost shortcut to another command', () => {
+  const sequence = [['cmd', 'y'], ['o']]
+  const keys = profile(
+    { command_id: 'app.view_unarchived_task', operation: 'replace', sequence },
+    { command_id: 'app.open_localhost', operation: 'replace', sequence },
+  )
+  const scope = { projects: false, inbox: false, issue: false, server: true }
+  const available = (restored: boolean) => availableBindings(keys, { ...scope, restored })
+  const end = { ...cmd('o'), metaKey: false }
+  for (const restored of [true, false]) {
+    const matcher = terminalShortcutMatcher(available(restored))
+    expect(matcher.match(cmd('y'), false)).toBe('prefix')
+    matcher.updateBindings(available(!restored))
+    expect(matcher.match(end, false)).toBeNull()
+    expect(matcher.match(cmd('y'), false)).toBe('prefix')
+    expect(matcher.match(end, false)).toBe(restored ? 'openServer' : 'viewRestored')
   }
 })
 
