@@ -1,0 +1,1 @@
+- The One desktop preview can open a newly saved workspace without a project even if the daemon’s save reply is lost.

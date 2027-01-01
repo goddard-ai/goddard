@@ -111,6 +111,8 @@ import { readTaskChangeCounts, watchTaskChangeCounts } from '../src/task-change-
 import { commitEditorPath } from '../src/git-editor'
 import { readCommitTip } from '../src/git-commit-journal'
 import { reviewPath, readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
+import { appendDeepLinkPrompt } from '../src/desktop-deep-link'
+import { createProjectlessProject, isProjectlessPath } from '../src/projectless'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
@@ -124,7 +126,8 @@ const recoveryOnly = process.argv[2] === '--recovery-only'
 const promptOnly = recoveryOnly || process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
-const focused = sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const projectlessOnly = process.argv[2] === '--projectless-only'
+const focused = projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -3901,6 +3904,55 @@ async function checkSshSuite(local: WakuClient, task: AgentSession, project: Pro
   console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
 }
 
+async function checkProjectlessRegistration() {
+  const home = join(data, 'projectless-home')
+  await mkdir(home)
+  const daemon = makeDaemon(home)
+  const client = await connect(daemon)
+  const request = client.request.bind(client)
+  let creates = 0
+  let writes = 0
+  client.request = async (...args) => {
+    const command = args[0]
+    if (command.type === 'workspace' && command.operation.type === 'createProjectlessWorkspace')
+      creates++
+    const response = await request(...args)
+    if (command.type === 'saveTaskState' && response.type === 'taskStateSaved') {
+      writes++
+      throw new Error('Dropped project registration reply.')
+    }
+    return response
+  }
+  const project = await createProjectlessProject(client, () => client.connected)
+  if (!project || creates !== 1 || writes !== 1)
+    throw new Error('Projectless recovery must create and register exactly once.')
+  await setFixtureDrafts(client, true)
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const target = composerDraftTarget({ id: crypto.randomUUID() }, project.id)
+  for (const prompt of ['First link', 'Second link']) {
+    const previous = drafts.drafts[target.id]?.draft.text ?? ''
+    drafts.edit(target, appendDeepLinkPrompt(previous, prompt))
+    await drafts.save(target)
+  }
+  drafts.setClient(null)
+  client.disconnect()
+  await daemon.stop()
+  const replacement = makeDaemon(home)
+  const restarted = await connect(replacement)
+  const state = await restarted.request({ type: 'loadTaskState' })
+  if (state.type !== 'taskState' || !isProjectlessPath(project.path, state.projectlessRoot) ||
+      state.projects.filter(row => row.path === project.path).length !== 1 ||
+      !state.projects.some(row => row.id === project.id && row.path === project.path))
+    throw new Error('The recovered projectless workspace did not survive restart.')
+  const restored = await loadComposerDrafts(restarted)
+  if (restored.new_sessions?.[project.id]?.text !== 'First link\n\nSecond link')
+    throw new Error('The recovered projectless draft lost or duplicated linked prompts.')
+  restarted.disconnect()
+  await replacement.stop()
+  console.log('One projectless registration and both linked prompts survived reply loss and restart.')
+}
+
 async function runSmoke() {
   const repository = join(data, 'repository')
   await createRepository(repository)
@@ -3945,6 +3997,10 @@ async function runSmoke() {
       }
       return
     }
+  }
+  if (projectlessOnly || !focused) {
+    await checkProjectlessRegistration()
+    if (projectlessOnly) return
   }
   if (archiveOnly || !focused) {
     const home = join(data, 'archive-settings-home')

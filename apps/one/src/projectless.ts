@@ -42,23 +42,28 @@ async function registerProjectlessProject(client: WakuClient, active: () => bool
     starred: false,
     submissions_enabled: false,
   }
-  let saved
+  let failure = 'the daemon did not acknowledge it.'
   try {
-    saved = await client.request({
+    const saved = await client.request({
       type: 'saveTaskState',
       projects: [project],
       liveSessionIds: current.sessions.map((session) => session.id),
       sessions: [],
       sessionTails: [],
     })
+    if (saved.type === 'taskStateSaved') return project
   } catch (cause) {
-    throw new Error(
-      `The workspace was created at ${path}, but could not be registered: ${cause instanceof Error ? cause.message : 'connection failed'}`,
-    )
+    failure = `could not confirm registration: ${cause instanceof Error ? cause.message : 'connection failed'}`
   }
-  if (saved.type !== 'taskStateSaved')
-    throw new Error(`The workspace was created at ${path}, but the daemon did not acknowledge it.`)
-  return project
+  if (!active()) return
+  // The daemon may have persisted the project before losing its reply.
+  // A matching path alone could belong to another client's registration.
+  const catalog = await client.request({ type: 'loadTaskState' }).catch(() => null)
+  if (catalog?.type === 'taskState') {
+    const confirmed = catalog.projects.find((row) => row.id === project.id && row.path === path)
+    if (confirmed) return confirmed
+  }
+  throw new Error(`The workspace was created at ${path}, but ${failure}`)
 }
 
 export function isProjectlessPath(path: string, root: string | null | undefined) {

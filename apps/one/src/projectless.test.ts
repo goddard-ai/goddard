@@ -57,3 +57,33 @@ test('a late registration failure only reaches the workspace that requested it',
     else await expect(result).rejects.toThrow('registration failed')
   }
 })
+
+test('lost projectless save replies require both the original project ID and workspace path', async () => {
+  for (const mismatch of ['id', 'path', 'disconnected', 'none']) {
+    let saved: { id: string; path: string } | undefined
+    let current = true
+    const calls: string[] = []
+    const client = {
+      async request(command: { type: string; projects?: { id: string; path: string }[] }) {
+        calls.push(command.type)
+        if (command.type === 'workspace')
+          return { type: 'workspace', result: { type: 'projectlessWorkspace', cwd: '/new/chat' } }
+        if (command.type === 'saveTaskState') {
+          saved = command.projects![0]
+          throw new Error('lost reply')
+        }
+        if (!saved) return { type: 'taskState', sessions: [], projects: [] }
+        if (mismatch === 'disconnected') current = false
+        const project = { ...saved, name: 'Saved by daemon' }
+        if (mismatch === 'id') project.id = 'another-id'
+        if (mismatch === 'path') project.path = '/other/chat'
+        return { type: 'taskState', sessions: [], projects: [project] }
+      },
+    } as unknown as WakuClient
+    const result = createProjectlessProject(client, () => current)
+    if (mismatch === 'none') expect((await result)?.name).toBe('Saved by daemon')
+    else if (mismatch === 'disconnected') expect(await result).toBeUndefined()
+    else await expect(result).rejects.toThrow('lost reply')
+    expect(calls).toEqual(['workspace', 'loadTaskState', 'saveTaskState', 'loadTaskState'])
+  }
+})
