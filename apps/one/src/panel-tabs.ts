@@ -27,6 +27,7 @@ export type PanelTab = {
   scope: string
   label?: string
   members?: string[]
+  originalAnchor?: string
   commandIcon?: CustomCommandIcon
   reviewSource?: SavedReviewSource
   document?: boolean
@@ -298,7 +299,12 @@ export function panelFile(tab: PanelTab | undefined, owner: string) {
 
 export type TerminalTab = { id: string; label: string; members: string[]; commandIcon?: CustomCommandIcon }
 
-// A split group is one tab. The group anchor can change on close or reordering.
+// The shell used to address a split can change while the tab stays mounted.
+// Only the live anchor belongs in terminal commands and persisted layouts.
+export function panelTabKey(tab: PanelTab) {
+  return tab.kind === 'terminal' ? tab.originalAnchor ?? tab.id : tab.id
+}
+
 export function syncTerminalTabs(
   state: PanelTabs,
   scope: string,
@@ -336,8 +342,15 @@ export function syncTerminalTabs(
       tab.members.every((member, index) => member === row.members[index])
     )
       continue
+    const replacement = { ...tab, commandIcon: undefined, ...row }
+    if (row.id !== tab.id) {
+      // A merge keeps its destination's identity. Only a surviving pane
+      // taking over after its anchor exits continues the old tab.
+      replacement.originalAnchor = tab.members?.includes(row.id) && !row.members.includes(tab.id)
+        ? panelTabKey(tab) : undefined
+    }
     result = {
-      tabs: result.tabs.map((item) => (item === tab ? { ...tab, commandIcon: undefined, ...row } : item)),
+      tabs: result.tabs.map(item => item === tab ? replacement : item),
       selected:
         result.selected[scope] === tab.id
           ? { ...result.selected, [scope]: row.id }

@@ -9,7 +9,7 @@ import {
   restorePanelTabs,
   type PanelOwner,
 } from './panel-layout'
-import { gitPanelTab, rememberPanelSource, type PanelTab } from './panel-tabs'
+import { gitPanelTab, panelTabKey, syncTerminalTabs, rememberPanelSource, type PanelTab } from './panel-tabs'
 
 const owner: PanelOwner = {
   scope: 'task:t',
@@ -226,4 +226,17 @@ test('GPUI fullscreen terminal state follows the remapped terminal, never a fall
     fullscreen: { surface: { terminal: 'old' }, detail: null } }
   expect(read(null, { t: saved })?.maximized).toBe(shell)
   expect(read(null, { t: { ...saved, surfaces: ['files', { terminal: 'missing' }] } })?.maximized).toBeUndefined()
+})
+
+test('a maximized split saves its surviving shell and never restores a departed anchor', () => {
+  const original = 'c50000aa-0000-4000-8000-222222222222'
+  const initial = syncTerminalTabs({ tabs: [], selected: {} }, scope,
+    [{ id: original, label: 'shell', members: [original, shell] }], original)
+  const next = syncTerminalTabs(initial, scope, [{ id: shell, label: 'shell', members: [shell] }], null)
+  const expanded = panelTabKey(next.tabs[0]) === panelTabKey(initial.tabs[0])
+  const raw = encodePanelLayout(owner, next.tabs, next.selected[scope], undefined, expanded)
+  expect(raw).not.toContain(original)
+  const restored = read(raw)!
+  expect(restored.selected).toBe(shell)
+  expect(restored.maximized).toBe(panelTabKey(restored.tabs[0]))
 })

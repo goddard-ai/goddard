@@ -98,7 +98,7 @@ import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  panelFile, gitPanelTab, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  panelFile, gitPanelTab, panelTabKey, pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSApplication, NSWorkspace } from 'one/macos/AppKit'
@@ -1252,7 +1252,8 @@ function DesktopWorkspace() {
   const [openingWatch, setOpeningWatch] = useState<{ client: WakuClient; target: WatchTarget }>()
   const [maximizedTabs, setMaximizedTabs] = useState<MaximizedTabs>({})
   const maximizedId = maximizedTabs[panelScope]
-  const maximized = !!activeTab && activeTab.id === maximizedId
+  const activePanelKey = activeTab && panelTabKey(activeTab)
+  const maximized = !!activePanelKey && activePanelKey === maximizedId
   const panelExpanded = maximized && !daemonSettings && !githubPageOpen && !projectFile
   const [panelSlide, setPanelSlide] = useState<{ scope: string; id: string } | null>(null)
   useEffect(() => {
@@ -1260,7 +1261,7 @@ function DesktopWorkspace() {
     const timer = setTimeout(() => setPanelSlide(null), 200)
     return () => clearTimeout(timer)
   }, [panelSlide])
-  const slidingPanel = panelSlide?.scope === panelScope && panelSlide.id === activeTab?.id
+  const slidingPanel = panelSlide?.scope === panelScope && panelSlide.id === activePanelKey
   const panelExit = useRef<ReturnType<typeof panelExitShortcut> | null>(null)
   useEffect(() => {
     const keys = panelExitShortcut(desktopShortcutProfile())
@@ -1274,10 +1275,10 @@ function DesktopWorkspace() {
       setMaximizedTabs(state => setMaximizedTab(state, panelScope))
   }, [panelScope, maximizedId, maximized, panelExpanded])
   function togglePanelSize() {
-    if (!activeTab || daemonSettings) return
-    setPanelSlide({ scope: panelScope, id: activeTab.id })
+    if (!activePanelKey || daemonSettings) return
+    setPanelSlide({ scope: panelScope, id: activePanelKey })
     setMaximizedTabs(state => setMaximizedTab(state, panelScope,
-      state[panelScope] === activeTab.id ? undefined : activeTab.id))
+      state[panelScope] === activePanelKey ? undefined : activePanelKey))
   }
   const pendingWatch = daemonSettings && desktopPreferences.friendsEnabled &&
     openingWatch?.client === connectedClient ? openingWatch : undefined

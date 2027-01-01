@@ -7,7 +7,7 @@ import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors
 import { FileTypeIcon } from './file-type-icon-view'
 import type { TaskReviews } from './git-reviewed-patch'
 import type { GitFileTarget } from './git-file-content'
-import { pinnedBossTab, type PanelTab, type SavedReviewSource } from './panel-tabs'
+import { panelTabKey, pinnedBossTab, type PanelTab, type SavedReviewSource } from './panel-tabs'
 import {
   type ReactNode,
   createContext,
@@ -161,7 +161,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
         const accessibleLabel = tab.kind === 'paste' ? `${label} ${++pasteIndex}` : label
         return (
           <div
-            key={tab.id}
+            key={panelTabKey(tab)}
             ref={active ? current : undefined}
             className={styles.tab}
             data-active={active}

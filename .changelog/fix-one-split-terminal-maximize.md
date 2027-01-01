@@ -1,0 +1,1 @@
+- Maximized terminal tabs in the One preview stay expanded when the first shell in a split closes. Reopening the workspace restores the surviving shell.

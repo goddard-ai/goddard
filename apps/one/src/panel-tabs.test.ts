@@ -5,6 +5,7 @@ import {
   openPanelTab,
   openPanelDocument,
   panelFile,
+  panelTabKey,
   rememberPanelFile,
   syncTerminalTabs,
   type PanelTab,
@@ -98,6 +99,23 @@ test('a surviving split keeps the original terminal position and selection when 
   expect(result.tabs.at(-2)?.id).toBe('right')
   expect(result.selected[scope]).toBe('right')
   expect(syncTerminalTabs(result, scope, rows, null)).toBe(result)
+})
+
+test('a maximized terminal follows repeated anchor exits, but never a merge destination', () => {
+  const group = (...members: string[]) => ({ id: members[0], members, label: 'shell' })
+  const opened = syncTerminalTabs(state, scope, [group('a', 'b', 'c'), group('d')], 'a')
+  const selected = (tabs: PanelTabs) => tabs.tabs.find(tab => tab.id === tabs.selected[scope])!
+  const key = panelTabKey(selected(opened))
+  const first = syncTerminalTabs(opened, scope, [group('b', 'c'), group('d')], null)
+  const second = syncTerminalTabs(first, scope, [group('c'), group('d')], null)
+  expect(selected(first).id).toBe('b')
+  expect(selected(second).id).toBe('c')
+  expect(panelTabKey(selected(first))).toBe(key)
+  expect(panelTabKey(selected(second))).toBe(key)
+  const merged = syncTerminalTabs(second, scope, [group('d', 'c')], 'c')
+  expect(selected(merged).id).toBe('d')
+  expect(panelTabKey(selected(merged))).toBe('d')
+  expect(panelTabKey(selected(merged))).not.toBe(key)
 })
 
 test('finder inserts first, revisits files in place and refreshes jump positions', () => {
