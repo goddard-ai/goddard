@@ -15,7 +15,7 @@ export type ComposerFieldProps = {
   label: string
   picker: boolean
   read(): { text: string; pastes: readonly InlinePaste[] }
-  change(text: string, pastes: readonly InlinePaste[], handoff?: ComposerEdit): void
+  change(text: string, pastes: readonly InlinePaste[], edit?: ComposerEdit): void
   focus(): void
   blur(): void
   select(): void
@@ -162,9 +162,9 @@ export function createComposerSession(
         fail()
         return
       }
-      // Backspace, Delete and typing over the last attachment destroy this
-      // view's AppKit undo stack. Snapshot the expanded range before moving it.
-      const before = event.kind === 'changed' && loaded?.pastes.length && !event.draft.pastes.length
+      // The first edit and the one that unmounts this view bound the
+      // typing owned by AppKit. Capture the old range before moving it.
+      const before = event.kind === 'changed' && loaded?.pastes.length
         ? { ...composerSelection(field.value, field), pastes: current.read().pastes }
         : undefined
       clearTimeout(timer)
@@ -179,14 +179,14 @@ export function createComposerSession(
         const categories = new Map(
           current.read().pastes.map((paste) => [paste.revision, paste.category]),
         )
-        current.change(
-          loaded.text,
-          loaded.pastes.map((paste) => {
-            const category = categories.get(paste.revision)
-            return category && !paste.category ? { ...paste, category } : paste
-          }),
-          before && { before, after: { ...composerSelection(field.value, field), pastes: [] } },
-        )
+        const pastes = loaded.pastes.map((paste) => {
+          const category = categories.get(paste.revision)
+          return category && !paste.category ? { ...paste, category } : paste
+        })
+        current.change(loaded.text, pastes, before && {
+          before,
+          after: { ...composerSelection(field.value, field), pastes },
+        })
         const revision = classifyRevision
         classifyRevision = undefined
         if (revision && loaded.pastes.some((paste) => paste.revision === revision))

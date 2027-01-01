@@ -1,0 +1,1 @@
+- In the One macOS composer, undo can now step back through typing around a pasted-text chip after the last chip is removed.

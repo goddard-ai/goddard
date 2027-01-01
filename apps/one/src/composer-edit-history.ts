@@ -60,15 +60,38 @@ export function wrapComposerSelection(
 export type ComposerEdit = { before: ComposerSelection; after: ComposerSelection }
 type Version = number | undefined
 
+// A label can arrive after the original paste was recorded. Follow only
+// the same revision, keeping the offsets from the earlier snapshot.
+function refreshLabels(previous: ComposerSelection, current: ComposerSelection) {
+  if (!previous.pastes?.length || !current.pastes?.length) return previous
+  const labels = new Map(current.pastes.map(paste => [paste.revision, paste.category]))
+  const pastes = previous.pastes.map(paste => {
+    const category = labels.get(paste.revision)
+    return category && !paste.category ? { ...paste, category } : paste
+  })
+  return { ...previous, pastes }
+}
+
+function sameContent(a: ComposerSelection, b: ComposerSelection) {
+  return a.value === b.value &&
+    (a.pastes?.length ?? 0) === (b.pastes?.length ?? 0) &&
+    (a.pastes ?? []).every((paste, i) => {
+      const other = b.pastes![i]!
+      return paste.revision === other.revision && paste.start === other.start && paste.end === other.end
+    })
+}
+
 // Keep controlled replacements and edits that unmount the native field.
 // Otherwise AppKit owns typing, selection and undo.
 export function createComposerEditHistory() {
   const undo: ComposerEdit[] = []
   const redo: ComposerEdit[] = []
   let version: Version
+  let nativeStart: ComposerSelection | undefined
 
   function sync(current: Version) {
     if (current === version) return
+    nativeStart = undefined
     undo.length = 0
     redo.length = 0
     version = current
@@ -79,6 +102,17 @@ export function createComposerEditHistory() {
       sync(current)
       version = next
       redo.length = 0
+      // Switching fields or reloading the chip editor discards AppKit undo.
+      // Keep the intervening native edits together so undo can reach the
+      // previous paste, even if the last chip was cut or replaced.
+      const previous = undo.at(-1)
+      const start = previous?.after ?? nativeStart
+      nativeStart = undefined
+      if (start && (before.pastes?.length || after.pastes?.length)) {
+        const restored = refreshLabels(start, before)
+        if (previous) previous.after = restored
+        if (!sameContent(restored, before)) undo.push({ before: restored, after: before })
+      }
       undo.push({ before, after })
       // Bound both repeated small edits and long pasted drafts.
       let units = 0
@@ -90,9 +124,13 @@ export function createComposerEditHistory() {
         }
       }
     },
-    nativeEdit(current: Version, next: number, handoff?: ComposerEdit) {
-      if (handoff) return this.record(current, next, handoff.before, handoff.after)
+    nativeEdit(current: Version, next: number, edit?: ComposerEdit) {
+      if (edit && !edit.after.pastes?.length) return this.record(current, next, edit.before, edit.after)
       sync(current)
+      // A reopened draft can already contain a chip before this visit's
+      // first controlled edit. Remember only its initial snapshot.
+      if (!undo.length && !nativeStart && edit && edit.before.value.length <= 1024 * 1024)
+        nativeStart = edit.before
       version = next
       redo.length = 0
     },

@@ -160,6 +160,31 @@ test('undo and redo cross the final chip deletion and replacement after native d
   }
 })
 
+test('typing beside an existing chip stays undoable after the field switches', async () => {
+  const { editor, props, receive } = await fixture()
+  const history = createComposerEditHistory()
+  let version = 1
+  const change = props.change
+  props.change = (text, pastes, edit) => {
+    change(text, pastes)
+    history.nativeEdit(version, ++version, edit)
+  }
+  receive({ kind: 'loaded', version, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  receive({ kind: 'changed', version: 2, draft: { ...initial, text: '😀logs!a', start: 8, end: 8 } })
+  receive({ kind: 'changed', version: 3, draft: { ...initial, text: '😀logs!ab', start: 9, end: 9 } })
+  receive({ kind: 'selection', version, start: 2, end: 6 })
+  receive({ kind: 'changed', version: 4, draft: { text: '😀!ab', start: 2, end: 2, pastes: [] } })
+  editor.detach()
+  const writes: ComposerSelection[] = []
+  const write = (selection: ComposerSelection) => 4 + writes.push(selection)
+  expect(history.move(4, '😀!ab', false, write)).toBeTrue()
+  expect(history.move(5, '😀logs!ab', false, write)).toBeTrue()
+  expect(history.move(6, initial.text, false, write)).toBeFalse()
+  expect(writes[0]).toMatchObject({ value: '😀logs!ab', start: 2, end: 6, pastes: initial.pastes })
+  expect(writes[1]).toMatchObject({ value: initial.text, start: 6, end: 6, pastes: initial.pastes })
+})
+
 test('a competing edit cannot overwrite a replaced draft with identical text', async () => {
   const { editor, props, receive, events } = await fixture()
   receive({ kind: 'loaded', version: 1, draft: initial })

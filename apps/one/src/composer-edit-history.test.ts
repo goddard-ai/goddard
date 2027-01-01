@@ -195,3 +195,42 @@ test('plain typing, stale values, empty selections, shortcuts and clipboard deli
   expect(wrapComposerSelection(event, 'foo', { ...field, selectionEnd: 0 })).toBeNull()
   expect(composerPasteEdit('(', null, field)).toEqual({ kind: 'native' })
 })
+
+test('undo and redo retain typing between a folded paste and final chip deletion', () => {
+  const history = createComposerEditHistory()
+  const original = caret('😀')
+  const chip = { start: 2, end: 6, revision: 'first' }
+  const pasted = { ...caret('😀logs'), pastes: [chip] }
+  const labeled = { ...chip, category: 'Logs' }
+  const typed = { ...caret('😀logs next', 6), pastes: [labeled] }
+  const deleted = caret('😀 next', 2)
+  history.record(1, 2, original, pasted)
+  history.nativeEdit(2, 3)
+  history.nativeEdit(3, 4)
+  history.nativeEdit(4, 5, { before: typed, after: deleted })
+
+  const writes: ComposerSelection[] = []
+  const write = (selection: ComposerSelection) => 5 + writes.push(selection)
+  expect(history.move(5, deleted.value, false, write)).toBeTrue()
+  expect(history.move(6, typed.value, false, write)).toBeTrue()
+  expect(history.move(7, pasted.value, false, write)).toBeTrue()
+  expect(history.move(8, original.value, true, write)).toBeTrue()
+  expect(history.move(9, pasted.value, true, write)).toBeTrue()
+  expect(history.move(10, typed.value, true, write)).toBeTrue()
+  const classified = { ...pasted, pastes: [labeled] }
+  expect(writes).toEqual([typed, classified, original, classified, typed, deleted])
+})
+
+test('moving the selection before cutting the last chip adds no empty typing step', () => {
+  const history = createComposerEditHistory()
+  const original = caret('')
+  const pasted = { ...caret('logs'), pastes: [{ start: 0, end: 4, revision: 'one' }] }
+  history.record(1, 2, original, pasted)
+  const selected = { ...pasted, start: 0 }
+  history.record(2, 3, selected, original)
+  const writes: ComposerSelection[] = []
+  const write = (selection: ComposerSelection) => 3 + writes.push(selection)
+  expect(history.move(3, '', false, write)).toBeTrue()
+  expect(history.move(4, 'logs', false, write)).toBeTrue()
+  expect(writes).toEqual([selected, original])
+})
