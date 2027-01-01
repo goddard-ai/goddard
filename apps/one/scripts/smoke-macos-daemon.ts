@@ -31,7 +31,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type McpServerSetting, type Project, type QueuedMessage } from '@waku/client'
+import { daemonUrl, landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type McpServerSetting, type Project, type QueuedMessage } from '@waku/client'
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { readTerminalLayout, writeTerminalLayout } from '../src/terminal-layout'
@@ -1690,6 +1690,96 @@ async function checkAutomations(daemon: ReturnType<typeof makeDaemon>, home: str
     writer.disconnect()
     client.disconnect()
   }
+}
+
+// Lose the admission reply, let the original daemon finish, then reconnect
+// the same desktop client to an empty in-memory queue on a new loopback port.
+async function checkExpiredLanding(project: Project) {
+  const directory = join(data, 'landing-restart')
+  await mkdir(directory)
+  const repo = join(directory, 'base')
+  await createRepository(repo)
+  const branch = 'restart-landing'
+  const path = join(directory, 'checkout')
+  git(repo, 'worktree', 'add', '-b', branch, path, 'main')
+  const cwd = await realpath(path)
+  await writeFile(join(cwd, 'change.txt'), 'land once\n')
+  git(cwd, 'add', '--', 'change.txt')
+  git(cwd, 'commit', '-m', 'Land exactly once')
+  const head = git(cwd, 'rev-parse', 'HEAD')
+  const { task } = prepareNewTask(newTask(project.id), branch)
+  task.workspace = { kind: 'worktree', path: cwd, name: branch, branch, baseBranch: 'main' }
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+
+  let daemon = makeDaemon(directory)
+  let endpoint = await daemon.start()
+  const client = new WakuClient({
+    address: endpoint.address, token,
+    webSocketFactory: () => new WebSocket(daemonUrl(endpoint.address)),
+  })
+  clients.add(client)
+  await client.connect()
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [{ ...project, path: repo }], sessions: [task],
+    liveSessionIds: [task.id], sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not save the restart fixture.')
+  const observer = await connect(daemon)
+  const request = client.request.bind(client)
+  let admissions = 0
+  let admitted = ''
+  client.request = async (...args) => {
+    const command = args[0]
+    if (command.type !== 'workspace' || command.operation.type !== 'startLanding')
+      return request(...args)
+    admissions++
+    const reply = await request(...args)
+    if (reply.type !== 'workspace' || reply.result.type !== 'landingJob' || !reply.result.job)
+      throw new Error('Landing was not admitted.')
+    admitted = reply.result.job.id
+    client.disconnect()
+    throw new Error('Dropped landing admission.')
+  }
+  const store = landingStore(client)
+  let receipts = 0
+  await rejects(store.land(task.id, cwd, 'main', 'rebase', () => { receipts++ }))
+  if (!admitted || store.get(task.id, cwd).phase !== 'unavailable')
+    throw new Error('Lost admission did not leave a pending status check.')
+  const deadline = Date.now() + 15000
+  for (;;) {
+    const reply = await observer.request({
+      type: 'workspace', operation: { type: 'landingJob', id: admitted },
+    })
+    if (reply.type !== 'workspace' || reply.result.type !== 'landingJob' || !reply.result.job)
+      throw new Error('The original daemon lost its admitted job.')
+    const job = reply.result.job
+    if (job.state === 'finished') {
+      if (job.result?.type !== 'land' || !('landed' in job.result.outcome))
+        throw new Error('The original landing did not finish successfully.')
+      break
+    }
+    if (Date.now() >= deadline) throw new Error('Timed out waiting for the original landing.')
+    await Bun.sleep(25)
+  }
+  if (git(repo, 'rev-parse', 'HEAD') !== head) throw new Error('Landing did not advance main.')
+  observer.disconnect()
+  await daemon.stop()
+  daemon = makeDaemon(directory)
+  endpoint = await daemon.start()
+  await client.connect()
+  await store.retryStatus(task.id, cwd)
+  if (store.get(task.id, cwd).phase !== 'unavailable')
+    throw new Error('Reconnecting silently cleared an unknown landing result.')
+  await store.retryStatus(task.id, cwd, { inspectCheckout: true })
+  const view = store.get(task.id, cwd)
+  if (view.phase !== 'known' || !view.expired || view.job || admissions !== 1 || receipts)
+    throw new Error('Refresh did not recover the idle checkout with an unknown result.')
+  if (git(repo, 'rev-parse', 'HEAD') !== head || git(cwd, 'rev-parse', 'HEAD') !== head ||
+      git(repo, 'status', '--porcelain') || git(cwd, 'status', '--porcelain'))
+    throw new Error('Status recovery changed one of the checkouts.')
+  client.disconnect()
+  await daemon.stop()
 }
 
 async function checkLandingFollowUp(client: WakuClient, project: Project) {
@@ -3730,6 +3820,10 @@ async function runSmoke() {
     await daemon.stop()
     console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, custom command editing and execution, local and remote command layout restore, project scripts and catalog removal checks.')
     return
+  }
+  if (gitOnly || !focused) {
+    await checkExpiredLanding(project)
+    console.log('Recovered an expired landing after admission reply loss and daemon restart without resubmitting.')
   }
   if (gitOnly) {
     const support = join(data, 'inherited-home', 'Library/Application Support')
