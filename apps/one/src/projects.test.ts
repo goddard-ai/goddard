@@ -124,3 +124,38 @@ test('a folder can be saved without a bookmark and panel failures release the li
   expect(saved[0]?.path).toBe(folder.path)
   expect(saved[0]?.bookmark).toBeUndefined()
 })
+
+test('folder selection recovers its bookmark after reply loss only while the picker still owns it', async () => {
+  for (const stage of ['current', 'save', 'readback']) {
+    let active = true
+    const catalog: Project[] = []
+    const { client, calls, saved, listeners } = fixture(catalog)
+    const request = client.request.bind(client)
+    client.request = async (...args) => {
+      const response = await request(...args)
+      if (args[0].type === 'saveTaskState') {
+        catalog.push({ ...saved[0], name: 'Registered by daemon' })
+        if (stage === 'save') active = false
+        throw new Error('reply lost')
+      }
+      if (saved.length && stage === 'readback') active = false
+      return response
+    }
+    const project = await pickProjectFolder(
+      client,
+      'task',
+      async () => folder,
+      () => active,
+    )
+    if (stage === 'current')
+      expect(project).toMatchObject({ ...folder, temporary: true, name: 'Registered by daemon' })
+    else expect(project).toBeNull()
+    expect(saved).toHaveLength(1)
+    expect(calls).toEqual(
+      stage === 'save'
+        ? ['loadTaskState', 'saveTaskState']
+        : ['loadTaskState', 'saveTaskState', 'loadTaskState'],
+    )
+    expect(listeners.size).toBe(0)
+  }
+})

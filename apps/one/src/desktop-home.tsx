@@ -11570,16 +11570,17 @@ function DesktopWorkspace() {
               const request = ++finderProjectRequest.current
               setFinderProjectConnecting(true)
               setFinderProjectError(null)
+              const active = () => finderProjectRequest.current === request &&
+                connectedClientRef.current === connectedClient && connectedClient.connected
               try {
-                const registered = await addProject(connectedClient, project.path, true)
-                if (finderProjectRequest.current !== request || connectedClientRef.current !== connectedClient) return
+                const registered = await addProject(connectedClient, project.path, true, active)
+                if (!active()) return
                 setTaskState((current) => current && !current.projects.some((item) => item.id === registered.id)
                   ? { ...current, projects: [...current.projects, registered] } : current)
                 startDraft(registered.id, true, { incognito: taskPickerIncognito })
                 refreshWorkspace.current?.()
               } catch {
-                if (finderProjectRequest.current === request)
-                  setFinderProjectError('Could not start a draft in this folder.')
+                if (active()) setFinderProjectError('Could not start a draft in this folder.')
               } finally {
                 if (finderProjectRequest.current === request) setFinderProjectConnecting(false)
               }
@@ -12330,9 +12331,11 @@ function DesktopWorkspace() {
           onClose={() => setProjectPickerOpen(false)}
           onSelect={async (path) => {
             const startTask = projectPickerOpen === 'task' || projectPickerOpen === 'incognito'
-            const project = await addProject(connectedClient, path, startTask)
-            if (connectedClientRef.current !== connectedClient)
-              throw new Error('The daemon connection changed. Reopen the project picker.')
+            const visit = navigationVersion.current
+            const active = () => connectedClientRef.current === connectedClient &&
+              connectedClient.connected && navigationVersion.current === visit
+            const project = await addProject(connectedClient, path, startTask, active)
+            if (!active()) throw new Error('The selected checkout changed. Reopen the project picker.')
             setTaskState((current) =>
               current && !current.projects.some((item) => item.id === project.id)
                 ? { ...current, projects: [...current.projects, project] }

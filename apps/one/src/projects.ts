@@ -51,16 +51,43 @@ export async function addProject(
   if (existing) return existing
   const project = newProject(path, temporary)
   if (bookmark?.length) project.bookmark = bookmark
-  const saved = await client.request({
-    type: 'saveTaskState',
-    projects: [project],
-    liveSessionIds: current.sessions.map((session) => session.id),
-    sessions: [],
-    sessionTails: [],
-  })
-  if (saved.type !== 'taskStateSaved')
-    throw new Error('The daemon did not acknowledge the project.')
-  return project
+  return saveNewProject(client, project, current.sessions, stillCurrent)
+}
+
+// Only for new registrations. An existing project's ID and path cannot
+// confirm a metadata edit, a move, or any other update.
+export async function saveNewProject(
+  client: WakuClient,
+  project: Project,
+  sessions: readonly { id: string }[],
+  current: () => boolean,
+): Promise<Project> {
+  let failure: unknown
+  let saved
+  try {
+    saved = await client.request({
+      type: 'saveTaskState',
+      projects: [project],
+      liveSessionIds: sessions.map((session) => session.id),
+      sessions: [],
+      sessionTails: [],
+    })
+  } catch (cause) {
+    failure = cause
+  }
+  if (!current()) throw new Error('The selected checkout changed.')
+  if (saved?.type === 'taskStateSaved') return project
+  // A lost reply can follow a successful write. Read once without replaying
+  // the save or adopting another client's registration of the same folder.
+  const catalog = await client.request({ type: 'loadTaskState' }).catch(() => null)
+  if (!current()) throw new Error('The selected checkout changed.')
+  if (catalog?.type === 'taskState') {
+    const confirmed = catalog.projects.find(
+      (row) => row.id === project.id && row.path === project.path,
+    )
+    if (confirmed) return confirmed
+  }
+  throw failure ?? new Error('The daemon did not acknowledge the project.')
 }
 
 export function newProject(path: string, temporary = false): Project {
@@ -79,8 +106,8 @@ export function newProject(path: string, temporary = false): Project {
 
 export async function discoverTaskDirectories(client: WakuClient, projectPaths: readonly string[]) {
   const home = await terminalHome(client)
-  const parents = projectPaths.map((path) =>
-    path.replace(/[\\/]+$/, '').match(/^(.+[\\/]|[\\/])[^\\/]+$/)?.[1],
+  const parents = projectPaths.map(
+    (path) => path.replace(/[\\/]+$/, '').match(/^(.+[\\/]|[\\/])[^\\/]+$/)?.[1],
   )
   const roots = Array.from(new Set([home, ...parents.filter((path) => path !== undefined)]))
   const response = await client.request({

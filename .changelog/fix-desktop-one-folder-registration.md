@@ -1,0 +1,1 @@
+- Opening a folder in the One desktop preview now recovers a saved project after a lost reply and ignores a selection that changed during registration.

@@ -1532,7 +1532,21 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   })
   const pickerMerge = pickerConflict(pickerScope, worktree, storage)
   if (pickerMerge?.conflict.in_progress !== 'merge') throw new Error('Missing picker merge recovery.')
-  const project = await addProject(client, worktree, true, context.current)
+  let registrations = 0
+  const interruptedRegistration = {
+    async request(command: Parameters<WakuClient['request']>[0]) {
+      const reply = await client.request(command)
+      if (command.type === 'saveTaskState' && reply.type === 'taskStateSaved') {
+        registrations++
+        throw new Error('Dropped worktree registration reply.')
+      }
+      return reply
+    },
+  } as unknown as WakuClient
+  const project = await addProject(interruptedRegistration, worktree, true, context.current)
+  if (registrations !== 1 || project.path !== worktree || !project.temporary)
+    throw new Error('Worktree registration did not recover the original temporary project.')
+  console.log('Recovered one temporary worktree registration after reply loss.')
   const draft = composerDraftTarget({ id: project.id }, project.id)
   const drafts = createComposerDraftStore(client)
   await drafts.load()
