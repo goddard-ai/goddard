@@ -2,6 +2,8 @@ import { deepEqual, equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentSession, WakuClient } from '@waku/client'
+import { applyBranchChoice } from '../src/branch-choice'
+import { saveBase } from '../src/git-base'
 import { copyCheckoutForWorktree, moveTaskToWorktree } from '../src/move-task-worktree'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { switchTaskProject } from '../src/project-switch'
@@ -38,7 +40,10 @@ async function waitForTurn(read: () => Promise<AgentSession>, text: string) {
         current.messages.some(row => row.content === text)) return current
     await Bun.sleep(50)
   } while (Date.now() < deadline)
-  throw new Error('The moved task did not save a completed turn with the original text.')
+  const last = await read()
+  const status = last.turns.at(-1)?.status
+  const present = last.messages.some(row => row.content === text)
+  throw new Error(`Moved task did not settle (task ${last.status}, turn ${status}, original text present ${present}).`)
 }
 
 function interceptPromptAck(client: WakuClient, onAck: () => Promise<void>) {
@@ -79,15 +84,28 @@ export async function checkMovedPrompts(
   }
 
   equal((await read(old)).workspace_moved_from, repository)
-  const client = await switchDaemon(false)
-  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
+  const branchClient = await switchDaemon(false)
   async function read(owner: WakuClient) {
     const result = await owner.request({ type: 'hydrateSession', sessionId: task.id })
     ok(result.type === 'session' && result.session?.workspace?.kind === 'worktree')
     return result.session
   }
+  const catalog = await branchClient.request({ type: 'loadTaskState' })
+  ok(catalog.type === 'taskState')
+  const row = catalog.sessions.find(entry => entry.id === task.id)
+  ok(row?.workspace?.kind === 'worktree')
+  const branch = 'after-restart'
+  await applyBranchChoice(branchClient, row, row.workspace.path,
+    { kind: 'branch', mode: 'create', name: branch }, false, () => branchClient.connected)
+  const client = await switchDaemon(false)
+  await saveBase(client, row.workspace.path, {
+    taskId: row.id, branch, original: row.workspace.baseBranch ?? null, destination: 'main',
+  })
+  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
   const moved = await read(client)
   ok(moved.workspace?.kind === 'worktree')
+  equal(moved.workspace.branch, branch)
+  equal(moved.workspace.baseBranch, 'main')
   const cwd = moved.workspace.path
   equal(moved.workspace_moved_from, repository)
   const first = 'Continue in the new checkout'

@@ -2157,19 +2157,24 @@ impl Backend for WakuBackend {
                     }
                 }
                 let mut saved_ids = Vec::with_capacity(sessions.len() + metadata_updates.len());
-                for update in metadata_updates {
+                for mut update in metadata_updates {
                     let existing = state
                         .sessions
                         .iter_mut()
                         .find(|s| s.id == update.session_id)
                         .expect("validated task metadata target");
                     let was_archived = existing.archived_at.is_some();
-                    if matches!(
-                        update.edit,
-                        waku_protocol::task_metadata::TaskMetadataEdit::Workspace { .. }
-                    ) {
-                        // The move notice is detail, even when the picker acted on a list row.
+                    if let waku_protocol::task_metadata::TaskMetadataEdit::Workspace {
+                        moved_from,
+                        ..
+                    } = &mut update.edit
+                    {
+                        // A cold list row omits the pending move notice. Branch and
+                        // base edits on an existing checkout must preserve it.
                         self.task_store.hydrate(existing)?;
+                        if matches!(existing.workspace, SessionWorkspace::Worktree { .. }) {
+                            moved_from.clone_from(&existing.workspace_moved_from);
+                        }
                     }
                     update.edit.apply(existing);
                     existing.metadata_revision += 1;

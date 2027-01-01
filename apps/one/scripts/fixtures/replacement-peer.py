@@ -2,6 +2,7 @@
 """Record provider input for replacement and queued prompt recovery."""
 import json
 import sys
+import uuid
 
 
 def emit(message):
@@ -19,7 +20,7 @@ for line in sys.stdin:
     elif method == "turn/start":
         with open("received.jsonl", "a") as log:
             log.write(json.dumps(message) + "\n")
-        turn = {"id": "replacement-turn", "status": "inProgress"}
+        turn = {"id": str(uuid.uuid4()), "status": "inProgress"}
         emit({"id": message["id"], "result": {"turn": turn}})
         params = {"threadId": thread, "turn": turn}
         emit({"method": "turn/started", "params": params})

@@ -1,0 +1,1 @@
+- Changing a branch or worktree base after restarting Goddard preserves the pending checkout notice for the next prompt.

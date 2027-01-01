@@ -25072,6 +25072,36 @@ fn worktree_moves_survive_stale_saves_and_reload() {
         );
     }
 
+    // A branch change and a later base change can both start from a
+    // freshly loaded catalog, before any client has hydrated this task.
+    let mut workspace = workspace;
+    for base in [None, Some("main")] {
+        *backend.task_state.lock() = backend.task_store.load().unwrap();
+        let SessionWorkspace::Worktree {
+            branch,
+            base_branch,
+            ..
+        } = &mut workspace
+        else {
+            unreachable!()
+        };
+        *branch = Some("topic".into());
+        *base_branch = base.map(String::from);
+        request(Command::UpdateTaskMetadata {
+            updates: vec![TaskMetadataUpdate {
+                session_id: id,
+                edit: TaskMetadataEdit::Workspace {
+                    workspace: workspace.clone(),
+                    moved_from: None,
+                },
+            }],
+        })
+        .unwrap();
+        let stored = backend.task_store.load_session_detail(id).unwrap().unwrap();
+        assert_eq!(stored.workspace, workspace);
+        assert_eq!(stored.workspace_moved_from, Some(root.join("repo")));
+    }
+
     // Stable-runtime merges preserve transcript ownership while consuming the
     // one-shot move notice after the first prompt in the new workspace.
     let mut stored = backend.task_store.load_session_detail(id).unwrap().unwrap();

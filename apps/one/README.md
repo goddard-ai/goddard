@@ -75,9 +75,10 @@ It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 
 To check a task moved to a worktree, run
-`bun apps/one/scripts/smoke-macos-daemon.ts --move-only`. A local recording
-provider checks that only the first confirmed prompt includes the move
-notice and that the transcript retains the original text. A second task
+`bun apps/one/scripts/smoke-macos-daemon.ts --move-only`. The check creates a
+branch and saves the worktree base after separate daemon restarts. A local
+recording provider verifies that the move notice survives those edits, reaches
+the first confirmed prompt and stays out of the transcript. A second task
 loses the acknowledgement and must retain the pending notice after restart.
 Set `GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app` to create
 the move with the GPUI daemon and test a read-only rollback. GPUI 0.18.0
