@@ -1,5 +1,7 @@
 import { DesktopLanguage, desktopText } from './desktop-language'
 import type { WakuClient } from '@waku/client'
+import { Tooltip } from 'one/ui'
+import toolbar from './workspace-review-toolbar.style'
 import { FileManager } from 'one/macos/Foundation'
 import { createButton } from 'onyxia/pandacss'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
@@ -81,14 +83,37 @@ export function CheckoutLinks({
   )
 }
 
+export function ReviewPath({
+  path,
+  name = path,
+  className,
+}: {
+  path: string
+  name?: string
+  className?: string
+}) {
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger render={<span />} className={className}>
+        {name}
+      </Tooltip.Trigger>
+      <Tooltip.Popup className={toolbar.tip} side="bottom">
+        {path}
+      </Tooltip.Popup>
+    </Tooltip.Root>
+  )
+}
+
 export function ReviewFileLink({
   file,
   status,
+  showPath = false,
   disabled = false,
   onMenuChange,
 }: {
   file: Pick<DiffFile, 'path' | 'label'>
   status?: string
+  showPath?: boolean
   disabled?: boolean
   onMenuChange?: (open: boolean) => void
 }) {
@@ -102,7 +127,9 @@ export function ReviewFileLink({
     const info = FileManager.default.fileExistsAtPathIsDirectory(path)
     setExisting(info.$ret ? { path, isDir: info.$out.isDirectory } : null)
   }, [path, status])
-  if (!context || !file.path) return <span className={styles.path}>{file.label}</span>
+  const label =
+    showPath && file.path ? <ReviewPath path={file.path} name={file.label} /> : file.label
+  if (!context || !file.path) return <span className={styles.path}>{label}</span>
   // Archive previews already include Git status. Avoid a filesystem probe for every row.
   const available = status === undefined ? existing?.path === path : !status.includes('D')
   const { actions, local } = context
@@ -119,7 +146,7 @@ export function ReviewFileLink({
         )
       }}
     >
-      {file.label}
+      {label}
     </Link>
   )
   return (

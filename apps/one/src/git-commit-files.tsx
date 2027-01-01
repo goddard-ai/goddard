@@ -5,6 +5,7 @@ import { useContext, useLayoutEffect, useState, useEffect, useMemo, useRef } fro
 import { Tooltip, VirtualList } from 'one/ui'
 import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
+import { ReviewPath } from './git-review-links'
 import { FileTypeIcon } from './file-type-icon-view'
 import { DiffPages, DiffRow } from './git-file-diff'
 import {
@@ -223,7 +224,7 @@ function CommitStack({
                 >
                   <path d={closed ? 'm9 6 6 6-6 6' : 'm6 9 6 6 6-6'} />
                 </svg>
-                <span className={diff.path}>{file.label}</span>
+                <ReviewPath className={diff.path} path={file.label} />
                 {file.change?.additions != null && (
                   <span className={diff.additions}>+{file.change.additions}</span>
                 )}

@@ -18,6 +18,7 @@ import {
   useRef,
   useState,
 } from 'react'
+import { ReviewPath } from './git-review-links'
 import { FileTypeIcon } from './file-type-icon-view'
 import { WorkspaceDiff } from './git-file-diff'
 import {
@@ -330,8 +331,10 @@ export function ReviewFiles({
                   aria-expanded={row.kind === 'directory' ? row.expanded : undefined}
                   aria-selected={row.kind === 'file' ? selectedIndex === row.index : undefined}
                   aria-label={
-                    row.kind === 'file' && files[row.index]?.change
-                      ? `${row.name}, ${files[row.index]!.change!.status}`
+                    row.kind === 'file'
+                      ? [files[row.index]!.label, files[row.index]!.change?.status]
+                          .filter(Boolean)
+                          .join(', ')
                       : undefined
                   }
                   style={{
@@ -379,7 +382,15 @@ export function ReviewFiles({
                   ) : (
                     <FileTypeIcon name={row.name} size={commit ? 12 : 13} />
                   )}
-                  <span className={styles.name}>{row.name}</span>
+                  {row.kind === 'file' ? (
+                    <ReviewPath
+                      className={styles.name}
+                      path={files[row.index]!.label}
+                      name={row.name}
+                    />
+                  ) : (
+                    <span className={styles.name}>{row.name}</span>
+                  )}
                   {row.kind === 'file' && files[row.index]?.change && (
                     <span
                       aria-hidden="true"

@@ -69,7 +69,7 @@ function FileHeader({ file }: { file: DiffFile }) {
   return (
     <div className={styles.header}>
       <FileTypeIcon name={path.split('/').at(-1) ?? path} />
-      <ReviewFileLink file={file} />
+      <ReviewFileLink file={file} showPath />
       {change?.additions != null && (
         <span
           className={styles.additions}

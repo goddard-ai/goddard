@@ -1,0 +1,1 @@
+- The One macOS preview shows the full file path when you hover over a filename in the Review tree or a workspace or commit diff header.
