@@ -1,0 +1,1 @@
+- In One, stored paste labels and right-panel tab controls now follow the selected Japanese or Simplified Chinese language.

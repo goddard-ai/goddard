@@ -5282,7 +5282,7 @@ function DesktopWorkspace() {
     setProjectFile(null)
     const id = crypto.randomUUID()
     setPanelTabs(state => openPastedTab(state, {
-      id, kind: 'paste', scope: panelScope, label: 'Pasted text', client, source, restoreFocus,
+      id, kind: 'paste', scope: panelScope, client, source, restoreFocus,
       current: () => client.connected && navigationVersion.current === version && current(),
     }))
     setMode(undefined)

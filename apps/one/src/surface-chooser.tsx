@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { appearanceIcons } from './appearance-icons'
 import { commandIcons } from './command-icons'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
@@ -90,6 +91,7 @@ function FileTabButton({
 }
 
 export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } = {}) {
+  const locale = useContext(DesktopLanguage)
   const actions = useContext(SurfaceActions)
   const current = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -105,14 +107,16 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
         const editorScope = tab.kind === 'employeeFile' ? tab.editor : actions.editorScope
         const label =
           tab.label ||
-          (tab.kind === 'browser'
-            ? tab.url.replace(/^https:\/\//, '') || 'Browser'
-            : tab.kind === 'files'
-              ? 'Files'
-              : tab.kind === 'review'
-                ? 'Review'
-                : 'Terminal')
-        const accessibleLabel = tab.kind === 'paste' ? `Pasted text ${++pasteIndex}` : label
+          (tab.kind === 'paste'
+            ? desktopText(locale, 'composer.pasted_block')
+            : tab.kind === 'browser'
+              ? tab.url.replace(/^https:\/\//, '') || 'Browser'
+              : tab.kind === 'files'
+                ? 'Files'
+                : tab.kind === 'review'
+                  ? 'Review'
+                  : 'Terminal')
+        const accessibleLabel = tab.kind === 'paste' ? `${label} ${++pasteIndex}` : label
         return (
           <div
             key={tab.id}
@@ -164,7 +168,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
               <button
                 type="button"
                 className={styles.close}
-                aria-label={`Close ${accessibleLabel}`}
+                aria-label={desktopText(locale, 'right_panel.close_tab', { title: accessibleLabel })}
                 onClick={() => actions.close(tab)}
               >
                 <svg

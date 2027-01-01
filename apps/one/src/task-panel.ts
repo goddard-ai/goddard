@@ -16,7 +16,7 @@ export function panelShortcutAvailable(
 
 export function taskPanelElement() {
   return document.querySelector(
-    'aside[data-boss-resources], aside[data-boss-goals], aside[data-boss-commits], aside[aria-label="Plan"], aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"], aside[aria-label="Pasted text"]:not([hidden])',
+    'aside[data-boss-resources], aside[data-boss-goals], aside[data-boss-commits], aside[aria-label="Plan"], aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"], aside[data-pasted-text-panel]:not([hidden])',
   ) as HTMLElement | null
 }
 

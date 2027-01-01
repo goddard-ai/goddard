@@ -5619,6 +5619,11 @@
     "ja": "%{name} を削除",
     "zh-CN": "移除 %{name}"
   },
+  "composer.pasted_block": {
+    "en": "Pasted text",
+    "ja": "ペーストしたテキスト",
+    "zh-CN": "粘贴的文本"
+  },
   "composer.remove_pasted_block": {
     "en": "Remove pasted text",
     "ja": "ペーストしたテキストを削除",
@@ -6343,6 +6348,11 @@
     "en": "Terminal unpinned.",
     "ja": "ターミナルのピン留めを解除しました",
     "zh-CN": "终端已取消置顶"
+  },
+  "right_panel.close_tab": {
+    "en": "Close %{title}",
+    "ja": "%{title} を閉じる",
+    "zh-CN": "关闭%{title}"
   },
   "open_in.open": {
     "en": "Open project in %{app}",

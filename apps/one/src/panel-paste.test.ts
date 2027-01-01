@@ -19,7 +19,6 @@ function paste(id: string, reference = 'private-ref') {
     id,
     scope,
     kind: 'paste',
-    label: 'Pasted text',
     client,
     source: {
       name: 'paste.txt',

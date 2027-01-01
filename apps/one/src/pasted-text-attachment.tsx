@@ -1,7 +1,8 @@
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import { TextArea, Tooltip } from 'one/ui'
-import { useEffect, useState } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useEffect, useState } from 'react'
 import { AttachmentPreview } from './attachment-preview'
 import { readPastedText } from './attachments'
 import styles from './pasted-text-attachment.style'
@@ -14,8 +15,9 @@ export type OpenPastedTextPanel = (
 ) => void
 
 function PastedTextDocument(tab: PastedTextTab) {
+  const locale = useContext(DesktopLanguage)
   return 'messageId' in tab.source || 'revision' in tab.source
-    ? <TextArea aria-label="Pasted text content" value={tab.source.text} readOnly className={styles.panelText} />
+    ? <TextArea aria-label={desktopText(locale, 'a11y.pasted_text')} value={tab.source.text} readOnly className={styles.panelText} />
     : <BlobDocument client={tab.client} attachment={tab.source} current={tab.current} />
 }
 
@@ -24,6 +26,7 @@ function BlobDocument({ client, attachment, current: valid }: {
   attachment: MessageAttachment
   current: () => boolean
 }) {
+  const locale = useContext(DesktopLanguage)
   const [text, setText] = useState<string>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -35,7 +38,7 @@ function BlobDocument({ client, attachment, current: valid }: {
     return () => { current = false }
   }, [client, attachment])
   return text !== undefined
-    ? <TextArea aria-label="Pasted text content" value={text} readOnly className={styles.panelText} />
+    ? <TextArea aria-label={desktopText(locale, 'a11y.pasted_text')} value={text} readOnly className={styles.panelText} />
     : <div className={styles.status} role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>
 }
 
@@ -44,12 +47,14 @@ export function PastedTextPanel({ tabs, active, close }: {
   active?: string
   close: (tab: PastedTextTab) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const selected = tabs.find(tab => tab.id === active)
   return (
     <DesktopSidePanel
       surface="paste"
+      data-pasted-text-panel=""
       hidden={!selected}
-      aria-label="Pasted text"
+      aria-label={desktopText(locale, 'a11y.pasted_text')}
       className={styles.panel}
       onKeyDown={(event) => {
         if (!selected || event.defaultPrevented || event.key !== 'Escape' || event.nativeEvent.isComposing) return
@@ -75,6 +80,7 @@ export function PastedTextAttachment({
   attachment: MessageAttachment
   canReveal?: boolean
 }) {
+  const locale = useContext(DesktopLanguage)
   const [open, setOpen] = useState(false)
   const [result, setResult] = useState<{
     client: WakuClient | null
@@ -109,7 +115,7 @@ export function PastedTextAttachment({
             }}
           >
             <AttachmentPreview client={client} attachment={attachment} transcript />
-            Pasted text
+            {desktopText(locale, 'composer.pasted_block')}
           </Tooltip.Trigger>
           <Tooltip.Popup side="top" sideOffset={4} className={styles.preview}>
             {attachment.pasted_text_preview}
@@ -118,7 +124,7 @@ export function PastedTextAttachment({
       </AttachmentContextMenu>
       {open && (
         loaded?.text != null
-          ? <pre className={styles.body} tabIndex={0} aria-label="Pasted text">{loaded.text}</pre>
+          ? <pre className={styles.body} tabIndex={0} aria-label={desktopText(locale, 'a11y.pasted_text')}>{loaded.text}</pre>
           : <div className={styles.body} role="status">
               {loaded ? 'Could not load pasted text.' : 'Loading pasted text…'}
             </div>

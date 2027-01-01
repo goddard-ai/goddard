@@ -1400,7 +1400,7 @@ function EditableComposer({
                             })
                           }}
                         >
-                          {attachment.name === 'paste.txt' ? 'Pasted text' : attachment.name}
+                          {attachment.name === 'paste.txt' ? desktopText(locale, 'composer.pasted_block') : attachment.name}
                         </Tooltip.Trigger>
                         <Tooltip.Popup side="top" sideOffset={4} className={styles.pastedTextPreview}>
                           {attachment.pasted_text_preview}
@@ -1411,7 +1411,9 @@ function EditableComposer({
                   <button
                     className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
                     type="button"
-                    aria-label={desktopText(locale, 'composer.remove_attachment', { name: attachment.name })}
+                    aria-label={attachment.pasted_text_preview != null
+                      ? desktopText(locale, 'composer.remove_pasted_block')
+                      : desktopText(locale, 'composer.remove_attachment', { name: attachment.name })}
                     disabled={!editable}
                     onClick={() => removeAttachment(index, attachment as MessageAttachment)}
                   >

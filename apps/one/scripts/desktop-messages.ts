@@ -2,6 +2,7 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'a11y.pasted_text',
+  'composer.pasted_block',
   'composer.remove_pasted_block',
   'command_palette.search_employee_chats',
   'command_palette.employee_chats',
@@ -534,6 +535,7 @@ const keys = [
   'issue.created',
   'issue.created_numbered',
   'issue.view',
+  'right_panel.close_tab',
   'right_panel.goals',
   'right_panel.resources',
   'boss.unreachable',

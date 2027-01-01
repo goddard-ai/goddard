@@ -16,7 +16,6 @@ export type PastedTextTab = {
   id: string
   scope: string
   kind: 'paste'
-  label: string
   client: WakuClient
   source: ComposerPaste | SentPaste
   current: () => boolean
