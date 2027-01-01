@@ -41,7 +41,7 @@ use crate::{
 use waku_protocol::MAX_WIRE_MESSAGE_BYTES;
 use waku_protocol::computer_use::ComputerAppGrant;
 use waku_protocol::i18n::AppLanguage;
-use waku_protocol::identity::DATA_DIRECTORY_NAME;
+use waku_protocol::identity::default_data_directory;
 use waku_protocol::model::{
     AgentSession, FavoriteModel, Project, ProviderKind, ProviderResumeCursor,
     ProviderSessionCatalogStatus, ProviderSessionHistory, ProviderSessionSummary, RuntimeMode,
@@ -4726,19 +4726,7 @@ impl StateStore {
         if let Some(dir) = development_data_dir_override() {
             return dir.join("app.db");
         }
-        if cfg!(debug_assertions) {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")))
-                .join("temp")
-                .join("app.db")
-        } else {
-            dirs::data_local_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join(DATA_DIRECTORY_NAME)
-                .join("app.db")
-        }
+        default_data_directory().join("app.db")
     }
 
     pub fn remote(daemon: DaemonSupervisor) -> Self {

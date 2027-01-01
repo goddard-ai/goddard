@@ -2,6 +2,8 @@ name: Windows debug build
 
 on:
   workflow_dispatch:
+  push:
+    branches: [build/windows-debug-dcc8bbebb]
 
 permissions:
   contents: read
@@ -11,7 +13,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 90
     env:
-      RUSTFLAGS: "-C linker=rust-lld"
+      # RUSTFLAGS overrides the workspace's static Windows runtime flags.
+      RUSTFLAGS: "-C linker=rust-lld -C target-feature=+crt-static"
+      GODDARD_PORTABLE_DEBUG: "1"
       _CL_: '/FI"${{ github.workspace }}/scripts/msvc-espeak-compat.h"'
       CARGO_INCREMENTAL: "0"
     steps:
@@ -38,7 +42,7 @@ jobs:
       - name: Build debug executables
         shell: bash
         run: |
-          cargo build --locked --config 'profile.dev.opt-level=0' --config 'profile.dev.package."*".opt-level=0' \
+          cargo build --locked --target x86_64-pc-windows-msvc --config 'profile.dev.opt-level=0' --config 'profile.dev.package."*".opt-level=0' \
             -p waku --bin goddard --bin goddard_js_repl \
             -p waku-daemon --bin goddard-daemon \
             -p waku-agent --bin goddard-agent \
@@ -46,9 +50,9 @@ jobs:
 
       - name: Stage portable app
         run: |
-          bun scripts/cua-driver.ts bundle dist dist/resources debug
+          bun -e 'import { bundleComputerUse } from "./scripts/cua-driver"; await bundleComputerUse("dist", "dist/resources", "debug", "x86_64-pc-windows-msvc")'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          Copy-Item target/debug/goddard.exe, target/debug/goddard-daemon.exe, target/debug/goddard-agent.exe, LICENSE dist/
+          Copy-Item target/x86_64-pc-windows-msvc/debug/goddard.exe, target/x86_64-pc-windows-msvc/debug/goddard-daemon.exe, target/x86_64-pc-windows-msvc/debug/goddard-agent.exe, LICENSE dist/
           "revision=$(git rev-parse --short=9 HEAD)" >> $env:GITHUB_ENV
 
       - uses: actions/upload-artifact@v7

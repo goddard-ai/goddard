@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 use crate::blob_store::BlobStore;
 use crate::i18n::AppLanguage;
-use crate::identity::DATA_DIRECTORY_NAME;
+use crate::identity::default_data_directory;
 use crate::model::{
     AgentSession, Checkpoint, CheckpointStatus, ConfigActivation, FavoriteModel, Message,
     MessageAtom, MessageAttachment, MessageRole, Project, ProviderKind, ReportTrigger,
@@ -1737,7 +1737,7 @@ impl Drop for FullSync<'_> {
 impl StateStore {
     /// Where the database lives.
     ///
-    /// Debug builds keep it in the checkout's gitignored `temp/`, so
+    /// Local debug builds keep it in the checkout's gitignored `temp/`, so
     /// development never touches the installed app's data and a bad state is
     /// thrown away by deleting one directory. Release builds use the usual
     /// per-user application support directory unless the development watcher
@@ -1751,19 +1751,7 @@ impl StateStore {
         if let Some(dir) = std::env::var_os(variable).filter(|dir| !dir.is_empty()) {
             return PathBuf::from(dir).join("app.db");
         }
-        if cfg!(debug_assertions) {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")))
-                .join("temp")
-                .join("app.db")
-        } else {
-            dirs::data_local_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join(DATA_DIRECTORY_NAME)
-                .join("app.db")
-        }
+        default_data_directory().join("app.db")
     }
 
     pub fn new(path: PathBuf) -> Self {
@@ -7368,16 +7356,21 @@ mod tests {
         let store = StateStore::new(path.clone());
         assert_eq!(store.app_state_path, path.with_file_name("state.json"));
 
-        // Debug files stay inside the checkout so development cannot read or
-        // write the installed app's settings.
         #[cfg(debug_assertions)]
         {
-            assert_eq!(directory, Some(std::ffi::OsStr::new("temp")));
-            let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .and_then(Path::parent)
-                .unwrap();
-            assert!(path.starts_with(checkout));
+            if option_env!("GODDARD_PORTABLE_DEBUG").is_some() {
+                assert_eq!(
+                    path,
+                    dirs::data_local_dir().unwrap().join("Goddard Debug/app.db")
+                );
+            } else {
+                assert_eq!(directory, Some(std::ffi::OsStr::new("temp")));
+                let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .and_then(Path::parent)
+                    .unwrap();
+                assert!(path.starts_with(checkout));
+            }
             assert_eq!(store.app_settings_path, path.with_file_name("app.json"));
             assert_eq!(
                 store.legacy_settings_paths,
