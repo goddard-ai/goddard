@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, BranchSnapshot, Command, WakuClient } from '@waku/client'
 import {
   acceptGitOffer,
+  cachedCommitSummary,
   checkoutPublisher,
   checkoutSignals,
   suggestedGitAction,
@@ -177,4 +178,26 @@ test('default branch and open PR evidence suppress the open PR prompt on only th
   invalidateSidebarPullRequests(client, '/tree')
   branch.publish(snapshot(false))
   expect(canSuggestPR(client, 's')).toBe(true)
+})
+
+test('the commit dialog starts with only the matching toolbar branch and change totals', () => {
+  const { client, publisher } = fixture()
+  publisher.publish({ ...snapshot(), additions: 1200, deletions: 17 })
+  const initial = cachedCommitSummary(client, 's', '/tree')
+  expect(initial).toEqual({
+    branch: 'topic', additions: 1200, deletions: 17, staged_additions: 0, staged_deletions: 0,
+  })
+  const empty = {
+    branch: 'HEAD', additions: 0, deletions: 0, staged_additions: 0, staged_deletions: 0,
+  }
+  expect(cachedCommitSummary(client, 's', '/other')).toEqual(empty)
+  expect(cachedCommitSummary(client, 'other', '/tree')).toEqual(empty)
+  expect(cachedCommitSummary(client, undefined, '/tree')).toEqual(empty)
+  expect(cachedCommitSummary(fixture().client, 's', '/tree').additions).toBe(0)
+  publisher.publish({ ...snapshot(), current: null, detached_head: 'abc1234' })
+  expect(cachedCommitSummary(client, 's', '/tree').branch).toBe('abc1234')
+  expect(suggestedGitAction(checkoutSignals(client).s, [], 'push')).toBeUndefined()
+  expect(initial.branch).toBe('topic')
+  publisher.clear()
+  expect(cachedCommitSummary(client, 's', '/tree')).toEqual(empty)
 })

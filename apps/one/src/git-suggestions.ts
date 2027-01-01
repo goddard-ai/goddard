@@ -6,6 +6,9 @@ import { pendingGitOperation } from './git-operation'
 type Checkout = {
   cwd: string
   branch: string | null
+  detachedHead: string | null
+  additions: number
+  deletions: number
   remoteDefault: string | null
   canPull: boolean
   revision: number
@@ -39,6 +42,9 @@ export function checkoutPublisher(client: WakuClient, taskId: string, cwd: strin
     values[taskId] = {
       cwd,
       branch: snapshot.current,
+      detachedHead: snapshot.detached_head,
+      additions: snapshot.additions,
+      deletions: snapshot.deletions,
       remoteDefault: snapshot.remote_default,
       canPull: snapshot.can_pull === true,
       revision: ++revision,
@@ -46,6 +52,20 @@ export function checkoutPublisher(client: WakuClient, taskId: string, cwd: strin
     last = values[taskId]
   }
   return { clear, publish }
+}
+
+// Seed the dialog while InspectCommit is in flight. Toolbar counts describe
+// all changes and carry no authority to enable generation, commit or push.
+export function cachedCommitSummary(client: WakuClient, taskId: string | undefined, cwd: string) {
+  const cached = taskId && client.connected ? checkouts.get(client)?.[taskId] : undefined
+  const match = cached?.cwd === cwd ? cached : undefined
+  return {
+    branch: match?.branch ?? match?.detachedHead ?? 'HEAD',
+    additions: match?.additions ?? 0,
+    deletions: match?.deletions ?? 0,
+    staged_additions: 0,
+    staged_deletions: 0,
+  }
 }
 
 export type GitSuggestion = 'commit' | 'push' | 'sync'

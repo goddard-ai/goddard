@@ -2,8 +2,9 @@ import { gitControlShortcut, useGitReviewShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
+import { cachedCommitSummary } from './git-suggestions'
 import { watchCommitReview } from './git-commit-visit'
 import { commitStatus, gitPanelFor } from './git-operation'
 import { generationCatalog } from './generation-invocation'
@@ -135,7 +136,12 @@ export function GitCommitDialog({
       cancelGeneration.current?.()
     }
   }, [context, receipt, acknowledged])
+  const initialCounts = useMemo(
+    () => cachedCommitSummary(client, task?.id, context.cwd),
+    [client, task?.id, context.cwd],
+  )
   const counts = review?.counts
+  const display = counts ?? (receipt === null && !acknowledged && !expired ? initialCounts : null)
   const enabled = !expired && !pending && receipt === null && (!acknowledged || !!review)
   const changes = enabled && !!counts && (counts.has_staged || (include && counts.has_unstaged))
   function close() {
@@ -240,7 +246,7 @@ export function GitCommitDialog({
         >
           <AlertDialog.Title className={styles.header}>
             <Icon name="branch" />
-            <span>{recovery?.branch ?? counts?.branch ?? 'HEAD'}</span>
+            <span>{recovery?.branch ?? display?.branch ?? 'HEAD'}</span>
           </AlertDialog.Title>
           <TextArea
             autoFocus
@@ -271,18 +277,18 @@ export function GitCommitDialog({
                 <span className={styles.includeLabel}>
                   {desktopText(locale, 'commit.include_unstaged')}
                 </span>
-                {counts && (
+                {display && (
                   <span className={styles.includeCounts}>
                     <span className={styles.includeAdded}>
                       +
                       {(
-                        (include ? counts?.additions : counts?.staged_additions) ?? 0
+                        (include ? display.additions : display.staged_additions) ?? 0
                       ).toLocaleString('en-US')}
                     </span>
                     <span className={styles.includeRemoved}>
                       -
                       {(
-                        (include ? counts?.deletions : counts?.staged_deletions) ?? 0
+                        (include ? display.deletions : display.staged_deletions) ?? 0
                       ).toLocaleString('en-US')}
                     </span>
                   </span>

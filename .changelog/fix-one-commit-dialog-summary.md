@@ -1,0 +1,1 @@
+- The One preview shows the current checkout’s branch and change totals while the commit dialog loads, including the short commit ID on a detached HEAD.

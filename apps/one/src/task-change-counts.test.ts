@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
+import { cachedCommitSummary } from './git-suggestions'
 import { invalidateCheckout, invalidateTaskWorkspace } from './workspace-invalidation'
 import { readTaskChangeCounts, watchTaskChangeCounts, type ChangeCounts } from './task-change-counts'
 import { matchesTaskReview, type TaskReviewRequest } from './workspace-review-data'
@@ -54,18 +55,23 @@ test('a busy checkout coalesces refreshes and drops late, disconnected and unmou
   requests[0]!.resolve(response(1, 2))
   await Bun.sleep(0)
   expect(requests).toHaveLength(2)
+  const summary = () => cachedCommitSummary(client, 'task', '/tree')
+  expect(summary().additions).toBe(0)
   expect(values).toEqual([])
   requests[1]!.resolve(response(3, 4))
   await Bun.sleep(0)
   expect(values).toEqual([{ additions: 3, deletions: 4 }])
+  expect(summary()).toMatchObject({ additions: 3, deletions: 4 })
   invalidateCheckout(client, '/other')
   expect(requests).toHaveLength(2)
   invalidateCheckout(client, '/tree')
+  expect(summary().additions).toBe(0)
   connect(false)
   connect(true)
   requests[2]!.resolve(response(5, 6))
   await Bun.sleep(0)
   expect(values.at(-1)).toBeNull()
+  expect(summary().deletions).toBe(0)
   requests[3]!.reject(new Error('not a repository'))
   await Bun.sleep(0)
   expect(values).toEqual([{ additions: 3, deletions: 4 }, null, null])
