@@ -1,3 +1,4 @@
+import type { ReviewTarget } from './workspace-review-data'
 import type { GitFileChange, GitPanelSnapshot } from '@waku/client'
 import { desktopText, type DesktopLocale } from './desktop-language'
 
@@ -61,4 +62,31 @@ export function discardPrompt(
       deletesFile ? 'git_panel.discard_untracked_confirm' : 'git_panel.discard_confirm',
     ),
   }
+}
+
+export type ChangeFocus = {
+  from: Element | null
+  destination: 'review' | ReviewTarget | null
+}
+
+export function changeFocusTarget(
+  { from, destination }: ChangeFocus,
+  panel: HTMLElement,
+  reviewButton: HTMLElement | null,
+  active: Element | null,
+) {
+  // A delayed status reply must never pull focus back from another control.
+  if (active && active !== from && active !== panel) return null
+  if (destination === 'review') return panel
+  if (!destination) return reviewButton
+
+  // Compare paths as data, never as selectors. A partially staged file has
+  // two controls, and either one may disappear when the index changes.
+  let other: HTMLElement | null = null
+  for (const control of panel.querySelectorAll('[data-git-change]')) {
+    if (control.getAttribute('data-git-change') !== destination.path) continue
+    if (control.getAttribute('data-staged') === String(destination.source === 'staged')) return control
+    other = control
+  }
+  return other ?? reviewButton
 }

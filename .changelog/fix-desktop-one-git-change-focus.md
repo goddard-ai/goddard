@@ -1,0 +1,1 @@
+- In One, keyboard focus follows a changed file through Review, Stage, and Unstage, and returns to Review when the file leaves the list.

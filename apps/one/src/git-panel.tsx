@@ -70,7 +70,7 @@ import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-dis
 import { GitFilePreview } from './git-file-preview'
 import { editorKey, fileEditors } from './git-file-editors'
 import type { FileAnnotations } from './plan-annotation-edit'
-import { changeSections, discardPrompt } from './git-change-list'
+import { changeFocusTarget, changeSections, discardPrompt, type ChangeFocus } from './git-change-list'
 import { GitChangeRow } from './git-change-row'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
@@ -404,10 +404,12 @@ function ReadyGitPanel({
 
   // A confirmation opened on the old socket must not survive a same-client
   // reconnect, including a disconnect while the two discard patches load.
+  const changeFocus = useRef<ChangeFocus | null>(null)
   const discardConnection = useRef(Symbol())
   const [discardTarget, setDiscardTarget] = useState<(GitDiscardTarget & { connection: symbol }) | null>(null)
   useLayoutEffect(() => {
     const invalidate = () => {
+      changeFocus.current = null
       discardConnection.current = Symbol()
       setDiscardTarget(null)
       setConfirmAll(null)
@@ -534,6 +536,36 @@ function ReadyGitPanel({
   useLayoutEffect(() => {
     showingChanges.current = enabled && !overview && !files && !fileTarget && !reviewOpen
   }, [enabled, overview, files, fileTarget, reviewOpen])
+
+  const gitPane = useRef<HTMLElement>(null)
+  const reviewButton = useRef<HTMLButtonElement>(null)
+
+  function rememberFocus(destination: ChangeFocus['destination']) {
+    const from = document.activeElement
+    changeFocus.current = !from || from === document.body || gitPane.current?.contains(from) ||
+      (discardTarget && from.closest('[role="alertdialog"]')) ? { from, destination } : null
+  }
+
+  // The file list unmounts for Review. Focus its loading panel first so
+  // ReviewFiles can pass focus to the tree if the user is still there.
+  useLayoutEffect(() => {
+    const request = changeFocus.current
+    if (!request) return
+    const entering = request.destination === 'review'
+    if (!entering && showingChanges.current && (pending || loading)) return
+    changeFocus.current = null
+    const panel = gitPane.current
+    if (!panel || !activeCheckout() || !(entering ? reviewOpen : showingChanges.current)) return
+    const active = document.activeElement
+    const control = changeFocusTarget(request, panel, reviewButton.current, active === document.body ? null : active)
+    control?.focus()
+    if (control && control !== panel) control.scrollIntoView({ block: 'nearest' })
+  }, [reviewOpen, pending, loading, snapshot, enabled, overview, files, fileTarget])
+
+  function openChanges(target: ReviewTarget | null) {
+    rememberFocus('review')
+    setReviewOpen({ target })
+  }
 
   function reportGitIssue(issue: GitRecoveryIssue, detail?: string) {
     const samePanel = mounted.current && panelScope.current.client === client &&
@@ -948,6 +980,7 @@ function ReadyGitPanel({
     if (!files.some((file) => file.path === path)) return
     const finish = beginGitOperation(checkout)
     if (!finish) return
+    rememberFocus(reviewTarget(path, !staged))
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -1003,6 +1036,7 @@ function ReadyGitPanel({
     if (!target || busy.current || landingBusy || loading || uncertain || syncState) return
     const finish = beginGitOperation(checkout)
     if (!finish) return
+    rememberFocus(reviewTarget(target.scope.path, !!target.scope.staged))
     busy.current = true
     setPending(true)
     setActionError(null)
@@ -1073,7 +1107,7 @@ function ReadyGitPanel({
 
   if (reviewOpen)
     return (
-      <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
+      <DesktopSidePanel ref={gitPane} surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
         {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
           key={JSON.stringify([treeOwner, surfaceId, cwd, privateFiles, reviewOpen.request?.id])}
@@ -1092,7 +1126,10 @@ function ReadyGitPanel({
           onSource={reviewTab && surfaces ? (source) => surfaces.rememberSource(reviewTab.id, source) : undefined}
           onReviewed={rememberReview}
           revision={revision}
-          onClose={() => setReviewOpen(null)}
+          onClose={() => {
+            rememberFocus(reviewOpen.target)
+            setReviewOpen(null)
+          }}
         />
       </DesktopSidePanel>
     )
@@ -1229,7 +1266,7 @@ function ReadyGitPanel({
 
   if (!enabled) return null
   return (
-    <DesktopSidePanel surface="git"
+    <DesktopSidePanel ref={gitPane} surface="git"
       aria-label="Git" tabIndex={-1}
       className={styles.splitPanel}
       onBlur={shortcuts.reset}
@@ -1282,7 +1319,7 @@ function ReadyGitPanel({
         <div className={overview ? styles.hiddenChanges : styles.changes}>
           <div className={styles.header}>
             <strong>{snapshot?.branch ?? 'Git'}</strong>
-            <button type="button" onClick={() => setReviewOpen({ target: null })}>
+            <button ref={reviewButton} type="button" onClick={() => openChanges(null)}>
               Review
             </button>
             <button
@@ -1515,7 +1552,7 @@ function ReadyGitPanel({
                         blocked={blocked}
                         busy={pending || landingBusy || loading}
                         dismissPreview={dismissPreview}
-                        onReview={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
+                        onReview={() => openChanges(reviewTarget(file.path, staged))}
                         onStage={() => void changeStage(file.path, staged)}
                         onOpen={(source) => {
                           workspaceTreeState(treeOwner, surfaceId, cwd).setVisible(false)

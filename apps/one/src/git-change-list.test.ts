@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { changeSections, changeStatus, discardPrompt } from './git-change-list'
+import { changeFocusTarget, changeSections, changeStatus, discardPrompt } from './git-change-list'
 import { gitDiscardTarget } from './git-discard'
 
 const tracked = {
@@ -75,4 +75,32 @@ test('tracked paths stay literal in localized HEAD restoration prompts', () => {
     description: tracked.path + ' を HEAD の状態に戻します — 元に戻せません。',
     confirm: '破棄',
   })
+})
+
+test('Git focus follows the selected layer and never overrides a later focus choice', () => {
+  const path = 'src/a"] [data-other].ts'
+  const row = (name: string, staged: boolean) => ({
+    getAttribute(key: string) {
+      if (key === 'data-git-change') return name
+      if (key === 'data-staged') return String(staged)
+      return null
+    },
+  }) as HTMLElement
+  const staged = row(path, true)
+  const working = row(path, false)
+  const unrelated = row('other.ts', true)
+  const controls = [unrelated, working, staged]
+  const panel = { querySelectorAll: () => controls } as unknown as HTMLElement
+  const header = {} as HTMLButtonElement
+  const from = {} as HTMLButtonElement
+  const composer = {} as HTMLTextAreaElement
+  const request = { from, destination: { source: 'staged', path } } as const
+  expect(changeFocusTarget({ from, destination: 'review' }, panel, null, null)).toBe(panel)
+  expect(changeFocusTarget(request, panel, header, panel)).toBe(staged)
+  expect(changeFocusTarget(request, panel, header, composer)).toBeNull()
+  expect(changeFocusTarget(request, panel, header, unrelated)).toBeNull()
+  controls.pop()
+  expect(changeFocusTarget(request, panel, header, from)).toBe(working)
+  controls.pop()
+  expect(changeFocusTarget(request, panel, header, null)).toBe(header)
 })

@@ -93,6 +93,8 @@ export function GitChangeRow({
       <div className={styles.row}>
         <Review
           type="button"
+          data-git-change={file.path}
+          data-staged={String(staged)}
           onClick={onReview}
           aria-label={`${section}, ${file.status}, ${file.path}${file.untracked ? '' : `, +${file.additions} -${file.deletions}`}`}
         >
