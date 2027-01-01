@@ -61,7 +61,7 @@ import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
 import { WorkspaceRecoveryRequired } from './task-workspace-recovery'
 import { PromptDeliveryUncertainError } from './send-prompt'
-import { importPastedFiles, importPastedText } from './attachments'
+import { importAttachmentBytes, importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
 import {
   composerSelection,
@@ -73,7 +73,8 @@ import { composerListKey, composerSubmitAction, draftListEdit } from './composer
 import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
-import { clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
+import { useComposerField } from './composer-field.macos'
+import { composerClipboard, clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
 import type { AnnotationSubmission } from './annotation-submission'
 import { prepareComposerSubmission } from './composer-submission'
 import { composerDraftTarget, emptyPushDraft } from './composer-drafts'
@@ -340,7 +341,7 @@ function EditableComposer({
       },
       focusUnlessFocused() {
         const field = input.current
-        if (!field || field === document.activeElement) return false
+        if (!field || field === document.activeElement || nativeField.focused()) return false
         field.focus()
         return true
       },
@@ -832,6 +833,7 @@ function EditableComposer({
     edit: ComposerSelection,
     completionCurrent?: () => boolean,
   ) {
+    nativeField.request(edit)
     editText(edit.value, !!completionCurrent, edit.pastes)
     const version = store.drafts[draftTarget.id]!.version
     const current = attachmentVisit.capture()
@@ -1066,6 +1068,189 @@ function EditableComposer({
       void submit(false, promptId)
     }
   }
+  function pasteText(text: string, preventDefault: () => void, native = false) {
+    const field = input.current as HTMLTextAreaElement | null
+    if (!field || !text) return
+    const connected = client?.connected && !pickingRef.current
+    const allowSubmit = connected && !sendBlocked && !sending && !uncertain &&
+      !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
+    const words = allowSubmit ? pasteSubmitWords : null
+    const clip = readClipboardPastes(text, words)
+    const start = field.selectionStart ?? field.value.length
+    const paste = clip ? {
+      kind: 'insert' as const,
+      value: field.value.slice(0, start) + clip.text + field.value.slice(field.selectionEnd ?? start),
+      cursor: start + clip.text.length,
+      insertedPastes: clip.pastes,
+      submit: clip.submit,
+    } : composerPasteEdit(text, words, field)
+    if (paste.kind === 'native') {
+      if (native) applyTextEdit(field, {
+        value: field.value.slice(0, start) + text + field.value.slice(field.selectionEnd ?? start),
+        cursor: start + text.length,
+      })
+      return
+    }
+    if (paste.kind === 'attachment') {
+      if (!connected) return
+      preventDefault()
+      attachPasted(async (client, current) => [
+        await importPastedText(client, paste.text, paste.bytes, current),
+      ])
+      return
+    }
+    preventDefault()
+    if (field.value !== (store.drafts[draftTarget.id]?.draft.text ?? '')) {
+      setSendError('The draft changed. Paste again to use the current selection.')
+      return
+    }
+    if (paste.kind === 'insert') {
+      applyTextEdit(field, paste)
+      if (!paste.submit) return
+    }
+    const advance = capturePasteAdvance?.()
+    void submit().then((sent) => {
+      if (sent && mounted.current && currentClient.current === client) advance?.()
+    })
+  }
+  function handleComposerKey(event: Parameters<typeof picker.handleKey>[0] & { defaultPrevented: boolean }) {
+    if (promptBlocked) return
+    if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
+    if (event.nativeEvent.isComposing) return
+    if (editable && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
+        !event.defaultPrevented && /^[cx]$/i.test(event.key)) {
+      const field = input.current as HTMLTextAreaElement | null
+      const current = store.drafts[draftTarget.id]
+      if (!field || !current?.pastes?.length || field.value !== current.draft.text) return
+      const selection = composerSelection(field.value, field)
+      if (!copyClipboardPastes({ ...selection, pastes: current.pastes })) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key.toLowerCase() === 'x') {
+        const { value, start, end } = selection
+        applyTextEdit(field, { value: value.slice(0, start) + value.slice(end), cursor: start, insertedPastes: [] })
+      }
+      return
+    }
+    if (editable && event.metaKey && !event.ctrlKey && !event.altKey &&
+        event.key.toLowerCase() === 'z') {
+      const field = input.current as HTMLTextAreaElement | null
+      const current = store.drafts[draftTarget.id]
+      if (field && current && field.value === current.draft.text &&
+          editHistory.move(current.version, field.value, event.shiftKey,
+            (edit) => writeSelection(field, edit))) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
+      return
+    }
+    if (editable && event.key.length === 1 && !event.defaultPrevented) {
+      const field = input.current as HTMLTextAreaElement | null
+      const current = store.drafts[draftTarget.id]
+      const wrap = field && current && wrapComposerSelection(event, current.draft.text ?? '', field, current.pastes)
+      if (field && current && wrap) {
+        event.preventDefault()
+        event.stopPropagation()
+        const version = current.version
+        const next = writeSelection(field, wrap.after)
+        editHistory.record(version, next, wrap.before, wrap.after)
+        return
+      }
+    }
+    const action = composerListKey(event, process.env.ONE_PLATFORM === 'macos')
+    if (action) {
+      const field = input.current as HTMLTextAreaElement | null
+      if (!editable || !field) return
+      const current = store.drafts[draftTarget.id]
+      const value = current?.draft.text ?? ''
+      if (field.value !== value) return
+      if (action === 'backspace' && !value) {
+        const attachments = slot?.draft.attachments
+        if (!attachments?.length || current?.version !== slot.version) return
+        event.preventDefault()
+        event.stopPropagation()
+        removeAttachment(attachments.length - 1, attachments[attachments.length - 1] as MessageAttachment)
+        return
+      }
+      const start = field.selectionStart ?? value.length
+      const end = field.selectionEnd ?? start
+      const edit = start === end ? draftListEdit(value, start, action, current?.pastes) : null
+      if (edit) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (edit.value !== value) applyTextEdit(field, edit)
+      } else if (action === 'newline' && event.ctrlKey) {
+        // Control-Return is a literal newline on macOS, even outside a list.
+        event.preventDefault()
+        applyTextEdit(field, {
+          value: value.slice(0, start) + '\n' + value.slice(end),
+          cursor: start + 1,
+        })
+      }
+      return
+    }
+    if (event.key !== 'Enter' || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if ((approval || showSuggestion) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
+      if (!event.repeat) acceptSuggestion()
+      return
+    }
+    if (continuation) {
+      if (!event.repeat) void resumeTurn()
+      return
+    }
+    const submission = composerSubmitAction(event, enterSteers, store.drafts[draftTarget.id]?.draft)
+    if (submission === 'oldest') {
+      if (event.repeat || approvalBlocked || approval || !busy || !steerOldest ||
+        draftProjectId || task.archived_at != null || (input.current as HTMLTextAreaElement | null)?.value.trim()) return
+      const turn = (usageLive?.session ?? task).turns.at(-1)
+      const visiting = attachmentVisit.capture()
+      setSendError(null)
+      void steerOldest(turn?.status === 'running' ? turn.id : null).catch(cause => {
+        if (mounted.current && visiting())
+          setSendError(cause instanceof Error ? cause.message : 'Could not steer.')
+      })
+      return
+    }
+    void submit(submission === 'steer')
+  }
+  function focusComposer() {
+    composerKeys?.focus(inChatPanel ? { taskId: task.id, client } : undefined)
+    picker.onFocus()
+    filePicker.onFocus()
+    workItemPicker.onFocus()
+  }
+  function blurComposer() { picker.onBlur(); filePicker.onBlur(); workItemPicker.onBlur() }
+  function selectComposer() { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }
+  function changeComposer(text: string, pastes?: readonly InlinePaste[]) {
+    if (!editable) return
+    const previous = store.drafts[draftTarget.id]?.version
+    editText(text, false, pastes)
+    editHistory.nativeEdit(previous, store.drafts[draftTarget.id]!.version)
+  }
+  const nativeField = useComposerField({
+    owner: editHistory, input,
+    enabled: editable && !!slot?.pastes?.length,
+    label: desktopText(locale, 'a11y.composer'),
+    picker: !!(picker.popup || filePicker.popup || workItemPicker.popup),
+    read() {
+      const current = store.drafts[draftTarget.id]
+      return { text: current?.draft.text ?? '', pastes: current?.pastes ?? [] }
+    },
+    focus: focusComposer, blur: blurComposer, select: selectComposer, change: changeComposer,
+    paste() {
+      const { paths, image, text } = composerClipboard()
+      if (paths.length) attachPasted((client, current) => importClipboardFiles(client, paths, current))
+      else if (image) attachPasted(async (client, current) => [
+        await importAttachmentBytes(client, 'image.png', 'image/png', new Uint8Array(image), current),
+      ])
+      else pasteText(text, () => {}, true)
+    },
+    key(key, metaKey, repeat, shiftKey) {
+      handleComposerKey({ key, metaKey, shiftKey, repeat, ctrlKey: false, altKey: false,
+        defaultPrevented: false, nativeEvent: {}, preventDefault() {}, stopPropagation() {} })
+    },
+  })
   return (
     <div className={styles.root}>
       {chatIntro}
@@ -1211,17 +1396,12 @@ function EditableComposer({
             ))}
           </div>
         )}
-        <TextArea
+        {nativeField.element ?? <TextArea
           ref={input}
           aria-label={desktopText(locale, 'a11y.composer')}
-          onFocus={() => {
-            composerKeys?.focus(inChatPanel ? { taskId: task.id, client } : undefined)
-            picker.onFocus()
-            filePicker.onFocus()
-            workItemPicker.onFocus()
-          }}
-          onBlur={() => { picker.onBlur(); filePicker.onBlur(); workItemPicker.onBlur() }}
-          onSelect={() => { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }}
+          onFocus={focusComposer}
+          onBlur={blurComposer}
+          onSelect={selectComposer}
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
           placeholder={task.side_chat_of ? desktopText(locale, 'side_chat.placeholder') : employeeRoute ? employeeRoute.direct
@@ -1249,157 +1429,18 @@ function EditableComposer({
                 return
               }
             }
-            const field = input.current as HTMLTextAreaElement | null
-            if (!field || !text) return
-            const connected = client?.connected && !pickingRef.current
-            const allowSubmit = connected && !sendBlocked && !sending && !uncertain &&
-              !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
-            const words = allowSubmit ? pasteSubmitWords : null
-            const clip = readClipboardPastes(text, words)
-            const start = field.selectionStart ?? field.value.length
-            const paste = clip ? {
-              kind: 'insert' as const,
-              value: field.value.slice(0, start) + clip.text + field.value.slice(field.selectionEnd ?? start),
-              cursor: start + clip.text.length,
-              insertedPastes: clip.pastes,
-              submit: clip.submit,
-            } : composerPasteEdit(text, words, field)
-            if (paste.kind === 'native') return
-            if (paste.kind === 'attachment') {
-              if (!connected) return
-              event.preventDefault()
-              attachPasted(async (client, current) => [
-                await importPastedText(client, paste.text, paste.bytes, current),
-              ])
-              return
-            }
-            event.preventDefault()
-            if (field.value !== (store.drafts[draftTarget.id]?.draft.text ?? '')) {
-              setSendError('The draft changed. Paste again to use the current selection.')
-              return
-            }
-            if (paste.kind === 'insert') {
-              applyTextEdit(field, paste)
-              if (!paste.submit) return
-            }
-            const advance = capturePasteAdvance?.()
-            void submit().then((sent) => {
-              if (sent && mounted.current && currentClient.current === client) advance?.()
-            })
+            pasteText(text, () => event.preventDefault())
           }}
-          onKeyDown={(event) => {
-            if (promptBlocked) return
-            if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
-            if (event.nativeEvent.isComposing) return
-            if (editable && event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey &&
-                !event.defaultPrevented && /^[cx]$/i.test(event.key)) {
-              const field = input.current as HTMLTextAreaElement | null
-              const current = store.drafts[draftTarget.id]
-              if (!field || !current?.pastes?.length || field.value !== current.draft.text) return
-              const selection = composerSelection(field.value, field)
-              if (!copyClipboardPastes({ ...selection, pastes: current.pastes })) return
-              event.preventDefault()
-              event.stopPropagation()
-              if (event.key.toLowerCase() === 'x') {
-                const { value, start, end } = selection
-                applyTextEdit(field, { value: value.slice(0, start) + value.slice(end), cursor: start, insertedPastes: [] })
-              }
-              return
-            }
-            if (editable && event.metaKey && !event.ctrlKey && !event.altKey &&
-                event.key.toLowerCase() === 'z') {
-              const field = input.current as HTMLTextAreaElement | null
-              const current = store.drafts[draftTarget.id]
-              if (field && current && field.value === current.draft.text &&
-                  editHistory.move(current.version, field.value, event.shiftKey,
-                    (edit) => writeSelection(field, edit))) {
-                event.preventDefault()
-                event.stopPropagation()
-              }
-              return
-            }
-            if (editable && event.key.length === 1 && !event.defaultPrevented) {
-              const field = input.current as HTMLTextAreaElement | null
-              const current = store.drafts[draftTarget.id]
-              const wrap = field && current && wrapComposerSelection(event, current.draft.text ?? '', field, current.pastes)
-              if (field && current && wrap) {
-                event.preventDefault()
-                event.stopPropagation()
-                const version = current.version
-                const next = writeSelection(field, wrap.after)
-                editHistory.record(version, next, wrap.before, wrap.after)
-                return
-              }
-            }
-            const action = composerListKey(event, process.env.ONE_PLATFORM === 'macos')
-            if (action) {
-              const field = input.current as HTMLTextAreaElement | null
-              if (!editable || !field) return
-              const current = store.drafts[draftTarget.id]
-              const value = current?.draft.text ?? ''
-              if (field.value !== value) return
-              if (action === 'backspace' && !value) {
-                const attachments = slot?.draft.attachments
-                if (!attachments?.length || current?.version !== slot.version) return
-                event.preventDefault()
-                event.stopPropagation()
-                removeAttachment(attachments.length - 1, attachments[attachments.length - 1] as MessageAttachment)
-                return
-              }
-              const start = field.selectionStart ?? value.length
-              const end = field.selectionEnd ?? start
-              const edit = start === end ? draftListEdit(value, start, action, current?.pastes) : null
-              if (edit) {
-                event.preventDefault()
-                event.stopPropagation()
-                if (edit.value !== value) applyTextEdit(field, edit)
-              } else if (action === 'newline' && event.ctrlKey) {
-                // Control-Return is a literal newline on macOS, even outside a list.
-                event.preventDefault()
-                applyTextEdit(field, {
-                  value: value.slice(0, start) + '\n' + value.slice(end),
-                  cursor: start + 1,
-                })
-              }
-              return
-            }
-            if (event.key !== 'Enter' || event.shiftKey || event.altKey) return
-            event.preventDefault()
-            if ((approval || showSuggestion) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
-              if (!event.repeat) acceptSuggestion()
-              return
-            }
-            if (continuation) {
-              if (!event.repeat) void resumeTurn()
-              return
-            }
-            const submission = composerSubmitAction(event, enterSteers, store.drafts[draftTarget.id]?.draft)
-            if (submission === 'oldest') {
-              if (event.repeat || approvalBlocked || approval || !busy || !steerOldest ||
-                draftProjectId || task.archived_at != null || (input.current as HTMLTextAreaElement | null)?.value.trim()) return
-              const turn = (usageLive?.session ?? task).turns.at(-1)
-              const visiting = attachmentVisit.capture()
-              setSendError(null)
-              void steerOldest(turn?.status === 'running' ? turn.id : null).catch(cause => {
-                if (mounted.current && visiting())
-                  setSendError(cause instanceof Error ? cause.message : 'Could not steer.')
-              })
-              return
-            }
-            void submit(submission === 'steer')
-          }}
+          onKeyDown={handleComposerKey}
           onValueChange={(text) => {
-            if (promptBlocked) return
-            const slot = store.drafts[draftTarget.id]
-            const current = slot?.version
+            const current = store.drafts[draftTarget.id]
             const field = input.current as HTMLTextAreaElement | null
             const caret = field?.value === text ? field.selectionStart ?? undefined : undefined
-            editText(text, false, editedPastes(slot?.pastes, slot?.draft.text ?? '', text, caret))
-            editHistory.nativeEdit(current, store.drafts[draftTarget.id]!.version)
+            changeComposer(text, editedPastes(current?.pastes, current?.draft.text ?? '', text, caret))
           }}
           data-blocked={promptBlocked}
           className={styles.input}
-        />
+        />}
         {promptBlocked && (
           <div className={styles.restriction} role="status">
             {employeeRoute.reason}

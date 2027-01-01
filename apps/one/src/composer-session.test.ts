@@ -1,0 +1,104 @@
+import { expect, test } from 'bun:test'
+import { createComposerSession, type ComposerFieldProps } from './composer-session'
+import type { ComposerEditorEvent } from './composer-editor'
+import type { ComposerSelection } from './composer-edit-history'
+
+const initial = {
+  text: '😀logs!',
+  pastes: [{ start: 2, end: 6, revision: 'one' }],
+  start: 6,
+  end: 6,
+}
+
+async function fixture() {
+  let receive!: (event: ComposerEditorEvent) => void
+  let draft: ReturnType<ComposerFieldProps['read']> = initial
+  const loads: ComposerSelection[] = []
+  const events: string[] = []
+  const props: ComposerFieldProps = {
+    owner: {},
+    input: { current: null },
+    enabled: true,
+    label: 'Message',
+    picker: false,
+    read: () => draft,
+    change(text, pastes) {
+      draft = { text, pastes }
+    },
+    focus() {},
+    blur() {},
+    select() {},
+    paste() {
+      events.push('paste')
+    },
+    key(key, meta) {
+      events.push(meta ? 'cmd-' + key : key)
+    },
+  }
+  const editor = createComposerSession(
+    async (callback) => {
+      receive = callback
+      return {
+        view: null!,
+        detach() {
+          events.push('detach')
+        },
+        load(_, selection) {
+          loads.push(selection)
+        },
+        picker() {},
+        focus() {},
+        select() {},
+      }
+    },
+    () => props,
+    () => events.push('ready'),
+    () => events.push('failed'),
+  )
+  await Promise.resolve()
+  return { editor, props, receive, loads, events }
+}
+
+test('wait for the latest textarea draft before switching to chips', async () => {
+  const { editor, props, receive, loads, events } = await fixture()
+  const latest = { ...initial, text: '😀logs!?' }
+  props.change(latest.text, latest.pastes)
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  expect(events).toEqual([])
+  expect(loads.map((edit) => edit.value)).toEqual([initial.text, latest.text])
+  receive({ kind: 'loaded', version: 2, draft: latest })
+  expect(events).toEqual(['ready'])
+  editor.detach()
+})
+
+test('return expanded selection to the textarea after deleting the final chip', async () => {
+  const { editor, props, receive, events, loads } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  receive({ kind: 'focus', version: 1 })
+  receive({ kind: 'picker', version: 1, start: 6, end: 6, key: 'Tab', repeat: false })
+  receive({ kind: 'copy', version: 1, start: 2, end: 6 })
+  expect(editor.selection()).toMatchObject({ start: 2, end: 6 })
+  receive({ kind: 'paste', version: 1, start: 6, end: 6 })
+  receive({ kind: 'return', version: 1, start: 6, end: 6, metaKey: true, repeat: false })
+  receive({ kind: 'changed', version: 2, draft: { text: '😀!', pastes: [], start: 2, end: 2 } })
+  editor.sync()
+  expect(loads).toHaveLength(1)
+  expect(editor.focused).toBe(true)
+  expect(editor.selection()).toMatchObject({ value: '😀!', start: 2, end: 2 })
+  editor.detach()
+  receive({ kind: 'changed', version: 3, draft: initial })
+  expect(props.read()).toEqual({ text: '😀!', pastes: [] })
+  expect(events).toEqual(['ready', 'Tab', 'cmd-c', 'paste', 'cmd-Enter', 'detach'])
+})
+
+test('a competing edit cannot overwrite a replaced draft with identical text', async () => {
+  const { editor, props, receive, events } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  props.change(initial.text, [{ ...initial.pastes[0]!, revision: 'replacement' }])
+  receive({ kind: 'changed', version: 2, draft: { ...initial, text: '😀logs?' } })
+  expect(events).toEqual(['ready', 'failed'])
+  expect(props.read().pastes[0]?.revision).toBe('replacement')
+  editor.detach()
+})

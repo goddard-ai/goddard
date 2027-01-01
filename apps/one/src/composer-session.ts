@@ -1,0 +1,190 @@
+import type { RefObject } from 'react'
+import type { mountComposerEditor } from './composer-host.macos'
+import type { ComposerEditorEvent } from './composer-editor'
+import { composerSelection, type ComposerSelection } from './composer-edit-history'
+import type { InlinePaste } from './composer-inline-pastes'
+type Host = Awaited<ReturnType<typeof mountComposerEditor>>
+export type ComposerFieldProps = {
+  owner: object
+  input: RefObject<HTMLElement | null>
+  enabled: boolean
+  label: string
+  picker: boolean
+  read(): { text: string; pastes: readonly InlinePaste[] }
+  change(text: string, pastes: readonly InlinePaste[]): void
+  focus(): void
+  blur(): void
+  select(): void
+  paste(): void
+  key(key: string, meta: boolean, repeat: boolean, shift: boolean): void
+}
+
+function matches(
+  a: ReturnType<ComposerFieldProps['read']>,
+  b: ReturnType<ComposerFieldProps['read']>,
+) {
+  return (
+    a.text === b.text &&
+    a.pastes.length === b.pastes.length &&
+    a.pastes.every(({ start, end, revision, category }, i) => {
+      const other = b.pastes[i]!
+      return (
+        start === other.start &&
+        end === other.end &&
+        revision === other.revision &&
+        category === other.category
+      )
+    })
+  )
+}
+
+export function createComposerSession(
+  mount: typeof mountComposerEditor,
+  props: () => ComposerFieldProps,
+  ready: () => void,
+  fail: () => void,
+) {
+  let host: Host | undefined
+  let version = 0
+  let detached = false
+  let loading = false
+  let focused = false
+  let picker = false
+  let label = ''
+  let loaded: ReturnType<ComposerFieldProps['read']> | undefined
+  let container: HTMLElement | null = null
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let requested: ComposerSelection | undefined
+
+  // Existing draft actions and pickers operate in expanded UTF-16 coordinates.
+  // Keep their textarea interface at this boundary only.
+  const field = {
+    value: '',
+    selectionStart: 0,
+    selectionEnd: 0,
+    selectionDirection: 'none',
+    closest: (selector: string) => container?.closest(selector),
+    focus: () => host?.focus(version),
+    setSelectionRange(start: number, end: number) {
+      field.selectionStart = start
+      field.selectionEnd = end
+      if (!loading) host?.select(version, start, end)
+    },
+  } as unknown as HTMLTextAreaElement
+
+  function sync() {
+    if (!host || detached || loading) return
+    const current = props()
+    if (picker !== current.picker) {
+      picker = current.picker
+      host.picker(picker)
+    }
+    const draft = current.read()
+    if (loaded && matches(loaded, draft) && label === current.label) return
+    const source = current.input.current as HTMLTextAreaElement | null
+    const selection =
+      requested?.value === draft.text
+        ? requested
+        : source
+          ? composerSelection(draft.text, source)
+          : { value: draft.text, start: draft.text.length, end: draft.text.length }
+    requested = undefined
+    loading = true
+    timer = setTimeout(fail, 3000)
+    label = current.label
+    host.load(version, { ...selection, pastes: draft.pastes }, label, true)
+  }
+
+  function receive(event: ComposerEditorEvent) {
+    if (detached || !host || event.version < version) return
+    const current = props()
+    if (event.kind === 'conflict' || event.kind === 'composing') {
+      if (loading) fail()
+      return
+    }
+    if ('draft' in event) {
+      if (
+        event.kind === 'changed' &&
+        (current.input.current !== field || loading || !loaded || !matches(loaded, current.read()))
+      ) {
+        fail()
+        return
+      }
+      clearTimeout(timer)
+      loading = false
+      version = event.version
+      loaded = event.draft
+      field.value = loaded.text
+      field.selectionStart = event.draft.start
+      field.selectionEnd = event.draft.end
+      if (event.kind === 'changed') {
+        current.change(loaded.text, loaded.pastes)
+        current.select()
+      } else if (matches(loaded, current.read())) {
+        ready()
+      } else sync()
+      return
+    }
+    if (current.input.current !== field) return
+    if (event.kind === 'focus') {
+      focused = true
+      current.focus()
+    } else if (event.kind === 'blur') {
+      focused = false
+      current.blur()
+    } else if ('start' in event && !loading && loaded && matches(loaded, current.read())) {
+      field.selectionStart = event.start
+      field.selectionEnd = event.end
+      if (event.kind === 'selection') current.select()
+      else if (event.kind === 'paste') current.paste()
+      else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)
+      else if (event.kind === 'return') current.key('Enter', event.metaKey, event.repeat, false)
+      else
+        current.key(
+          event.kind === 'copy' ? 'c' : event.kind === 'cut' ? 'x' : 'z',
+          true,
+          false,
+          event.kind === 'redo',
+        )
+    }
+  }
+
+  void mount(receive)
+    .then((mounted) => {
+      if (detached) return mounted.detach()
+      host = mounted
+      sync()
+    })
+    .catch(() => {
+      if (!detached) fail()
+    })
+
+  return {
+    owner: props().owner,
+    field,
+    sync,
+    selection() {
+      return requested ?? composerSelection(field.value, field)
+    },
+    get view() {
+      return host!.view
+    },
+    get focused() {
+      return focused
+    },
+    request(selection: ComposerSelection) {
+      requested = selection
+    },
+    attach(node: HTMLDivElement | null) {
+      container = node
+      const { input } = props()
+      if (node) input.current = field
+      else if (input.current === field) input.current = null
+    },
+    detach() {
+      detached = true
+      clearTimeout(timer)
+      host?.detach()
+    },
+  }
+}

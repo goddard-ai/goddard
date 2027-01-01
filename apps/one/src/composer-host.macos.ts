@@ -75,6 +75,9 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     select(version: number, start: number, end: number) {
       command({ kind: 'select', version, start, end })
     },
+    picker(visible: boolean) {
+      command({ kind: 'picker', visible })
+    },
     focus(version: number) {
       command({ kind: 'focus', version })
     },

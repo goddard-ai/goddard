@@ -138,3 +138,11 @@ export async function importClipboardFiles(
   }
   return attachments
 }
+
+export function composerClipboard() {
+  const board = NSPasteboard.general
+  const text = board.string(NSPasteboard_PasteboardType.string) ?? ''
+  const paths = clipboardFilePaths()
+  const image = !text && !paths.length ? board.data('public.png') : null
+  return { text, paths, image }
+}

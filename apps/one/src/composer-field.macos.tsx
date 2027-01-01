@@ -1,0 +1,70 @@
+import { useLayoutEffect, useRef, useState } from 'react'
+import { macOS } from 'one/macos'
+import { mountComposerEditor } from './composer-host.macos'
+import { createComposerSession, type ComposerFieldProps } from './composer-session'
+import type { ComposerSelection } from './composer-edit-history'
+import styles from './composer.style'
+
+export function useComposerField(props: ComposerFieldProps) {
+  const latest = useRef(props)
+  const session = useRef<ReturnType<typeof createComposerSession> | null>(null)
+  const [active, setActive] = useState<typeof session.current>(null)
+  const restore = useRef<object | null>(null)
+  const selection = useRef<ComposerSelection | null>(null)
+  function restoreTextarea(editor: NonNullable<typeof session.current>) {
+    if (!editor.focused) return
+    restore.current = editor.owner
+    selection.current = editor.selection()
+  }
+  useLayoutEffect(() => {
+    latest.current = props
+  })
+  useLayoutEffect(() => {
+    if (!props.enabled) return
+    const editor = createComposerSession(
+      mountComposerEditor,
+      () => latest.current,
+      () => {
+        if (session.current !== editor) return
+        if (props.input.current && props.input.current === document.activeElement)
+          restore.current = props.owner
+        setActive(editor)
+      },
+      () => {
+        if (session.current !== editor) return
+        restoreTextarea(editor)
+        editor.detach()
+        session.current = null
+        setActive(null)
+      },
+    )
+    session.current = editor
+    return () => {
+      restoreTextarea(editor)
+      editor.detach()
+      session.current = null
+      setActive(null)
+    }
+  }, [props.owner, props.enabled])
+  useLayoutEffect(() => {
+    session.current?.sync()
+    if (restore.current === props.owner) {
+      const field = props.input.current as HTMLTextAreaElement | null
+      field?.focus()
+      const range = selection.current
+      if (range && field?.value === range.value) field.setSelectionRange(range.start, range.end)
+    }
+    selection.current = null
+    restore.current = null
+  })
+  const editor = props.enabled && active?.owner === props.owner ? active : null
+  return {
+    focused: () => session.current?.focused ?? false,
+    request: (selection: ComposerSelection) => session.current?.request(selection),
+    element: editor && (
+      <div ref={editor.attach} className={styles.input}>
+        <macOS.AppKitView view={editor.view} style={{ flex: 1, minHeight: 56 }} />
+      </div>
+    ),
+  }
+}

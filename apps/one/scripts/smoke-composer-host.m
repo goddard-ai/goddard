@@ -1,5 +1,9 @@
 #import "../native/ComposerTextView.h"
 
+@interface GoddardComposerTextView (HostChecks)
+- (BOOL)forwardClipboardAction:(NSString *)action;
+@end
+
 #define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "Failed line %d: %s\n", __LINE__, #condition); return 1; } } while (0)
 
 static void sendCommand(NSString *token, NSDictionary *command) {
@@ -59,6 +63,20 @@ int main(int argc, const char **argv) {
         CHECK([events.lastObject[@"version"] isEqual:@1]);
         CHECK(view.editable && [view.string isEqual:@"😀\uFFFC!"]);
         CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(3, 0)));
+        sendCommand(@"first", @{@"kind": @"picker", @"visible": @YES});
+        pressKey(view, 48, 0);
+        CHECK([events.lastObject[@"kind"] isEqual:@"picker"]);
+        CHECK([events.lastObject[@"key"] isEqual:@"Tab"]);
+        CHECK([events.lastObject[@"start"] isEqual:@6]);
+        sendCommand(@"first", @{@"kind": @"picker", @"visible": @NO});
+        view.selectedRange = NSMakeRange(2, 1);
+        CHECK([view forwardClipboardAction:@"cut"]);
+        CHECK([events.lastObject[@"kind"] isEqual:@"cut"]);
+        CHECK([events.lastObject[@"start"] isEqual:@2] && [events.lastObject[@"end"] isEqual:@6]);
+        view.selectedRange = NSMakeRange(3, 0);
+        CHECK(![view forwardClipboardAction:@"copy"]);
+        CHECK([view forwardClipboardAction:@"paste"]);
+        CHECK([events.lastObject[@"kind"] isEqual:@"paste"]);
         view.undoManager.groupsByEvent = NO;
         [view.undoManager beginUndoGrouping];
         [view insertText:@"+" replacementRange:view.selectedRange];

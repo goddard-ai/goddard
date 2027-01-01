@@ -1,0 +1,1 @@
+- Show pasted text as editable inline chips in the One desktop composer on macOS.

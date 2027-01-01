@@ -144,6 +144,9 @@ test.skipIf(process.platform !== 'darwin')(
       expect(events.map((event) => [event.kind, event.version])).toEqual([
         ['mounted', 0],
         ['loaded', 1],
+        ['picker', 1],
+        ['cut', 1],
+        ['paste', 1],
         ['changed', 2],
         ['conflict', 2],
         ['changed', 3],

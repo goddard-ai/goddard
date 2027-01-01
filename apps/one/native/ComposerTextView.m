@@ -211,6 +211,7 @@
 @property BOOL updating;
 @property(copy) NSDictionary *bindings;
 @property NSUInteger selectionTicket;
+@property BOOL pickerVisible;
 @end
 
 @implementation GoddardComposerHost
@@ -345,6 +346,44 @@
     return YES;
 }
 
+- (BOOL)forwardClipboardAction:(NSString *)action {
+    if (!self.token || !self.editable || self.hasMarkedText) return NO;
+    if (![action isEqual:@"paste"]) {
+        __block BOOL hasChip = NO;
+        [self enumeratePastes:self.selectedRange usingBlock:^(GoddardPasteAttachment *paste, NSUInteger index) {
+            hasChip = YES;
+        }];
+        if (!hasChip) return NO;
+    }
+    [self publish:action details:self.expandedSelection];
+    return YES;
+}
+
+- (void)copy:(id)sender {
+    if (![self forwardClipboardAction:@"copy"]) [super copy:sender];
+}
+
+- (void)cut:(id)sender {
+    if (![self forwardClipboardAction:@"cut"]) [super cut:sender];
+}
+
+- (void)paste:(id)sender {
+    if (![self forwardClipboardAction:@"paste"]) [super paste:sender];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)event {
+    NSEventModifierFlags flags = event.modifierFlags;
+    BOOL redo = (flags & NSEventModifierFlagShift) != 0;
+    if (self.token && self.editable && !self.hasMarkedText &&
+        (flags & NSEventModifierFlagCommand) && !(flags & (NSEventModifierFlagControl | NSEventModifierFlagOption)) &&
+        [event.charactersIgnoringModifiers.lowercaseString isEqual:@"z"] &&
+        !(redo ? self.undoManager.canRedo : self.undoManager.canUndo)) {
+        [self publish:redo ? @"redo" : @"undo" details:self.expandedSelection];
+        return YES;
+    }
+    return [super performKeyEquivalent:event];
+}
+
 - (void)keyDown:(NSEvent *)event {
     if (!self.editable || self.hasMarkedText || !self.token) {
         [super keyDown:event];
@@ -355,6 +394,16 @@
     BOOL shift = (flags & NSEventModifierFlagShift) != 0;
     BOOL option = (flags & NSEventModifierFlagOption) != 0;
     BOOL control = (flags & NSEventModifierFlagControl) != 0;
+    if (self.pickerVisible && !command && !control && !option && !shift) {
+        NSString *key = @{@125: @"ArrowDown", @126: @"ArrowUp", @48: @"Tab", @53: @"Escape"}[@(event.keyCode)];
+        if (key) {
+            NSMutableDictionary *details = self.expandedSelection;
+            details[@"key"] = key;
+            details[@"repeat"] = @(event.isARepeat);
+            [self publish:@"picker" details:details];
+            return;
+        }
+    }
     if (event.keyCode == 36 || event.keyCode == 76) {
         if (shift || option || (control && !command)) {
             if (command || ![self applyListAction:@"newline"])
@@ -412,6 +461,10 @@
             name:NSTextViewDidChangeSelectionNotification object:self];
         self.token = nil;
         self.enclosingScrollView.documentView = nil;
+        return;
+    }
+    if ([kind isEqual:@"picker"]) {
+        self.pickerVisible = [command[@"visible"] boolValue];
         return;
     }
     if ([kind isEqual:@"bindings"]) {
