@@ -10,13 +10,15 @@ import type { GitFileTarget } from './git-file-content'
 import type { PanelChoice } from './task-panel'
 
 export type SavedReviewSource = Exclude<WorkspaceReviewSource, object>
+export type DraftPaste = { revision: string; text: string }
+export type ComposerPaste = MessageAttachment | DraftPaste
 export type PastedTextTab = {
   id: string
   scope: string
   kind: 'paste'
   label: string
   client: WakuClient
-  source: MessageAttachment | SentPaste
+  source: ComposerPaste | SentPaste
   current: () => boolean
   restoreFocus: () => void
 }
@@ -59,6 +61,8 @@ export function openPanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
 }
 
 function samePaste(a: PastedTextTab['source'], b: PastedTextTab['source']) {
+  if ('revision' in a || 'revision' in b)
+    return 'revision' in a && 'revision' in b && a.revision === b.revision
   if ('messageId' in a)
     return 'messageId' in b && a.messageId === b.messageId && a.index === b.index && a.text === b.text
   return !('messageId' in b) && a.path === b.path && a.blob_reference === b.blob_reference

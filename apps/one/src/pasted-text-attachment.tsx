@@ -14,7 +14,7 @@ export type OpenPastedTextPanel = (
 ) => void
 
 function PastedTextDocument(tab: PastedTextTab) {
-  return 'messageId' in tab.source
+  return 'messageId' in tab.source || 'revision' in tab.source
     ? <TextArea aria-label="Pasted text content" value={tab.source.text} readOnly className={styles.panelText} />
     : <BlobDocument client={tab.client} attachment={tab.source} current={tab.current} />
 }

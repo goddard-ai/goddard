@@ -1,10 +1,5 @@
-import type {
-  AgentSession,
-  CustomCommand,
-  Message,
-  MessageAttachment,
-  WakuClient,
-} from '@waku/client'
+import type { AgentSession, CustomCommand, Message, WakuClient } from '@waku/client'
+import type { ComposerPaste } from './panel-tabs'
 import type { WorkItem } from './background-work'
 import type { TranscriptFileLink } from './transcript-file-link'
 import type { RushTarget } from './rush-attention'
@@ -13,7 +8,7 @@ import { matchesTaskReview, type TurnReviewRequest } from './workspace-review-da
 
 export type RushTranscriptAction =
   | TranscriptFileLink
-  | { kind: 'paste'; attachment: MessageAttachment }
+  | { kind: 'paste'; attachment: ComposerPaste }
   | { kind: 'work'; runtimeId: string; item: WorkItem }
   | { kind: 'review'; request: TurnReviewRequest }
   | { kind: 'run'; command: CustomCommand; code: string; message: Message }
@@ -30,6 +25,7 @@ export function prepareRushAction(
     !client.connected ||
     !checkout.current() ||
     (action.kind === 'paste' &&
+      !('revision' in action.attachment) &&
       (!action.attachment.blob_reference || action.attachment.pasted_text_preview == null)) ||
     (action.kind === 'file' && !action.standalone && action.target.root !== checkout.target.cwd) ||
     (action.kind === 'review' &&

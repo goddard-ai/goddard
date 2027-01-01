@@ -148,3 +148,13 @@ test('Rush opens pasted text once on the original daemon and invalidates it on a
     expect(pending.current()).toBe(false)
   }
 })
+
+test('Rush transfers draft paste snapshots only to the owning task and client', () => {
+  for (const remote of [false, true]) {
+    const { target, checkout, client, task, key } = fixture(remote)
+    const action = { kind: 'paste' as const, attachment: { revision: 'one', text: 'snapshot' } }
+    const prepare = () => prepareRushAction(target, checkout, action)!
+    expect(prepare().take('other', client, task, '/work')).toBeNull()
+    expect(prepare().take(key, client, task, '/work')).toBe(action)
+  }
+})

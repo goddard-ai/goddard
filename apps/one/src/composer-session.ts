@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import type { mountComposerEditor } from './composer-host.macos'
 import type { ComposerEditorEvent } from './composer-editor'
 import { composerSelection, type ComposerSelection } from './composer-edit-history'
+import type { DraftPaste } from './panel-tabs'
 import type { InlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
 export type ComposerFieldProps = {
@@ -15,6 +16,7 @@ export type ComposerFieldProps = {
   focus(): void
   blur(): void
   select(): void
+  openPaste(source: DraftPaste): void
   paste(): void
   key(key: string, meta: boolean, repeat: boolean, shift: boolean): void
 }
@@ -136,7 +138,15 @@ export function createComposerSession(
       field.selectionStart = event.start
       field.selectionEnd = event.end
       if (event.kind === 'selection') current.select()
-      else if (event.kind === 'paste') current.paste()
+      else if (event.kind === 'openPaste') {
+        const chip = loaded.pastes.find((paste) => paste.revision === event.revision)
+        if (chip && event.version === version) {
+          current.openPaste({
+            revision: chip.revision,
+            text: loaded.text.slice(chip.start, chip.end),
+          })
+        }
+      } else if (event.kind === 'paste') current.paste()
       else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)
       else if (event.kind === 'return') current.key('Enter', event.metaKey, event.repeat, false)
       else

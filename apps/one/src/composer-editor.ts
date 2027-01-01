@@ -4,6 +4,7 @@ import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 
 export type ComposerEditorEvent =
   | { kind: 'mounted' | 'composing' | 'focus' | 'blur'; version: number }
+  | { kind: 'openPaste'; revision: string; version: number; start: number; end: number }
   | { kind: 'picker'; key: string; repeat: boolean; version: number; start: number; end: number }
   | {
       kind: 'copy' | 'cut' | 'paste' | 'undo' | 'redo' | 'selection'

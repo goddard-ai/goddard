@@ -116,3 +116,21 @@ test('sent paste tabs reuse only the same message, atom and revision on the same
   }
   expect(encodePanelLayout(owner, reopened.tabs, 'sent', undefined)).not.toContain('private')
 })
+
+test('draft chips reuse a snapshot only by revision and never serialize their payload', () => {
+  const first = { ...paste('chip'), source: { revision: 'private-revision', text: 'private text' } }
+  const second = { ...first, id: 'another', source: { ...first.source, revision: 'other' } }
+  const state = openPastedTab(openPastedTab(empty, first), second)
+  const reopened = openPastedTab(state, { ...first, id: 'unused' })
+  expect(reopened.tabs.map((tab) => tab.id)).toEqual(['chip', 'another'])
+  expect(reopened.selected[scope]).toBe('chip')
+  const owner = {
+    scope,
+    task: 't',
+    treeScope: 'host',
+    storageScope: 'host',
+    cwd: '/repo',
+    local: true,
+  }
+  expect(encodePanelLayout(owner, reopened.tabs, 'chip', undefined)).not.toContain('private')
+})

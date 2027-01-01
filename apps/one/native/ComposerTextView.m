@@ -346,6 +346,65 @@
     return YES;
 }
 
+- (GoddardPasteAttachment *)pasteAtIndex:(NSUInteger)index {
+    if (index >= self.textStorage.length) return nil;
+    id attachment = [self.textStorage attribute:NSAttachmentAttributeName atIndex:index effectiveRange:NULL];
+    return [attachment isKindOfClass:GoddardPasteAttachment.class] ? attachment : nil;
+}
+
+- (void)openPaste:(GoddardPasteAttachment *)paste {
+    NSMutableDictionary *details = self.expandedSelection;
+    details[@"revision"] = paste.revision;
+    [self publish:@"openPaste" details:details];
+}
+
+// Layout returns the nearest glyph even in the whitespace after a line.
+// Constrain activation to the chip itself and snap to its nearer edge.
+- (BOOL)openPasteAtPoint:(NSPoint)point {
+    if (!self.token || self.hasMarkedText || !self.textStorage.length) return NO;
+    NSPoint origin = self.textContainerOrigin;
+    NSPoint local = NSMakePoint(point.x - origin.x, point.y - origin.y);
+    NSLayoutManager *layout = self.layoutManager;
+    NSUInteger glyph = [layout glyphIndexForPoint:local inTextContainer:self.textContainer];
+    if (glyph >= layout.numberOfGlyphs) return NO;
+    NSUInteger index = [layout characterIndexForGlyphAtIndex:glyph];
+    GoddardPasteAttachment *paste = [self pasteAtIndex:index];
+    if (!paste) return NO;
+    NSRect bounds = [layout boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:self.textContainer];
+    if (!NSPointInRect(local, bounds)) return NO;
+    [self.window makeFirstResponder:self];
+    self.selectedRange = NSMakeRange(index + (local.x >= NSMidX(bounds)), 0);
+    [self openPaste:paste];
+    return YES;
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    if (event.clickCount == 1 && !(event.modifierFlags & NSEventModifierFlagShift) &&
+        [self openPasteAtPoint:[self convertPoint:event.locationInWindow fromView:nil]]) return;
+    [super mouseDown:event];
+}
+
+- (void)openSelectedPaste:(id)sender {
+    if (!self.token || self.hasMarkedText || self.selectedRange.length != 1) return;
+    GoddardPasteAttachment *paste = [self pasteAtIndex:self.selectedRange.location];
+    if (paste) [self openPaste:paste];
+}
+
+- (BOOL)showSelectedPasteMenu {
+    NSRange selection = self.selectedRange;
+    if (selection.length != 1 || ![self pasteAtIndex:selection.location]) return NO;
+    NSMenu *menu = [NSMenu new];
+    NSMenuItem *item = [menu addItemWithTitle:@"Open Pasted Text" action:@selector(openSelectedPaste:)
+        keyEquivalent:@""];
+    item.target = self;
+    NSRange glyphs = [self.layoutManager glyphRangeForCharacterRange:selection actualCharacterRange:NULL];
+    NSRect rect = [self.layoutManager boundingRectForGlyphRange:glyphs inTextContainer:self.textContainer];
+    NSPoint origin = self.textContainerOrigin;
+    [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(origin.x + NSMinX(rect), origin.y + NSMaxY(rect))
+        inView:self];
+    return YES;
+}
+
 - (BOOL)forwardClipboardAction:(NSString *)action {
     if (!self.token || !self.editable || self.hasMarkedText) return NO;
     if (![action isEqual:@"paste"]) {
@@ -394,6 +453,8 @@
     BOOL shift = (flags & NSEventModifierFlagShift) != 0;
     BOOL option = (flags & NSEventModifierFlagOption) != 0;
     BOOL control = (flags & NSEventModifierFlagControl) != 0;
+    if (shift && !command && !option && !control && event.keyCode == 109 &&
+        [self showSelectedPasteMenu]) return; // Shift-F10
     if (self.pickerVisible && !command && !control && !option && !shift) {
         NSString *key = @{@125: @"ArrowDown", @126: @"ArrowUp", @48: @"Tab", @53: @"Escape"}[@(event.keyCode)];
         if (key) {

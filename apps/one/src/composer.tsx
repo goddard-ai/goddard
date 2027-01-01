@@ -73,6 +73,7 @@ import { composerListKey, composerSubmitAction, draftListEdit } from './composer
 import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
+import type { ComposerPaste } from './panel-tabs'
 import { useComposerField } from './composer-field.macos'
 import { composerClipboard, clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -232,7 +233,7 @@ function EditableComposer({
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   pasteSubmitWords?: string | null
   capturePasteAdvance?: () => () => void
-  openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
+  openPastedText?: (attachment: ComposerPaste, restoreFocus: () => void) => void
   revealLocalAttachments?: boolean
 }) {
   const state = useSnapshot(store)
@@ -1238,6 +1239,12 @@ function EditableComposer({
       return { text: current?.draft.text ?? '', pastes: current?.pastes ?? [] }
     },
     focus: focusComposer, blur: blurComposer, select: selectComposer, change: changeComposer,
+    openPaste(source) {
+      const current = attachmentVisit.capture()
+      openPastedText?.(source, () => {
+        if (mounted.current && current()) input.current?.focus()
+      })
+    },
     paste() {
       const { paths, image, text } = composerClipboard()
       if (paths.length) attachPasted((client, current) => importClipboardFiles(client, paths, current))

@@ -1,0 +1,1 @@
+- Open a read-only snapshot of a pasted block from the One desktop composer in the right panel.

@@ -1,6 +1,8 @@
 #import "../native/ComposerTextView.h"
 
 @interface GoddardComposerTextView (HostChecks)
+- (BOOL)openPasteAtPoint:(NSPoint)point;
+- (void)openSelectedPaste:(id)sender;
 - (BOOL)forwardClipboardAction:(NSString *)action;
 @end
 
@@ -63,6 +65,23 @@ int main(int argc, const char **argv) {
         CHECK([events.lastObject[@"version"] isEqual:@1]);
         CHECK(view.editable && [view.string isEqual:@"😀\uFFFC!"]);
         CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(3, 0)));
+        NSRange glyph = [view.layoutManager glyphRangeForCharacterRange:NSMakeRange(2, 1)
+            actualCharacterRange:NULL];
+        NSRect rect = [view.layoutManager boundingRectForGlyphRange:glyph inTextContainer:view.textContainer];
+        NSPoint origin = view.textContainerOrigin;
+        CGFloat y = origin.y + NSMidY(rect);
+        CHECK(![view openPasteAtPoint:NSMakePoint(origin.x + NSMaxX(rect) + 50, y)]);
+        CHECK([view openPasteAtPoint:NSMakePoint(origin.x + NSMinX(rect) + 1, y)]);
+        CHECK([events.lastObject[@"kind"] isEqual:@"openPaste"]);
+        CHECK([events.lastObject[@"revision"] isEqual:load[@"draft"][@"pastes"][0][@"revision"]]);
+        CHECK([events.lastObject[@"start"] isEqual:@2]);
+        CHECK([view openPasteAtPoint:NSMakePoint(origin.x + NSMaxX(rect) - 1, y)]);
+        CHECK([events.lastObject[@"start"] isEqual:@6]);
+        view.selectedRange = NSMakeRange(2, 1);
+        [view openSelectedPaste:nil];
+        CHECK([events.lastObject[@"kind"] isEqual:@"openPaste"]);
+        CHECK([events.lastObject[@"end"] isEqual:@6]);
+        view.selectedRange = NSMakeRange(3, 0);
         sendCommand(@"first", @{@"kind": @"picker", @"visible": @YES});
         pressKey(view, 48, 0);
         CHECK([events.lastObject[@"kind"] isEqual:@"picker"]);

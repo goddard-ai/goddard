@@ -28,6 +28,9 @@ async function fixture() {
     focus() {},
     blur() {},
     select() {},
+    openPaste({ revision, text }) {
+      events.push('open-' + revision + '-' + text)
+    },
     paste() {
       events.push('paste')
     },
@@ -101,4 +104,19 @@ test('a competing edit cannot overwrite a replaced draft with identical text', a
   expect(events).toEqual(['ready', 'failed'])
   expect(props.read().pastes[0]?.revision).toBe('replacement')
   editor.detach()
+})
+
+test('a chip opens a snapshot from the matching draft revision only', async () => {
+  const { editor, props, receive, events } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  const click = { kind: 'openPaste' as const, version: 1, start: 2, end: 2, revision: 'one' }
+  receive({ ...click, revision: 'unknown' })
+  receive(click)
+  expect(editor.selection().start).toBe(2)
+  props.change(initial.text, [{ ...initial.pastes[0]!, revision: 'next' }])
+  receive(click)
+  editor.detach()
+  receive(click)
+  expect(events).toEqual(['ready', 'open-one-logs', 'detach'])
 })
