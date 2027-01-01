@@ -1,0 +1,1 @@
+- In One, reopening Git with a commit overview open restores the keyboard selection in search results, even when newer commits have shifted the list.

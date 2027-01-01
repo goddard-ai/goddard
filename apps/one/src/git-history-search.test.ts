@@ -1,9 +1,11 @@
+import type { WakuClient } from '@waku/client'
 import { expect, test } from 'bun:test'
 import {
   historyScope,
   historySearchChange,
   historySearchKey,
   historySelection,
+  readHistorySearch,
   restoreHistoryFocus,
 } from './git-history-search'
 
@@ -83,5 +85,51 @@ test('all refs takes precedence without losing the base scope label', () => {
     const selected = historyScope(locale, 'work', true, 'release/next', true)
     expect(selected.scope).toEqual({ type: 'allRefs' })
     expect(selected.current).toBe('release/next')
+  }
+})
+
+test('reopening search follows the SHA through sparse pages and stops at the prior page budget', async () => {
+  for (const sha of ['moved', 'missing', 'first']) {
+    const offsets: number[] = []
+    const client = {
+      async request({ operation }: any) {
+        offsets.push(operation.offset)
+        const first = operation.offset === 0
+        return { type: 'workspace', result: {
+          type: 'commitSearch',
+          entries: (first ? ['first', 'shared'] : ['shared', 'moved']).map(sha => ({ sha })),
+          next_offset: first ? 128 : 401,
+        } }
+      },
+    } as unknown as WakuClient
+    const page = await readHistorySearch(client, '/repo', { type: 'head' }, 'fix', 0,
+      () => true, { sha, pages: 2 })
+    expect(offsets).toEqual(sha === 'first' ? [0] : [0, 128])
+    expect(page?.index).toBe(sha === 'first' ? 0 : sha === 'moved' ? 2 : -1)
+    expect(page?.next).toBe(sha === 'first' ? 128 : 401)
+    expect(page?.failed).toBe(false)
+  }
+})
+
+test('a failed restoration retains earlier matches for retry and a closed search stops reading', async () => {
+  for (const cancel of [false, true]) {
+    let active = true
+    const offsets: number[] = []
+    const client = {
+      async request({ operation }: any) {
+        offsets.push(operation.offset)
+        if (operation.offset) throw new Error('offline')
+        active = !cancel
+        return { type: 'workspace', result: {
+          type: 'commitSearch', entries: [{ sha: 'first' }], next_offset: 97,
+        } }
+      },
+    } as unknown as WakuClient
+    const result = await readHistorySearch(client, '/repo', { type: 'allRefs' }, 'fix', 0,
+      () => active, { sha: 'later', pages: 3 })
+    expect(offsets).toEqual(cancel ? [0] : [0, 97])
+    expect(result).toEqual(cancel ? undefined : {
+      entries: [{ sha: 'first' }], next: 97, pages: 1, index: -1, failed: true,
+    })
   }
 })

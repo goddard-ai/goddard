@@ -6,6 +6,7 @@ import {
   historySearchChange,
   historySearchKey,
   historySelection,
+  readHistorySearch,
   restoreHistoryFocus,
 } from './git-history-search'
 import type { UpstreamStatus, WakuClient } from '@waku/client'
@@ -96,7 +97,7 @@ export function GitHistory({
       value: historyGeneration.current.value + 1,
     }
   }
-  const historyKey = JSON.stringify([historySource, historyGeneration.current.value])
+  const historyKey = JSON.stringify([historySource, historyGeneration.current.value, branch])
   const historyScopeKey = JSON.stringify([cwd, searchBase, baseBranch])
   const [history, setHistory] = useState(() => ({
     client,
@@ -133,14 +134,12 @@ export function GitHistory({
   const savedFields = selectedRequest?.history?.fields
   const [query, setQuery] = useState(() => savedFields?.current.query ?? '')
   const [allRefs, setAllRefs] = useState(() => savedFields?.current.allRefs ?? false)
-  useLayoutEffect(() => {
-    if (savedFields) savedFields.current = { query, allRefs }
-  }, [savedFields, query, allRefs])
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [page, setPage] = useState<ReturnType<typeof historySearchChange>>(null)
   const [search, setSearch] = useState<{
     key: string
     entries: Commit[]
+    pages: number
     next: number | null
     loading: boolean
     failed: boolean
@@ -153,10 +152,24 @@ export function GitHistory({
     currentSearch?.entries[Math.min(selectedIndex, currentSearch.entries.length - 1)]
   const searchRequest = page?.key === searchKey ? page : { offset: 0, retry: 0, delay: 0 }
 
+  const scopeKey = JSON.stringify([searchScope.scope, searchScope.scope.type === 'head' ? branch : null])
+  // The branch is initially unknown while the panel reloads. Keep the
+  // overview cursor until the first search for this visit settles.
+  const initial = useRef(savedFields?.current.cursor)
+  const restore = initial.current
+  const cursor = selectedResult && currentSearch
+    ? { sha: selectedResult.sha, pages: currentSearch.pages, scope: scopeKey }
+    : currentSearch && !currentSearch.loading ? undefined : restore
+  useLayoutEffect(() => {
+    if (currentSearch && !currentSearch.loading) initial.current = undefined
+    if (savedFields) savedFields.current = { query, allRefs, cursor }
+  }, [savedFields, query, allRefs, searchKey, currentSearch, selectedResult, scopeKey])
+
   function editSearch(value: string) {
     setQuery(value)
     const change = historySearchChange(query, value, historyKey, allRefs)
     if (!change) return
+    initial.current = undefined
     setSearch(null)
     setPage(change)
   }
@@ -170,56 +183,26 @@ export function GitHistory({
     if (!activeSearch) return
     let active = true
     const { offset } = searchRequest
-    setSearch((previous) => ({
-      key: searchKey,
-      entries: offset && previous?.key === searchKey ? previous.entries : [],
-      next: null,
-      loading: true,
-      failed: false,
-    }))
-    const timer = setTimeout(() => {
-      void client
-        .request({
-          type: 'workspace',
-          operation: {
-            type: 'searchCommits',
-            cwd,
-            scope: searchScope.scope,
-            query: query.trim(),
-            offset,
-          },
-        })
-        .then((response) => {
-          if (!active) return
-          if (response.type !== 'workspace' || response.result.type !== 'commitSearch')
-            throw new Error('Could not search commits.')
-          const { entries, next_offset: next } = response.result
-          setSearch((previous) => ({
-            key: searchKey,
-            entries:
-              offset && previous?.key === searchKey
-                ? [
-                    ...previous.entries,
-                    ...entries.filter(
-                      (entry) => !previous.entries.some((item) => item.sha === entry.sha),
-                    ),
-                  ]
-                : entries,
-            next,
-            loading: false,
-            failed: false,
-          }))
-        })
-        .catch(() => {
-          if (active)
-            setSearch((previous) => ({
-              key: searchKey,
-              entries: previous?.key === searchKey ? previous.entries : [],
-              next: null,
-              loading: false,
-              failed: true,
-            }))
-        })
+    const prior = offset && currentSearch ? currentSearch : null
+    const entries = prior?.entries ?? []
+    const pages = prior?.pages ?? 0
+    setSearch({ key: searchKey, entries, pages, next: null, loading: true, failed: false })
+    const timer = setTimeout(async () => {
+      const result = await readHistorySearch(
+        client, cwd, searchScope.scope, query, offset, () => active,
+        !offset && restore?.scope === scopeKey ? restore : undefined,
+      )
+      if (!active || !result) return
+      const seen = new Set(entries.map(entry => entry.sha))
+      setSearch({
+        key: searchKey,
+        entries: entries.concat(result.entries.filter(entry => !seen.has(entry.sha))),
+        pages: pages + result.pages,
+        next: result.next,
+        loading: false,
+        failed: result.failed,
+      })
+      if (result.index >= 0) setSelectedIndex(result.index)
     }, searchRequest.delay)
     return () => {
       active = false
@@ -312,14 +295,14 @@ export function GitHistory({
       commit: entry,
       local,
       githubBase: githubRemoteBase(origin),
-      history: { taskId, search: activeSearch, fields: { current: { query, allRefs } } },
+      history: { taskId, search: activeSearch, fields: { current: { query, allRefs, cursor } } },
       restore: () => restoreHistoryFocus(searchRef.current, taskPanelElement()),
     }
     dispatch({ type: 'open', request })
   }
   function requestSearchPage() {
     if (!currentSearch || currentSearch.loading) return
-    const offset = currentSearch.failed ? searchRequest.offset : currentSearch.next
+    const offset = currentSearch.next
     if (offset !== null)
       setPage({ key: searchKey, offset, retry: searchRequest.retry + 1, delay: 0 })
   }
@@ -491,6 +474,7 @@ export function GitHistory({
               onChange={(event) => {
                 const next = event.target.value === 'all'
                 if (next === allRefs) return
+                initial.current = undefined
                 setPage(null)
                 setSearch(null)
                 setAllRefs(next)

@@ -1,4 +1,4 @@
-import type { CommitSearchScope } from '@waku/client'
+import type { CommitEntry, CommitSearchScope, WakuClient } from '@waku/client'
 import { desktopText, type DesktopLocale } from './desktop-language'
 
 export function historyScope(
@@ -68,4 +68,49 @@ export function restoreHistoryFocus(
 ) {
   if (input?.value.trim()) input.focus()
   else (input?.closest('aside') ?? fallback)?.focus()
+}
+
+// Keep only an identity and a read budget with the open overview. A later
+// visit must use fresh log positions, including Git's sparse search offsets.
+export type HistoryCursor = { sha: string; scope: string; pages: number }
+
+export async function readHistorySearch(
+  client: WakuClient,
+  cwd: string,
+  scope: CommitSearchScope,
+  query: string,
+  offset: number,
+  active: () => boolean,
+  cursor?: Pick<HistoryCursor, 'sha' | 'pages'>,
+) {
+  const entries: CommitEntry[] = []
+  const seen = new Set<string>()
+  let pages = 0
+  while (active()) {
+    try {
+      const reply = await client.request({
+        type: 'workspace', operation: { type: 'searchCommits', cwd, scope, query: query.trim(), offset },
+      })
+      if (!active()) return
+      if (reply.type !== 'workspace' || reply.result.type !== 'commitSearch')
+        throw new Error('Could not search commits.')
+      const { next_offset: next } = reply.result
+      if (next !== null && next <= offset) throw new Error('Commit search did not advance.')
+      for (const entry of reply.result.entries) {
+        if (seen.has(entry.sha)) continue
+        seen.add(entry.sha)
+        entries.push(entry)
+      }
+      pages++
+      if (!cursor || seen.has(cursor.sha) || pages >= cursor.pages || next === null) {
+        const index = cursor ? entries.findIndex(entry => entry.sha === cursor.sha) : -1
+        return { entries, pages, next, failed: false, index }
+      }
+      offset = next
+    } catch {
+      // Retry only the failed page, keeping earlier matches available.
+      if (active()) return { entries, pages, next: offset, failed: true, index: -1 }
+      return
+    }
+  }
 }

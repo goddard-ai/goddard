@@ -47,6 +47,7 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { commitBranchWarning, confirmedPanelDraft } from '../src/git-commit-journal'
+import { readHistorySearch } from '../src/git-history-search'
 import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
 import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
@@ -501,7 +502,15 @@ async function checkPagedHistory(client: WakuClient) {
   const first = await fetchPage(refreshHistory())
   const second = await fetchPage(nextHistoryPage(first))
   checkWindow(second, 'HEAD', 200)
+  const selected = second.entries[75]!
   git(cwd, 'commit', '--allow-empty', '-m', 'Refresh history')
+  const restored = await readHistorySearch(client, cwd, { type: 'head' }, 'History', 0, () => true, {
+    sha: selected.sha, pages: 2,
+  })
+  if (!restored || restored.failed || restored.index !== 76 || restored.entries[76]?.sha !== selected.sha ||
+      restored.pages !== 2 || restored.next !== 100)
+    throw new Error('Reopening commit search lost its second-page selection after HEAD moved.')
+  console.log('Commit search restored the selected SHA on the second page after HEAD moved.')
   const refreshed = await fetchPage(refreshHistory(second.entries))
   checkWindow(refreshed, 'HEAD', 200)
   const last = await fetchPage(nextHistoryPage(refreshed))

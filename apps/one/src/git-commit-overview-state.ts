@@ -1,9 +1,10 @@
+import type { HistoryCursor } from './git-history-search'
 import type { CommitEntry, WakuClient } from '@waku/client'
 import { expandDiffFile, type DiffFile } from './git-diff-stack'
 import type { ReviewTreeMemory } from './review-navigation'
 import type { ExpansionDirection } from './git-review-context'
 
-export type HistoryFields = { query: string; allRefs: boolean }
+export type HistoryFields = { query: string; allRefs: boolean; cursor?: HistoryCursor }
 
 export type CommitRequest = {
   client: WakuClient
