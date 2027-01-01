@@ -213,7 +213,7 @@ import { ComputerOverlay } from './computer-overlay'
 import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
-import { captureTerminalPreview, restoreTerminalPreview, sameDragGroup, confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
+import { captureTerminalPreview, restoreTerminalPreview, sameDragGroup, confirmedTerminalRow, moveTerminalGroupAfter, taskTerminalPanel, terminalSelection, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDesktopDaemonState } from './desktop-daemon-state'
 import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
@@ -6396,24 +6396,25 @@ function DesktopWorkspace() {
     }
   }
 
-  function selectTerminal(terminal: (typeof terminals)[number]) {
+  function selectTerminal(pane: (typeof terminals)[number], groups = sidebarTerminals) {
+    const { anchor, task, focus } = terminalSelection(groups, pane)
     setGithubPage(null)
     workspaceCatalogs.current?.selection.clear()
     setPaneZoom(null)
-    setPaneFocus(terminal.id)
+    setPaneFocus(focus)
     setTerminalFocusRequest((current) => current + 1)
     setStandaloneDock(null)
     terminalHomeGeneration.current++
-    if (terminal.owner && !terminal.detached) {
-      const owner = 'task:' + terminal.owner
+    if (task) {
+      const owner = 'task:' + task
       if (sideTerminalScopes.has(owner)) {
         terminalRequest.current = owner
         setPanelModes(current => ({...current, [owner]: undefined}))
       }
-      setSelectedTaskId(terminal.owner)
-      setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
+      setSelectedTaskId(task)
+      setTerminalByTask((current) => ({ ...current, [task]: anchor.id }))
       setTerminalPanelVisible(true)
-    } else setSelectedTerminalId(terminal.id)
+    } else setSelectedTerminalId(anchor.id)
   }
 
   function toggleTaskTerminal() {
@@ -6433,13 +6434,7 @@ function DesktopWorkspace() {
     )
       return
     terminalHomeGeneration.current++
-    const activePanel = terminals.find(
-      (terminal) =>
-        terminal.id === terminalByTask[selectedTask.id] &&
-        !terminal.detached &&
-        terminal.cwd === gitCwd,
-    )
-    if (terminalPanelVisible && activePanel) {
+    if (terminalPanelVisible && taskTerminal) {
       if (sideTerminalScopes.has(pageScope) && !showSideTerminal) {
         const target = pageTabs.find(tab => tab.kind === 'terminal' && frames.has(tab.id))
         if (target) selectPanelTab(target)
@@ -6455,11 +6450,9 @@ function DesktopWorkspace() {
       } else setTerminalFocusRequest((current) => current + 1)
       return
     }
-    const existing = terminals.findLast(
-      (terminal) =>
-        terminal.owner === selectedTask.id && !terminal.detached && terminal.cwd === gitCwd,
-    )
+    const existing = terminals.findLast(item => taskPanelTerminals.anchors.has(item.id))
     if (existing) {
+      if (!taskPanelTerminals.tabs.has(existing.id)) return selectTerminal(existing)
       if (sideTerminalScopes.has(pageScope)) {
         terminalRequest.current = pageScope
         setMode(undefined)
@@ -6766,6 +6759,11 @@ function DesktopWorkspace() {
   }
 
   const sidebarTerminals = useMemo(() => terminalRows(terminals, paneGroups), [terminals, paneGroups])
+  const taskPanelTerminals = useMemo(
+    () => taskTerminalPanel(sidebarTerminals, selectedTaskId, gitCwd),
+    [sidebarTerminals, selectedTaskId, gitCwd],
+  )
+  const taskTerminal = selectedTaskId ? taskPanelTerminals.tabs.get(terminalByTask[selectedTaskId]) : undefined
   const [servers, setServers] = useState<ServerNotice[]>([])
   useEffect(() => {
     setServers(queue => {
@@ -7082,7 +7080,7 @@ function DesktopWorkspace() {
 
   const closingTerminal = terminals.find((item) => item.id === terminalToClose?.[0])
   const surfaceId = selectedTerminalId ?? standaloneDock ??
-    (terminalPanelVisible && selectedTaskId ? terminalByTask[selectedTaskId] : null)
+    (terminalPanelVisible ? taskTerminal?.id ?? null : null)
   const surface = terminals.find((item) => item.id === surfaceId)
   const visibleGroup = surface && (selectedTerminalId || standaloneDock ||
     (!surface.detached && surface.owner === selectedTaskId && surface.cwd === gitCwd))
@@ -7377,11 +7375,11 @@ function DesktopWorkspace() {
       toggle={() => toggleTerminalMaximize(terminal)}
       moveOut={() => {
         setPaneGroups((groups) => removePane(groups, terminal.id))
-        selectTerminal(terminal)
+        selectTerminal(terminal, [])
       }}
       unsplit={() => {
         setPaneGroups((groups) => groups.filter((group) => group !== visibleGroup))
-        selectTerminal(terminal)
+        selectTerminal(terminal, [])
       }}
     />
   }
@@ -7676,10 +7674,7 @@ function DesktopWorkspace() {
         const saved = readPanelLayout(terminalStorage, owner, legacyPanels.current, (id, legacy) => {
           // The remote dock validates its own restored PTYs after resolving its transport.
           if (remoteSelected) return id
-          const item = terminals.find(terminal => terminal.owner === owner.task &&
-            terminal.cwd === owner.cwd && !terminal.detached && !terminal.exited &&
-            (legacy ? terminal.legacyScrollbackId : terminal.id) === id)
-          return item?.id
+          return taskPanelTerminals.restore(id, legacy)
         }, desktopPreferences.gitPanel, id => {
           const child = panelSessions.find(row => row.id === id)
           if (!panelTask || !child || !ownsSideChat(panelTask, child)) return
@@ -7754,9 +7749,7 @@ function DesktopWorkspace() {
     if (remoteSelected || !sideTerminalScopes.has(pageScope) || !selectedTaskId || !gitCwd) return
     // Wait for the ownership pass to replace the old pane IDs before syncing tabs.
     if (terminals.some(pane => pane.owner === selectedTaskId && terminalCloseIntents.current.has(pane.id))) return
-    const rows = sidebarTerminals.filter(({ anchor }) =>
-      anchor.owner === selectedTaskId && !anchor.detached && anchor.cwd === gitCwd,
-    ).map(({ anchor, members }) => ({
+    const rows = taskPanelTerminals.rows.map(({ anchor, members }) => ({
       id: anchor.id, label: anchor.customTitle || anchor.title,
       commandIcon: anchor.command?.icon ?? anchor.commandIcon, members: members.map(item => item.id),
     }))
@@ -7770,9 +7763,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (activeTab?.kind !== 'terminal') return
     if (remoteSelected) remoteTerminal.current?.({ type: 'select', id: activeTab.id })
-    else if (selectedTaskId && terminals.some(item =>
-      item.id === activeTab.id && item.owner === selectedTaskId && item.cwd === gitCwd && !item.detached,
-    )) {
+    else if (selectedTaskId && taskPanelTerminals.tabs.has(activeTab.id)) {
       setTerminalByTask(current => current[selectedTaskId] === activeTab.id ? current :
         {...current,[selectedTaskId]:activeTab.id})
       setTerminalPanelVisible(true)
@@ -7783,7 +7774,7 @@ function DesktopWorkspace() {
     if (tab.kind === 'terminal' && activeTab?.id === tab.id) {
       if (remoteSelected) remoteTerminal.current?.({ type: 'select', id: tab.id })
       else {
-        const terminal = terminals.find(item => item.id === tab.id && item.owner === selectedTaskId)
+        const terminal = taskPanelTerminals.tabs.get(tab.id)
         if (!terminal) return
         selectTerminal(terminal)
       }
@@ -9514,7 +9505,7 @@ function DesktopWorkspace() {
                       title={anchor.customTitle ?? anchor.title}
                       startedAt={anchor.commandStartedAt ?? anchor.openedAt}
                       now={sidebarNow}
-                      selected={(!anchor.owner || !!anchor.detached) && members.some(terminalIsVisible)}
+                      selected={(!anchor.owner || !!anchor.detached || members.length > taskPaneLimit) && members.some(terminalIsVisible)}
                       pinned={!!anchor.pinned}
                       running={running}
                       lastExit={lastExit}
@@ -10123,15 +10114,7 @@ function DesktopWorkspace() {
             !selectedTask.boss_managed &&
             draftTask?.id !== selectedTask.id && (
               <TerminalToggle
-                open={
-                  terminalPanelVisible &&
-                  terminals.some(
-                    (item) =>
-                      item.id === terminalByTask[selectedTask.id] &&
-                      !item.detached &&
-                      item.cwd === gitCwd,
-                  )
-                }
+                open={terminalPanelVisible && !!taskTerminal}
                 toggle={toggleTaskTerminal}
               />
             )}

@@ -1,4 +1,4 @@
-import { paneIds, type PaneTree } from './terminal-panes'
+import { paneIds, taskPaneLimit, type PaneTree } from './terminal-panes'
 
 export { sidebarAge as terminalSidebarAge } from './sidebar-age'
 
@@ -41,6 +41,51 @@ export function terminalRows<T extends Member>(items: T[], groups: PaneTree[]) {
       }
     })
     .sort((a, b) => Number(!!b.anchor.pinned) - Number(!!a.anchor.pinned))
+}
+
+type TaskPane = {
+  id: string
+  owner?: string
+  cwd: string
+  detached?: unknown
+  exited?: boolean
+  legacyScrollbackId?: string
+}
+
+export function terminalSelection<T extends TaskPane>(
+  groups: readonly { anchor: T; members: T[] }[],
+  pane: T,
+) {
+  const group = groups.find(({ members }) => members.some((item) => item.id === pane.id))
+  const anchor = group?.anchor ?? pane
+  const task =
+    !anchor.detached && (group?.members.length ?? 1) <= taskPaneLimit ? anchor.owner : undefined
+  return { anchor, task, focus: pane.id }
+}
+
+// Merging panes preserves each PTY's owner. Only the destination anchor
+// decides which task can display the group as a tab.
+export function taskTerminalPanel<T extends TaskPane>(
+  groups: readonly { anchor: T; members: T[] }[],
+  task: string | null | undefined,
+  cwd: string | null | undefined,
+) {
+  const owned = groups.filter(
+    ({ anchor }) => task && anchor.owner === task && !anchor.detached && anchor.cwd === cwd,
+  )
+  const rows = owned.filter(({ members }) => members.length <= taskPaneLimit)
+  const anchors = new Map(owned.map(({ anchor }) => [anchor.id, anchor]))
+  const tabs = new Map(rows.map(({ anchor }) => [anchor.id, anchor]))
+  function restore(id: string, legacy: boolean) {
+    return rows.find(
+      ({ anchor, members }) =>
+        !anchor.exited &&
+        members.some(
+          (member) => !member.exited && (legacy ? member.legacyScrollbackId : member.id) === id,
+        ),
+    )?.anchor.id
+  }
+  return { rows, anchors, tabs, restore }
 }
 
 /** Preserve the destination anchor even when the incoming group is older. */

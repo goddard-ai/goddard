@@ -6,6 +6,8 @@ import {
   confirmedTerminalRow,
   confirmedClosingPanes,
   moveTerminalGroupAfter,
+  taskTerminalPanel,
+  terminalSelection,
   terminalRows,
   terminalSidebarAge,
   withoutTerminal,
@@ -145,4 +147,48 @@ test('an interrupted drag restores the prior card and rejects changed source gro
   expect(sameDragGroup(rows[0], ['a', 'c', 'b'])).toBe(false)
   expect(sameDragGroup(remaining[0], ['a', 'b', 'c'])).toBe(false)
   expect(sameDragGroup(undefined, ['a'])).toBe(false)
+})
+
+test('merged task tabs follow the destination and restore member IDs to its anchor', () => {
+  const a = { ...item('a'), owner: 'dest', cwd: '/dest' }
+  const b = {
+    ...item('b'),
+    owner: 'source',
+    cwd: '/source',
+    legacyScrollbackId: 'old',
+  }
+  const rows = terminalRows([a, b], splitPane([], 'a', 'b', true))
+  expect(terminalSelection(rows, b)).toEqual({ anchor: a, task: 'dest', focus: 'b' })
+  expect(terminalSelection([], b)).toEqual({ anchor: b, task: 'source', focus: 'b' })
+  const dest = taskTerminalPanel(rows, 'dest', '/dest')
+  expect([...dest.tabs.keys()]).toEqual(['a'])
+  expect(dest.restore('b', false)).toBe('a')
+  expect(dest.restore('old', true)).toBe('a')
+  const source = taskTerminalPanel(rows, 'source', '/source')
+  expect(source.anchors.size).toBe(0)
+  expect(source.restore('b', false)).toBeUndefined()
+  expect(source.restore('old', true)).toBeUndefined()
+  expect(taskTerminalPanel(rows, 'dest', '/other').tabs.size).toBe(0)
+})
+
+test('a fourth pane keeps the group accessible outside the task panel until it shrinks', () => {
+  const panes = ['a', 'b', 'c', 'd'].map((id) => ({
+    ...item(id),
+    owner: 'task',
+    cwd: '/',
+  }))
+  const four = terminalRows(panes, splitPane(groups, 'b', 'd', false))
+  expect(terminalSelection(four, panes[3])).toEqual({
+    anchor: panes[0],
+    task: undefined,
+    focus: 'd',
+  })
+  const panel = taskTerminalPanel(four, 'task', '/')
+  expect(panel.anchors.get('a')).toBe(panes[0])
+  expect(panel.rows).toHaveLength(0)
+  expect(panel.restore('a', false)).toBeUndefined()
+  expect(panel.restore('d', false)).toBeUndefined()
+  const three = taskTerminalPanel(terminalRows(panes.slice(0, 3), groups), 'task', '/')
+  expect(three.tabs.get('a')).toBe(panes[0])
+  expect(three.restore('c', false)).toBe('a')
 })

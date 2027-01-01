@@ -1,0 +1,1 @@
+- The One preview keeps larger terminal groups in the main workspace and restores merged terminal tabs under their destination task.
