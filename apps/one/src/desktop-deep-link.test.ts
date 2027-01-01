@@ -372,3 +372,63 @@ test('launch and live links follow focus history across background mounts and wi
   expect(received).toEqual(['first launch', 'first A', 'second B', 'first C', 'second D', 'background E'])
   expect(native.size).toBe(0)
 })
+
+test('app subscription holds launch and live links across periods with no workspace', async () => {
+  const { start, listen } = createDesktopLinkListener()
+  const launch = 'goddard-preview://new-task?prompt=Launch'
+  const task = 'goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7'
+  const prompt = 'goddard-preview://new-task?prompt=Review'
+  const listeners = new Set<(url: string) => void>()
+  const emit = (url: string) => listeners.forEach((send) => send(url))
+  let reads = 0
+  const links = {
+    async initialURL() {
+      reads++
+      return launch
+    },
+    subscribe(send: (url: string) => void) {
+      listeners.add(send)
+      return () => { listeners.delete(send) }
+    },
+  }
+  start(links)
+  start(links)
+  expect(listeners.size).toBe(1)
+  emit(launch)
+  emit(prompt)
+  const first: string[] = []
+  const stop = listen(links, (url) => first.push(url))
+  await Promise.resolve()
+  stop()
+  emit(task)
+  emit(prompt)
+  emit(prompt)
+  expect(first).toEqual([launch, prompt])
+  const second: string[] = []
+  listen(links, (url) => second.push(url))()
+  expect(second).toEqual([task, prompt, prompt])
+  expect(reads).toBe(1)
+})
+
+test('native startup failure retries subscription before reading the launch URL', async () => {
+  const { start, listen } = createDesktopLinkListener()
+  const url = 'goddard-preview://new-task?prompt=Later'
+  const received: string[] = []
+  let available = false
+  const links = {
+    async initialURL() {
+      return available ? url : null
+    },
+    subscribe(send: (url: string) => void) {
+      if (!available) throw new Error('still starting')
+      send(url)
+      return () => {}
+    },
+  }
+  start(links)
+  available = true
+  const stop = listen(links, (value) => received.push(value))
+  await Promise.resolve()
+  stop()
+  expect(received).toEqual([url])
+})

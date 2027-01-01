@@ -1,0 +1,1 @@
+- Task and draft links opened while the One desktop preview is starting or switching windows reach the next workspace.

@@ -108,6 +108,7 @@ type NativeLinks = {
 export function createDesktopLinkListener() {
   let phase: 'idle' | 'starting' | 'ready' = 'idle'
   const workspaces: { receive: (url: string) => void; wasFocused: boolean }[] = []
+  let appListening = false
   let unsubscribe: (() => void) | undefined
   let firstNative: string | undefined
   const pending: string[] = []
@@ -146,10 +147,7 @@ export function createDesktopLinkListener() {
     drain()
   }
 
-  function listen(links: NativeLinks, handler: (url: string) => void) {
-    // Before the first focus event, prefer the newest mounted workspace.
-    const workspace = { receive: handler, wasFocused: false }
-    workspaces.push(workspace)
+  function subscribeNative(links: NativeLinks) {
     try {
       unsubscribe ??= links.subscribe((url) => {
         if (phase !== 'ready') firstNative ??= url
@@ -159,6 +157,21 @@ export function createDesktopLinkListener() {
       // One's desktop openURL callback works independently of LinkingManager.
       // Retry the native subscription on the next workspace mount.
     }
+  }
+
+  // LinkingManager retains only the first URL. Subscribe before the first
+  // workspace mounts and keep receiving events between windows. Defer the
+  // initial URL lookup until mount so native startup can finish first.
+  function start(links: NativeLinks) {
+    appListening = true
+    subscribeNative(links)
+  }
+
+  function listen(links: NativeLinks, handler: (url: string) => void) {
+    // Before the first focus event, prefer the newest mounted workspace.
+    const workspace = { receive: handler, wasFocused: false }
+    workspaces.push(workspace)
+    subscribeNative(links)
     if (phase === 'idle') {
       phase = 'starting'
       try {
@@ -174,7 +187,7 @@ export function createDesktopLinkListener() {
       const index = workspaces.indexOf(workspace)
       if (index < 0) return
       workspaces.splice(index, 1)
-      if (!workspaces.length) {
+      if (!appListening && !workspaces.length) {
         unsubscribe?.()
         unsubscribe = undefined
       }
@@ -189,7 +202,7 @@ export function createDesktopLinkListener() {
     }
   }
 
-  return { listen, focus, openURL, desktopCallback }
+  return { start, listen, focus, openURL, desktopCallback }
 }
 
 export const desktopLinks = createDesktopLinkListener()
