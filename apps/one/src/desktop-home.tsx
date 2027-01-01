@@ -4379,11 +4379,12 @@ function DesktopWorkspace() {
           ? { ...state, projects: [...state.projects, project] }
           : state,
       )
-      if (navigationVersion.current === version)
-        startDraft(project.id, focus, { linkedPrompt, incognito })
+      const selected = navigationVersion.current === version
+      if (selected) startDraft(project.id, focus, { linkedPrompt, incognito })
       else if (linkedPrompt)
         setWorkspaceError('Could not confirm the draft destination. Open the link again in the intended project.')
       refreshWorkspace.current?.()
+      if (selected) return { store: drafts$, projectId: project.id }
     } catch (cause) {
       if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not create a workspace.')
     } finally {
@@ -4831,7 +4832,7 @@ function DesktopWorkspace() {
   const draftLoadStatus = useSnapshot(linkDrafts).status
   const linkProjectId = remoteDestination?.projectId ?? localDraftProjectId
   const linkSelection = useRef<DesktopLink['expectedDraft']>(undefined)
-  linkSelection.current = taskState && linkProjectId
+  linkSelection.current = taskState && connectedClient
     ? { store: linkDrafts, projectId: linkProjectId }
     : undefined
   const handleDesktopURL = useCallback((target?: string) => {
@@ -4863,13 +4864,13 @@ function DesktopWorkspace() {
       const readiness = linkedDraftReadiness(
         destination, draftLoadStatus, pendingDesktopLink.expectedDraft,
       )
-      if (readiness === 'wait') {
-        if (pendingDesktopLink.expectedDraft === undefined)
-          setPendingDesktopLinks((pending) =>
-            pending[0] === pendingDesktopLink ? bindWaitingPrompts(pending, destination) : pending,
-          )
+      if (pendingDesktopLink.expectedDraft === undefined) {
+        setPendingDesktopLinks((pending) =>
+          pending[0] === pendingDesktopLink ? bindWaitingPrompts(pending, destination) : pending,
+        )
         return
       }
+      if (readiness === 'wait') return
       if (readiness !== 'ready') {
         setWorkspaceError(readiness === 'changed' || pendingDesktopLink.expectedDraft === null
           ? 'Could not confirm the draft destination. Open the link again in the intended project.'
@@ -4890,7 +4891,7 @@ function DesktopWorkspace() {
       let opened: Awaited<ReturnType<typeof openDesktopTaskLink>>
       try {
         if (pendingDesktopLink.kind === 'new-task')
-          await newTaskFromSelection(pendingDesktopLink.prompt)
+          opened = await newTaskFromSelection(pendingDesktopLink.prompt)
         else opened = await openDesktopTaskLink(pendingDesktopLink, lookup?.signal)
       } catch (cause) {
         if (!lookup?.signal.aborted)
@@ -5236,7 +5237,7 @@ function DesktopWorkspace() {
         if (!sweep || selected.hostId !== target.hostId || selected.sessionId !== target.sessionId) return
         catalogs.selection.clear()
       }
-      if (!next) return newTaskFromSelection()
+      if (!next) return void newTaskFromSelection()
       const remote = remoteDates.targets.get(next)
       if (remote) return selectRemoteTask(remote.target)
       navigationVersion.current++

@@ -1,0 +1,1 @@
+- Consecutive draft links in the One desktop preview stay together when the first link creates a workspace without a project.

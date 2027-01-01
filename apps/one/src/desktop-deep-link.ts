@@ -60,11 +60,19 @@ export function finishDesktopLink(
 ) {
   if (pending[0] !== completed) return pending
   const next = pending.slice(1)
-  if (completed.kind === 'task') {
+  // Creating a projectless draft gives the original selection a new project
+  // ID. Carry only prompts for that selection to the new draft.
+  if (completed.kind === 'task' || opened) {
+    const previous = completed.expectedDraft
     for (let i = 0; i < next.length; i++) {
       const link = next[i]
       if (link.kind === 'task') break
-      if (link.prompt) next[i] = { ...link, expectedDraft: opened ?? null }
+      if (!link.prompt) continue
+      const expected = link.expectedDraft
+      const sameSelection = expected && previous &&
+        expected.store === previous.store && expected.projectId === previous.projectId
+      if (completed.kind === 'task' || sameSelection)
+        next[i] = { ...link, expectedDraft: opened ?? null }
     }
   }
   return next

@@ -432,3 +432,30 @@ test('native startup failure retries subscription before reading the launch URL'
   stop()
   expect(received).toEqual([url])
 })
+
+test('projectless creation carries only matching queued prompts into the new draft', () => {
+  const store = {}
+  const created = { store, projectId: 'created' }
+  const other = { store, projectId: 'selected-later' }
+  const remote = { store: {}, projectId: 'old' }
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  const task = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  for (const previous of [{ store }, { store, projectId: 'old' }]) {
+    const launch = bindWaitingPrompts([prompt, prompt], previous)
+    const pending = [
+      ...enqueueDesktopLink(launch, prompt, { ...previous }),
+      { ...prompt, expectedDraft: other },
+      { ...prompt, expectedDraft: remote },
+      { ...prompt, expectedDraft: null },
+      task,
+      { ...prompt, expectedDraft: previous },
+    ]
+    const next = finishDesktopLink(pending, pending[0], created)
+    expect(next.map((link) => link.expectedDraft)).toEqual([
+      created, created, other, remote, null, undefined, previous,
+    ])
+    expect(linkedDraftReadiness(created, 'ready', next[0].expectedDraft)).toBe('ready')
+    expect(linkedDraftReadiness(other, 'ready', next[1].expectedDraft)).toBe('changed')
+    expect(finishDesktopLink(pending, pending[0])[0].expectedDraft).toBe(previous)
+  }
+})
