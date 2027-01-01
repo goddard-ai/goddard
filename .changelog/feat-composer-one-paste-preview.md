@@ -1,0 +1,1 @@
+- Preview folded pasted text by hovering over its chip in the One desktop composer.

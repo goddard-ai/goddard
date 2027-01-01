@@ -3,6 +3,8 @@ import type { ComposerSelection } from './composer-edit-history'
 import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 
 export type ComposerEditorEvent =
+  | { kind: 'preview'; revision: string; version: number; x: number; y: number }
+  | { kind: 'hidePreview'; version: number }
   | { kind: 'mounted' | 'composing' | 'focus' | 'blur'; version: number }
   | {
       kind: 'editPaste'

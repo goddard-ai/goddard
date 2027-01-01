@@ -32,6 +32,11 @@ export default {
     borderRadius: '3px',
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  hoverPreview: css({
+    position: 'fixed',
+    pointerEvents: 'none',
+    zIndex: 100,
+  }),
   pastedTextPreview: css({
     maxWidth: 'min(340px, calc(100vw - 16px))',
     padding: '5px 7px',

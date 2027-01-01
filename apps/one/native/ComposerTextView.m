@@ -213,6 +213,10 @@
 @property NSUInteger selectionTicket;
 @property BOOL pickerVisible;
 @property BOOL canEditPaste;
+@property(strong) NSTrackingArea *pasteTracking;
+@property(copy) NSString *hoverRevision;
+@property NSPoint hoverPoint;
+@property BOOL previewVisible;
 @end
 
 @implementation GoddardComposerHost
@@ -250,6 +254,15 @@
     view.textContainer.heightTracksTextView = NO;
     view.fileIcon = [[NSBundle bundleForClass:self] imageForResource:@"file"];
     scroll.documentView = view;
+    view.pasteTracking = [[NSTrackingArea alloc] initWithRect:NSZeroRect
+        options:NSTrackingInVisibleRect | NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow
+        owner:view userInfo:nil];
+    [view addTrackingArea:view.pasteTracking];
+    scroll.contentView.postsBoundsChangedNotifications = YES;
+    [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(cancelHover:)
+        name:NSViewBoundsDidChangeNotification object:scroll.contentView];
+    [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(cancelHover:)
+        name:NSWindowDidResignKeyNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(receive:)
         name:[@"GoddardComposerCommand." stringByAppendingString:token] object:nil];
     for (NSNotificationName name in @[NSUndoManagerDidUndoChangeNotification, NSUndoManagerDidRedoChangeNotification])
@@ -359,24 +372,73 @@
     [self publish:@"openPaste" details:details];
 }
 
-// Layout returns the nearest glyph even in the whitespace after a line.
-// Constrain activation to the chip itself and snap to its nearer edge.
+// Both click and hover require a hit inside the painted glyph. Layout
+// returns the nearest glyph even in the whitespace after a line.
+- (NSUInteger)pasteIndexAtPoint:(NSPoint)point bounds:(NSRect *)result {
+    if (!self.token || self.hasMarkedText || !self.textStorage.length) return NSNotFound;
+    NSPoint origin = self.textContainerOrigin;
+    NSPoint local = NSMakePoint(point.x - origin.x, point.y - origin.y);
+    NSLayoutManager *layout = self.layoutManager;
+    NSUInteger glyph = [layout glyphIndexForPoint:local inTextContainer:self.textContainer];
+    if (glyph >= layout.numberOfGlyphs) return NSNotFound;
+    NSUInteger index = [layout characterIndexForGlyphAtIndex:glyph];
+    if (![self pasteAtIndex:index]) return NSNotFound;
+    NSRect bounds = [layout boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:self.textContainer];
+    if (!NSPointInRect(local, bounds)) return NSNotFound;
+    if (result) *result = NSOffsetRect(bounds, origin.x, origin.y);
+    return index;
+}
+
+- (void)cancelHover:(NSNotification *)note {
+    if (!self.hoverRevision) return;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(showPastePreview) object:nil];
+    self.hoverRevision = nil;
+    if (self.previewVisible) [self publish:@"hidePreview"];
+    self.previewVisible = NO;
+}
+
+- (void)showPastePreview {
+    NSUInteger index = [self pasteIndexAtPoint:self.hoverPoint bounds:NULL];
+    if (!self.hoverRevision || ![[self pasteAtIndex:index].revision isEqual:self.hoverRevision]) {
+        [self cancelHover:nil];
+        return;
+    }
+    NSPoint point = [self convertPoint:self.hoverPoint toView:self.enclosingScrollView];
+    self.previewVisible = YES;
+    [self publish:@"preview" details:@{@"revision": self.hoverRevision, @"x": @(point.x), @"y": @(point.y)}];
+}
+
+- (void)hoverAtPoint:(NSPoint)point {
+    NSUInteger index = [self pasteIndexAtPoint:point bounds:NULL];
+    NSString *revision = [self pasteAtIndex:index].revision;
+    self.hoverPoint = point;
+    if ([revision isEqual:self.hoverRevision]) return;
+    [self cancelHover:nil];
+    if (!revision) return;
+    self.hoverRevision = revision;
+    [self performSelector:@selector(showPastePreview) withObject:nil afterDelay:0.5];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    [super mouseMoved:event];
+    [self hoverAtPoint:[self convertPoint:event.locationInWindow fromView:nil]];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    if (event.trackingArea == self.pasteTracking) [self cancelHover:nil];
+    [super mouseExited:event];
+}
+
 - (BOOL)openPasteAtPoint:(NSPoint)point {
     return [self activatePasteAtPoint:point doubleClick:NO];
 }
 
 - (BOOL)activatePasteAtPoint:(NSPoint)point doubleClick:(BOOL)doubleClick {
-    if (!self.token || self.hasMarkedText || !self.textStorage.length) return NO;
-    NSPoint origin = self.textContainerOrigin;
-    NSPoint local = NSMakePoint(point.x - origin.x, point.y - origin.y);
-    NSLayoutManager *layout = self.layoutManager;
-    NSUInteger glyph = [layout glyphIndexForPoint:local inTextContainer:self.textContainer];
-    if (glyph >= layout.numberOfGlyphs) return NO;
-    NSUInteger index = [layout characterIndexForGlyphAtIndex:glyph];
+    [self cancelHover:nil];
+    NSRect bounds;
+    NSUInteger index = [self pasteIndexAtPoint:point bounds:&bounds];
+    if (index == NSNotFound) return NO;
     GoddardPasteAttachment *paste = [self pasteAtIndex:index];
-    if (!paste) return NO;
-    NSRect bounds = [layout boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:self.textContainer];
-    if (!NSPointInRect(local, bounds)) return NO;
     [self.window makeFirstResponder:self];
     if (doubleClick) {
         self.selectedRange = NSMakeRange(index, 1);
@@ -384,12 +446,13 @@
             [self editSelectedPaste:nil];
             return YES;
         }
-    } else self.selectedRange = NSMakeRange(index + (local.x >= NSMidX(bounds)), 0);
+    } else self.selectedRange = NSMakeRange(index + (point.x >= NSMidX(bounds)), 0);
     [self openPaste:paste];
     return YES;
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    [self cancelHover:nil];
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
     if (event.clickCount == 2 && [self activatePasteAtPoint:point doubleClick:YES]) return;
     if (event.clickCount == 1 && !(event.modifierFlags & NSEventModifierFlagShift) &&
@@ -478,6 +541,7 @@
 }
 
 - (void)keyDown:(NSEvent *)event {
+    [self cancelHover:nil];
     if (!self.editable || self.hasMarkedText || !self.token) {
         [super keyDown:event];
         return;
@@ -530,6 +594,7 @@
 }
 
 - (void)publishEdit {
+    [self cancelHover:nil];
     if (!self.updating && self.token && !self.hasMarkedText) {
         self.selectionTicket++;
         self.bindings = nil;
@@ -549,6 +614,12 @@
     if (![command isKindOfClass:NSDictionary.class]) return;
     NSString *kind = command[@"kind"];
     if ([kind isEqual:@"detach"]) {
+        [self cancelHover:nil];
+        [self removeTrackingArea:self.pasteTracking];
+        self.pasteTracking = nil;
+        [NSNotificationCenter.defaultCenter removeObserver:self name:NSViewBoundsDidChangeNotification
+            object:self.enclosingScrollView.contentView];
+        [NSNotificationCenter.defaultCenter removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
         [NSNotificationCenter.defaultCenter removeObserver:self
             name:[@"GoddardComposerCommand." stringByAppendingString:self.token] object:nil];
         [NSNotificationCenter.defaultCenter removeObserver:self name:nil object:self.undoManager];
@@ -559,6 +630,7 @@
         return;
     }
     if ([kind isEqual:@"relabel"]) {
+        [self cancelHover:nil];
         NSString *revision = command[@"revision"], *label = command[@"label"], *category = command[@"category"];
         if (!revision.length || !label.length || !category.length) return;
         // Target the attachment by identity. Replacing text storage would
@@ -600,6 +672,7 @@
         return;
     }
     if (![kind isEqual:@"load"]) return;
+    [self cancelHover:nil];
     NSDictionary *draft = command[@"draft"];
     if (![draft isKindOfClass:NSDictionary.class] ||
         ![draft[@"text"] isKindOfClass:NSString.class] ||

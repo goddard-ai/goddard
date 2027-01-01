@@ -3,9 +3,30 @@ import { macOS } from 'one/macos'
 import { mountComposerEditor } from './composer-host.macos'
 import { createComposerSession, type ComposerFieldProps } from './composer-session'
 import type { ComposerSelection } from './composer-edit-history'
+import { pastePreviewPosition, type PasteHover } from './paste-preview'
 import styles from './composer.style'
 
+function ChipPreview({ hover }: { hover: PasteHover }) {
+  const card = useRef<HTMLDivElement>(null)
+  const [position, setPosition] = useState({ left: hover.x + 2, top: hover.y + 4 })
+  useLayoutEffect(() => {
+    if (card.current)
+      setPosition(pastePreviewPosition(hover, card.current.getBoundingClientRect(), window))
+  }, [hover])
+  return (
+    <div
+      ref={card}
+      role="tooltip"
+      className={styles.pastedTextPreview + ' ' + styles.hoverPreview}
+      style={position}
+    >
+      {hover.text}
+    </div>
+  )
+}
+
 export function useComposerField(props: ComposerFieldProps) {
+  const [hover, setHover] = useState<PasteHover | null>(null)
   const latest = useRef(props)
   const session = useRef<ReturnType<typeof createComposerSession> | null>(null)
   const [active, setActive] = useState<typeof session.current>(null)
@@ -37,6 +58,7 @@ export function useComposerField(props: ComposerFieldProps) {
         session.current = null
         setActive(null)
       },
+      setHover,
     )
     session.current = editor
     return () => {
@@ -65,6 +87,7 @@ export function useComposerField(props: ComposerFieldProps) {
     element: editor && (
       <div ref={editor.attach} className={styles.input}>
         <macOS.AppKitView view={editor.view} style={{ flex: 1, minHeight: 56 }} />
+        {hover && <ChipPreview hover={hover} />}
       </div>
     ),
   }

@@ -60,6 +60,7 @@ async function fixture() {
     () => props,
     () => events.push('ready'),
     () => events.push('failed'),
+    (hover) => events.push(hover ? [hover.text, hover.x, hover.y].join(':') : 'hide'),
   )
   await Promise.resolve()
   return { editor, props, receive, loads, events }
@@ -160,4 +161,32 @@ test('category updates bypass draft reload and survive native typing in flight',
   expect(props.read().text).toBe('😀logs!?')
   expect(loads).toHaveLength(1)
   editor.detach()
+})
+
+test('previews use only the live revision and expire on hide, typing and detach', async () => {
+  const { editor, receive, events } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({ getBoundingClientRect: () => ({ left: 70, top: 10 }) } as HTMLDivElement)
+  const hover = { kind: 'preview' as const, revision: 'one', version: 1, x: 23, y: 2 }
+  receive({ ...hover, revision: 'missing' })
+  receive({ ...hover, version: 0 })
+  receive(hover)
+  expect(editor.selection().start).toBe(6)
+  receive({ kind: 'hidePreview', version: 1 })
+  receive(hover)
+  receive({ kind: 'changed', version: 2, draft: { ...initial, text: '😀logs!?' } })
+  receive(hover)
+  receive({ ...hover, version: 2 })
+  editor.detach()
+  receive({ ...hover, version: 2 })
+  expect(events).toEqual([
+    'ready',
+    'logs:93:12',
+    'hide',
+    'logs:93:12',
+    'hide',
+    'logs:93:12',
+    'hide',
+    'detach',
+  ])
 })

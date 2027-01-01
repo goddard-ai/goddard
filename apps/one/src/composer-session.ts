@@ -2,6 +2,7 @@ import type { RefObject } from 'react'
 import type { mountComposerEditor } from './composer-host.macos'
 import type { ComposerEditorEvent } from './composer-editor'
 import { composerSelection, type ComposerSelection } from './composer-edit-history'
+import { pastePreview, type PasteHover } from './paste-preview'
 import type { DraftPaste } from './panel-tabs'
 import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
@@ -42,10 +43,16 @@ export function createComposerSession(
   props: () => ComposerFieldProps,
   ready: () => void,
   fail: () => void,
+  preview?: (hover: PasteHover | null) => void,
 ) {
   let host: Host | undefined
   let version = 0
   let detached = false
+  let hovering = false
+  function hidePreview() {
+    if (hovering) preview?.(null)
+    hovering = false
+  }
   let loading = false
   let focused = false
   let picker = false
@@ -106,6 +113,7 @@ export function createComposerSession(
           ? composerSelection(draft.text, source)
           : { value: draft.text, start: draft.text.length, end: draft.text.length }
     requested = undefined
+    hidePreview()
     loading = true
     timer = setTimeout(fail, 3000)
     label = current.label
@@ -119,7 +127,30 @@ export function createComposerSession(
       if (loading) fail()
       return
     }
+    if (event.kind === 'hidePreview') return hidePreview()
+    if (event.kind === 'preview') {
+      hidePreview()
+      if (
+        !preview ||
+        loading ||
+        event.version !== version ||
+        current.input.current !== field ||
+        !container ||
+        !loaded ||
+        !matches(loaded, current.read())
+      )
+        return
+      const chip = loaded.pastes.find((item) => item.revision === event.revision)
+      if (!chip) return
+      const text = pastePreview(loaded.text.slice(chip.start, chip.end))
+      if (!text) return
+      const bounds = container.getBoundingClientRect()
+      hovering = true
+      preview({ text, x: bounds.left + event.x, y: bounds.top + event.y })
+      return
+    }
     if ('draft' in event) {
+      hidePreview()
       if (
         event.kind === 'changed' &&
         (current.input.current !== field || loading || !loaded || !matches(loaded, current.read()))
@@ -225,6 +256,7 @@ export function createComposerSession(
       else if (input.current === field) input.current = null
     },
     detach() {
+      hidePreview()
       detached = true
       clearTimeout(timer)
       host?.detach()

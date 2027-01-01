@@ -1,6 +1,7 @@
 #import "../native/ComposerTextView.h"
 
 @interface GoddardComposerTextView (HostChecks)
+- (void)hoverAtPoint:(NSPoint)point;
 - (BOOL)activatePasteAtPoint:(NSPoint)point doubleClick:(BOOL)doubleClick;
 - (BOOL)openPasteAtPoint:(NSPoint)point;
 - (void)openSelectedPaste:(id)sender;
@@ -71,6 +72,24 @@ int main(int argc, const char **argv) {
         NSRect rect = [view.layoutManager boundingRectForGlyphRange:glyph inTextContainer:view.textContainer];
         NSPoint origin = view.textContainerOrigin;
         CGFloat y = origin.y + NSMidY(rect);
+        NSPoint middle = NSMakePoint(origin.x + NSMidX(rect), y);
+        NSPoint outside = NSMakePoint(origin.x + NSMaxX(rect) + 50, y);
+        [view hoverAtPoint:middle];
+        [view hoverAtPoint:outside];
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+        CHECK([events.lastObject[@"kind"] isEqual:@"loaded"]);
+        [view hoverAtPoint:middle];
+        CHECK([events.lastObject[@"kind"] isEqual:@"loaded"]);
+        [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.55]];
+        CHECK([events.lastObject[@"kind"] isEqual:@"preview"]);
+        CHECK([events.lastObject[@"revision"] isEqual:@"paste"]);
+        CHECK(events.lastObject[@"x"] && events.lastObject[@"y"] && !events.lastObject[@"text"]);
+        CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(3, 0)));
+        NSUInteger visibleCount = events.count;
+        [view hoverAtPoint:NSMakePoint(middle.x + 1, middle.y)];
+        CHECK(events.count == visibleCount);
+        [view hoverAtPoint:outside];
+        CHECK([events.lastObject[@"kind"] isEqual:@"hidePreview"]);
         CHECK(![view openPasteAtPoint:NSMakePoint(origin.x + NSMaxX(rect) + 50, y)]);
         CHECK([view openPasteAtPoint:NSMakePoint(origin.x + NSMinX(rect) + 1, y)]);
         CHECK([events.lastObject[@"kind"] isEqual:@"openPaste"]);

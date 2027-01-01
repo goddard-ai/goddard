@@ -1,4 +1,5 @@
 import { MAX_WIRE_MESSAGE_BYTES, type MessageAttachment, type WakuClient } from '@waku/client'
+import { pastePreview } from './paste-preview'
 import { One } from 'one'
 import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
 
@@ -54,7 +55,6 @@ export async function importPastedText(
 ): Promise<MessageAttachment> {
   requireAttachmentImport(current)
   if (bytes.length > maxBytes) throw new Error('Pasted text is too large to attach.')
-  const preview = Array.from(text.trim().slice(0, 402))
   const stored = await client.request({
     type: 'storeBlob',
     mimeType: 'text/plain',
@@ -68,7 +68,7 @@ export async function importPastedText(
     is_dir: false,
     is_image: false,
     blob_reference: stored.reference,
-    pasted_text_preview: preview.slice(0, 200).join('') + (preview.length > 200 ? '…' : ''),
+    pasted_text_preview: pastePreview(text),
   }
 }
 
