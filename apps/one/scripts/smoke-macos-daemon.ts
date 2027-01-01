@@ -127,6 +127,7 @@ const automationsOnly = process.argv[2] === '--automations-only'
 const archiveOnly = process.argv[2] === '--archive-only'
 const integrationsOnly = process.argv[2] === '--integrations-only'
 const sshOnly = process.argv[2] === '--ssh-only'
+const rewindOnly = process.argv[2] === '--rewind-only'
 const gitOnly = process.argv[2] === '--git-only'
 const recoveryOnly = process.argv[2] === '--recovery-only'
 const promptOnly = recoveryOnly || process.argv[2] === '--prompt-only'
@@ -136,7 +137,7 @@ const projectlessOnly = process.argv[2] === '--projectless-only'
 const projectsOnly = process.argv[2] === '--projects-only'
 const remoteOnly = process.argv[2] === '--remote-only'
 const moveOnly = process.argv[2] === '--move-only'
-const focused = moveOnly || remoteOnly || projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const focused = rewindOnly || moveOnly || remoteOnly || projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -4184,6 +4185,27 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (rewindOnly) {
+    const first = makeDaemon()
+    const client = await connect(first)
+    const forked = await checkResponseFork(client, await addProject(client, repository), data, git)
+    client.disconnect()
+    await first.stop()
+
+    const second = makeDaemon()
+    const observer = await connect(second)
+    const recovered = await forked(observer)
+    observer.disconnect()
+    await second.stop()
+
+    const third = makeDaemon()
+    const reader = await connect(third)
+    await recovered(reader)
+    reader.disconnect()
+    await third.stop()
+    console.log('Bundled daemon passed fork, provider rewind, checkout mismatch and draft recovery across restarts.')
+    return
   }
   if (moveOnly || !focused) {
     const app = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP

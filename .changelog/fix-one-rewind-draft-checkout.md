@@ -1,0 +1,1 @@
+- The One macOS preview keeps a saved rewind edit available to copy if the task has moved, been archived or become private, and prevents restoring it into the wrong composer.

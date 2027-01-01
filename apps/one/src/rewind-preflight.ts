@@ -10,6 +10,12 @@ export type RewindTarget = {
   cwd: string
 }
 
+export function rewindTaskCwd(task: AgentSession, projectPath: string | null | undefined) {
+  const workspace = task.workspace
+  if (workspace?.kind === 'worktree') return workspace.adoptedBy ? null : workspace.path
+  return workspace?.kind === 'newWorktree' ? null : (projectPath ?? null)
+}
+
 /** List the displayed turns for which the daemon can restore a checkpoint. */
 export async function rewindableTurns(
   client: WakuClient,
@@ -92,21 +98,13 @@ export async function inspectMessageRewind(client: WakuClient, target: RewindTar
   const task = loaded.session
   const listed = catalog.sessions.find((item) => item.id === target.taskId)
   const project = catalog.projects.find((item) => item.id === task.project_id)
-  const taskCwd = (item: AgentSession) =>
-    item.workspace?.kind === 'worktree'
-      ? item.workspace.adoptedBy
-        ? null
-        : item.workspace.path
-      : item.workspace?.kind === 'newWorktree'
-        ? null
-        : (project?.path ?? null)
-  const cwd = taskCwd(task)
+  const cwd = rewindTaskCwd(task, project?.path)
   if (
     !listed ||
     !project ||
     cwd !== target.cwd ||
     listed.project_id !== task.project_id ||
-    taskCwd(listed) !== cwd ||
+    rewindTaskCwd(listed, project.path) !== cwd ||
     listed.provider !== task.provider ||
     (listed.metadata_revision ?? 0) !== (task.metadata_revision ?? 0) ||
     (task.history_generation ?? 0) !== target.historyGeneration ||

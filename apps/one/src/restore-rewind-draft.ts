@@ -1,5 +1,6 @@
 import type { AgentSession } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
+import { rewindTaskCwd } from './rewind-preflight'
 import { rewindAttachmentIdentity, type PendingRewind } from './rewind-workflow'
 
 export function rewindDraftNotice(saved: boolean) {
@@ -12,9 +13,21 @@ export function rewindDraftNotice(saved: boolean) {
 export async function restoreRewindDraft(
   drafts: ReturnType<typeof createComposerDraftStore>,
   task: AgentSession,
+  checkout: { projectPath: string | null | undefined; cwd: string | null; incognito: boolean },
   pending: PendingRewind,
 ): Promise<boolean> {
   if (pending.target.taskId !== task.id) throw new Error('The saved edit belongs to another task.')
+  // A task can keep its ID when it moves. Its saved edit may refer to
+  // files in the old checkout, even when it has no separate attachments.
+  if (
+    task.archived_at != null ||
+    task.incognito ||
+    checkout.incognito ||
+    drafts.drafts[task.id]?.incognito ||
+    checkout.cwd !== pending.target.cwd ||
+    rewindTaskCwd(task, checkout.projectPath) !== checkout.cwd
+  )
+    throw new Error('The task or checkout changed. Copy the saved prompt to review it separately.')
   const expected = rewindAttachmentIdentity(pending.attachments)
   const existing = drafts.drafts[task.id]?.draft
   const matches =

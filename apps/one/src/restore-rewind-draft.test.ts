@@ -4,6 +4,8 @@ import { createComposerDraftStore } from './composer-draft-store'
 import { restoreRewindDraft, rewindDraftNotice } from './restore-rewind-draft'
 import type { PendingRewind } from './rewind-workflow'
 
+const checkout = { projectPath: '/work', cwd: '/work', incognito: false }
+
 test('recovery preserves attachments, refuses to overwrite a draft, and can retry a failed save', async () => {
   let fail = false
   let saved: unknown
@@ -36,22 +38,51 @@ test('recovery preserves attachments, refuses to overwrite a draft, and can retr
     ],
     phase: 'sending',
   }
+  for (const [changed, root] of [
+    [{}, '/moved'],
+    [{}, null],
+    [{ archived_at: 5 }, '/work'],
+    [{ incognito: true }, '/work'],
+    [{ workspace: { kind: 'newWorktree' } }, '/work'],
+    [{ workspace: { kind: 'worktree', path: '/work', adoptedBy: 'another' } }, '/work'],
+    [{ workspace: { kind: 'worktree', path: '/moved' } }, '/work'],
+  ] as const) {
+    const current = { ...task, ...changed } as AgentSession
+    const live = { ...checkout, projectPath: root }
+    await expect(restoreRewindDraft(drafts, current, live, pending)).rejects.toThrow('checkout changed')
+    expect(drafts.drafts.task).toBeUndefined()
+    expect(saved).toBeUndefined()
+  }
+  for (const live of [{ ...checkout, cwd: '/other' }, { ...checkout, incognito: true }]) {
+    await expect(restoreRewindDraft(drafts, task, live, pending)).rejects.toThrow('checkout changed')
+    expect(drafts.drafts.task).toBeUndefined()
+    expect(saved).toBeUndefined()
+  }
+  const stale = { ...task, id: 'private' }
+  drafts.edit({ ...stale, incognito: true }, pending.prompt)
+  drafts.setAttachments({ ...stale, incognito: true }, [...pending.attachments])
+  await expect(restoreRewindDraft(drafts, stale, checkout, {
+    ...pending,
+    target: { ...pending.target, taskId: stale.id },
+  })).rejects.toThrow('checkout changed')
+  expect(saved).toBeUndefined()
+
   drafts.edit(task, 'existing')
-  await expect(restoreRewindDraft(drafts, task, pending)).rejects.toThrow('Clear the composer')
+  await expect(restoreRewindDraft(drafts, task, checkout, pending)).rejects.toThrow('Clear the composer')
   expect(drafts.drafts.task?.draft.text).toBe('existing')
   drafts.edit(task, '')
   fail = true
-  await expect(restoreRewindDraft(drafts, task, pending)).rejects.toThrow('offline')
+  await expect(restoreRewindDraft(drafts, task, checkout, pending)).rejects.toThrow('offline')
   expect(drafts.drafts.task?.draft.attachments).toEqual(pending.attachments)
   fail = false
-  expect(await restoreRewindDraft(drafts, task, pending)).toBe(true)
+  expect(await restoreRewindDraft(drafts, task, checkout, pending)).toBe(true)
   const { name, ...fields } = pending.attachments[0]!
   const reloaded = {
     ...pending,
     attachments: [{ name, ...fields, blob_reference: null }],
   }
-  expect(await restoreRewindDraft(drafts, task, reloaded)).toBe(true)
-  await expect(restoreRewindDraft(drafts, task, {
+  expect(await restoreRewindDraft(drafts, task, checkout, reloaded)).toBe(true)
+  await expect(restoreRewindDraft(drafts, task, checkout, {
     ...pending,
     attachments: [{ ...pending.attachments[0]!, blob_reference: 'other-file' }],
   })).rejects.toThrow('Clear the composer')
@@ -70,7 +101,7 @@ test('session-only rewind restoration keeps the prompt and warns against clearin
   const drafts = createComposerDraftStore(client)
   await drafts.load()
   const task = { id: 'task' } as AgentSession
-  const saved = await restoreRewindDraft(drafts, task, {
+  const saved = await restoreRewindDraft(drafts, task, checkout, {
     version: 1,
     target: {
       taskId: task.id, messageId: 'message', turnId: 'turn',
@@ -125,7 +156,7 @@ test('recovery reports a concurrent composer edit instead of claiming the restor
     attachments: [],
     phase: 'sending',
   }
-  const restoring = restoreRewindDraft(drafts, task, pending)
+  const restoring = restoreRewindDraft(drafts, task, checkout, pending)
   await saving
   drafts.edit(task, 'new composer text')
   release()

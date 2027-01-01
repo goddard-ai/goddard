@@ -212,13 +212,15 @@ export function RemoteRewindTranscript({
           return
         }
         void coordinator.flow
-          .restore(task.id, pending, (saved) => restoreRewindDraft(drafts, task, saved))
+          .restore(task.id, pending, (saved) => restoreRewindDraft(drafts, task, git.target, saved))
           .then((saved) => {
             if (!git.current()) return
             setNotice(rewindDraftNotice(saved))
             focusComposer()
           })
-          .catch(report)
+          .catch((error) => {
+            if (git.current()) report(error)
+          })
       }}
       onClearRewind={() => {
         if (!coordinator || !queue || !pending || !git?.current()) return

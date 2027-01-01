@@ -438,7 +438,7 @@ import { detachPinnedTerminals, movedTerminal, movePaneGroups, moveTerminalTabs,
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHome } from './terminal-home'
 import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork'
-import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
+import { inspectMessageRewind, rewindTaskCwd, type RewindTarget } from './rewind-preflight'
 import {
   createRewindWorkflow,
   rewindMessageVersion,
@@ -3758,14 +3758,7 @@ function DesktopWorkspace() {
   const taskProjectPath = selectedTask
     ? projects.find(project => project.id === selectedTask.project_id)?.path
     : undefined
-  const gitCwd =
-    selectedTask?.workspace?.kind === 'worktree'
-      ? selectedTask.workspace.adoptedBy
-        ? null
-        : selectedTask.workspace.path
-      : selectedTask?.workspace?.kind === 'newWorktree'
-        ? null
-        : (taskProjectPath ?? null)
+  const gitCwd = selectedTask ? rewindTaskCwd(selectedTask, taskProjectPath) : null
   // Review state belongs to the task's current checkout. Pending Git receipts
   // still use the daemon and path so a branch change cannot hide recovery.
   const localReview = selectedTask && gitCwd && taskPanel
@@ -3979,10 +3972,10 @@ function DesktopWorkspace() {
     !error
   )
     for (const preview of steerPreviews) transcriptMessageIds.add(preview.id)
-  const attentionVisit = navigationVersion.current
+  const transcriptVisit = navigationVersion.current
   const localAttention = bindAttention(live$, () =>
     !!connectedClient?.connected && connectedClientRef.current === connectedClient &&
-    navigationVersion.current === attentionVisit && selectedTaskRef.current?.id === selectedTaskId &&
+    navigationVersion.current === transcriptVisit && selectedTaskRef.current?.id === selectedTaskId &&
     live$.taskId === selectedTaskId && live$.runtimeId === live.runtimeId,
   )
   const userInput =
@@ -10659,13 +10652,28 @@ function DesktopWorkspace() {
             }}
             onSubmitRewind={() => void submitRewind(transcriptTask.id)}
             onRestoreRewind={() => {
+              const current = () => {
+                const live = selectedTaskRef.current
+                if (!live || navigationVersion.current !== transcriptVisit || selectedTerminalRef.current ||
+                    connectedClientRef.current !== connectedClient || !sameGitTaskPrivacy(transcriptTask, live) ||
+                    live.project_id !== transcriptTask.project_id || live.archived_at !== transcriptTask.archived_at)
+                  return false
+                const root = localCatalog.current.taskState?.projects.find(row => row.id === live.project_id)?.path
+                return rewindTaskCwd(live, root) === gitCwd
+              }
+              if (!current()) return
               void (async () => {
                 try {
                   if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== transcriptTask.id || rewindRunning.current.has(transcriptTask.id))
                     throw new Error('Wait for the rewind to finish before restoring the edit.')
                   const saved = await rewindFlow.restore(transcriptTask.id, rewindPending, (pending) =>
-                    restoreRewindDraft(drafts$, transcriptTask, pending),
+                    restoreRewindDraft(drafts$, transcriptTask, {
+                      projectPath: taskProjectPath,
+                      cwd: gitCwd,
+                      incognito: !!selectedTask?.incognito,
+                    }, pending),
                   )
+                  if (!current()) return
                   setForkNotices((current) => ({
                     ...current,
                     [transcriptTask.id]: rewindDraftNotice(saved),
@@ -10675,6 +10683,7 @@ function DesktopWorkspace() {
                     sequence: (current?.sequence ?? 0) + 1,
                   }))
                 } catch (cause) {
+                  if (!current()) return
                   setWorkspaceError(
                     cause instanceof Error ? cause.message : 'Could not restore the edit.',
                   )

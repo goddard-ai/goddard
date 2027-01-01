@@ -252,7 +252,7 @@ export async function checkResponseFork(
     })
     equal(enabled.type, 'ack')
     try {
-      const checkRecovered = await checkProviderRewind(observer, source, cwd, peer, () =>
+      const checkRecovered = await checkProviderRewind(observer, source, project.path, cwd, peer, () =>
         verify(observer),
       )
       async function verifyHistories(reader: WakuClient) {
@@ -293,6 +293,7 @@ async function waitForForkSignal(peer: string) {
 async function checkProviderRewind(
   client: WakuClient,
   source: AgentSession,
+  projectPath: string,
   cwd: string,
   peer: string,
   verifyUnchanged: () => Promise<void>,
@@ -395,8 +396,17 @@ async function checkProviderRewind(
   const drafts = createComposerDraftStore(client)
   try {
     await drafts.load()
+    const moved = { ...task, workspace: { kind: 'local' as const } }
+    await rejects(
+      resumed.restore(task.id, pending, (record) =>
+        restoreRewindDraft(drafts, moved, { projectPath, cwd: projectPath, incognito: false }, record),
+      ),
+      /checkout changed/,
+    )
+    deepEqual(resumed.pending(task.id), pending)
+    equal(drafts.drafts[task.id], undefined)
     const restored = await resumed.restore(task.id, pending, (record) =>
-      restoreRewindDraft(drafts, task, record),
+      restoreRewindDraft(drafts, task, { projectPath, cwd, incognito: false }, record),
     )
     equal(restored, true)
     await rejects(execute(), /already pending/)
