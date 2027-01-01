@@ -1,0 +1,1 @@
+- The One preview keeps the changed-files tree’s keyboard cursor and scroll position when switching away from an open Review tab and back.

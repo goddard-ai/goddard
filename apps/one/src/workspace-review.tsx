@@ -7,7 +7,7 @@ import { ReviewLinks } from './git-review-links'
 import { loadReviewPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useContext, useCallback, useEffect, useMemo, useState } from 'react'
-import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
+import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory, ReviewTreeVisit } from './review-navigation'
 import type { ReviewScrollAnchor } from './review-scroll'
 import { ReviewFiles } from './review-files'
 import {
@@ -24,6 +24,7 @@ import styles from './workspace-review.style'
 export function WorkspaceReview({
   tree,
   navigation,
+  treeVisit,
   treeScope,
   privateTask,
   local,
@@ -41,6 +42,7 @@ export function WorkspaceReview({
 }: {
   tree: WorkspaceTreeState
   navigation: ReviewNavigation
+  treeVisit?: ReviewTreeVisit
   treeScope: string | null
   privateTask: boolean
   local: boolean
@@ -242,6 +244,8 @@ export function WorkspaceReview({
         <ReviewLinks key={JSON.stringify(source)} client={client} cwd={cwd} local={local}>
           <ReviewFiles
             treeState={tree}
+            treeVisit={treeVisit}
+            source={source}
             files={current.files}
             onTruncated={
               current.truncated

@@ -5,6 +5,7 @@ import { commandIcons } from './command-icons'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
 import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
+import type { ReviewTreeVisit } from './review-navigation'
 import type { TaskReviews } from './git-reviewed-patch'
 import type { GitFileTarget } from './git-file-content'
 import { panelTabKey, pinnedBossTab, type PanelTab, type SavedReviewSource } from './panel-tabs'
@@ -46,6 +47,7 @@ export const SurfaceActions = createContext<{
   coversChrome: boolean
   toggleSize?: () => void
   commitReviews: TaskReviews | null
+  reviewTreeVisit: ReviewTreeVisit
   editorScope?: FileEditorScope
   active: string | undefined
   rememberSource: (id: string, source: SavedReviewSource) => void

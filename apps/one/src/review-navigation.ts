@@ -15,6 +15,22 @@ function sourceKey(source: WorkspaceReviewSource): string {
   return JSON.stringify(['lastTurn', turn.session_id, turn.turn_id, turn.turn_count])
 }
 
+// The keyboard cursor can be on a folder or on a file the user has not
+// opened. Keep it separate from the file and line selected in the diff.
+export type ReviewTreePosition = { cursor: string; offset: number; filter: string }
+export function createReviewTreeVisit() {
+  let saved: { source: string; position: ReviewTreePosition } | null = null
+  return {
+    read(source: WorkspaceReviewSource) {
+      return saved?.source === sourceKey(source) ? saved.position : null
+    },
+    remember(source: WorkspaceReviewSource, position: ReviewTreePosition | null) {
+      saved = position && { source: sourceKey(source), position }
+    },
+  }
+}
+export type ReviewTreeVisit = ReturnType<typeof createReviewTreeVisit>
+
 /** Keep review navigation in memory; task paths are never written to local storage. */
 export function createReviewNavigation() {
   let source: StableSource = 'uncommitted'

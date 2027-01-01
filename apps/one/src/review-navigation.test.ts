@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test'
-import { createReviewNavigation, reviewNavigation } from './review-navigation'
-import { initialReviewSelection, reviewSelectionIndex } from './review-tree'
+import { createReviewNavigation, createReviewTreeVisit, reviewNavigation } from './review-navigation'
+import {
+  initialReviewSelection,
+  restoreReviewCursor,
+  reviewCursorIndex,
+  reviewSelectionIndex,
+  reviewTreeRows,
+  reviewTreeScroll,
+} from './review-tree'
 
 const files = ['a.ts', 'b.ts', 'a.ts'].map((label) => ({ label, patch: '' }))
 
@@ -81,4 +88,38 @@ test('review tree and filter state do not cross owner or privacy boundaries', ()
     expect(other.filter()).toBe('')
     expect(other.tree('uncommitted')).toBeNull()
   }
+})
+
+test('a review tab restores the folder cursor independently of the open diff', () => {
+  const visit = createReviewTreeVisit()
+  const rows = reviewTreeRows(
+    ['README.md', 'src/main.ts', 'src/view.ts'].map(label => ({ label, patch: '' })),
+    new Set(['src']),
+    '',
+  )
+  const folder = rows.find(row => row.kind === 'directory')!
+  const position = { cursor: folder.key, offset: 30, filter: '' }
+  visit.remember('staged', position)
+  const restored = restoreReviewCursor(rows, visit.read('staged'), '')
+  expect(reviewCursorIndex(rows, restored!.cursor, 0)).toBe(1)
+  expect(reviewTreeScroll(restored!.offset)(90, 120)).toBe(30)
+  expect(restoreReviewCursor(rows, visit.read('staged'), '', 'src/view.ts')).toBeNull()
+  expect(restoreReviewCursor(rows, visit.read('staged'), 'view')).toBeNull()
+  expect(restoreReviewCursor(rows.slice(2), visit.read('staged'), '')).toBeNull()
+  expect(visit.read('unstaged')).toBeNull()
+  expect(createReviewTreeVisit().read('staged')).toBeNull()
+  visit.remember('staged', null)
+  expect(visit.read('staged')).toBeNull()
+})
+
+test('the review cursor follows a duplicate file by occurrence and stays with its turn', () => {
+  const visit = createReviewTreeVisit()
+  const turn = { lastTurn: { session_id: 'task', turn_id: 'first', turn_count: 1 } }
+  const rows = reviewTreeRows(files, new Set(), '')
+  const key = rows.find(row => row.kind === 'file' && row.index === 2)!.key
+  visit.remember(turn, { cursor: key, offset: 0, filter: '' })
+  const moved = reviewTreeRows([{ label: '0.ts', patch: '' }, ...files], new Set(), '')
+  const restored = restoreReviewCursor(moved, visit.read(turn), '')
+  expect(moved[reviewCursorIndex(moved, restored!.cursor, 0)]).toMatchObject({ index: 3 })
+  expect(visit.read({ lastTurn: { ...turn.lastTurn, turn_id: 'next' } })).toBeNull()
 })

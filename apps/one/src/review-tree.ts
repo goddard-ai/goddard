@@ -1,5 +1,5 @@
 import type { ReviewFile } from './workspace-review-data'
-import type { ReviewSelection } from './review-navigation'
+import type { ReviewSelection, ReviewTreePosition } from './review-navigation'
 
 export type ReviewTreeRow =
   | { kind: 'directory'; key: string; path: string; name: string; depth: number; expanded: boolean }
@@ -20,6 +20,16 @@ export function initialReviewSelection(
 ): ReviewSelection {
   if (path != null) return { label: selectReviewFile(files, path), index: 0 }
   return saved ?? { label: selectReviewFile(files, null), index: 0 }
+}
+
+export function restoreReviewCursor(
+  rows: readonly ReviewTreeRow[],
+  saved: ReviewTreePosition | null | undefined,
+  filter: string,
+  path?: string | null,
+) {
+  if (!saved || path || filter !== saved.filter) return null
+  return rows.some(row => row.key === saved.cursor) ? saved : null
 }
 
 // Wait for both native layout callbacks before restoring. The first scroll

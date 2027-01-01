@@ -13,6 +13,7 @@ import {
   useContext,
   useSyncExternalStore,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,10 +31,11 @@ import {
   reviewTreeKey,
   reviewRowAlignment,
   reviewTreeScroll,
+  restoreReviewCursor,
   type ReviewTreeRow,
 } from './review-tree'
-import type { ReviewFile } from './workspace-review-data'
-import type { ReviewSelection, ReviewTreeMemory } from './review-navigation'
+import type { ReviewFile, WorkspaceReviewSource } from './workspace-review-data'
+import type { ReviewSelection, ReviewTreeMemory, ReviewTreeVisit } from './review-navigation'
 import { anchorFileIndex, type ReviewScrollAnchor } from './review-scroll'
 import styles from './review-files.style'
 
@@ -41,6 +43,8 @@ const ReviewTreeButton = createButton(() => styles.row)
 
 export function ReviewFiles({
   treeState,
+  treeVisit,
+  source,
   files,
   initialPath,
   initialSelection,
@@ -58,6 +62,8 @@ export function ReviewFiles({
   onTruncated,
 }: {
   treeState?: WorkspaceTreeState
+  treeVisit?: ReviewTreeVisit
+  source?: WorkspaceReviewSource
   files: readonly ReviewFile[]
   initialPath?: string | null
   initialSelection?: ReviewSelection | null
@@ -101,9 +107,14 @@ export function ReviewFiles({
   )
   const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState(() => initialReviewFilter(files, initialPath, initialFilter))
+  const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
+  const [restored] = useState(() =>
+    restoreReviewCursor(rows, source && treeVisit?.read(source), filter, initialPath),
+  )
+  const startOffset = restored?.offset ?? initialTreeOffset
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0, content: 0 })
-  const [restoreScroll] = useState(() => reviewTreeScroll(initialTreeOffset ?? 0))
+  const [restoreScroll] = useState(() => reviewTreeScroll(startOffset ?? 0))
   function restoreTree() {
     if (!list.current) return
     const y = restoreScroll(viewport.current.height, viewport.current.content)
@@ -113,13 +124,18 @@ export function ReviewFiles({
     list.current.scrollTo({ y, animated: false })
   }
   const rowHeight = commit ? 26 : 30
-  const clicking = useRef(false)
+  const movingFocus = useRef(false)
   const tree = useRef<HTMLDivElement>(null)
   const hasWorkspaceFiles = !commit && files.length > 0
   useEffect(() => {
-    if (hasWorkspaceFiles) focusReviewTree(tree.current)
-  }, [hasWorkspaceFiles])
-  const [cursor, setCursor] = useState<string | null>(null)
+    if (!hasWorkspaceFiles) return
+    // The initial focus handoff may arrive after the list restores its offset.
+    // A later keyboard entry should still reveal the cursor.
+    movingFocus.current = !!restored
+    focusReviewTree(tree.current)
+    movingFocus.current = false
+  }, [hasWorkspaceFiles, restored])
+  const [cursor, setCursor] = useState<string | null>(restored?.cursor ?? null)
   const [focused, setFocused] = useState(false)
   useEffect(() => {
     const previous = previousDirectories.current
@@ -139,7 +155,6 @@ export function ReviewFiles({
     const file = files[selectedIndex]
     if (file) onSelectionChange?.({ label: file.label, index: selectedIndex })
   }, [files, selectedIndex, onSelectionChange])
-  const rows = useMemo(() => reviewTreeRows(files, expanded, filter), [files, expanded, filter])
   function toggle(path: string) {
     const next = new Set(expandedRef.current)
     if (!next.delete(path)) next.add(path)
@@ -153,13 +168,20 @@ export function ReviewFiles({
   )
   const current = rows[cursorIndex]
   const [initialTreeIndex] = useState(() =>
-    initialTreeOffset === undefined && current?.kind === 'file' && current.index === selectedIndex
+    startOffset === undefined && current?.kind === 'file' && current.index === selectedIndex
       ? cursorIndex
       : undefined,
   )
   useEffect(() => {
     setCursor(current?.key ?? null)
   }, [current?.key])
+  useLayoutEffect(() => {
+    if (!treeVisit || !source) return
+    const key = current?.key
+    return () => {
+      treeVisit.remember(source, key ? { cursor: key, filter, offset: viewport.current.y } : null)
+    }
+  }, [treeVisit, source, current?.key, filter])
   function focusRow(index: number) {
     const row = rows[index]
     if (!row) return
@@ -265,7 +287,7 @@ export function ReviewFiles({
           onFocus={(event) => {
             if (event.target !== event.currentTarget) return
             setFocused(true)
-            if (!clicking.current) focusRow(cursorIndex)
+            if (!movingFocus.current) focusRow(cursorIndex)
           }}
           onBlur={() => setFocused(false)}
           onKeyDown={(event) => {
@@ -283,7 +305,7 @@ export function ReviewFiles({
               restoreTree()
             }}
             onContentLayout={
-              onTreeScroll
+              onTreeScroll || treeVisit
                 ? (size) => {
                     viewport.current.content = size.height
                     restoreTree()
@@ -317,9 +339,9 @@ export function ReviewFiles({
                   }}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => {
-                    clicking.current = true
+                    movingFocus.current = true
                     tree.current?.focus()
-                    clicking.current = false
+                    movingFocus.current = false
                     setCursor(row.key)
                     activate(row)
                   }}

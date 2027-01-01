@@ -301,6 +301,7 @@ import {
   type TranscriptSelection,
 } from './transcript-annotation'
 import { GitPanel } from './git-panel'
+import { createReviewTreeVisit } from './review-navigation'
 import { pruneTaskReviews, registerCommitReviews, taskCommitReviews, type TaskReviews } from './git-reviewed-patch'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
@@ -7639,6 +7640,10 @@ function DesktopWorkspace() {
   const reviewRevision = reviewCheckout && paletteTaskCheckout(
     panelTask as AgentSession, remoteSelected ? paletteRemoteTarget?.projectPath ?? null : taskProjectPath ?? null,
   )
+  const reviewTabOpen = pageTabs.some(tab => tab.kind === 'review')
+  const reviewTreeVisit = useMemo(createReviewTreeVisit, [
+    panelScope, panelClient, reviewCheckout, reviewRevision, reviewTabOpen,
+  ])
   const reviews = useMemo(() => {
     if (!reviewCheckout || !reviewRevision || !panelClient || !panelTask) return null
     return taskCommitReviews(savedReviews.get(panelScope), panelScope, reviewRevision,
@@ -9968,6 +9973,7 @@ function DesktopWorkspace() {
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
         commitReviews: reviews,
+        reviewTreeVisit,
         togglePanel: toggleTaskPanel,
         maximized: panelExpanded,
         coversChrome: panelExpanded && !sidebarVisible,

@@ -1152,6 +1152,7 @@ function ReadyGitPanel({
           key={JSON.stringify([treeOwner, surfaceId, cwd, privateFiles, reviewOpen.request?.id])}
           tree={workspaceTreeState(treeOwner, surfaceId, cwd)}
           navigation={reviewNavigation(treeOwner, surfaceId, cwd, privateFiles)}
+          treeVisit={reviewTab ? surfaces?.reviewTreeVisit : undefined}
           treeScope={treeScope}
           privateTask={privateFiles}
           local={daemon === 'local'}
