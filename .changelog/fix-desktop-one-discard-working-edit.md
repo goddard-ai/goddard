@@ -1,0 +1,1 @@
+- In One, Discard stops if a staged file gains a working edit or the terminal changes repositories during the final review.

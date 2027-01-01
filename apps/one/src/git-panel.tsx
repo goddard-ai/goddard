@@ -1009,8 +1009,10 @@ function ReadyGitPanel({
     setDiscardTarget(null)
     try {
       if (verifyRoot) await checkTerminalRoot()
-      await discardGitFile(client, cwd, base, target, () =>
-        target.connection === discardConnection.current && mutationCurrent(),
+      await discardGitFile(
+        client, cwd, base, target,
+        () => target.connection === discardConnection.current && mutationCurrent(),
+        verifyRoot,
       )
       onWorkspaceChanged()
     } catch (cause) {

@@ -890,6 +890,7 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   git(root, 'add', '--', 'file1.txt')
   const parent = { ...context, cwd: root }
   const stagedParent = await loadCommitReview(parent)
+  const parentDiscard = await prepareDiscard(client, root, stagedParent.reviewed, 'file1.txt')
   const originalRoot = await inspectGitRoot(client, cwd)
   if (!originalRoot || await realpath(originalRoot) !== await realpath(root))
     throw new Error('The terminal did not start in the parent checkout.')
@@ -909,6 +910,27 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
       git(root, 'diff', '--cached', '--name-only').trim() !== 'file1.txt' ||
       git(root, 'show', ':file1.txt') !== 'keep sibling\n')
     throw new Error('The stale terminal commit changed parent history, staging or recovery state.')
+  await rejects(discardGitFile(client, root, null, parentDiscard, current,
+    async () => (await inspectGitRoot(client, cwd)) === originalRoot), /file or checkout changed/)
+
+  // Delay delivery of the confirmed staged patch until another editor has
+  // saved a working copy. The patch itself is still byte-for-byte identical.
+  let editing = false
+  const editingClient = {
+    async request(...args: Parameters<WakuClient['request']>) {
+      const result = await client.request(...args)
+      if (editing && result.type === 'workspace' && result.result.type === 'reviewDiff')
+        await writeFile(sibling, 'late working edit\n')
+      return result
+    },
+  } as WakuClient
+  const stagedDiscard = await prepareDiscard(editingClient, root, stagedParent.reviewed, 'file1.txt')
+  editing = true
+  await rejects(discardGitFile(editingClient, root, null, stagedDiscard, current), /file or checkout changed/)
+  if (git(root, 'show', ':file1.txt') !== 'keep sibling\n' ||
+      await readFile(sibling, 'utf8') !== 'late working edit\n')
+    throw new Error('Discard lost the staged or newly edited copy.')
+  console.log('Stale discard preserved the staged version and the later working edit.')
   console.log('Nested terminal root change preserved the parent commit and staged edit.')
   console.log(`Nested project preview, stage, unstage, discard, commit and history passed over ${local ? 'local' : 'SSH'}.`)
 }

@@ -50,6 +50,7 @@ test('discard rechecks the checkout and identifies staged new files as deletions
     'inspectGitPanel',
     'inspectGitPanel',
     'fileDiff',
+    'inspectGitPanel',
     'discardFile',
   ])
 })
@@ -116,7 +117,7 @@ test('discard describes tracked and untracked paths and never retries a lost rep
       () => true,
     ),
   ).rejects.toThrow('Check the file before trying again')
-  expect(calls).toEqual(['fileDiff', 'inspectGitPanel', 'fileDiff', 'discardFile'])
+  expect(calls).toEqual(['fileDiff', 'inspectGitPanel', 'fileDiff', 'inspectGitPanel', 'discardFile'])
 })
 
 test('same line counts cannot authorize discarding a changed index or worktree patch', async () => {
@@ -157,5 +158,45 @@ test('same line counts cannot authorize discarding a changed index or worktree p
     if (scenario === 'unchanged') await run
     else await expect(run).rejects.toThrow()
     expect(discarded).toBe(scenario === 'unchanged' ? 1 : 0)
+  }
+})
+
+test('discard stops if a staged file gains a working edit or changes checkout during patch reads', async () => {
+  const file = { path: 'one', status: 'M', additions: 1, deletions: 1, untracked: false }
+  const snapshot = {
+    branch: 'feature', head: 'first', staged: [file], unstaged: [],
+  } as unknown as GitPanelSnapshot
+  for (const change of ['working', 'head', 'root', 'disconnect', 'unrelated']) {
+    let current = snapshot
+    let active = true
+    let sameRoot = true
+    let confirming = false
+    let discarded = 0
+    const client = {
+      async request({ operation }: any) {
+        if (operation.type === 'inspectGitPanel')
+          return { type: 'workspace', result: { type: 'gitPanel', snapshot: current } }
+        if (operation.type === 'fileDiff') {
+          if (confirming) {
+            if (change === 'working') current = { ...snapshot, unstaged: [file] }
+            if (change === 'unrelated') current = { ...snapshot, unstaged: [{ ...file, path: 'two' }] }
+            if (change === 'head') current = { ...snapshot, head: 'second' }
+            if (change === 'root') sameRoot = false
+          }
+          return diff(true)
+        }
+        if (operation.type === 'discardFile') discarded++
+        return { type: 'workspace', result: { type: 'ack' } }
+      },
+    } as unknown as WakuClient
+    const target = await prepareDiscard(client, '/repo', snapshot, file.path)
+    confirming = true
+    const result = discardGitFile(client, '/repo', null, target, () => active, async () => {
+      if (change === 'disconnect') active = false
+      return sameRoot
+    })
+    if (change === 'unrelated') await result
+    else await expect(result).rejects.toThrow('changed')
+    expect(discarded).toBe(change === 'unrelated' ? 1 : 0)
   }
 })
