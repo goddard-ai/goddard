@@ -23,6 +23,8 @@ import {
   type DiffFile,
 } from './git-diff-stack'
 import {
+  anchorFileIndex,
+  relocateReviewLine,
   restoreReviewContext,
   reviewAnchor,
   reviewLanding,
@@ -110,17 +112,28 @@ export function WorkspaceDiff({
     source: readonly ReviewFile[]
     completeContext: boolean
     files: DiffFile[]
+    jump: number
+    anchor?: ReviewScrollAnchor | null
+    anchorIndex: number
   } | null>(null)
   const [selectedFile, setSelectedFile] = useState<{
     source: readonly ReviewFile[]
     completeContext: boolean
     index: number
+    jump: number
+    anchor?: ReviewScrollAnchor | null
     prepared: NonNullable<Awaited<ReturnType<typeof preparePagedDiffFile>>>
   } | null>(null)
   useEffect(() => {
     let active = true
-    void prepareDiffFiles(files, completeContext, () => active).then((parsed) => {
-      if (active && parsed) setResult({ source: files, completeContext, files: parsed })
+    void prepareDiffFiles(files, completeContext, () => active).then(async (parsed) => {
+      if (!active || !parsed) return
+      const anchorIndex = initialAnchor ? anchorFileIndex(parsed, initialAnchor) : -1
+      const file = parsed[anchorIndex]
+      const anchor = file?.truncated ? initialAnchor : await relocateReviewLine(file, initialAnchor, () => active)
+      if (active) setResult({
+        source: files, completeContext, files: parsed, jump, anchor, anchorIndex,
+      })
     })
     return () => {
       active = false
@@ -129,35 +142,43 @@ export function WorkspaceDiff({
   useEffect(() => {
     if (result?.source === files && result.files.some((file) => file.truncated)) onTruncated?.()
   }, [files, result, onTruncated])
+  // The visible file may differ from the tree selection after manual scrolling.
+  // An explicit jump clears the saved anchor and takes priority over pending work.
+  const target = result && result.jump === jump && result.anchorIndex >= 0
+    ? result.anchorIndex : selected
   useEffect(() => {
-    if (result?.source !== files || !result.files[selected]?.truncated) return
+    if (result?.source !== files || result.completeContext !== completeContext ||
+        !result.files[target]?.truncated) return
     let active = true
-    void preparePagedDiffFile(files[selected]!, completeContext, () => active).then((prepared) => {
-      if (active && prepared)
-        setSelectedFile({ source: files, completeContext, index: selected, prepared })
+    void preparePagedDiffFile(files[target]!, completeContext, () => active).then(async prepared => {
+      if (!active || !prepared) return
+      const anchor = await relocateReviewLine(prepared.file, initialAnchor, () => active)
+      if (active) setSelectedFile({
+        source: files, completeContext, index: target, prepared, jump, anchor,
+      })
     })
     return () => {
       active = false
     }
-  }, [files, completeContext, result, selected])
+  }, [files, completeContext, result, target])
   if (!result || result.source !== files || result.completeContext !== completeContext)
     return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
-  if (result.files[selected]?.truncated) {
+  if (result.files[target]?.truncated) {
     if (
       !selectedFile ||
       selectedFile.source !== files ||
       selectedFile.completeContext !== completeContext ||
-      selectedFile.index !== selected
+      selectedFile.index !== target
     )
       return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
     return (
       <PagedWorkspaceRows
-        key={`file:${selected}:${jump}`}
+        key={`file:${target}:${jump}`}
         onTruncated={onTruncated}
         prepared={selectedFile.prepared}
         files={files}
-        fileIndex={selected}
-        initialAnchor={initialAnchor}
+        fileIndex={target}
+        initialAnchor={selectedFile.jump === jump ? selectedFile.anchor : null}
         onAnchorChange={onAnchorChange}
       />
     )
@@ -169,7 +190,7 @@ export function WorkspaceDiff({
       initial={result.files}
       selected={selected}
       jump={jump}
-      initialAnchor={initialAnchor}
+      initialAnchor={result.jump === jump ? result.anchor : null}
       onAnchorChange={onAnchorChange}
     />
   )

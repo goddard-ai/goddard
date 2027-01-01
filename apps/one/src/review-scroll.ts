@@ -55,21 +55,41 @@ export function pageStartAnchor(
   return null
 }
 
+function sameLine(candidate: DiffLine | undefined, line: NonNullable<ReviewScrollAnchor['line']>) {
+  return candidate?.kind === line.kind && candidate.oldLine === line.oldLine &&
+    candidate.newLine === line.newLine && candidate.text === line.text
+}
+
+// An earlier hunk can shift the patch index without changing the file line.
+// Resolve this once during async preparation, never by scanning from render.
+export async function relocateReviewLine(
+  file: DiffFile | undefined,
+  anchor: ReviewScrollAnchor | null | undefined,
+  active: () => boolean,
+) {
+  const line = anchor?.line
+  const index = anchor?.lineIndex
+  if (!file || !anchor || file.label !== anchor.label || !line ||
+      index === undefined || !Number.isSafeInteger(index) || index < 0 ||
+      (line.oldLine === null && line.newLine === null) || sameLine(file.lines[index], line))
+    return anchor
+
+  let found = -1
+  for (let i = 0; i < file.lines.length; i++) {
+    if (i && i % 2048 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0))
+    if (!active()) return null
+    if (!sameLine(file.lines[i], line)) continue
+    if (found !== -1) return anchor
+    found = i
+  }
+  return found < 0 ? anchor : { ...anchor, lineIndex: found }
+}
+
 /** Resolve only an unambiguous unchanged line; otherwise return the file header. */
 export function anchorRowIndex(file: DiffFile, anchor: ReviewScrollAnchor): number | null {
-  if (!anchor.line) return null
-  const line = anchor.line
   const found = anchor.lineIndex
-  if (found === undefined || !Number.isSafeInteger(found) || found < 0) return null
-  const candidate = file.lines[found]
-  if (
-    !candidate ||
-    candidate.kind !== line.kind ||
-    candidate.text !== line.text ||
-    candidate.oldLine !== line.oldLine ||
-    candidate.newLine !== line.newLine
-  )
-    return null
+  if (!anchor.line || found === undefined || !Number.isSafeInteger(found) || found < 0 ||
+      !sameLine(file.lines[found], anchor.line)) return null
   let low = 0
   let high = file.rows.length - 1
   while (low <= high) {

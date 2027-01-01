@@ -1,5 +1,14 @@
 import { expect, test } from 'bun:test'
-import { initialReviewPage, restoreReviewContext, anchorFileIndex, anchorRowIndex, pageStartAnchor, reviewAnchor, reviewLanding } from './review-scroll'
+import {
+  initialReviewPage,
+  restoreReviewContext,
+  anchorFileIndex,
+  anchorRowIndex,
+  pageStartAnchor,
+  relocateReviewLine,
+  reviewAnchor,
+  reviewLanding,
+} from './review-scroll'
 import {
   expandDiffFile,
   diffFilePage,
@@ -191,4 +200,62 @@ test('restoration ignores gap markers, stale text, other pages and exhausted sta
     },
   ]
   expect(restoreReviewContext(full, { ...anchor, index: 0 })).toBe(full)
+})
+
+test('a refreshed hunk keeps its measured line after another change above it', async () => {
+  const patch = '@@ -20 +20 @@\n-old\n+new\n'
+  const earlier = '@@ -2 +2 @@\n-before\n+new\n'
+  const file = async (patch: string) =>
+    (await prepareDiffFiles([{ label: 'a', patch }], true, () => true))![0]!
+  const original = await file(patch)
+  const saved = reviewAnchor(original, diffStack([original]).items[2]!, -8)
+  const refreshed = await file(earlier + patch)
+  const moved = await relocateReviewLine(refreshed, saved, () => true)
+  expect(saved.lineIndex).toBe(2)
+  expect(moved?.lineIndex).toBe(5)
+  expect(reviewLanding([refreshed], [0], 0, moved)).toEqual({ index: 4, viewOffset: -8 })
+  const returned = await relocateReviewLine(original, moved, () => true)
+  expect(returned).toEqual(saved)
+  for (const stale of [
+    earlier,
+    earlier + patch.replace('+new', '+changed'),
+    earlier + patch + patch,
+  ]) {
+    const changed = await file(stale)
+    const missing = await relocateReviewLine(changed, saved, () => true)
+    expect(reviewLanding([changed], [0], 0, missing)).toEqual({ index: 0, viewOffset: 0 })
+  }
+})
+
+test('a shifted expanded context line reopens with the same offset', async () => {
+  const patch = '@@ -50,31 +50,31 @@\n' + ' same\n'.repeat(30) + '-old\n+new\n'
+  const prepare = (patch: string) => prepareDiffFiles([{ label: 'a', patch }], true, () => true)
+  const original = (await prepare(patch))!
+  const expanded = expandDiffFile(original, 0, original[0]!.rows[0]!.key, 'all')
+  const saved = reviewAnchor(expanded[0]!, diffStack(expanded).items[10]!, -3)
+  const refreshed = (await prepare('@@ -1 +1 @@\n-before\n+after\n' + patch))!
+  const moved = await relocateReviewLine(refreshed[0], saved, () => true)
+  const restored = restoreReviewContext(refreshed, moved)
+  const stack = diffStack(restored)
+  const landing = reviewLanding(restored, stack.headers, 0, moved)
+  expect(landing.viewOffset).toBe(-3)
+  expect(stack.items[landing.index!]?.row).toMatchObject({ kind: 'line', line: saved.line })
+})
+
+test('a shifted line can cross a page boundary and obsolete searches stop', async () => {
+  const patch = '@@ -1 +1 @@\n-before\n+after\n@@ -2,0 +2,50000 @@\n' + '+same\n'.repeat(REVIEW_LINE_LIMIT)
+  const prepared = (await preparePagedDiffFile({ label: 'a', patch }, true, () => true))!
+  const lineIndex = REVIEW_LINE_LIMIT + 1
+  const saved = {
+    index: 0, label: 'a', lineIndex: lineIndex - 3, line: prepared.file.lines[lineIndex]!, viewOffset: -2,
+  }
+  let active = true
+  const pending = relocateReviewLine(prepared.file, saved, () => active)
+  active = false
+  expect(await pending).toBeNull()
+  const moved = await relocateReviewLine(prepared.file, saved, () => true)
+  const position = initialReviewPage([prepared.file], 0, prepared.file, moved)
+  expect(position.page).toBe(1)
+  const page = diffFilePage(prepared, position.page)
+  expect(reviewLanding([page], [0], 0, position.anchor, 0)).toEqual({ index: 1, viewOffset: -2 })
 })

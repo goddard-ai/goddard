@@ -1,0 +1,1 @@
+- The One preview keeps your place in Review when a separate change above the current line shifts its position in the diff.
