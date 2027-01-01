@@ -1,0 +1,1 @@
+- The One preview shows localized Git and right panel tooltips with your configured shortcuts and hides the Git toggle in Boss chat.

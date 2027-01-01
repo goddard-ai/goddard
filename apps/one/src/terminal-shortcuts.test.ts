@@ -212,6 +212,7 @@ test('unbound and conflicting Enter bindings cannot activate the destructive clo
 test('workspace and WebKit panel toggles recognize physical Option letters and ignore repeats', () => {
   const bindings = terminalShortcuts()
   expect(workspaceShortcutHint(bindings, 'right')).toBe('⌘⌥B')
+  expect(workspaceShortcutHint(bindings, 'git')).toBe('⌘⌥G')
   expect(workspaceShortcutHint(bindings, 'sidebar')).toBe('⌘B')
   const { match } = terminalShortcutMatcher(bindings)
   for (const terminal of [false, true]) {
@@ -223,6 +224,13 @@ test('workspace and WebKit panel toggles recognize physical Option letters and i
     expect(match({ ...right, repeat: true }, terminal)).toBe('prefix')
     expect(match({ ...right, isComposing: true }, terminal)).toBeNull()
   }
+})
+
+test('Git panel hints follow replacement chords and disappear for unbound controls', () => {
+  const command_id = 'app.toggle_git_panel'
+  const custom = profile({ command_id, operation: 'replace', sequence: [['cmd', 'u'], ['cmd', 'g']] })
+  expect(workspaceShortcutHint(custom, 'git')).toBe('⌘U ⌘G')
+  expect(workspaceShortcutHint(profile({ command_id, operation: 'unbind' }), 'git')).toBeUndefined()
 })
 
 test('workspace and WebKit use the same saved panel keys, hints and conflict rules', () => {

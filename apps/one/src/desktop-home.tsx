@@ -415,7 +415,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, panelShortcutAvailable, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
-import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, GitPanelToggle, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
+import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, GitPanelToggleEnabled, GitPanelToggle, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
@@ -7370,6 +7370,14 @@ function DesktopWorkspace() {
   const taskPanelAvailable = !selectedTerminalId && !githubPageOpen && !projectFile &&
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
+  // Boss chat owns its managed tabs. Employee tasks and standalone
+  // terminals still have their own checkouts and Git controls.
+  const gitToggleEnabled = !bossPanels && panelShortcutAvailable(
+    'git', desktopPreferences.gitPanel, taskPanelAvailable || terminalGitAvailable, pageTabs.length,
+  )
+  const rightToggleEnabled = panelShortcutAvailable(
+    'right', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length,
+  )
   const panelTask = remoteSelected ? remoteRow?.task : selectedTask
   const planningTask = !selectedTerminalId && panelTask?.boss_managed && panelTask.archived_at == null &&
     panelTask.planning?.finalizedAt == null && panelTask.planning?.planFile &&
@@ -7824,8 +7832,7 @@ function DesktopWorkspace() {
       if (action === 'sync-branch') return openSync()
       return routeSaveShortcut(openSync, { plan: planVisible, terminal: !!terminalId, report: pushNotice })
     }
-    if (panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable || (action === 'git' && terminalGitAvailable), pageTabs.length))
-      toggleTaskPanel(action)
+    if (action === 'git' ? gitToggleEnabled : rightToggleEnabled) toggleTaskPanel(action)
   }
 
   function toggleTaskPanel(next: TaskPanel) {
@@ -8103,11 +8110,9 @@ function DesktopWorkspace() {
     setCommandPaletteOpen(open => !open)
   }, !!commandPaletteOpen)
   useDesktopMenuCommand('sidebar', menuAvailable && !commandPaletteOpen, () => workspaceShortcut('sidebar'))
-  useDesktopMenuCommand('rightPanel', viewAvailable &&
-    panelShortcutAvailable('right', desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length),
+  useDesktopMenuCommand('rightPanel', viewAvailable && rightToggleEnabled,
     () => workspaceShortcut('right'))
-  useDesktopMenuCommand('gitPanel', viewAvailable &&
-    panelShortcutAvailable('git', desktopPreferences.gitPanel, taskPanelAvailable || terminalGitAvailable, pageTabs.length),
+  useDesktopMenuCommand('gitPanel', viewAvailable && gitToggleEnabled,
     () => workspaceShortcut('git'))
   useDesktopMenuCommand('focusComposer', menuAvailable && !commandPaletteOpen &&
     !selectedTerminalId && !githubPageOpen && !!(remoteSelected || selectedTask), focusComposerCommand)
@@ -9223,6 +9228,7 @@ function DesktopWorkspace() {
     <FileWireframes.Provider value={fileWireframes}>
       <FriendMessageProvider client={desktopPreferences.friendsEnabled ? connectedClient : null} report={pushNotice}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
+    <GitPanelToggleEnabled.Provider value={gitToggleEnabled}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
         browserVisible,
@@ -12398,6 +12404,7 @@ function DesktopWorkspace() {
       <DraftsNavigation.Provider value={null}>{renderRushPage()}</DraftsNavigation.Provider>
       </DesktopSidePanelLayout.Provider>
     </main>
+    </GitPanelToggleEnabled.Provider>
     </GitPanelEnabled.Provider>
       </FriendMessageProvider>
     </FileWireframes.Provider>

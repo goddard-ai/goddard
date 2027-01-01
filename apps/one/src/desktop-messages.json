@@ -6284,6 +6284,11 @@
     "ja": "ターミナル",
     "zh-CN": "终端"
   },
+  "right_panel.toggle": {
+    "en": "Toggle right panel",
+    "ja": "右パネルの表示を切り替える",
+    "zh-CN": "显示或隐藏右侧面板"
+  },
   "right_panel.goals": {
     "en": "Tasks",
     "ja": "タスク",
@@ -7083,6 +7088,11 @@
     "en": "%{count} more lines · open Review to read the whole change",
     "ja": "残り %{count} 行 · レビューを開くと変更全体を読めます",
     "zh-CN": "还有 %{count} 行 · 打开审阅查看完整更改"
+  },
+  "git_panel.toggle": {
+    "en": "Toggle Git panel",
+    "ja": "Git パネルの表示を切り替える",
+    "zh-CN": "显示或隐藏 Git 面板"
   },
   "git_panel.sync_changes": {
     "en": "Sync changes",

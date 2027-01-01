@@ -2,11 +2,12 @@ import type { WakuClient } from '@waku/client'
 import type { LandingCatalog } from './landing-receipt'
 import type { LandingOwner, LandingResolution } from './auto-resolve-landing'
 import { Tooltip } from 'one/ui'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import styles from './git-panel-toggle.style'
 import type { PickerConflict } from './palette-sync'
 import type { TaskPanel } from './task-panel'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
-import { createContext, useContext } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 
 export const LandingTasks = createContext<(client: WakuClient) => LandingCatalog | undefined>(() => undefined)
 export const CommitReminder = createContext<((owner: LandingOwner) => void) | undefined>(undefined)
@@ -21,6 +22,37 @@ export const PrepareSyncDraft = createContext<(
 ) => Promise<void>>(async () => { throw new Error('Could not open the checkout draft.') })
 
 export const GitPanelEnabled = createContext(false)
+export const GitPanelToggleEnabled = createContext(false)
+
+function PanelToggle({ action, open, toggle, children }: {
+  action: 'git' | 'right'
+  open: boolean
+  toggle: () => void
+  children: ReactNode
+}) {
+  const locale = useContext(DesktopLanguage)
+  const label = desktopText(locale, action === 'git' ? 'git_panel.toggle' : 'right_panel.toggle')
+  const hint = useWorkspaceShortcutHint(action)
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        className={styles.toggle}
+        aria-label={label}
+        aria-expanded={open}
+        onMouseDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation()
+          toggle()
+        }}
+      >
+        {children}
+      </Tooltip.Trigger>
+      <Tooltip.Popup side="bottom" className={styles.tip}>
+        {label}{hint && ' ' + hint}
+      </Tooltip.Popup>
+    </Tooltip.Root>
+  )
+}
 
 export function TaskPanelToggles({
   panel,
@@ -29,44 +61,33 @@ export function TaskPanelToggles({
   panel: TaskPanel | null
   toggle: (panel: TaskPanel) => void
 }) {
-  const hint = useWorkspaceShortcutHint('right')
   return (
     <>
       <GitPanelToggle open={panel === 'git'} toggle={() => toggle('git')} />
-      <Tooltip.Root>
-        <Tooltip.Trigger
-          className={styles.toggle}
-          aria-label="Toggle right panel"
-          aria-expanded={panel === 'right'}
-          onClick={() => toggle('right')}
+      <PanelToggle action="right" open={panel === 'right'} toggle={() => toggle('right')}>
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
         >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="3" y="3" width="18" height="18" rx="2" />
-            <path d="M15 3v18" />
-          </svg>
-        </Tooltip.Trigger>
-        <Tooltip.Popup side="bottom" className={styles.tip}>
-          Toggle right panel{hint && ' ' + hint}
-        </Tooltip.Popup>
-      </Tooltip.Root>
+          <rect x="3" y="3" width="18" height="18" rx="2" />
+          <path d="M15 3v18" />
+        </svg>
+      </PanelToggle>
     </>
   )
 }
 
 export function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
-  if (!useContext(GitPanelEnabled)) return null
+  if (!useContext(GitPanelToggleEnabled)) return null
   return (
-    <button type="button" aria-label="Git" aria-expanded={open} onClick={toggle}>
+    <PanelToggle action="git" open={open} toggle={toggle}>
       <svg
         width="14"
         height="14"
@@ -83,6 +104,6 @@ export function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => 
         <circle cx="6" cy="18" r="3" />
         <path d="M18 9a9 9 0 0 1-9 9" />
       </svg>
-    </button>
+    </PanelToggle>
   )
 }
