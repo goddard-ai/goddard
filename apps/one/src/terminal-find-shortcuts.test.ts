@@ -148,6 +148,42 @@ test('terminal shortcuts retain the task switcher when a server becomes availabl
   expect(grid.match(server, false)).toBeNull()
 })
 
+test('a terminal chord survives unrelated command changes without changing its action', () => {
+  const bindings = terminalGridBindings(profile(
+    { command_id: 'app.new_project', operation: 'replace', sequence: [['cmd', 'y'], ['p'], ['n']] },
+    { command_id: 'app.open_localhost', operation: 'replace', sequence: [['cmd', 'y'], ['s']] },
+  ))
+  const scope = { inbox: false, projects: false, issue: false }
+  const withoutServer = availableBindings(bindings, scope)
+  const withServer = availableBindings(bindings, { ...scope, server: true })
+  const start = { ...find, key: 'y' }
+  for (const [docked, floating] of [[false, false], [true, false], [true, true]] as const) {
+    const grid = terminalGridMatcher(withoutServer)
+    const press = (key: string) => grid.match({ ...plain, key }, false, docked, floating)
+    expect(grid.match(start, false, docked, floating)).toBe('prefix')
+    grid.updateBindings(withServer)
+    expect(press('p')).toBe('prefix')
+    expect(grid.match({ ...plain, key: 'n', repeat: true }, false, docked, floating)).toBe('prefix')
+    grid.updateBindings(withoutServer)
+    expect(press('n')).toBe('newProject')
+
+    expect(grid.match(start, false, docked, floating)).toBe('prefix')
+    grid.updateBindings(withServer)
+    expect(grid.match({ ...plain, key: 'p' }, true, docked, floating)).toBeNull()
+    grid.updateBindings(withoutServer)
+
+    expect(grid.match(start, false, docked, floating)).toBe('prefix')
+    grid.updateBindings(withServer)
+    expect(press('s')).toBeNull()
+    expect(grid.match(start, false, docked, floating)).toBe('prefix')
+    expect(press('s')).toBe('openServer')
+    expect(grid.match(start, false, docked, floating)).toBe('prefix')
+    grid.updateBindings(withoutServer)
+    grid.updateBindings(withServer)
+    expect(press('s')).toBeNull()
+  }
+})
+
 test('only a docked terminal can return focus to a visible composer', () => {
   const key = { ...find, key: 'l' }
   const grid = terminalGridMatcher(terminalGridBindings())

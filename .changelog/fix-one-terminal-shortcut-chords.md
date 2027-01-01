@@ -1,0 +1,1 @@
+- Preserve custom multi-key shortcuts in the One terminal when unrelated commands become available.

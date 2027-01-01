@@ -145,8 +145,14 @@ export function terminalGridMatcher(bindings: GridBinding[]) {
     // must not discard an overlay waiting for its modifier release.
     updateBindings(next: GridBinding[]) {
       if (bindings.length === next.length && bindings.every((row, i) => row === next[i])) return
+      const updated = gridScopes(next)
+      for (const kind of ['standalone', 'dock', 'side'] as const) {
+        sequence.rebind(scopes[kind].idle, updated[kind].idle)
+        sequence.rebind(scopes[kind].searching, updated[kind].searching)
+      }
+      sequence.rebind(scopes.modal, updated.modal)
       bindings = next
-      scopes = gridScopes(next)
+      scopes = updated
     },
     switching: () => switching || cyclingAccess || !!picker,
     releasePicker(event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'altKey'>): TerminalPicker | null {
