@@ -4,11 +4,9 @@ import {
   checkMacOSMinimum,
   checkPreviewLibraries,
   previewBundleId,
-  previewDriver,
   previewExecutables,
-  previewPlugins,
+  previewNativeModules,
   previewSignatureRequirement,
-  previewSwiftLibrary,
 } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
@@ -143,12 +141,7 @@ async function verifyPreview(archive: string) {
   ])
   if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== previewBundleId + '.computer-use')
     throw new Error('The Computer Use helper must use the preview app identity.')
-  const executables = [
-    ...previewExecutables(app),
-    previewDriver,
-    previewSwiftLibrary,
-    ...previewPlugins,
-  ]
+  const executables = [...previewExecutables(app), ...previewNativeModules(app)]
   const sandbox = join(app, 'Contents/Resources/shuru')
   for (const executable of executables) {
     const path = join(app, 'Contents', executable)

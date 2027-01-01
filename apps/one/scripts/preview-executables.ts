@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { accessSync, constants, existsSync, lstatSync } from 'node:fs'
-import { dirname, join, normalize } from 'node:path'
+import { accessSync, constants, existsSync, lstatSync, realpathSync } from 'node:fs'
+import { basename, dirname, join, normalize } from 'node:path'
 
 const helper = 'Helpers/One Computer Use.app/Contents'
 export const previewSwiftLibrary = 'Frameworks/OneSwiftPackages.dylib'
@@ -33,31 +33,53 @@ export function previewSignatureRequirement(program: string, distribution = fals
   return identifier ? `identifier "${identifier}"` : undefined
 }
 
-function checkEntryPoint(contents: string, name: string) {
-  const executable = execFileSync(
-    '/usr/bin/plutil',
-    ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', join(contents, 'Info.plist')],
-    { encoding: 'utf8' },
-  ).trimEnd()
-  if (executable !== name)
-    throw new Error(`Expected CFBundleExecutable to be ${name} in ${contents}`)
+// Resolve the staging parent once so macOS aliases such as /var are fine,
+// but a linked directory inside the app cannot supply a build-machine file.
+function bundleContents(app: string) {
+  return join(realpathSync(dirname(app)), basename(app), 'Contents')
+}
+
+function bundledFile(contents: string, relative: string, runnable = false) {
+  const path = join(contents, relative)
+  const file = lstatSync(path)
+  if (!file.isFile() || realpathSync(path) !== path)
+    throw new Error('Expected a self-contained file at ' + relative)
+  if (runnable && !(file.mode & 0o100)) throw new Error('Expected a runnable file at ' + relative)
+  accessSync(path, runnable ? constants.R_OK | constants.X_OK : constants.R_OK)
+  return path
+}
+
+function checkEntryPoint(contents: string, directory: string, name: string, identifier?: string) {
+  const plist = bundledFile(contents, join(directory, 'Info.plist'))
+  const metadata = JSON.parse(
+    execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8' }),
+  )
+  if (metadata.CFBundleExecutable !== name)
+    throw new Error(`Expected CFBundleExecutable to be ${name} in ${plist}`)
+  if (identifier && metadata.CFBundleIdentifier !== identifier)
+    throw new Error(`Expected CFBundleIdentifier to be ${identifier} in ${plist}`)
+}
+
+// NSBundle loads the entry named by each plug-in's plist. Verify that it
+// selects the same file that the architecture and signature checks inspect.
+export function previewNativeModules(app: string) {
+  const contents = bundleContents(app)
+  const modules = [previewDriver, previewSwiftLibrary, ...previewPlugins]
+  for (const file of modules) bundledFile(contents, file)
+  for (const plugin of previewPlugins)
+    checkEntryPoint(contents, dirname(dirname(plugin)), basename(plugin), pluginIdentifiers[plugin])
+  return modules
 }
 
 // A valid signature and architecture alone do not make a relocated binary runnable.
 export function previewExecutables(app: string) {
-  const contents = join(app, 'Contents')
-  checkEntryPoint(contents, 'One')
-  checkEntryPoint(join(contents, helper), 'One Computer Use')
+  const contents = bundleContents(app)
+  checkEntryPoint(contents, '', 'One')
+  checkEntryPoint(contents, helper, 'One Computer Use')
   const programs = Object.keys(previewIdentifiers)
   const sandbox = 'Resources/shuru'
   if (existsSync(join(contents, sandbox))) programs.push(sandbox)
-  for (const program of programs) {
-    const path = join(contents, program)
-    const file = lstatSync(path)
-    if (!file.isFile() || !(file.mode & 0o100))
-      throw new Error(`Expected a runnable file at ${program}`)
-    accessSync(path, constants.X_OK)
-  }
+  for (const program of programs) bundledFile(contents, program, true)
   return programs
 }
 

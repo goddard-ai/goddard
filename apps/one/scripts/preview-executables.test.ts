@@ -1,12 +1,22 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { expect, test } from 'bun:test'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  renameSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   checkMacOSMinimum,
   checkPreviewLibraries,
   previewExecutables,
+  previewNativeModules,
   previewSignatureRequirement,
 } from './preview-executables'
 
@@ -53,6 +63,60 @@ test.skipIf(process.platform !== 'darwin')(
       expect(() => previewExecutables(app)).toThrow('CFBundleExecutable to be One in')
     } finally {
       rmSync(app, { recursive: true, force: true })
+    }
+  },
+)
+
+test.skipIf(process.platform !== 'darwin')(
+  'relocated libraries and plug-ins must load the inspected files from inside the preview',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'Moved Preview '))
+    const app = join(root, 'Goddard.app')
+    const contents = join(app, 'Contents')
+    const modules = [
+      'Helpers/One Computer Use.app/Contents/Frameworks/libcua_driver_sdk.dylib',
+      'Frameworks/OneSwiftPackages.dylib',
+    ]
+    function plugin(name: string, entry = name, id = name.toLowerCase()) {
+      const directory = join(contents, 'PlugIns', name + '.bundle', 'Contents')
+      writeFileSync(
+        join(directory, 'Info.plist'),
+        `<plist version="1.0"><dict>
+        <key>CFBundleExecutable</key><string>${entry}</string>
+        <key>CFBundleIdentifier</key><string>ai.goddard.desktop.${id}</string>
+      </dict></plist>`,
+      )
+    }
+    try {
+      const names = ['ComposerTextView', 'Trackpad', 'VoiceConsent']
+      for (const name of names) modules.push(`PlugIns/${name}.bundle/Contents/MacOS/${name}`)
+      for (const file of modules) {
+        mkdirSync(dirname(join(contents, file)), { recursive: true })
+        writeFileSync(join(contents, file), '')
+      }
+      for (const name of names) plugin(name)
+      expect(previewNativeModules(app)).toEqual(modules)
+      plugin('Trackpad', 'Other')
+      expect(() => previewNativeModules(app)).toThrow('CFBundleExecutable')
+      plugin('Trackpad', 'Trackpad', 'voiceconsent')
+      expect(() => previewNativeModules(app)).toThrow('CFBundleIdentifier')
+      plugin('Trackpad')
+      for (const relative of [
+        ...modules,
+        'Frameworks',
+        'PlugIns',
+        'PlugIns/Trackpad.bundle/Contents/Info.plist',
+      ]) {
+        const path = join(contents, relative)
+        const external = join(root, 'external')
+        renameSync(path, external)
+        symlinkSync(external, path)
+        expect(() => previewNativeModules(app)).toThrow('self-contained')
+        rmSync(path)
+        renameSync(external, path)
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
     }
   },
 )
