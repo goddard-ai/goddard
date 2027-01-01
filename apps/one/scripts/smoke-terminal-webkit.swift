@@ -326,6 +326,25 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     window.pressGrid('ArrowUp', 'ArrowUp');
                     window.pressGrid('Home', 'Home');
                     window.terminalWrite(btoa('\\x1b[?1l'));
+                    // WebKit can mark the boundary key before compositionstart
+                    // or after compositionend. Leave the IME's default action intact.
+                    if (window.pressGrid('Enter', 'Enter', {isComposing:true}))
+                        return 'Terminal intercepted IME confirmation before compositionstart.';
+                    field.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true, data:''}));
+                    if (window.pressGrid('ArrowDown', 'ArrowDown', {isComposing:true}) ||
+                        window.pressGrid('f', 'KeyF', {metaKey:true}) ||
+                        window.pressGrid('Enter', 'Enter', {shiftKey:true}))
+                        return 'Terminal captured a key during composition.';
+                    field.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:'東京'}));
+                    if (window.pressGrid('Escape', 'Escape', {isComposing:true}) ||
+                        window.pressGrid('Enter', 'Enter', {keyCode:229}))
+                        return 'Terminal intercepted the IME boundary key.';
+                    field.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+                    if (window.pressGrid('Escape', 'Escape', {altKey:true}))
+                        return 'Terminal captured IME cancellation.';
+                    field.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true, data:''}));
+                    window.pressGrid('c', 'KeyC', {ctrlKey:true});
+                    window.pressGrid('Enter', 'Enter');
                     paste('plain\\ntext');
                     window.terminalWrite(btoa('\\x1b[?2004h'));
                     paste('α\\nβ\\x1b[201~');
@@ -506,7 +525,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     let expectedInput = [
         "\u{1b}b", "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
         "\u{1b}[Z", "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
-        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H",
+        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "東京", "\u{3}", "\r",
     ]
     guard smoke.pastes == ["plain\ntext", "α\nβ\u{1b}[201~"] else {
         FileHandle.standardError.write(Data("Expected two raw clipboard events separate from terminal keys.\n".utf8))
@@ -540,5 +559,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed live appearance changes, keyboard input, mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed live appearance changes, keyboard input, IME commit and cancellation, mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }

@@ -1,0 +1,1 @@
+- Confirming or cancelling text with an input method in the One desktop terminal no longer sends extra keystrokes to the shell or triggers shortcuts.

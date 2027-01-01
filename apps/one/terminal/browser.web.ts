@@ -147,10 +147,19 @@ document.addEventListener('paste', (event) => {
   event.stopImmediatePropagation()
   send({ type: 'paste', data: text })
 }, true)
-document.addEventListener('compositionend', clearOutputSelection, true)
+let composing = false
+document.addEventListener('compositionstart', () => {
+  composing = true
+  shortcuts.reset()
+}, true)
+document.addEventListener('compositionend', () => {
+  composing = false
+  clearOutputSelection()
+}, true)
 document.addEventListener('beforeinput', clearOutputSelection, true)
 document.addEventListener('focusin', () => send({ type: 'focus', focused: true }))
 document.addEventListener('focusout', () => {
+  composing = false
   shortcuts.reset()
   send({ type: 'focus', focused: false })
 })
@@ -165,6 +174,13 @@ document.addEventListener('keyup', (event) => {
 document.addEventListener(
   'keydown',
   (event) => {
+    // WebKit can report IME boundary keys outside compositionstart/end.
+    // Keep both desktop shortcuts and WTerm's key encoder out of the way,
+    // leaving default text input and the final composition event intact.
+    if (composing || event.isComposing || event.keyCode === 229) {
+      event.stopImmediatePropagation()
+      return
+    }
     if (shortcuts.switching()) {
       const action = shortcuts.match(event, !!findQuery, dockedTerminal, floatingTerminal)
       event.preventDefault()
@@ -172,7 +188,7 @@ document.addEventListener(
       if (action && action !== 'prefix') send({ type: 'shortcut', shortcut: action })
       return
     }
-    if (event.isTrusted && !event.isComposing && !event.ctrlKey && !event.metaKey &&
+    if (event.isTrusted && !event.ctrlKey && !event.metaKey &&
         !event.altKey && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -187,14 +203,14 @@ document.addEventListener(
       return
     }
     if (taskOwned && event.key === 'Escape' && event.altKey && !event.metaKey &&
-        !event.ctrlKey && !event.shiftKey && !event.isComposing) {
+        !event.ctrlKey && !event.shiftKey) {
       event.preventDefault()
       event.stopImmediatePropagation()
       if (!event.repeat) send({ type: 'shortcut', shortcut: 'stop-task' })
       return
     }
     const bareEscape = event.key === 'Escape' && !event.metaKey && !event.ctrlKey &&
-      !event.altKey && !event.shiftKey && !event.repeat && !event.isComposing
+      !event.altKey && !event.shiftKey && !event.repeat
     if (action === 'dismiss-docked' || (!action && dockedTerminal && !floatingTerminal && bareEscape)) {
       const result = escape.press(Date.now())
       if (result === 'hide') {
@@ -234,11 +250,10 @@ document.addEventListener(
     }
     if (
       !event.metaKey &&
-      !event.isComposing &&
       !['Alt', 'Control', 'Shift', 'CapsLock', 'Meta'].includes(event.key)
     )
       clearOutputSelection()
-    if (!event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
+    if (!event.metaKey || event.ctrlKey || event.altKey) return
     const key = event.key.toLowerCase()
     if (!event.shiftKey && key === 'i') {
       event.preventDefault()
