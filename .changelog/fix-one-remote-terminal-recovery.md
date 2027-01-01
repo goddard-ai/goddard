@@ -1,0 +1,1 @@
+- The One preview preserves remote terminal tabs and their selection while waiting for a connection to restore saved shells.

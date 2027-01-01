@@ -310,6 +310,7 @@ export function syncTerminalTabs(
   scope: string,
   rows: TerminalTab[],
   selected: string | null,
+  restoring = false,
 ) {
   const remaining = new Map(rows.map((row) => [row.id, row]))
   const previous = state.tabs.filter((tab) => tab.scope === scope && tab.kind === 'terminal')
@@ -328,6 +329,9 @@ export function syncTerminalTabs(
           item.members.some((id) => id === tab.id || tab.members?.includes(id)),
       )
     if (!row) {
+      // Saved tabs have only an ID until their remote transport resolves.
+      // A tab that already had live members can still be closed during recovery.
+      if (restoring && !tab.members) continue
       if (state.selected[scope] === tab.id)
         selectedGroup = rows.find((item) => item.members.includes(tab.id))?.id
       result = closePanelTab(result, tab)

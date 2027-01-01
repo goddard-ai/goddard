@@ -240,3 +240,42 @@ test('a maximized split saves its surviving shell and never restores a departed 
   expect(restored.selected).toBe(shell)
   expect(restored.maximized).toBe(panelTabKey(restored.tabs[0]))
 })
+
+test('remote tabs retain order, selection and maximization while the transport is unresolved', () => {
+  const remote = { ...owner, local: false, storageScope: 'host', scope: 'remote:t' }
+  const strip = tabs.filter(tab => tab.scope === scope).map(tab => ({ ...tab, scope: remote.scope }))
+  const raw = encodePanelLayout(remote, strip, shell, undefined, shell)
+  const saved = read(raw, undefined, remote)!
+  const initial = restorePanelTabs({ tabs: [], selected: {} }, remote.scope, saved)
+  const waiting = syncTerminalTabs(initial, remote.scope, [], null, true)
+  expect(waiting).toBe(initial)
+  expect(saved.maximized).toBe(shell)
+  expect(encodePanelLayout(remote, waiting.tabs, waiting.selected[remote.scope], saved.mode, saved.maximized)).toBe(raw)
+
+  const recovered = syncTerminalTabs(waiting, remote.scope, [
+    { id: shell, label: 'restored', members: [shell, 'child'] },
+  ], null)
+  expect(recovered.tabs.map(tab => tab.kind)).toEqual(['files', 'terminal', 'review'])
+  expect(recovered.tabs[1].members).toEqual([shell, 'child'])
+  expect(recovered.selected[remote.scope]).toBe(shell)
+  expect(panelTabKey(recovered.tabs[1])).toBe(saved.maximized)
+  const missing = syncTerminalTabs(waiting, remote.scope, [], null)
+  expect(missing.tabs.map(tab => tab.kind)).toEqual(['files', 'review'])
+  expect(missing.selected[remote.scope]).not.toBe(shell)
+})
+
+test('live tabs remain usable and closable during late remote restoration', () => {
+  const saved = read(encodePanelLayout(owner, tabs, shell, undefined))!
+  const initial = restorePanelTabs({ tabs: [], selected: {} }, scope, saved)
+  const live = { id: 'new', label: 'live', members: ['new'] }
+  const opened = syncTerminalTabs(initial, scope, [live], live.id, true)
+  expect(opened.selected[scope]).toBe(live.id)
+  expect(opened.tabs[1].id).toBe(shell)
+  const closed = syncTerminalTabs(opened, scope, [], null, true)
+  expect(closed.tabs).toEqual(initial.tabs)
+  const merged = syncTerminalTabs(opened, scope, [
+    live, { id: shell, members: [shell], label: 'saved' },
+  ], null)
+  expect(merged.selected[scope]).toBe(live.id)
+  expect(merged.tabs.map(tab => tab.id)).toEqual([...initial.tabs.map(tab => tab.id), live.id])
+})

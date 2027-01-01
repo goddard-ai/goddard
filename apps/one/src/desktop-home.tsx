@@ -7740,17 +7740,19 @@ function DesktopWorkspace() {
   }, [layoutOwner, loadedPanel, terminalStorage, pageTabs, selectedTab?.id, mode, maximized, terminalDragRevision])
 
   const remoteTabId = remoteSelected && activeTab?.kind === 'terminal' ? activeTab.id : null
-  const syncRemoteTabs = useCallback((rows: TerminalTab[], selected: string | null, reveal = false) => {
+  const syncRemoteTabs = useCallback((
+    rows: TerminalTab[], selected: string | null, reveal: boolean, restoring: boolean,
+  ) => {
     const requested = (reveal || terminalRequest.current === pageScope) && !!selected
     const dockable = selected && rows.some(row => row.members.includes(selected))
     // Removing an oversized group must not activate the neighboring terminal over it.
-    const removed = remoteTabId && !rows.some(row => row.members.includes(remoteTabId))
+    const removed = !restoring && remoteTabId && !rows.some(row => row.members.includes(remoteTabId))
     if (requested || (removed && selected && !dockable)) {
       const next = dockable ? undefined : null
       setPanelModes(current => current[pageScope] === next ? current : {...current, [pageScope]: next})
     }
     if (requested) terminalRequest.current = null
-    setPanelTabs(current => syncTerminalTabs(current, pageScope, rows, requested ? selected : null))
+    setPanelTabs(current => syncTerminalTabs(current, pageScope, rows, requested ? selected : null, restoring))
   }, [pageScope, remoteTabId])
   useEffect(() => {
     if (remoteSelected || !sideTerminalScopes.has(pageScope) || !selectedTaskId || !gitCwd) return
