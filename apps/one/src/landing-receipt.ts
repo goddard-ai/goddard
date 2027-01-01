@@ -1,4 +1,4 @@
-import type { DesktopLocale } from './desktop-language'
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import { gitRoot } from './git-file-content'
 import type {
@@ -271,7 +271,7 @@ export function landingReceipts(owner: Owner, storage: Storage | null, locale: D
         if (progress) {
           const message = landingMessage(
             id,
-            'Landing result expired or daemon restarted; inspect the worktree before retrying.',
+            desktopText(locale, 'git_panel.land_result_unknown'),
           )
           await persist(client, message, current)
           if (current()) onProgress?.(message)

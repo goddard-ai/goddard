@@ -8,11 +8,14 @@ export type LandingView = {
   job: LandingJob | null;
   phase: 'known' | 'submitting' | 'canceling' | 'unavailable';
   error: string | null;
+  /** The checkout was refreshed, but its prior landing outcome is unknown. */
+  expired?: boolean;
 };
 const EMPTY: LandingView = { job: null, phase: 'known', error: null };
 type OnLanded = (id: string, landed: Extract<LandOutcome, { landed: unknown }>['landed']) => void;
 type Context = {
   receipt?: { id: string; notify: OnLanded };
+  retired?: Set<string>;
   task: string;
   cwd: string;
   view: LandingView;
@@ -36,6 +39,7 @@ export function observedLanding(client: WakuClient, task: string, cwd: string): 
 
 /** One connection-level projection, shared by task surfaces across navigation. */
 export class LandingStore {
+  private connection = 0;
   private contexts = new Map<string, Context>();
   private snapshots = new Map<string, LandingQueueSnapshot>();
   private refreshing = new Map<string, Promise<void>>();
@@ -46,6 +50,7 @@ export class LandingStore {
       if ((this.snapshots.get(queue)?.revision ?? -1) < revision) void this.refresh(queue);
     });
     client.subscribeConnectionState((state) => {
+      this.connection++;
       if (state === 'connected') {
         this.snapshots.clear();
         for (const context of this.contexts.values()) void this.discover(context);
@@ -97,6 +102,7 @@ export class LandingStore {
         receipt.notify(job.id, job.result.outcome.landed);
       }
     }
+    context.retired = undefined;
     context.id = job.id;
     this.publish(context, { job, phase: 'known', error: null });
     if (job.state === 'canceled') this.settle(context, new LandingCanceledError());
@@ -131,30 +137,48 @@ export class LandingStore {
     this.publish(context, { ...context.view, phase: 'unavailable', error: error.message });
     this.settle(context, error);
   }
-  private apply(snapshot: LandingQueueSnapshot) {
+  private apply(snapshot: LandingQueueSnapshot, expired?: Context) {
     const previous = this.snapshots.get(snapshot.queueId);
-    if (previous?.epoch === snapshot.epoch && previous.revision > snapshot.revision) return;
+    if (previous?.epoch === snapshot.epoch && previous.revision > snapshot.revision) return false;
     this.snapshots.set(snapshot.queueId, snapshot);
     for (const context of this.contexts.values()) {
       const own = context.id ? snapshot.jobs.find(job => job.id === context.id) : undefined;
       const awaiting = context.pending || context.receipt;
-      if (awaiting && context.id && !own) continue;
+      if (context.id && !own && (awaiting || (context.view.phase === 'unavailable' && context !== expired))) continue;
+      const recovering = context === expired && !own;
+      if (recovering) {
+        // Retained history is not evidence of the missing job's outcome.
+        // Continue observing new IDs, including jobs finished between polls.
+        context.retired = new Set(snapshot.jobs
+          .filter(job => job.state === 'finished' || job.state === 'canceled')
+          .map(job => job.id));
+      }
       const latest = snapshot.jobs
-        .filter(job => job.taskId === context.task || job.cwd === context.cwd)
+        .filter(job => job.taskId === context.task || job.cwd === context.cwd ||
+          (recovering && job.cwd === context.view.job?.cwd))
+        .filter(job => !context.retired?.has(job.id))
         .sort((a, b) => b.sequence - a.sequence)[0];
       const job = awaiting || own?.state === 'queued' || own?.state === 'running' ? own : latest ?? own;
       if (job) this.accept(context, job);
+      else if (recovering) {
+        context.id = undefined;
+        this.publish(context, { ...EMPTY, expired: true });
+      }
     }
+    return true;
   }
   private async refresh(queue: string): Promise<void> {
     if (this.refreshing.has(queue)) { this.dirty.add(queue); return this.refreshing.get(queue); }
+    const connection = this.connection;
     const request = (async () => {
       do {
         this.dirty.delete(queue);
         const result = await this.request({ type: 'landingSnapshot', queue_id: queue });
+        if (this.connection !== connection) return;
         if (result.type === 'landingQueue') this.apply(result.snapshot);
       } while (this.dirty.has(queue));
     })().catch((cause: unknown) => {
+      if (this.connection !== connection) return;
       for (const context of this.contexts.values()) {
         if (context.view.job?.queueId === queue) this.unavailable(context, asError(cause));
       }
@@ -162,26 +186,45 @@ export class LandingStore {
     this.refreshing.set(queue, request);
     return request;
   }
-  private async discover(context: Context) {
+  private async discover(context: Context, inspectCheckout = false) {
     if (!this.client.landingQueueAvailable || !this.client.connected) return;
     const id = context.id;
+    const view = context.view;
+    const connection = this.connection;
+    const current = () => connection === this.connection && context.id === id && this.client.connected;
     try {
       if (id) {
         const result = await this.request({ type: 'landingJob', id });
-        if (context.id !== id) return;
-        if (result.type !== 'landingJob' || !result.job) {
+        if (!current()) return;
+        if (result.type !== 'landingJob' || (result.job !== null && result.job.id !== id))
+          throw new Error('Unexpected landing job response');
+        if (result.job === null) {
+          if (context.view !== view) return;
           context.receipt = undefined;
-          this.unavailable(context, new Error('Landing result expired or daemon restarted; inspect the worktree before retrying'));
+          if (!inspectCheckout || view.phase !== 'unavailable' || context.pending) {
+            this.unavailable(context, new Error('Landing result expired or daemon restarted; inspect the worktree before retrying'));
+            return;
+          }
+          // A missing ID is terminal for the original receipt. Only an explicit
+          // refresh may release the checkout, after checking its live queue.
+          const response = await this.request({ type: 'landingQueue', cwd: context.cwd });
+          if (!current() || context.view !== view || context.pending) return;
+          if (response.type !== 'landingQueue') throw new Error('Unexpected landing queue response');
+          this.apply(response.snapshot, context);
           return;
         }
-        if (context.receipt && result.job.id === id && result.job.result) this.accept(context, result.job);
+        if ((context.receipt || view.phase === 'unavailable') && result.job.result)
+          this.accept(context, result.job);
         await this.refresh(result.job.queueId);
       } else {
         const result = await this.request({ type: 'landingQueue', cwd: context.cwd });
-        if (result.type === 'landingQueue') this.apply(result.snapshot);
+        if (!current() || result.type !== 'landingQueue') return;
+        if (!this.apply(result.snapshot)) return;
+        if (inspectCheckout && context.view === view && view.phase === 'unavailable' && !context.pending)
+          this.publish(context, EMPTY);
       }
     } catch (cause) {
-      if (context.id === id) this.unavailable(context, asError(cause));
+      if (current() && context.view === view) this.unavailable(context, asError(cause));
     }
   }
   land(task: string, cwd: string, base: string | null, strategy: LandingJob['strategy'] = 'rebase', onLanded?: OnLanded, beforeStart?: (id: string) => void): Promise<LandOutcome> {
@@ -221,7 +264,9 @@ export class LandingStore {
       await this.refresh(job.queueId);
     } catch (cause) { this.unavailable(context, asError(cause)); }
   }
-  retryStatus(task: string, cwd: string): void { void this.discover(this.context(task, cwd)); }
+  retryStatus(task: string, cwd: string, options?: { inspectCheckout: boolean }): Promise<void> {
+    return this.discover(this.context(task, cwd), options?.inspectCheckout);
+  }
 }
 function asError(cause: unknown): Error { return cause instanceof Error ? cause : new Error(String(cause)); }
 

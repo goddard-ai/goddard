@@ -10,6 +10,8 @@ class Daemon {
   sequence = 0;
   starts = 0;
   reuseFirst = false;
+  queueReply?: ReturnType<typeof deferred<void>>;
+  queueError = false;
   startReply?: ReturnType<typeof deferred<void>>;
   snapshot: LandingQueueSnapshot = { epoch: 'epoch', queueId: 'queue', revision: 0, jobs: [] };
   changed?: (queue: string, revision: number) => void;
@@ -33,7 +35,13 @@ class Daemon {
         result = { type: 'landingJob', job };
         break;
       }
-      case 'landingQueue': case 'landingSnapshot': result = { type: 'landingQueue', snapshot: { ...structuredClone(this.snapshot), jobs: this.snapshot.jobs.map(job => ({ ...job, result: null })) } }; break;
+      case 'landingQueue': case 'landingSnapshot':
+        result = { type: 'landingQueue', snapshot: { ...structuredClone(this.snapshot), jobs: this.snapshot.jobs.map(job => ({ ...job, result: null })) } };
+        if (operation.type === 'landingQueue') {
+          if (this.queueError) throw new Error('queue offline');
+          if (this.queueReply) await this.queueReply.promise;
+        }
+        break;
       case 'landingJob': result = { type: 'landingJob', job: this.snapshot.jobs.find(job => job.id === operation.id) ?? null }; break;
       case 'cancelQueuedLanding': {
         const outcome = await this.cancelReply!.promise;
@@ -119,6 +127,112 @@ describe('landing projection', () => {
     expect(store.get('task', '/repo').phase).toBe('unavailable');
     expect(receipts).toEqual([]);
     expect(daemon.starts).toBe(1);
+  });
+
+  test('refresh after confirmed expiry unlocks the checkout without retrying the operation', async () => {
+    const { daemon, store } = setup();
+    const receipts: string[] = [];
+    const started = store.land('task', '/repo', 'dev', 'rebase', id => receipts.push(id)).catch(error => error);
+    await flush();
+    daemon.connected = false;
+    daemon.connection?.('disconnected');
+    await started;
+    daemon.snapshot = { ...daemon.snapshot, epoch: 'restarted', revision: 0, jobs: [] };
+    daemon.connected = true;
+    daemon.connection?.('connected');
+    await flush();
+    expect(store.get('task', '/repo').phase).toBe('unavailable');
+    await store.retryStatus('task', '/repo', { inspectCheckout: true });
+    await flush();
+    expect(store.get('task', '/repo')).toMatchObject({ phase: 'known', job: null, expired: true });
+    expect(daemon.starts).toBe(1);
+    const fresh = store.land('task', '/repo', 'dev');
+    await flush();
+    expect(daemon.starts).toBe(2);
+    expect(store.get('task', '/repo').expired).toBeFalsy();
+    daemon.update('finished', { type: 'land', outcome: { landed: { base: 'dev', commits: [], ahead: 1 } } });
+    await fresh;
+    expect(receipts).toEqual([]);
+  });
+
+  test('expired job recovery must observe the checkout before allowing a fresh landing', async () => {
+    const { daemon, store } = setup();
+    const receipts: string[] = [];
+    const first = store.land('task', '/repo', 'dev', 'rebase', id => receipts.push(id)).catch(error => error);
+    await flush();
+    const original = daemon.snapshot.jobs[0]!;
+    daemon.snapshot = { ...daemon.snapshot, revision: 1, jobs: [] };
+    await store.retryStatus('task', '/repo');
+    expect(await first).toBeInstanceOf(Error);
+    daemon.queueError = true;
+    await store.retryStatus('task', '/repo', { inspectCheckout: true });
+    expect(store.get('task', '/repo')).toMatchObject({ phase: 'unavailable', error: 'queue offline' });
+    daemon.queueError = false;
+    daemon.snapshot.jobs = [
+      { ...original, id: 'active', sequence: 4, state: 'running' },
+      { ...original, id: 'another', sequence: 5, taskId: 'elsewhere', cwd: '/other' },
+    ];
+    await store.retryStatus('task', '/repo', { inspectCheckout: true });
+    expect(store.get('task', '/repo')).toMatchObject({ phase: 'known', job: { id: 'active', state: 'running' } });
+    expect(daemon.starts).toBe(1);
+    expect(receipts).toEqual([]);
+  });
+
+  test('refresh ignores older history but still discovers new completed jobs', async () => {
+    const { daemon, store } = setup();
+    const first = store.land('task', '/repo', 'dev').catch(error => error);
+    await flush();
+    const old: LandingJob = { ...daemon.snapshot.jobs[0]!, id: 'prior', sequence: 0, state: 'finished',
+      result: { type: 'land', outcome: { alreadyLanded: { base: 'dev' } } } };
+    daemon.snapshot = { ...daemon.snapshot, revision: 1, jobs: [old] };
+    await store.retryStatus('task', '/repo');
+    await first;
+    daemon.changed?.('queue', 1);
+    await flush();
+    expect(store.get('task', '/repo').phase).toBe('unavailable');
+    await store.retryStatus('task', '/repo', { inspectCheckout: true });
+    const unsubscribe = store.subscribe('task', '/repo', () => {});
+    await flush();
+    expect(store.get('task', '/repo')).toMatchObject({ job: null, expired: true });
+    daemon.snapshot = { ...daemon.snapshot, revision: 2, jobs: [old, { ...old, id: 'new', sequence: 2 }] };
+    daemon.changed?.('queue', 2);
+    await flush();
+    expect(store.get('task', '/repo').job).toMatchObject({ id: 'new', result: old.result });
+    expect(daemon.starts).toBe(1);
+    unsubscribe();
+  });
+
+  test('a delayed empty checkout snapshot cannot unlock after a connection change', async () => {
+    const { daemon, store } = setup();
+    const first = store.land('task', '/repo', 'dev').catch(error => error);
+    await flush();
+    daemon.snapshot = { ...daemon.snapshot, revision: 1, jobs: [] };
+    await store.retryStatus('task', '/repo');
+    await first;
+    daemon.queueReply = deferred<void>();
+    const refresh = store.retryStatus('task', '/repo', { inspectCheckout: true });
+    await flush();
+    daemon.connected = false;
+    daemon.connection?.('disconnected');
+    daemon.connected = true;
+    daemon.connection?.('connected');
+    daemon.queueReply.resolve();
+    await refresh;
+    expect(store.get('task', '/repo').phase).toBe('unavailable');
+    expect(daemon.starts).toBe(1);
+  });
+
+  test('an initial queue read failure clears on explicit successful empty refresh', async () => {
+    const { daemon, store } = setup();
+    daemon.queueError = true;
+    const unsubscribe = store.subscribe('task', '/repo', () => {});
+    await flush();
+    expect(store.get('task', '/repo').phase).toBe('unavailable');
+    daemon.queueError = false;
+    await store.retryStatus('task', '/repo', { inspectCheckout: true });
+    expect(store.get('task', '/repo')).toEqual({ phase: 'known', job: null, error: null });
+    expect(daemon.starts).toBe(0);
+    unsubscribe();
   });
 
   test('a merge retry gets a new job and retains the resolved conflict base', async () => {

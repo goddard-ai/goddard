@@ -426,11 +426,17 @@ function QueuedLanding({
       {view.phase === 'unavailable' && (
         <p role="alert">
           {view.error}{' '}
-          <button type="button" onClick={() => store.retryStatus(taskId, cwd)}>
+          <button type="button" onClick={() => {
+            if (!current()) return
+            void store.retryStatus(taskId, cwd, { inspectCheckout: true }).then(() => {
+              if (current() && store.get(taskId, cwd).phase === 'known') onChanged()
+            })
+          }}>
             {desktopText(locale, 'git_panel.land_refresh_status')}
           </button>
         </p>
       )}
+      {view.expired && <p role="alert">{desktopText(locale, 'git_panel.land_result_unknown')}</p>}
       {(!target || !showDialog || conflict) && progress && <p role="status">{progress}</p>}
       {view.job?.state === 'canceled' && <p role="status">{desktopText(locale, 'git_panel.land_canceled')}</p>}
       {view.job?.result?.type === 'failed' && <p role="alert">{view.job.result.message}</p>}

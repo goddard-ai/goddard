@@ -304,12 +304,12 @@ test('an expired job settles its saved progress while an uncertain initial write
     } as unknown as WakuClient
     await journal.startProgress(client, landingMessage(id, 'Landing…'))
     const outcomes: string[] = []
-    await landingReceipts(owner, f.storage).recover(
+    await landingReceipts(owner, f.storage, acknowledged ? 'en' : 'ja').recover(
       client,
       () => true,
       (message) => outcomes.push(message.content),
     )
-    expect(outcomes[0]).toContain('expired')
+    expect(outcomes[0]).toContain(acknowledged ? 'expired' : '有効期限')
     expect(writes).toEqual(acknowledged ? [false, true] : [false, false, true])
     expect(f.data.size).toBe(0)
   }

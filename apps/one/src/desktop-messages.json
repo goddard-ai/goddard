@@ -9474,6 +9474,11 @@
     "ja": "従業員の提出",
     "zh-CN": "员工提交"
   },
+  "git_panel.land_result_unknown": {
+    "en": "Landing result expired or daemon restarted; inspect the worktree before retrying.",
+    "ja": "取り込み結果の有効期限が切れたか、デーモンが再起動しました。再試行する前にワークツリーを確認してください。",
+    "zh-CN": "合入结果已过期，或守护进程已重启。请检查工作树后再重试。"
+  },
   "git_panel.land_queue_more": {
     "en": "%{count} more queued",
     "ja": "ほかに %{count} 件が待機中",

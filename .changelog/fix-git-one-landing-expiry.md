@@ -1,0 +1,1 @@
+- Use Refresh status in the One Git panel after a landing result expires to check the worktree queue without starting another landing.

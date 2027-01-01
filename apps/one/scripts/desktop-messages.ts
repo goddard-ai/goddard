@@ -1565,6 +1565,7 @@ const keys = [
   'git_panel.land_canceled',
   'git_panel.land_status_unavailable',
   'git_panel.land_refresh_status',
+  'git_panel.land_result_unknown',
   'git_panel.land_conflict_description',
   'git_panel.push_changes',
   'git_panel.nothing_staged',
