@@ -2,7 +2,7 @@ import { deepEqual, equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { applyBranchChoice } from '../src/branch-choice'
+import { applyBranchChoice, inspectBranches } from '../src/branch-choice'
 import { saveBase } from '../src/git-base'
 import { copyCheckoutForWorktree, moveTaskToWorktree } from '../src/move-task-worktree'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -63,11 +63,11 @@ function interceptPromptAck(client: WakuClient, onAck: () => Promise<void>) {
 export async function checkMovedPrompts(
   directory: string,
   repository: string,
+  old: WakuClient,
   switchDaemon: (previous: boolean) => Promise<WakuClient>,
   loseReply: boolean,
   legacyWriter: boolean,
 ) {
-  const old = await switchDaemon(true)
   const { task } = await seedTask(old, repository)
   await writeFile(join(repository, 'notes.txt'), 'untracked')
   if (legacyWriter) {
@@ -104,6 +104,7 @@ export async function checkMovedPrompts(
   await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
   const moved = await read(client)
   ok(moved.workspace?.kind === 'worktree')
+  equal((await inspectBranches(client, moved.workspace.path)).current, branch)
   equal(moved.workspace.branch, branch)
   equal(moved.workspace.baseBranch, 'main')
   const cwd = moved.workspace.path
@@ -151,7 +152,10 @@ export async function checkMovedPrompts(
   const third = 'Verify the final change'
   await sendPrompt(resumed, confirmed, third, async () => {})
   await waitForTurn(() => read(resumed), third)
-  const final = await read(await switchDaemon(false))
+  const finalClient = await switchDaemon(false)
+  const final = await read(finalClient)
+  equal((await inspectBranches(finalClient, cwd)).current, branch)
+  deepEqual(final.workspace, moved.workspace)
   ok(!final.workspace_moved_from)
   deepEqual(final.messages.filter(row => row.role === 'user').map(row => row.content),
     ['Before moving', first, second, third])

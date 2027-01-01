@@ -118,7 +118,7 @@ export async function checkSshRemote(
   project: Project,
   release: 'missing' | 'valid' | 'bad-checksum',
   checkWorktree?: (
-    client: WakuClient, directory: string, reconnect: () => Promise<WakuClient>,
+    client: WakuClient, directory: string, reconnect: (mode?: 'restart') => Promise<WakuClient>,
     openSibling: () => Promise<{ client: WakuClient; close(): Promise<void> }>,
   ) => Promise<void>,
 ) {
@@ -132,6 +132,24 @@ export async function checkSshRemote(
   let server: ReturnType<typeof Bun.spawn> | undefined
   const remote = join(directory, '.goddard')
   const pidFile = join(remote, 'daemon.pid')
+  async function stopFixtureDaemon(pid: number) {
+    if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('Invalid SSH fixture daemon PID.')
+    const command = Bun.spawnSync(['/bin/ps', '-p', String(pid), '-o', 'command='])
+    if (command.exitCode === 1 && !command.stdout.length) return
+    if (!command.stdout.toString().trimStart().startsWith(join(remote, 'bin', 'goddard-daemon') + ' '))
+      throw new Error('Could not identify the disposable SSH daemon.')
+    const deadline = AbortSignal.timeout(10_000)
+    try {
+      process.kill(pid, 'SIGTERM')
+      for (;;) {
+        deadline.throwIfAborted()
+        await Bun.sleep(50)
+        process.kill(pid, 0)
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
+    }
+  }
   const requestedArtifacts: string[] = []
   // The valid-release scenario also exercises a real encrypted-key prompt.
   const passphrase = release === 'valid' ? crypto.randomUUID() : ''
@@ -425,10 +443,20 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         throw new Error('The moved SSH worktree did not survive reconnect.')
       if (movedPath) {
         await checkReclaimSpace(reconnected.client, project.id, movedPath, remote)
-        await checkWorktree?.(reconnected.client, directory, async () => {
+        await checkWorktree?.(reconnected.client, directory, async mode => {
           await reconnected.close()
+          if (mode === 'restart') {
+            if (await readFile(pidFile, 'utf8') !== pid)
+              throw new Error('The SSH fixture daemon changed before restart.')
+            await stopFixtureDaemon(Number(pid))
+          }
           reconnected = await open(host, interactive, connectionDeadline())
           extraConnections++
+          if (mode === 'restart') {
+            const replacement = await readFile(pidFile, 'utf8')
+            if (Number(replacement) === Number(pid)) throw new Error('The SSH daemon did not restart.')
+            pid = replacement
+          }
           return reconnected.client
         }, async () => {
           const sibling = await open(host, interactive, connectionDeadline())
@@ -546,13 +574,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       await server.exited
     }
     const pid = Number(await readFile(pidFile, 'utf8').catch(() => ''))
-    if (Number.isSafeInteger(pid) && pid > 1) {
-      try {
-        process.kill(pid, 'SIGTERM')
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error
-      }
-    }
+    if (pid) await stopFixtureDaemon(pid)
     await rm(directory, { recursive: true, force: true })
   }
 }

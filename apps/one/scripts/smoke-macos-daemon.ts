@@ -4133,8 +4133,17 @@ async function runSmoke() {
       let owner: ReturnType<typeof makeDaemon> | undefined
       const switchDaemon = async (previous = false) => {
         await owner?.stop()
-        owner = makeDaemon(home, previous && app ? join(resolve(app), 'Contents/MacOS/Goddard') : executable)
-        return connect(owner)
+        const legacyApp = previous && app
+        owner = makeDaemon(home, legacyApp ? join(resolve(legacyApp), 'Contents/MacOS/Goddard') : executable)
+        const client = await connect(owner, !legacyApp)
+        // Match the One desktop's initial compact subscription before loading task state.
+        if (!legacyApp && client.taskViewsAvailable) {
+          const response = await client.request({
+            type: 'setTaskView', detail: false, generation: 1, payloads: { kind: 'compact' },
+          })
+          if (response.type !== 'ack') throw new Error('Could not start the One task view.')
+        }
+        return client
       }
       try {
         if (scenario === 'project-switch') {
@@ -4142,12 +4151,24 @@ async function runSmoke() {
           await createRepository(destination)
           await checkProjectSwitchRestart(home, checkout, destination, switchDaemon, () => connect(owner!))
         } else {
-          await checkMovedPrompts(home, checkout, switchDaemon, scenario === 'uncertain', !!app)
+          const initial = await switchDaemon(true)
+          await checkMovedPrompts(home, checkout, initial, switchDaemon, scenario === 'uncertain', !!app)
         }
       } finally {
         await owner?.stop()
       }
       console.log('Moved task survived daemon switches:', scenario)
+    }
+    if (moveOnly && process.env.GODDARD_ONE_SMOKE_SSH === '1') {
+      const { task } = prepareNewTask(newTask(project.id), 'SSH move fixture')
+      task.status = 'idle'
+      task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+      await checkSshRemote(resolve(bundle), task, project, 'valid', async (client, directory, reconnect) => {
+        const checkout = join(directory, 'move-source')
+        await createRepository(checkout)
+        await checkMovedPrompts(directory, checkout, client, () => reconnect('restart'), true, false)
+      })
+      console.log('OpenSSH preserved branch, base and pending move notice across remote daemon restarts.')
     }
     if (moveOnly) return
   }

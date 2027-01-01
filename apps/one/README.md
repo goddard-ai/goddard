@@ -83,7 +83,10 @@ loses the acknowledgement and must retain the pending notice after restart.
 Set `GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app` to create
 the move with the GPUI daemon and test a read-only rollback. GPUI 0.18.0
 cannot display the pending notice through its session API after restart.
-One verifies the notice before and after the rollback.
+One verifies the notice before and after the rollback. Set
+`GODDARD_ONE_SMOKE_SSH=1` to repeat the lost-reply check over loopback
+OpenSSH. It restarts the disposable remote daemon between edits and
+compares the checked-out Git branch with the saved task workspace.
 
 The same check switches a task between two repositories and restarts the
 daemon. It verifies that the provider runs in the new checkout and that
