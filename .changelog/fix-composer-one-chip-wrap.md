@@ -1,0 +1,1 @@
+- Typing a bracket or quote around selected text in the One desktop composer now preserves paste chips, including through undo and redo.

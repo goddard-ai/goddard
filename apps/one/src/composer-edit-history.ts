@@ -29,7 +29,7 @@ export function composerSelection(
 
 // Match waku-ui's surround_pair on typed keys only. Option can produce
 // brackets on non-US keyboards, so use the resulting character.
-const pairs = ['()', '[]', '{}', '""', "''", '``']
+export const composerPairs = ['()', '[]', '{}', '""', "''", '``']
 
 export function wrapComposerSelection(
   event: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey'>,
@@ -38,7 +38,7 @@ export function wrapComposerSelection(
   pastes?: readonly InlinePaste[],
 ) {
   if (event.metaKey || event.ctrlKey || event.key.length !== 1) return null
-  const pair = pairs.find((candidate) => candidate.includes(event.key))
+  const pair = composerPairs.find((candidate) => candidate.includes(event.key))
   if (!pair) return null
   const before = composerSelection(value, field)
   const { start, end } = before

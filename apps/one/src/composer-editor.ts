@@ -1,5 +1,5 @@
 import { composerListEdit, listProjection } from './composer-list'
-import type { ComposerSelection } from './composer-edit-history'
+import { composerPairs, type ComposerSelection } from './composer-edit-history'
 import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 
 export type ComposerEditorEvent =
@@ -53,6 +53,7 @@ export function composerEditorLoad(
     version,
     editable,
     canEditPaste,
+    pairs: composerPairs,
     label,
     bindings: composerEditorBindings(text, start, end, pastes),
     draft: {

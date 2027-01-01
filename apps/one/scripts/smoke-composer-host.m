@@ -55,7 +55,7 @@ int main(int argc, const char **argv) {
                                 @"label": @"Logs", @"category": @"Logs"};
         NSDictionary *draft = @{@"text": @"😀logs!", @"pastes": @[paste], @"start": @6, @"end": @6};
         NSDictionary *load = @{@"kind": @"load", @"version": @0, @"draft": draft,
-                               @"label": @"Message", @"editable": @YES};
+                               @"label": @"Message", @"editable": @YES, @"pairs": @[@"[]"]};
         NSDictionary *commands = nil;
         if (argc == 3) {
             NSData *input = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
@@ -214,6 +214,45 @@ int main(int argc, const char **argv) {
         CHECK(events.count == count && scroll.documentView != view);
         sendCommand(@"second", load);
         CHECK([[(NSTextView *)scroll.documentView string] isEqual:@"😀\uFFFC!"]);
+        GoddardComposerTextView *second = (id)scroll.documentView;
+        if (commands) CHECK([load[@"pairs"] count] == 6);
+        NSMutableArray *changes = [NSMutableArray array];
+        id edits = [center addObserverForName:@"GoddardComposerEvent.second" object:nil queue:nil
+            usingBlock:^(NSNotification *note) {
+                NSData *data = [note.object dataUsingEncoding:NSUTF8StringEncoding];
+                NSDictionary *event = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                if ([event[@"kind"] isEqual:@"changed"]) [changes addObject:event[@"draft"]];
+            }];
+        for (NSString *pair in load[@"pairs"]) {
+            for (NSUInteger i = 0; i < 2; i++) {
+                NSString *typed = [pair substringWithRange:NSMakeRange(i, 1)];
+                NSString *wrapped = [NSString stringWithFormat:@"😀%@logs!%@",
+                    [pair substringToIndex:1], [pair substringFromIndex:1]];
+                second.selectedRange = NSMakeRange(2, 2);
+                NSUInteger before = changes.count;
+                [second.undoManager beginUndoGrouping];
+                [second keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+                    modifierFlags:i ? NSEventModifierFlagOption : NSEventModifierFlagShift
+                    timestamp:0 windowNumber:0 context:nil characters:typed
+                    charactersIgnoringModifiers:@"9" isARepeat:NO keyCode:25]];
+                [second.undoManager endUndoGrouping];
+                CHECK(changes.count == before + 1);
+                CHECK([changes.lastObject[@"text"] isEqual:wrapped]);
+                CHECK([changes.lastObject[@"start"] isEqual:@3] && [changes.lastObject[@"end"] isEqual:@8]);
+                CHECK([second.draftSnapshot[@"text"] isEqual:wrapped]);
+                CHECK([second.draftSnapshot[@"pastes"][0][@"revision"] isEqual:@"paste"]);
+                CHECK([second.draftSnapshot[@"pastes"][0][@"start"] isEqual:@3]);
+                CHECK(NSEqualRanges(second.selectedRange, NSMakeRange(3, 2)));
+                [second.undoManager undo];
+                CHECK([second.draftSnapshot[@"text"] isEqual:@"😀logs!"]);
+                CHECK(NSEqualRanges(second.selectedRange, NSMakeRange(2, 2)));
+                [second.undoManager redo];
+                CHECK([second.draftSnapshot[@"text"] isEqual:wrapped]);
+                CHECK(NSEqualRanges(second.selectedRange, NSMakeRange(3, 2)));
+                [second.undoManager undo];
+            }
+        }
+        [center removeObserver:edits];
         sendCommand(@"second", @{@"kind": @"detach"});
         [center removeObserver:observer];
         CHECK(!scroll.window && !NSApp.active);

@@ -210,6 +210,7 @@
 @property NSUInteger version;
 @property BOOL updating;
 @property(copy) NSDictionary *bindings;
+@property(copy) NSArray<NSString *> *pairs;
 @property NSUInteger selectionTicket;
 @property BOOL pickerVisible;
 @property BOOL canEditPaste;
@@ -540,6 +541,37 @@
     return [super performKeyEquivalent:event];
 }
 
+// Keep the selected attributed run intact, including paste attachments.
+// Use the typed character so Option-produced delimiters work across layouts.
+- (BOOL)wrapSelection:(NSString *)typed {
+    NSRange selection = self.selectedRange;
+    if (!selection.length || typed.length != 1 || self.selectedRanges.count != 1) return NO;
+    for (NSString *pair in self.pairs) {
+        if (pair.length != 2 || ![pair containsString:typed]) continue;
+        NSMutableDictionary *attributes = self.typingAttributes.mutableCopy;
+        [attributes removeObjectForKey:NSAttachmentAttributeName];
+        NSMutableAttributedString *replacement = [[NSMutableAttributedString alloc]
+            initWithString:pair attributes:attributes];
+        [replacement insertAttributedString:[self.textStorage attributedSubstringFromRange:selection]
+            atIndex:1];
+        NSRange inside = NSMakeRange(selection.location + 1, selection.length);
+        [self breakUndoCoalescing];
+        [self restoreSelectionOnUndo:selection];
+        self.updating = YES;
+        [self insertText:replacement replacementRange:selection];
+        self.selectedRange = inside;
+        self.updating = NO;
+        // Register last so the selection is restored after the text on redo.
+        [self.undoManager registerUndoWithTarget:self handler:^(GoddardComposerTextView *view) {
+            [view restoreSelectionOnUndo:inside];
+        }];
+        [self breakUndoCoalescing];
+        [self publishEdit];
+        return YES;
+    }
+    return NO;
+}
+
 - (void)keyDown:(NSEvent *)event {
     [self cancelHover:nil];
     if (!self.editable || self.hasMarkedText || !self.token) {
@@ -551,6 +583,7 @@
     BOOL shift = (flags & NSEventModifierFlagShift) != 0;
     BOOL option = (flags & NSEventModifierFlagOption) != 0;
     BOOL control = (flags & NSEventModifierFlagControl) != 0;
+    if (!command && !control && [self wrapSelection:event.characters]) return;
     if (shift && !command && !option && !control && event.keyCode == 109 &&
         [self showSelectedPasteMenu]) return; // Shift-F10
     if (self.pickerVisible && !command && !control && !option && !shift) {
@@ -682,6 +715,7 @@
     if (loaded) {
         self.selectionTicket++;
         self.bindings = [command[@"bindings"] isKindOfClass:NSDictionary.class] ? command[@"bindings"] : nil;
+        self.pairs = [command[@"pairs"] isKindOfClass:NSArray.class] ? command[@"pairs"] : nil;
         self.canEditPaste = [command[@"canEditPaste"] boolValue];
         self.editable = [command[@"editable"] boolValue];
         self.accessibilityLabel = command[@"label"];
