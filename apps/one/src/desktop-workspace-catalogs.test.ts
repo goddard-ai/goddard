@@ -865,3 +865,45 @@ test('a local catalog update releases only matching links during SSH startup', a
     await remotes.stop()
   }
 })
+
+test('remote unread marks survive restart only under the original profile and transport', async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+    },
+  })
+  async function visit(draftOwner: string, mark = false) {
+    const task = { id: 'same', project_id: 'project', last_reply_at: 20 } as import('@waku/client').AgentSession
+    const remotes = createRemoteDaemons(async () => ({
+      client: {} as WakuClient,
+      load: async () => ({
+        type: 'taskState', projects: [{ id: 'project' }], sessions: [task],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+      close() {},
+      subscribe: () => () => {},
+    }))
+    const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+    try {
+      remotes.setHosts([{ id: 'host', name: 'Remote', draftOwner, transport: { kind: 'ssh', destination: 'alias' } }])
+      await remotes.connect('host')
+      const store = catalogs.repliesFor(remotes.identityFor('host')!)!
+      if (mark) store.markUnread(task)
+      return store.watermarks.same
+    } finally {
+      catalogs.dispose()
+      await remotes.stop()
+    }
+  }
+  try {
+    expect(await visit('original', true)).toBe(-1)
+    expect(await visit('replacement')).toBe(20)
+    expect(await visit('original')).toBe(-1)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})

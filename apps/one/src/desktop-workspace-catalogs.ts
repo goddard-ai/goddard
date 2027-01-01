@@ -39,7 +39,6 @@ export function createDesktopWorkspaceCatalogs(
   const placementRequests = new Set<string>()
   const replies = new WeakMap<object, ReturnType<typeof createUnseenReplies>>()
   const seeded = new WeakMap<object, object>()
-  const initialized = new Set<string>()
   const knownHosts = new Set<string>()
   function sync() {
     const hosts = remotes.state.hosts
@@ -61,8 +60,7 @@ export function createDesktopWorkspaceCatalogs(
         let unseen = replies.get(identity)
         if (!unseen) {
           unseen = createUnseenReplies()
-          unseen.setDaemon(JSON.stringify(['remote', id]), initialized.has(id))
-          initialized.add(id)
+          unseen.setDaemon(identity.draftOwner ?? null)
           replies.set(identity, unseen)
         }
         seeded.set(identity, host.catalog.sessions)

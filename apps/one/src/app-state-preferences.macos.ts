@@ -1,3 +1,4 @@
+import { legacyUnseenCompletions } from './unseen-replies'
 import { savedProjectOrder } from './sidebar-project-order'
 import { defaultHistory, type SidebarHistory } from './sidebar-history'
 import { desktopDirectory } from './desktop-directory.macos'
@@ -5,6 +6,7 @@ import { FileManager } from 'one/macos/Foundation'
 
 /** Read the existing desktop's sidebar and Markdown state without modifying it. */
 export function readMacAppStatePreferences(): SidebarHistory & {
+  unread?: ReadonlySet<string>
   archivedEmployees: string[]
   collapsedGroups: string[]
   directory: string | null
@@ -29,6 +31,7 @@ export function readMacAppStatePreferences(): SidebarHistory & {
     }
     return {
       ...savedProjectOrder(state),
+      unread: legacyUnseenCompletions(value),
       directory,
       markdown: state.markdown_preview === true,
       ordering:

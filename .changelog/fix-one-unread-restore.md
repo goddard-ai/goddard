@@ -1,0 +1,1 @@
+- The One desktop preview restores unread markers from local desktop tasks on first launch and keeps remote markers separate across profiles and connections.

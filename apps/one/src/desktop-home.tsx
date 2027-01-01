@@ -1479,7 +1479,8 @@ function DesktopWorkspace() {
     setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
     restoreDesktopFonts(preferences)
-    const { archivedEmployees, collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
+    const { archivedEmployees, collapsedGroups, directory, markdown, unread, ...history } = readMacAppStatePreferences()
+    unseen$.setDaemon(desktopPreferencesOwner, daemonConfig.kind === 'unconfigured' ? unread : undefined)
     try {
       setDismissedEmployees(new Set([...archivedEmployees, ...readDismissals(localStorage, dismissalKey(desktopPreferencesOwner))]))
     } catch {
@@ -1706,7 +1707,6 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     if (!connectedClient || !taskState) return
-    unseen$.setDaemon(desktopPreferencesOwner)
     unseen$.seed(taskState.sessions)
   }, [connectedClient, taskState, unseen$])
 
