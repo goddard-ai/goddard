@@ -1,4 +1,5 @@
-import { bindTerminalGit } from '../src/terminal-git'
+import { bindTerminalGit, createTerminalGitDraft } from '../src/terminal-git'
+import { gitTabMessage } from '../src/panel-tabs'
 import { applyGitCleanup, gitCleanup, pruneGitWorktrees } from '../src/git-settings-cleanup'
 import { createGitCheckout, startGitDraft, type GitDraft } from '../src/git-settings-actions'
 import { repositoryRemotes } from '../src/git-settings-remotes'
@@ -944,6 +945,22 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
       shared.daemon !== (local ? 'shell' : 'project') || !(await shared.verifyRoot()) ||
       git(root, 'rev-parse', 'HEAD').trim() !== sha)
     throw new Error('Terminal recovery did not return to the shared checkout.')
+  // Switching branches at the same tip leaves the directory and patch unchanged.
+  // Only the live branch from the daemon distinguishes these two reviews.
+  const drafts = createTerminalGitDraft()
+  const draft = drafts.resolve(shared, visit.root)
+  const branch = baseline.reviewed.branch
+  draft.current = { owner: checkout, branch, message: 'Original branch only' }
+  git(root, 'switch', '-c', 'terminal-draft-check')
+  const switched = await loadCommitReview({ ...context, cwd: shared.cwd, verifyRoot: shared.verifyRoot })
+  if (switched.reviewed.branch !== 'terminal-draft-check' ||
+      gitTabMessage(draft.current, checkout, switched.reviewed.branch) !== null)
+    throw new Error('A terminal commit draft crossed branches at the same tip.')
+  git(root, 'switch', branch)
+  const returned = await loadCommitReview({ ...context, cwd: shared.cwd, verifyRoot: shared.verifyRoot })
+  const restored = drafts.resolve(shared, visit.root).current
+  if (!restored || gitTabMessage(restored, checkout, returned.reviewed.branch) !== 'Original branch only')
+    throw new Error('Returning to the original branch lost the terminal draft.')
   // A terminal in src initially belongs to the parent. Simulate another
   // shell running git init just after the daemon answers the first probe.
   git(root, 'add', '--', 'file1.txt')

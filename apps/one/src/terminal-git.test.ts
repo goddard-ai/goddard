@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { beginGitOperation, registerGitPanel } from './git-operation'
+import { gitTabMessage } from './panel-tabs'
 import { remoteGitTarget } from './remote-git'
 import {
   bindTerminalGit,
@@ -373,10 +374,14 @@ test('terminal drafts follow the resolved checkout across cd but never cross jou
   const first = terminalGitTarget(storage, 'host', '/repo/a', '/repo', 'project')!
   const second = terminalGitTarget(storage, 'host', '/repo/b', '/repo', 'project')!
   const draft = panel.resolve(first, '/repo')
-  draft.message = 'subject\n\nbody'
-  expect(panel.resolve(second, '/repo')).toBe(draft)
-  expect(panel.resolve(second, '/repo').message).toBe('subject\n\nbody')
-  expect(createTerminalGitDraft().resolve(first, '/repo').message).toBe('')
+  const edit = { owner: 'pane', branch: 'topic', message: 'subject\n\nbody' }
+  draft.current = edit
+  const reopened = panel.resolve(second, '/repo')
+  expect(reopened).toBe(draft)
+  expect(gitTabMessage(reopened.current!, 'pane', undefined)).toBeNull()
+  expect(gitTabMessage(reopened.current!, 'pane', 'other')).toBeNull()
+  expect(gitTabMessage(reopened.current!, 'pane', 'topic')).toBe(edit.message)
+  expect(createTerminalGitDraft().resolve(first, '/repo').current).toBeNull()
   for (const [target, root] of [
     [{ ...first, daemon: 'other' }, '/repo'],
     [{ ...first, cwd: '/repo/a' }, '/repo'],
@@ -384,13 +389,13 @@ test('terminal drafts follow the resolved checkout across cd but never cross jou
     [first, '/repo/a'],
   ] as const) {
     const prior = panel.resolve(first, '/repo')
-    prior.message = 'private'
+    prior.current = { ...edit, message: 'private' }
     const changed = panel.resolve(target, root)
-    expect(changed.message).toBe('')
+    expect(changed.current).toBeNull()
     expect(changed.reviews).not.toBe(prior.reviews)
-    expect(panel.resolve(first, '/repo').message).toBe('')
+    expect(panel.resolve(first, '/repo').current).toBeNull()
   }
-  panel.resolve(first, '/repo').message = 'before disconnect'
+  panel.resolve(first, '/repo').current = edit
   panel.clear()
-  expect(panel.resolve(first, '/repo').message).toBe('')
+  expect(panel.resolve(first, '/repo').current).toBeNull()
 })

@@ -1,3 +1,4 @@
+import { gitTabMessage } from './panel-tabs'
 import { createTerminalGitDraft } from './terminal-git'
 import { watchCommitReview } from './git-commit-visit'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
@@ -1501,18 +1502,20 @@ test('standalone panel reviews protect palette commits without leaking to a task
   const panel = createTerminalGitDraft()
   const target = { daemon: 'local', cwd: context.cwd }
   const first = panel.resolve(target, context.cwd)
-  first.message = 'typed'
+  first.current = { owner: 'pane', branch: 'topic', message: 'typed' }
   first.reviews.current = [panelPatch('staged', 'stale')]
   const unmount = registerCommitReviews(context, first.reviews)
   unmount()
-  const { reviews: owner, message } = panel.resolve(target, context.cwd)
+  const { reviews: owner, current } = panel.resolve(target, context.cwd)
   const remove = registerCommitReviews(context, owner)
   try {
     expect(mountedCommitReviews(context)).toBe(owner)
     expect(mountedCommitReviews({ ...context, task: { id: 'task' } })).toBeUndefined()
     const review = await loadCommitReview(context)
+    const message = gitTabMessage(current!, 'pane', review.reviewed.branch)
+    expect(message).toBe('typed')
     await expect(
-      runCommitAction(context, review, 'commit', message, false, f.storage),
+      runCommitAction(context, review, 'commit', message!, false, f.storage),
     ).rejects.toThrow('since review')
     expect(f.calls.some((op) => op.type === 'commit')).toBe(false)
     expect(f.values.size).toBe(0)

@@ -403,17 +403,15 @@ function ReadyGitPanel({
   )
   const surfaces = useContext(SurfaceActions)
   const activeTab = enabled && task ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : null
-  const tabDraft = activeTab?.kind === 'git' ? activeTab.draft : null
+  const tabDraft = activeTab?.kind === 'git' ? activeTab.draft : terminal?.draft
   const draftOwner = JSON.stringify([treeOwner, surfaceId, checkout, privateFiles, checkoutRevision])
   // A user edit (including clearing the input) always wins over receipt text.
   const [draft, setMessage] = useState<string | GitTabDraft | typeof commitIntent>(
-    () => uncertain ? null : terminal?.draft.message ??
-      (tabDraft?.current?.owner === draftOwner ? tabDraft.current : null),
+    () => !uncertain && tabDraft?.current?.owner === draftOwner ? tabDraft.current : null,
   )
   useLayoutEffect(() => {
-    if (terminal) terminal.draft.message = typeof draft === 'string' ? draft : ''
     if (tabDraft && (uncertain || tabDraft.current?.owner !== draftOwner)) tabDraft.current = null
-  }, [terminal?.draft, draft, tabDraft, draftOwner, uncertain])
+  }, [tabDraft, draftOwner, uncertain])
   const currentDraft = draft && typeof draft === 'object' && 'owner' in draft
     ? gitTabMessage(draft, draftOwner, snapshot?.branch)
     : draft
@@ -850,7 +848,6 @@ function ReadyGitPanel({
           reviewed.branch,
         )
         // From dispatch onward only the receipt can authorize recovery.
-        if (terminal) terminal.draft.message = ''
         if (tabDraft) tabDraft.current = null
       } catch {
         const existing = readPendingCommit(commitKey)

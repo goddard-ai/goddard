@@ -1,0 +1,1 @@
+- Standalone terminal Git panels in the One preview keep commit messages on the branch where they were typed, including after changing directories.

@@ -1,10 +1,11 @@
 import type { AgentSession, WakuClient } from '@waku/client'
+import type { GitTabDraft } from './panel-tabs'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import { inspectGitRoot } from './git-file-content'
 import { gitPanelFor, pendingGitOperation } from './git-operation'
 
 export type TerminalGitDraft = {
-  message: string
+  current: GitTabDraft | null
   reviews: { current: readonly ReviewedPatch[] }
 }
 
@@ -15,7 +16,7 @@ export function createTerminalGitDraft() {
   return {
     resolve(target: { daemon: string; cwd: string }, root: string | null) {
       const key = JSON.stringify([target.daemon, target.cwd, root])
-      if (saved?.key !== key) saved = { key, draft: { message: '', reviews: { current: [] } } }
+      if (saved?.key !== key) saved = { key, draft: { current: null, reviews: { current: [] } } }
       return saved.draft
     },
     clear() {
