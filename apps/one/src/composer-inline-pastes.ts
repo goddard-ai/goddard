@@ -57,3 +57,23 @@ export function editedPastes(
   }
   return splicePastes(pastes, start, end, cursor)
 }
+
+// The card can outlive a move of the chip. Resolve its current span by
+// revision and refuse to replace a different snapshot at the old offset.
+export function replaceInlinePaste(
+  value: string,
+  pastes: readonly InlinePaste[],
+  source: { revision: string; text: string },
+  replacement: string,
+) {
+  const chip = pastes.find((item) => item.revision === source.revision)
+  if (!chip || value.slice(chip.start, chip.end) !== source.text) return
+  const text = replacement.trim() ? replacement : ''
+  if (text === source.text) return
+  const cursor = chip.start + text.length
+  return {
+    value: value.slice(0, chip.start) + text + value.slice(chip.end),
+    cursor,
+    pastes: splicePastes(pastes, chip.start, chip.end, cursor, !!text),
+  }
+}

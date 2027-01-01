@@ -147,6 +147,7 @@ test.skipIf(process.platform !== 'darwin')(
         ['openPaste', 1],
         ['openPaste', 1],
         ['openPaste', 1],
+        ['editPaste', 1],
         ['picker', 1],
         ['cut', 1],
         ['paste', 1],

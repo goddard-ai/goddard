@@ -4,6 +4,16 @@ import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 
 export type ComposerEditorEvent =
   | { kind: 'mounted' | 'composing' | 'focus' | 'blur'; version: number }
+  | {
+      kind: 'editPaste'
+      revision: string
+      version: number
+      start: number
+      end: number
+      left: number
+      top: number
+      bottom: number
+    }
   | { kind: 'openPaste'; revision: string; version: number; start: number; end: number }
   | { kind: 'picker'; key: string; repeat: boolean; version: number; start: number; end: number }
   | {
@@ -33,12 +43,14 @@ export function composerEditorLoad(
   selection: ComposerSelection,
   label: string,
   editable: boolean,
+  canEditPaste = true,
 ) {
   const { value: text, start, end, pastes = [] } = selection
   return {
     kind: 'load',
     version,
     editable,
+    canEditPaste,
     label,
     bindings: composerEditorBindings(text, start, end, pastes),
     draft: {

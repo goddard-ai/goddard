@@ -1,6 +1,8 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'a11y.pasted_text',
+  'composer.remove_pasted_block',
   'command_palette.search_employee_chats',
   'command_palette.employee_chats',
   'command_palette.employee_search_placeholder',

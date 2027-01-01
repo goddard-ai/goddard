@@ -3474,6 +3474,11 @@
     "ja": "あなたの回答",
     "zh-CN": "你的回答"
   },
+  "a11y.pasted_text": {
+    "en": "Pasted text",
+    "ja": "ペーストしたテキスト",
+    "zh-CN": "粘贴的文本"
+  },
   "common.checking": {
     "en": "Checking…",
     "ja": "確認中…",
@@ -5613,6 +5618,11 @@
     "en": "Remove %{name}",
     "ja": "%{name} を削除",
     "zh-CN": "移除 %{name}"
+  },
+  "composer.remove_pasted_block": {
+    "en": "Remove pasted text",
+    "ja": "ペーストしたテキストを削除",
+    "zh-CN": "移除粘贴的文本"
   },
   "branches.detached_head": {
     "en": "Detached HEAD",

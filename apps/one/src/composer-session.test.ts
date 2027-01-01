@@ -120,3 +120,27 @@ test('a chip opens a snapshot from the matching draft revision only', async () =
   receive(click)
   expect(events).toEqual(['ready', 'open-one-logs', 'detach'])
 })
+
+test('paste editor anchors are relative to the owning view and side chats only preview', async () => {
+  const { editor, props, receive, events } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({ getBoundingClientRect: () => ({ left: 50, top: 120 }) } as HTMLDivElement)
+  const click = {
+    kind: 'editPaste' as const,
+    version: 1,
+    start: 2,
+    end: 6,
+    revision: 'one',
+    left: 7,
+    top: 2,
+    bottom: 18,
+  }
+  receive(click)
+  expect(events).toEqual(['ready', 'open-one-logs'])
+  const targets: unknown[] = []
+  props.editPaste = (target) => targets.push(target)
+  receive(click)
+  receive({ ...click, revision: 'expired' })
+  expect(targets).toEqual([{ revision: 'one', text: 'logs', left: 57, top: 122, bottom: 138 }])
+  editor.detach()
+})

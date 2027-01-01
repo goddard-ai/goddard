@@ -212,6 +212,7 @@
 @property(copy) NSDictionary *bindings;
 @property NSUInteger selectionTicket;
 @property BOOL pickerVisible;
+@property BOOL canEditPaste;
 @end
 
 @implementation GoddardComposerHost
@@ -361,6 +362,10 @@
 // Layout returns the nearest glyph even in the whitespace after a line.
 // Constrain activation to the chip itself and snap to its nearer edge.
 - (BOOL)openPasteAtPoint:(NSPoint)point {
+    return [self activatePasteAtPoint:point doubleClick:NO];
+}
+
+- (BOOL)activatePasteAtPoint:(NSPoint)point doubleClick:(BOOL)doubleClick {
     if (!self.token || self.hasMarkedText || !self.textStorage.length) return NO;
     NSPoint origin = self.textContainerOrigin;
     NSPoint local = NSMakePoint(point.x - origin.x, point.y - origin.y);
@@ -373,14 +378,22 @@
     NSRect bounds = [layout boundingRectForGlyphRange:NSMakeRange(glyph, 1) inTextContainer:self.textContainer];
     if (!NSPointInRect(local, bounds)) return NO;
     [self.window makeFirstResponder:self];
-    self.selectedRange = NSMakeRange(index + (local.x >= NSMidX(bounds)), 0);
+    if (doubleClick) {
+        self.selectedRange = NSMakeRange(index, 1);
+        if (self.canEditPaste) {
+            [self editSelectedPaste:nil];
+            return YES;
+        }
+    } else self.selectedRange = NSMakeRange(index + (local.x >= NSMidX(bounds)), 0);
     [self openPaste:paste];
     return YES;
 }
 
 - (void)mouseDown:(NSEvent *)event {
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    if (event.clickCount == 2 && [self activatePasteAtPoint:point doubleClick:YES]) return;
     if (event.clickCount == 1 && !(event.modifierFlags & NSEventModifierFlagShift) &&
-        [self openPasteAtPoint:[self convertPoint:event.locationInWindow fromView:nil]]) return;
+        [self openPasteAtPoint:point]) return;
     [super mouseDown:event];
 }
 
@@ -390,6 +403,22 @@
     if (paste) [self openPaste:paste];
 }
 
+- (void)editSelectedPaste:(id)sender {
+    if (!self.token || !self.canEditPaste || self.hasMarkedText || self.selectedRange.length != 1) return;
+    GoddardPasteAttachment *paste = [self pasteAtIndex:self.selectedRange.location];
+    if (!paste) return;
+    NSRange glyphs = [self.layoutManager glyphRangeForCharacterRange:self.selectedRange actualCharacterRange:NULL];
+    NSRect rect = [self.layoutManager boundingRectForGlyphRange:glyphs inTextContainer:self.textContainer];
+    rect = NSOffsetRect(rect, self.textContainerOrigin.x, self.textContainerOrigin.y);
+    rect = [self convertRect:rect toView:self.enclosingScrollView];
+    NSMutableDictionary *details = self.expandedSelection;
+    details[@"revision"] = paste.revision;
+    details[@"left"] = @(NSMinX(rect));
+    details[@"top"] = @(NSMinY(rect));
+    details[@"bottom"] = @(NSMaxY(rect));
+    [self publish:@"editPaste" details:details];
+}
+
 - (BOOL)showSelectedPasteMenu {
     NSRange selection = self.selectedRange;
     if (selection.length != 1 || ![self pasteAtIndex:selection.location]) return NO;
@@ -397,6 +426,11 @@
     NSMenuItem *item = [menu addItemWithTitle:@"Open Pasted Text" action:@selector(openSelectedPaste:)
         keyEquivalent:@""];
     item.target = self;
+    if (self.canEditPaste) {
+        NSMenuItem *edit = [menu addItemWithTitle:@"Edit Pasted Text" action:@selector(editSelectedPaste:)
+            keyEquivalent:@""];
+        edit.target = self;
+    }
     NSRange glyphs = [self.layoutManager glyphRangeForCharacterRange:selection actualCharacterRange:NULL];
     NSRect rect = [self.layoutManager boundingRectForGlyphRange:glyphs inTextContainer:self.textContainer];
     NSPoint origin = self.textContainerOrigin;
@@ -557,6 +591,7 @@
     if (loaded) {
         self.selectionTicket++;
         self.bindings = [command[@"bindings"] isKindOfClass:NSDictionary.class] ? command[@"bindings"] : nil;
+        self.canEditPaste = [command[@"canEditPaste"] boolValue];
         self.editable = [command[@"editable"] boolValue];
         self.accessibilityLabel = command[@"label"];
         NSUInteger start = [draft[@"start"] unsignedIntegerValue];

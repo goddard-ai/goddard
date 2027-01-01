@@ -1,0 +1,1 @@
+- Double-click a pasted block in the One desktop composer to edit it, or remove it from the editor.

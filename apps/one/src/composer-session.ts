@@ -5,6 +5,7 @@ import { composerSelection, type ComposerSelection } from './composer-edit-histo
 import type { DraftPaste } from './panel-tabs'
 import type { InlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
+export type PasteEditorTarget = DraftPaste & { left: number; top: number; bottom: number }
 export type ComposerFieldProps = {
   owner: object
   input: RefObject<HTMLElement | null>
@@ -17,6 +18,7 @@ export type ComposerFieldProps = {
   blur(): void
   select(): void
   openPaste(source: DraftPaste): void
+  editPaste?(source: PasteEditorTarget): void
   paste(): void
   key(key: string, meta: boolean, repeat: boolean, shift: boolean): void
 }
@@ -94,7 +96,7 @@ export function createComposerSession(
     loading = true
     timer = setTimeout(fail, 3000)
     label = current.label
-    host.load(version, { ...selection, pastes: draft.pastes }, label, true)
+    host.load(version, { ...selection, pastes: draft.pastes }, label, true, !!current.editPaste)
   }
 
   function receive(event: ComposerEditorEvent) {
@@ -138,13 +140,19 @@ export function createComposerSession(
       field.selectionStart = event.start
       field.selectionEnd = event.end
       if (event.kind === 'selection') current.select()
-      else if (event.kind === 'openPaste') {
+      else if (event.kind === 'openPaste' || event.kind === 'editPaste') {
         const chip = loaded.pastes.find((paste) => paste.revision === event.revision)
         if (chip && event.version === version) {
-          current.openPaste({
-            revision: chip.revision,
-            text: loaded.text.slice(chip.start, chip.end),
-          })
+          const source = { revision: chip.revision, text: loaded.text.slice(chip.start, chip.end) }
+          if (event.kind === 'editPaste' && current.editPaste && container) {
+            const bounds = container.getBoundingClientRect()
+            current.editPaste({
+              ...source,
+              left: bounds.left + event.left,
+              top: bounds.top + event.top,
+              bottom: bounds.top + event.bottom,
+            })
+          } else current.openPaste(source)
         }
       } else if (event.kind === 'paste') current.paste()
       else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)

@@ -69,8 +69,14 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
   return {
     view,
     detach,
-    load(version: number, selection: ComposerSelection, label: string, editable: boolean) {
-      command(composerEditorLoad(version, selection, label, editable))
+    load(
+      version: number,
+      selection: ComposerSelection,
+      label: string,
+      editable: boolean,
+      canEditPaste: boolean,
+    ) {
+      command(composerEditorLoad(version, selection, label, editable, canEditPaste))
     },
     select(version: number, start: number, end: number) {
       command({ kind: 'select', version, start, end })

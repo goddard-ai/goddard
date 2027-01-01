@@ -1,6 +1,7 @@
 #import "../native/ComposerTextView.h"
 
 @interface GoddardComposerTextView (HostChecks)
+- (BOOL)activatePasteAtPoint:(NSPoint)point doubleClick:(BOOL)doubleClick;
 - (BOOL)openPasteAtPoint:(NSPoint)point;
 - (void)openSelectedPaste:(id)sender;
 - (BOOL)forwardClipboardAction:(NSString *)action;
@@ -81,6 +82,14 @@ int main(int argc, const char **argv) {
         [view openSelectedPaste:nil];
         CHECK([events.lastObject[@"kind"] isEqual:@"openPaste"]);
         CHECK([events.lastObject[@"end"] isEqual:@6]);
+        CHECK([view activatePasteAtPoint:NSMakePoint(origin.x + NSMidX(rect), y) doubleClick:YES]);
+        CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(2, 1)));
+        if (argc == 3) {
+            CHECK([events.lastObject[@"kind"] isEqual:@"editPaste"]);
+            CHECK([events.lastObject[@"revision"] isEqual:@"paste"]);
+            CHECK([events.lastObject[@"bottom"] doubleValue] > [events.lastObject[@"top"] doubleValue]);
+            CHECK(!events.lastObject[@"text"]);
+        } else CHECK([events.lastObject[@"kind"] isEqual:@"openPaste"]);
         view.selectedRange = NSMakeRange(3, 0);
         sendCommand(@"first", @{@"kind": @"picker", @"visible": @YES});
         pressKey(view, 48, 0);

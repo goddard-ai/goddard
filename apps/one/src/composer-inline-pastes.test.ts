@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createComposerEditHistory, wrapComposerSelection } from './composer-edit-history'
-import { editedPastes, splicePastes } from './composer-inline-pastes'
+import { editedPastes, replaceInlinePaste, splicePastes } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 
 test('normalized medium paste replaces a selection without putting a marker in the text', () => {
@@ -64,4 +64,31 @@ test('wrapping, undo and redo restore the same paste at its original and shifted
       return 4
     }),
   ).toBe(true)
+})
+
+test('editing a moved paste keeps its neighbors and creates a new uncategorized revision', () => {
+  const source = { revision: 'paste', text: 'old' }
+  const pastes = [
+    { start: 0, end: 2, revision: 'emoji' },
+    { start: 3, end: 6, revision: 'paste', category: 'Logs' },
+    { start: 6, end: 7, revision: 'tail' },
+  ]
+  const value = '😀 old!'
+  const edit = replaceInlinePaste(value, pastes, source, ' x\n🧪 ')!
+  expect(edit.value).toBe('😀  x\n🧪 !')
+  expect(edit.cursor).toBe(9)
+  expect(edit.pastes[1]!.revision).not.toBe('paste')
+  expect(edit.pastes).toEqual([
+    pastes[0],
+    { start: 3, end: 9, revision: edit.pastes[1]!.revision },
+    { start: 9, end: 10, revision: 'tail' },
+  ])
+  expect(replaceInlinePaste(value, pastes, source, 'old')).toBeUndefined()
+  expect(replaceInlinePaste(value, pastes, source, ' \n')).toEqual({
+    value: '😀 !',
+    cursor: 3,
+    pastes: [pastes[0], { start: 3, end: 4, revision: 'tail' }],
+  })
+  expect(replaceInlinePaste(value, [], source, 'delete')).toBeUndefined()
+  expect(replaceInlinePaste('😀 new!', pastes, source, '')).toBeUndefined()
 })

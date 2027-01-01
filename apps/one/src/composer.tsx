@@ -70,10 +70,12 @@ import {
   type ComposerSelection,
 } from './composer-edit-history'
 import { composerListKey, composerSubmitAction, draftListEdit } from './composer-list'
-import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
+import { editedPastes, replaceInlinePaste, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import type { ComposerPaste } from './panel-tabs'
+import { PasteEditor } from './paste-editor'
+import type { PasteEditorTarget } from './composer-session'
 import { useComposerField } from './composer-field.macos'
 import { composerClipboard, clipboardFilePaths, copyClipboardPastes, importClipboardFiles, readClipboardPastes } from './clipboard.macos'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -1229,6 +1231,23 @@ function EditableComposer({
     editText(text, false, pastes)
     editHistory.nativeEdit(previous, store.drafts[draftTarget.id]!.version)
   }
+  const [pasteEditor, setPasteEditor] = useState<(PasteEditorTarget & { owner: typeof editHistory }) | null>(null)
+  const editingPaste = pasteEditor?.owner === editHistory && editable &&
+    slot?.pastes?.some(paste => paste.revision === pasteEditor.revision) ? pasteEditor : null
+  useLayoutEffect(() => {
+    if (pasteEditor && !editingPaste) setPasteEditor(null)
+  }, [pasteEditor, editingPaste])
+  function closePasteEditor(replacement?: string) {
+    setPasteEditor(null)
+    const field = input.current as HTMLTextAreaElement | null
+    if (!editingPaste || !field || !mounted.current || transitioningRef.current) return
+    const current = store.drafts[draftTarget.id]
+    if (replacement !== undefined && current?.pastes && field.value === current.draft.text) {
+      const edit = replaceInlinePaste(field.value, current.pastes, editingPaste, replacement)
+      if (edit) applyTextEdit(field, edit)
+    }
+    field.focus()
+  }
   const nativeField = useComposerField({
     owner: editHistory, input,
     enabled: editable && !!slot?.pastes?.length,
@@ -1239,6 +1258,7 @@ function EditableComposer({
       return { text: current?.draft.text ?? '', pastes: current?.pastes ?? [] }
     },
     focus: focusComposer, blur: blurComposer, select: selectComposer, change: changeComposer,
+    editPaste: task.side_chat_of ? undefined : source => setPasteEditor({ ...source, owner: editHistory }),
     openPaste(source) {
       const current = attachmentVisit.capture()
       openPastedText?.(source, () => {
@@ -1260,6 +1280,7 @@ function EditableComposer({
   })
   return (
     <div className={styles.root}>
+      {editingPaste && <PasteEditor key={editingPaste.revision} source={editingPaste} close={closePasteEditor} />}
       {chatIntro}
       {disclosure && (
         <IncognitoDisclosure
