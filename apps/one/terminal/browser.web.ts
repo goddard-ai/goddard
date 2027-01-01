@@ -222,7 +222,10 @@ document.addEventListener(
         send({ type: 'escape', action: 'arm', deadline })
         scheduleEscapeExpiry(deadline)
         // An interactive program can use Escape. Never type a custom dismissal chord into it.
-        if (result === 'arm' && bareEscape) return
+        if (result === 'arm' && bareEscape) {
+          clearOutputSelection()
+          return
+        }
       }
       event.preventDefault()
       event.stopImmediatePropagation()

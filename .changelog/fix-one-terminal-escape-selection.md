@@ -1,0 +1,1 @@
+- The One macOS preview clears selected terminal output when Escape reaches a running program, so Copy no longer picks up stale text.

@@ -309,10 +309,21 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         field.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
                     };
                     window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:true});
+                    for (const shiftKey of [false, true])
+                        for (const letter of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')
+                            window.pressGrid(shiftKey ? letter : letter.toLowerCase(), 'Key' + letter, {ctrlKey:true, shiftKey});
+                    for (const [key, code] of [['[','BracketLeft'], [String.fromCharCode(92),'Backslash'], [']','BracketRight']])
+                        window.pressGrid(key, code, {ctrlKey:true});
+                    // Control-Shift-Tab belongs to the workspace task switcher.
+                    for (const key of ['Backspace', 'Escape'])
+                        window.pressGrid(key, key, {ctrlKey:true, shiftKey:true});
                     window.pressGrid('∫', 'KeyB', {altKey:true});
                     for (const key of ['Backspace', 'Enter', 'Tab', 'Escape'])
                         window.pressGrid(key, key, {altKey:true});
                     window.pressGrid('Tab', 'Tab', {altKey:true, shiftKey:true});
+                    for (const modifiers of [{ctrlKey:true, altKey:true}, {shiftKey:true, altKey:true}])
+                        for (const key of ['Backspace', 'Enter', 'Tab', 'Escape'])
+                            window.pressGrid(key, key, modifiers);
                     window.pressGrid('“', 'BracketLeft', {altKey:true});
                     window.pressGrid('«', 'Backslash', {altKey:true, ctrlKey:true});
                     window.pressGrid('C', 'KeyC', {ctrlKey:true, shiftKey:true});
@@ -432,7 +443,16 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     window.terminalConfigureEscape(true, false, 0, true, true);
                     if (escape() || escape()) return 'Escape reached an idle split beside a running program.';
                     window.terminalConfigureEscape(true, true, 0, true, true);
-                    if (!escape() || escape()) return 'Only the first Escape should reach a busy split.';
+                    window.terminalSelectAll();
+                    if (window.getSelection().isCollapsed) return 'Missing busy split selection.';
+                    window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:true});
+                    window.pressGrid('Escape', 'Escape');
+                    if (!window.getSelection().isCollapsed) return 'Shell Escape left stale output selected.';
+                    window.terminalSelectAll();
+                    window.pressGrid('Escape', 'Escape');
+                    if (window.getSelection().isCollapsed) return 'Dock dismissal cleared the output selection.';
+                    window.getSelection().removeAllRanges();
+                    window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:false});
                     window.terminalConfigureEscape(true, true, Date.now() + 3000, true, true);
                     if (escape()) return 'An Escape confirmed in another pane reached the program.';
                     window.terminalConfigureEscape(false, true, 0, false);
@@ -531,13 +551,18 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal mouse reports: \(smoke.mouse)\n".utf8))
         exit(1)
     }
-    let expectedInput = [
+    let letters = (1...26).map { String(UnicodeScalar($0)!) }
+    let expectedInput = letters + letters + [
+        "\u{1b}", "\u{1c}", "\u{1d}", "\u{7f}", "\u{1b}",
         "\u{1b}b", "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
-        "\u{1b}[Z", "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
+        "\u{1b}[Z",
+        "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
+        "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}[Z", "\u{1b}\u{1b}",
+        "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
         "\0", "\u{1e}", "\u{1f}", "\u{7f}", "\u{7f}", "\r", "\u{1b}",
         "\u{1b}OP", "\u{1b}OQ", "\u{1b}OR", "\u{1b}OS", "\u{1b}[15~", "\u{1b}[24~",
         "\u{1b}[2~", "\u{1b}[3~", "\u{1b}[5~", "\u{1b}[6~",
-        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "東京", "\u{3}", "\r",
+        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "東京", "\u{3}", "\r", "\u{1b}",
     ]
     guard smoke.pastes == ["plain\ntext", "α\nβ\u{1b}[201~"] else {
         FileHandle.standardError.write(Data("Expected two raw clipboard events separate from terminal keys.\n".utf8))
