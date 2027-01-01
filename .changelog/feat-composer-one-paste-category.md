@@ -1,0 +1,1 @@
+- Label folded pastes by content in the One desktop composer when the owning daemon has Jev configured.

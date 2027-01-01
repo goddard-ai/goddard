@@ -59,6 +59,7 @@ export function useComposerField(props: ComposerFieldProps) {
   })
   const editor = props.enabled && active?.owner === props.owner ? active : null
   return {
+    sync: () => session.current?.sync(),
     focused: () => session.current?.focused ?? false,
     request: (selection: ComposerSelection) => session.current?.request(selection),
     element: editor && (

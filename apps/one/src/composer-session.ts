@@ -3,7 +3,7 @@ import type { mountComposerEditor } from './composer-host.macos'
 import type { ComposerEditorEvent } from './composer-editor'
 import { composerSelection, type ComposerSelection } from './composer-edit-history'
 import type { DraftPaste } from './panel-tabs'
-import type { InlinePaste } from './composer-inline-pastes'
+import { pasteLabel, type InlinePaste } from './composer-inline-pastes'
 type Host = Awaited<ReturnType<typeof mountComposerEditor>>
 export type PasteEditorTarget = DraftPaste & { left: number; top: number; bottom: number }
 export type ComposerFieldProps = {
@@ -30,14 +30,9 @@ function matches(
   return (
     a.text === b.text &&
     a.pastes.length === b.pastes.length &&
-    a.pastes.every(({ start, end, revision, category }, i) => {
+    a.pastes.every(({ start, end, revision }, i) => {
       const other = b.pastes[i]!
-      return (
-        start === other.start &&
-        end === other.end &&
-        revision === other.revision &&
-        category === other.category
-      )
+      return start === other.start && end === other.end && revision === other.revision
     })
   )
 }
@@ -84,7 +79,25 @@ export function createComposerSession(
       host.picker(picker)
     }
     const draft = current.read()
-    if (loaded && matches(loaded, draft) && label === current.label) return
+    if (loaded && matches(loaded, draft) && label === current.label) {
+      // A full load discards AppKit undo and IME state. A category changes
+      // only the attachment cell, even if typing moved it during evaluation.
+      for (const [i, chip] of draft.pastes.entries()) {
+        if (!chip.category || loaded.pastes[i]?.category === chip.category) continue
+        host.relabel(
+          chip.revision,
+          chip.category,
+          pasteLabel(draft.text.slice(chip.start, chip.end), chip.category),
+        )
+        loaded = {
+          text: loaded.text,
+          pastes: loaded.pastes.map((old, index) =>
+            index === i ? { ...old, category: chip.category } : old,
+          ),
+        }
+      }
+      return
+    }
     const source = current.input.current as HTMLTextAreaElement | null
     const selection =
       requested?.value === draft.text
@@ -122,9 +135,21 @@ export function createComposerSession(
       field.selectionStart = event.draft.start
       field.selectionEnd = event.draft.end
       if (event.kind === 'changed') {
-        current.change(loaded.text, loaded.pastes)
+        // A keystroke can be in flight when the label arrives.
+        const categories = new Map(
+          current.read().pastes.map((paste) => [paste.revision, paste.category]),
+        )
+        current.change(
+          loaded.text,
+          loaded.pastes.map((paste) => {
+            const category = categories.get(paste.revision)
+            return category && !paste.category ? { ...paste, category } : paste
+          }),
+        )
+        sync()
         current.select()
       } else if (matches(loaded, current.read())) {
+        sync()
         ready()
       } else sync()
       return

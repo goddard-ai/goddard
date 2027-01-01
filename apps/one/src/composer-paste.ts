@@ -2,7 +2,7 @@ import { markedPaste } from './composer-paste-submit'
 
 const inlinePasteBytes = 4 * 1024
 const inlinePasteNewlines = 20
-const attachmentPasteBytes = 64 * 1024
+export const attachmentPasteBytes = 64 * 1024
 
 type ComposerPaste =
   | { kind: 'plain' | 'collapsed'; text: string }

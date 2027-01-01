@@ -113,6 +113,15 @@ int main(int argc, const char **argv) {
         CHECK([events.lastObject[@"version"] isEqual:@2]);
         CHECK([events.lastObject[@"draft"][@"text"] isEqual:@"😀logs+!"]);
         CHECK([events.lastObject[@"draft"][@"pastes"][0][@"category"] isEqual:@"Logs"]);
+        NSRange caret = view.selectedRange;
+        sendCommand(@"first", @{@"kind": @"relabel", @"revision": @"expired",
+            @"category": @"Code", @"label": @"Code"});
+        CHECK([view.draftSnapshot[@"pastes"][0][@"category"] isEqual:@"Logs"]);
+        sendCommand(@"first", @{@"kind": @"relabel", @"revision": @"paste",
+            @"category": @"Requirements", @"label": @"Requirements"});
+        CHECK([view.draftSnapshot[@"pastes"][0][@"category"] isEqual:@"Requirements"]);
+        CHECK(NSEqualRanges(view.selectedRange, caret));
+        CHECK(view.undoManager.canUndo);
         sendCommand(@"first", load);
         CHECK([events.lastObject[@"kind"] isEqual:@"conflict"]);
         CHECK([view.string isEqual:@"😀\uFFFC+!"]);

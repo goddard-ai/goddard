@@ -558,6 +558,24 @@
         self.enclosingScrollView.documentView = nil;
         return;
     }
+    if ([kind isEqual:@"relabel"]) {
+        NSString *revision = command[@"revision"], *label = command[@"label"], *category = command[@"category"];
+        if (!revision.length || !label.length || !category.length) return;
+        // Target the attachment by identity. Replacing text storage would
+        // invalidate undo and the current marked text or selection.
+        [self enumeratePastes:NSMakeRange(0, self.string.length) usingBlock:^(GoddardPasteAttachment *paste, NSUInteger index) {
+            if (![paste.revision isEqual:revision] || [paste.category isEqual:category]) return;
+            GoddardPasteCell *cell = (GoddardPasteCell *)paste.attachmentCell;
+            paste.category = category;
+            cell.label = [[NSAttributedString alloc] initWithString:label attributes:@{
+                NSFontAttributeName: cell.font, NSForegroundColorAttributeName: cell.accent,
+            }];
+            NSRange range = NSMakeRange(index, 1);
+            [self.layoutManager invalidateLayoutForCharacterRange:range actualCharacterRange:NULL];
+            [self.layoutManager invalidateDisplayForCharacterRange:range];
+        }];
+        return;
+    }
     if ([kind isEqual:@"picker"]) {
         self.pickerVisible = [command[@"visible"] boolValue];
         return;

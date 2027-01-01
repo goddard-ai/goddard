@@ -8,6 +8,7 @@ import type {
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
 import { isEmptyComposerDraft, loadTaskDrafts, saveTaskDraft } from './composer-drafts'
+import { evaluatePaste } from './paste-classification'
 import type { InlinePaste } from './composer-inline-pastes'
 import type { QueueSaveEntry, QueueSaveJournal } from './queue-save-journal'
 
@@ -44,6 +45,7 @@ type DraftState = {
   >
   setClient(client: WakuClient | null): void
   load(): Promise<void>
+  classifyPaste(daemon: WakuClient, task: Task, revision: string, current: () => boolean): Promise<boolean>
   edit(task: Task, text: string, pastes?: readonly InlinePaste[]): void
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   setAnnotations(task: Task, annotations: ComposerDraftAnnotation[]): void
@@ -106,6 +108,7 @@ export function createComposerDraftStore(
     setClient,
     load,
     edit,
+    classifyPaste,
     setAttachments,
     setAnnotations,
     clearAnnotations,
@@ -386,6 +389,28 @@ export function createComposerDraftStore(
     slot.version = ++nextVersion
     slot.dirty = true
     slot.error = null
+  }
+
+  // Labels are editor metadata. Never advance the draft version or queue
+  // a save, and follow the revision if typing moves the chip during the RPC.
+  async function classifyPaste(daemon: WakuClient, task: Task, revision: string, current: () => boolean) {
+    if (daemon !== client) return false
+    const binding = clientGeneration
+    function livePaste() {
+      const slot = state$.drafts[task.id]
+      if (!current() || binding !== clientGeneration || !slot ||
+          slot.incognito !== Boolean(task.incognito)) return
+      const paste = slot.pastes?.find(item => item.revision === revision)
+      if (!paste || paste.category != null) return
+      return { paste, text: slot.draft.text?.slice(paste.start, paste.end) }
+    }
+    const source = livePaste()
+    if (!source?.text) return false
+    const category = await evaluatePaste(daemon, source.text, () => livePaste()?.text === source.text)
+    const live = livePaste()
+    if (!category || !live || live.text !== source.text) return false
+    live.paste.category = category
+    return true
   }
 
   // The daemon re-keys persisted drafts at rotation. Move our resident copy

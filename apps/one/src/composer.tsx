@@ -873,6 +873,15 @@ function EditableComposer({
     const after = { value: edit.value, start: edit.cursor, end: edit.cursor, pastes }
     const next = writeSelection(field, after, completionCurrent)
     editHistory.record(current, next, before, after)
+    if (edit.fold && !task.side_chat_of && client?.connected) {
+      const chip = pastes?.find(paste => paste.end === edit.cursor)
+      if (!chip) return
+      const visit = attachmentVisit.capture()
+      const active = () => mounted.current && currentClient.current === client && visit()
+      void store.classifyPaste(client, draftTarget, chip.revision, active).then(updated => {
+        if (updated && active()) nativeField.sync()
+      })
+    }
   }
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
@@ -1244,7 +1253,7 @@ function EditableComposer({
     const current = store.drafts[draftTarget.id]
     if (replacement !== undefined && current?.pastes && field.value === current.draft.text) {
       const edit = replaceInlinePaste(field.value, current.pastes, editingPaste, replacement)
-      if (edit) applyTextEdit(field, edit)
+      if (edit) applyTextEdit(field, { ...edit, fold: !!replacement.trim() })
     }
     field.focus()
   }

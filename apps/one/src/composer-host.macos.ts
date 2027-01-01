@@ -78,6 +78,9 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     ) {
       command(composerEditorLoad(version, selection, label, editable, canEditPaste))
     },
+    relabel(revision: string, category: string, label: string) {
+      command({ kind: 'relabel', revision, category, label })
+    },
     select(version: number, start: number, end: number) {
       command({ kind: 'select', version, start, end })
     },

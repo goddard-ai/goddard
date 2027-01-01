@@ -49,6 +49,9 @@ async function fixture() {
         load(_, selection) {
           loads.push(selection)
         },
+        relabel(revision, category, label) {
+          events.push([revision, category, label].join(':'))
+        },
         picker() {},
         focus() {},
         select() {},
@@ -142,5 +145,19 @@ test('paste editor anchors are relative to the owning view and side chats only p
   receive(click)
   receive({ ...click, revision: 'expired' })
   expect(targets).toEqual([{ revision: 'one', text: 'logs', left: 57, top: 122, bottom: 138 }])
+  editor.detach()
+})
+
+test('category updates bypass draft reload and survive native typing in flight', async () => {
+  const { editor, props, receive, events, loads } = await fixture()
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  editor.attach({} as HTMLDivElement)
+  props.change(initial.text, [{ ...initial.pastes[0]!, category: 'Logs' }])
+  editor.sync()
+  expect(events).toEqual(['ready', 'one:Logs:Logs'])
+  receive({ kind: 'changed', version: 2, draft: { ...initial, text: '😀logs!?' } })
+  expect(props.read().pastes[0]?.category).toBe('Logs')
+  expect(props.read().text).toBe('😀logs!?')
+  expect(loads).toHaveLength(1)
   editor.detach()
 })
