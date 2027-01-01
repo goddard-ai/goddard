@@ -1,3 +1,4 @@
+import { remoteMessageOwner } from './remote-draft-owner'
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
 import { remoteCatalogCache } from './remote-catalog-cache'
@@ -33,7 +34,13 @@ function fixture() {
       data.set(key, value)
     },
   }
-  const cache = remoteCatalogCache(host, 'desktop', storage, () => ({ [host.id]: catalog }))
+  const cache = remoteCatalogCache(
+    host,
+    'desktop',
+    storage,
+    () => ({ [host.id]: catalog }),
+    'fixture',
+  )
   return { cache, data, storage }
 }
 
@@ -50,9 +57,9 @@ test('legacy snapshots seed only the selected host and One saves only discovery 
   expect(cache.load()?.projectlessRoot).toBe('/tasks')
   const moved: RemoteHost = { ...host, transport: { kind: 'ssh', destination: 'other' } }
   expect(
-    remoteCatalogCache(moved, 'desktop', storage, () => ({ [host.id]: catalog })).load(),
+    remoteCatalogCache(moved, 'desktop', storage, () => ({ [host.id]: catalog }), 'fixture').load(),
   ).toBeNull()
-  expect(remoteCatalogCache(host, 'another', storage, () => null).load()).toBeNull()
+  expect(remoteCatalogCache(host, 'another', storage, () => null, 'fixture').load()).toBeNull()
 })
 
 test('cached projects are discoverable but cannot route while a replacement catalog loads', async () => {
@@ -123,4 +130,33 @@ test('cache failures leave a successful live connection usable', async () => {
   expect(remotes.clientFor(host.id)).toBe(client)
   expect(remotes.state.hosts[host.id]?.phase).toBe('connected')
   await remotes.stop()
+})
+
+test('offline direct catalogs require a matching connection and never store the token', async () => {
+  const { storage, data } = fixture()
+  const direct = {
+    ...host,
+    transport: { kind: 'direct', address: 'fixture:123', token: 'fixture-token' },
+  } as const
+  async function open(record: RemoteHost) {
+    return remoteCatalogCache(
+      record,
+      'desktop',
+      storage,
+      () => ({ [host.id]: catalog }),
+      await remoteMessageOwner('desktop', record),
+    )
+  }
+  const cache = await open(direct)
+  cache.save(catalog)
+  const [key, value] = [...data.entries()][0]!
+  expect(value).not.toContain(direct.transport.token)
+  expect((await open({ ...direct, name: 'renamed' })).load()?.projects[0]?.id).toBe(project.id)
+  expect(
+    (await open({ ...direct, transport: { ...direct.transport, token: 'new' } })).load(),
+  ).toBeNull()
+  data.set(key, JSON.stringify({ destination: null, catalog }))
+  expect(cache.load()).toBeNull()
+  data.set(key, JSON.stringify({ destination: 'fixture', catalog }))
+  expect((await open(host)).load()?.projects[0]?.id).toBe(project.id)
 })

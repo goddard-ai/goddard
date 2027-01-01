@@ -8,10 +8,12 @@ export type RemoteWorkspace = {
   catalogs: ReturnType<typeof createDesktopWorkspaceCatalogs>
 }
 
+type Hosts = Parameters<RemoteWorkspace['remotes']['setHosts']>[0]
+
 export function createRemoteWorkspaceMount() {
   const gate = createRemoteStartupGate()
   return function mount(
-    readHosts: () => Parameters<RemoteWorkspace['remotes']['setHosts']>[0],
+    readHosts: () => Hosts | Promise<Hosts>,
     factory: RemoteLinkFactory,
     local: () => WakuClient | null,
     publish: (workspace: RemoteWorkspace | null) => void,
@@ -28,7 +30,9 @@ export function createRemoteWorkspaceMount() {
           return remotes.stop()
         }
         try {
-          remotes.setHosts(readHosts())
+          const hosts = await readHosts()
+          if (!active) return { stop }
+          remotes.setHosts(hosts)
           remotes.start()
           publish({ remotes, catalogs })
         } catch {

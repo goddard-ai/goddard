@@ -84,3 +84,29 @@ test('settings failure does not strand a later shell and startup never prompts',
   await tick()
   expect(calls).toEqual(['failed', 'ready', 'open:false'])
 })
+
+test('closing while host identities load prevents stale publication and background connections', async () => {
+  const reading = Promise.withResolvers<void>()
+  const loaded = Promise.withResolvers<RemoteHost[]>()
+  const published: Array<RemoteWorkspace | null> = []
+  const attempts: string[] = []
+  const stop = createRemoteWorkspaceMount()(
+    () => {
+      reading.resolve()
+      return loaded.promise
+    },
+    async record => {
+      attempts.push(record.id)
+      throw new Error('unexpected connection')
+    },
+    () => null,
+    value => published.push(value),
+    () => attempts.push('failed'),
+  )
+  await reading.promise
+  stop()
+  loaded.resolve([host])
+  await tick()
+  expect(published).toEqual([null])
+  expect(attempts).toEqual([])
+})

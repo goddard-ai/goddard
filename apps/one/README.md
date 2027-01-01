@@ -171,6 +171,13 @@ preview that shared one local profile, finish any pending sends and copy
 out saved drafts you need. The earlier records stay in storage, but One
 cannot determine which preview directory should inherit them.
 
+For remote hosts, finish pending sends and save any draft text you need
+before upgrading from a preview that keyed drafts by host ID alone.
+Renaming a host keeps its drafts. Changing the SSH destination, direct
+address or token switches to a separate set of drafts. Restoring the
+previous connection on the same host record restores access to its drafts.
+Older direct connections need to reconnect once to refresh offline projects.
+
 To return to the Rust desktop after trying the isolated preview, quit the
 preview and open your existing installation. Keep the preview data directory
 separate from the Rust installation's data. Preview-created tasks stay in

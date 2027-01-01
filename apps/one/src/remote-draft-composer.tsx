@@ -1,3 +1,4 @@
+import { remoteDraftOwner } from './remote-draft-owner'
 import { recordPrompt } from './next-action'
 import { submittedPrompt } from './suggested-prompts'
 import { DesktopLanguage } from './desktop-language'
@@ -198,7 +199,7 @@ export function RemoteDraftComposer({
   }
   const { controls, busy, pending, setPending, journal, reload, setNotice } = useRemoteSubmission({
     store,
-    owner,
+    owner: remoteDraftOwner(identity),
     projectId,
     path,
     taskId: draft.id,
@@ -341,7 +342,7 @@ export function RemoteDraftComposer({
           }}
           sendBlocked={busy || moving}
           store={store}
-          draftOwner={owner}
+          draftOwner={remoteDraftOwner(identity)}
           draftDirectory={directory}
           draftProjectId={projectId}
           compact={null}

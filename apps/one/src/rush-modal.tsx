@@ -88,6 +88,7 @@ export function RushModal({
   resolveLanding,
   followUp,
   owner,
+  draftOwner,
   remote,
   directory,
   visitDraft,
@@ -121,6 +122,7 @@ export function RushModal({
   target: RushTarget
   covered: ReturnType<typeof createLiveRuntimeStore>
   owner: string
+  draftOwner: string
   remote: boolean
   directory: Omit<DraftDirectory, 'open'>
   visitDraft: (id: string | null, signal: AbortSignal) => Promise<boolean>
@@ -665,7 +667,7 @@ export function RushModal({
                   client={client}
                   path={path}
                   store={drafts}
-                  draftOwner={owner}
+                  draftOwner={draftOwner}
                   draftDirectory={rushDraftDirectory(
                     directory,
                     visitDraft,

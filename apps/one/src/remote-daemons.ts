@@ -1,3 +1,4 @@
+import { remoteTransportScope } from './remote-draft-owner'
 import type { OfflineCatalog, RemoteCatalogCache } from './remote-catalog-cache'
 import { WakuClient, type AgentSession, type ResponsePayload } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
@@ -30,7 +31,7 @@ type Entry = {
   saveCatalog?: RemoteCatalogCache['save']
   verified?: boolean
   host: RemoteHost
-  identity: object
+  identity: { draftOwner?: string }
   continuity: ReturnType<typeof createIncognitoContinuity>
   lostRuntimeRecovery: ReturnType<typeof createLostRuntimeRecovery>
   fresh: boolean
@@ -175,7 +176,7 @@ export function createRemoteDaemons(
   }
 
   function setHosts(
-    hosts: readonly (RemoteHost & { cache?: RemoteCatalogCache })[],
+    hosts: readonly (RemoteHost & { cache?: RemoteCatalogCache; draftOwner?: string })[],
     savedId?: string,
   ) {
     if (stopped) return
@@ -186,10 +187,11 @@ export function createRemoteDaemons(
         entries.delete(id)
         delete state$.hosts[id]
       }
-    for (const { cache, ...host } of hosts) {
+    for (const { cache, draftOwner, ...host } of hosts) {
       const saved = { ...host, transport: { ...host.transport } } as RemoteHost
       const existing = entries.get(host.id)
-      if (existing && JSON.stringify(existing.host.transport) === JSON.stringify(host.transport)) {
+      if (existing && existing.identity.draftOwner === draftOwner &&
+          JSON.stringify(existing.host.transport) === JSON.stringify(host.transport)) {
         existing.host = saved
         state$.hosts[host.id]!.name = host.name
       } else {
@@ -197,7 +199,7 @@ export function createRemoteDaemons(
         entries.set(host.id, {
           host: saved,
           saveCatalog: cache?.save,
-          identity: {},
+          identity: { draftOwner },
           continuity: createIncognitoContinuity(),
           lostRuntimeRecovery: createLostRuntimeRecovery(),
           fresh: true,
@@ -228,18 +230,9 @@ export function createRemoteDaemons(
 
   async function transportScope(id: string, entry: Entry) {
     if (entries.get(id) !== entry || stopped) return null
-    const transport = entry.host.transport
-    const fields =
-      transport.kind === 'direct'
-        ? [transport.kind, transport.address, transport.token]
-        : [transport.kind, transport.destination]
-    const bytes = new TextEncoder().encode(JSON.stringify(['remote-terminal-v1', id, ...fields]))
-    const digest = await crypto.subtle.digest('SHA-256', bytes)
+    const scope = await remoteTransportScope(entry.host)
     if (stopped || entries.get(id) !== entry) return null
-    entry.transportScope = (
-      'remote-terminal-v1:' +
-      Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
-    )
+    entry.transportScope = scope
     return entry.transportScope
   }
 

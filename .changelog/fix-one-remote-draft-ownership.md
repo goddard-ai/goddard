@@ -1,0 +1,1 @@
+- Remote saved drafts and interrupted messages now stay with their original preview directory and connection when you edit a host. Renaming a host keeps its drafts.

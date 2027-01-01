@@ -1,3 +1,4 @@
+import { remoteDraftOwner } from './remote-draft-owner'
 import { canDoubleCheck, doubleCheckKeys, doubleCheckPrompt } from './double-check'
 import { closeSideChat, createSideChat, editSideDraft, ownsSideChat, sideChatTab, syncSideChats, type SideChatTab } from './side-chat'
 import { employeeDocument, employeeFileLink, employeeFileOwner, openEmployeeDocument, retainEmployeeDocuments } from './employee-files'
@@ -1999,14 +2000,15 @@ function DesktopWorkspace() {
         importedWorkspaceModes.current = legacyWorkspaceModes(legacy)
         importedWorkspaceBases.current = legacyWorkspaceBases(legacy)
         if (legacy !== undefined) {
-          const result = importLegacySavedDrafts(
-            globalThis.localStorage,
-            legacy,
-            taskState,
-            readMacDraftHosts,
-            desktopPreferencesOwner,
-          )
-          if (result.failed) setWorkspaceError('Some saved drafts could not be imported.')
+          const state = legacy as { saved_drafts?: unknown[]; remote_submission_drafts?: unknown[] }
+          if (state?.saved_drafts?.length || state?.remote_submission_drafts?.length) {
+            void readMacDraftHosts().then(hosts => {
+              const result = importLegacySavedDrafts(
+                globalThis.localStorage, state, taskState, hosts, desktopPreferencesOwner,
+              )
+              if (result.failed) setWorkspaceError('Some saved drafts could not be imported.')
+            }).catch(() => setWorkspaceError('Could not read saved drafts from desktop state.'))
+          }
         }
       } catch {
         legacyReadFailed = legacy === undefined
@@ -6107,7 +6109,7 @@ function DesktopWorkspace() {
     const { remote, client } = target
     const source = connectedTaskCatalogs().find((row) =>
       row.hostId === remote?.hostId && row.client === client)
-    const owner = remote ? JSON.stringify(['remote', remote.hostId]) : desktopPreferencesOwner
+    const owner = remote ? remoteDraftOwner(remote.identity) : desktopPreferencesOwner
     const key = JSON.stringify([owner, target.projectId])
     if (removingProjects.current.has(key)) return
     if (!source?.current() || !target.current()) {
@@ -8046,6 +8048,7 @@ function DesktopWorkspace() {
       covered={host ? catalogs!.selection.live : live$}
       width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
       owner={host ? JSON.stringify(['remote', host.hostId]) : desktopPreferencesOwner}
+      draftOwner={host ? remoteDraftOwner(host.identity) : desktopPreferencesOwner}
       directory={{
         name: projectName(task.project_id, host?.hostId) ?? project?.name ?? 'No project',
         sessions: sessions ?? [task],
@@ -8431,7 +8434,7 @@ function DesktopWorkspace() {
       projects: readonly Pick<Project, 'id' | 'name'>[]
       sessions: readonly (Parameters<typeof remoteTaskVisit>[2] & DraftSource['directory']['sessions'][number])[]
     }, host?: RemoteChatHost) {
-      const owner = host ? JSON.stringify(['remote', host.hostId]) : desktopPreferencesOwner
+      const owner = host ? remoteDraftOwner(host.identity) : desktopPreferencesOwner
       const store = host ? remoteDraftStore(host.identity) : drafts$
       for (const project of catalog.projects) {
         const storageKey = savedDraftKey(owner, project.id, '')
@@ -11170,7 +11173,7 @@ function DesktopWorkspace() {
             ? remoteWorkspace?.catalogs.followUps.watch(chatTarget.hostId, chatTarget.identity, id) ?? null
             : followUps$}
           current={currentPanelChat} store={chatTarget ? remoteDraftStore(chatTarget.identity) : drafts$}
-          draftOwner={chatTarget ? JSON.stringify(['remote', chatTarget.hostId]) : desktopPreferencesOwner}
+          draftOwner={chatTarget ? remoteDraftOwner(chatTarget.identity) : desktopPreferencesOwner}
           draftDirectory={{
             name: projectName(chatTask?.project_id ?? '', chatTarget?.hostId) ?? desktopText(desktopPreferences.locale, 'project.choose_project'),
             sessions: panelSessions, canStart: false, open: visitPanelTask,

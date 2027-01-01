@@ -1,3 +1,4 @@
+import { remoteMessageOwner } from './remote-draft-owner'
 import { originalDraftHosts } from './legacy-saved-drafts'
 import { writePrivateFile } from './private-file.macos'
 import {
@@ -60,10 +61,21 @@ export function readMacSshAliases() {
   const bytes = home && FileManager.default.contents(home + '/.ssh/config')
   return bytes ? sshAliases(new TextDecoder().decode(bytes)) : []
 }
-export function updateMacRemoteHost(id: string, host: RemoteHost | null) {
+export async function updateMacRemoteHost(id: string, host: RemoteHost | null) {
   const { base, changes, directory, path, root } = settings()
   const previous = mergeHosts(base, changes).find((item) => item.id === id)
   const next = changeHost(base, changes, id, host)
+  const records = await withCaches(
+    mergeHosts(base, next),
+    new Set(next.saved.map((item) => item.id)),
+    false,
+  )
+  const latest = settings()
+  if (
+    latest.root !== root ||
+    JSON.stringify([latest.base, latest.changes]) !== JSON.stringify([base, changes])
+  )
+    throw new Error('Remote host settings changed while saving.')
   if (
     previous &&
     (!host || JSON.stringify(previous.transport) !== JSON.stringify(host.transport))
@@ -75,7 +87,7 @@ export function updateMacRemoteHost(id: string, host: RemoteHost | null) {
     path,
     new TextEncoder().encode(encodeHostChanges(next)).buffer as ArrayBuffer,
   )
-  return withCaches(mergeHosts(base, next), new Set(next.saved.map((item) => item.id)), false)
+  return records
 }
 export function readMacRemoteHosts() {
   const { base, changes } = settings()
@@ -93,16 +105,24 @@ function readLegacyCatalogs(root: string): unknown {
 }
 
 // Only original GPUI endpoints can inherit a cached host's saved payloads.
-export function readMacDraftHosts() {
+export async function readMacDraftHosts() {
   const { base, changes, root } = settings()
   const trusted = originalDraftHosts(base, mergeHosts(base, changes))
-  return { trusted, catalogs: readLegacyCatalogs(root) }
+  const owners = new Map<string, string>()
+  await Promise.all(
+    base
+      .filter((host) => trusted.has(host.id))
+      .map(async (host) => {
+        owners.set(host.id, await remoteMessageOwner(root, host))
+      }),
+  )
+  return { trusted, owners, catalogs: readLegacyCatalogs(root) }
 }
 
-function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
+async function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
   if (!hosts.length) return []
   const root = desktopDirectory()
-  if (!root) return hosts
+  if (!root) throw new Error('The remote draft directory is unavailable.')
   let legacy: unknown
   const readLegacy = () => {
     if (legacy === undefined) {
@@ -111,19 +131,23 @@ function withCaches(hosts: RemoteHost[], overridden: Set<string>, seed = true) {
     }
     return legacy
   }
-  const records = hosts.map((host) => {
-    const cache = remoteCatalogCache(
-      host,
-      root,
-      globalThis.localStorage,
-      overridden.has(host.id) ? () => null : readLegacy,
-    )
-    let initial = null
-    try {
-      if (seed) initial = cache.load()
-    } catch {}
-    return { ...host, cache: { load: () => initial, save: cache.save } }
-  })
+  const records = await Promise.all(
+    hosts.map(async (host) => {
+      const draftOwner = await remoteMessageOwner(root, host)
+      const cache = remoteCatalogCache(
+        host,
+        root,
+        globalThis.localStorage,
+        overridden.has(host.id) ? () => null : readLegacy,
+        draftOwner,
+      )
+      let initial = null
+      try {
+        if (seed) initial = cache.load()
+      } catch {}
+      return { ...host, draftOwner, cache: { load: () => initial, save: cache.save } }
+    }),
+  )
   // Drop the full desktop snapshot, which can include detailed task records.
   legacy = null
   return records

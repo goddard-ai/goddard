@@ -114,9 +114,12 @@ export function RemoteHostSettings({
     setRetryHost('')
     setEditor({ id, fields })
   }
-  function apply(id: string, host: RemoteHost | null) {
+  const saving = useRef(false)
+  async function apply(id: string, host: RemoteHost | null) {
+    if (saving.current) return
+    saving.current = true
     try {
-      const next = updateMacRemoteHost(id, host)
+      const next = await updateMacRemoteHost(id, host)
       list(next)
       token.current = ''
       setEditor(null)
@@ -126,6 +129,8 @@ export function RemoteHostSettings({
         .catch(() => setError('Could not connect to the remote host.'))
     } catch {
       setError('Could not save remote host settings.')
+    } finally {
+      saving.current = false
     }
   }
   function save() {

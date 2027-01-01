@@ -111,7 +111,7 @@ export function originalDraftHosts(base: readonly RemoteHost[], current: readonl
   return trusted
 }
 
-type RemoteDraftHosts = { trusted: ReadonlySet<string>; catalogs: unknown }
+type RemoteDraftHosts = { owners?: ReadonlyMap<string, string>; trusted: ReadonlySet<string>; catalogs: unknown }
 
 // A saved draft carries UUIDs but no host. Include removed and repointed hosts
 // in collision detection without granting them a destination.
@@ -145,7 +145,9 @@ function owners(local: Catalog, remote?: RemoteDraftHosts) {
   if (remote && object(remote.catalogs)) {
     for (const [host, catalog] of Object.entries(remote.catalogs)) {
       if (!object(catalog)) continue
-      const owner = uuid(host) && remote.trusted.has(host) ? JSON.stringify(['remote', host]) : null
+      const owner = uuid(host) && remote.trusted.has(host)
+        ? remote.owners ? remote.owners.get(host) ?? null : JSON.stringify(['remote', host])
+        : null
       add(
         owner,
         Array.isArray(catalog.projects) ? catalog.projects : [],

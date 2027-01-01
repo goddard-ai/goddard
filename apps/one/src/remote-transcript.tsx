@@ -1,3 +1,4 @@
+import { remoteDraftOwner } from './remote-draft-owner'
 import { useEmployeePreviews } from './employee-preview'
 import { ModelOptions } from './model-options'
 import type { WorkItem } from './background-work'
@@ -850,7 +851,7 @@ export function RemoteTranscript({
             : undefined}
           current={current}
           path={project?.path ?? ''}
-          draftOwner={JSON.stringify(['remote', hostId])}
+          draftOwner={remoteDraftOwner(identity)}
           draftDirectory={directory}
           workspaceTarget={workspaceTarget}
           usageLive={activeLive}

@@ -176,7 +176,7 @@ function consumedKey(key: string, id: string) {
   const [owner] = JSON.parse(key.slice(prefix.length))
   // A GPUI draft UUID can be present in several copies of state.json.
   // Preserve existing markers for the default profile and remote hosts.
-  return owner.startsWith('["local",')
+  return owner.startsWith('["local",') || owner.startsWith('["remote-drafts",')
     ? 'goddard.consumedLegacyDraft.v2.' + JSON.stringify([owner, id])
     : 'goddard.consumedLegacyDraft.v1.' + id
 }

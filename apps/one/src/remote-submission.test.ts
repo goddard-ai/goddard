@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
+import { createRemoteDaemons } from './remote-daemons'
+import { remoteDraftOwner, remoteMessageOwner } from './remote-draft-owner'
+import type { RemoteHost } from './remote-host-records'
 import { remoteSubmission } from './remote-submission'
 import { newTask, prepareNewTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
@@ -400,4 +403,39 @@ test('remote Continue records only identity and preserves a later draft during r
   expect(store.drafts[target.id]!.draft.text).toBe('next prompt')
   expect(recovery.read()).toBeNull()
   expect(() => recovery.begin(ids, store.drafts[target.id]!.version, true)).toThrow()
+})
+
+test('remote draft recovery follows a rename but never a replacement endpoint or copied profile', async () => {
+  const f = await fixture()
+  const remotes = createRemoteDaemons(async () => {
+    throw new Error('offline')
+  })
+  const host = {
+    id: crypto.randomUUID(),
+    name: 'first',
+    transport: { kind: 'direct', address: 'fixture:789', token: 'credential-fixture' },
+  } as const
+  async function install(record: RemoteHost, root = '/preview') {
+    const draftOwner = await remoteMessageOwner(root, record)
+    remotes.setHosts([{ ...record, draftOwner }])
+    const owner = remoteDraftOwner(remotes.identityFor(host.id)!)
+    return remoteSubmission(f.storage, owner, 'p', '/repo', f.store)
+  }
+  const initial = await install(host)
+  const pending = initial.begin(f.ids, f.version)
+  initial.release(pending)
+  expect((await install({ ...host, name: 'renamed' })).read()).toEqual(pending)
+  expect((await install(host, '/copy')).read()).toBeNull()
+  expect(
+    (await install({ ...host, transport: { ...host.transport, token: 'changed' } })).read(),
+  ).toBeNull()
+  expect(
+    (await install({ ...host, transport: { ...host.transport, address: 'elsewhere' } })).read(),
+  ).toBeNull()
+  expect(
+    (await install({ ...host, transport: { kind: 'ssh', destination: 'alias' } })).read(),
+  ).toBeNull()
+  expect((await install(host)).read()).toEqual(pending)
+  expect(JSON.stringify([...f.records])).not.toContain(host.transport.token)
+  await remotes.stop()
 })

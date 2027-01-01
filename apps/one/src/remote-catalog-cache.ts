@@ -89,6 +89,7 @@ export function remoteCatalogCache(
   scope: string,
   storage: Pick<Storage, 'getItem' | 'setItem'>,
   legacy: () => unknown,
+  owner: string,
 ): RemoteCatalogCache {
   const key = cacheKey(scope, host.id)
   const destination = host.transport.kind === 'ssh' ? host.transport.destination : null
@@ -99,6 +100,9 @@ export function remoteCatalogCache(
         if (raw !== null) {
           const saved: unknown = JSON.parse(raw)
           if (!record(saved) || saved.destination !== destination) return null
+          // Old SSH caches identify the destination. Old direct caches
+          // recorded only null and cannot prove which connection saved them.
+          if (saved.owner === undefined ? destination === null : saved.owner !== owner) return null
           const catalog = projectCatalog(saved.catalog)
           if (catalog) return catalog
         }
@@ -107,7 +111,7 @@ export function remoteCatalogCache(
       return record(catalogs) ? projectCatalog(catalogs[host.id]) : null
     },
     save(catalog) {
-      storage.setItem(key, JSON.stringify({ destination, catalog: projectCatalog(catalog) }))
+      storage.setItem(key, JSON.stringify({ destination, owner, catalog: projectCatalog(catalog) }))
     },
   }
 }

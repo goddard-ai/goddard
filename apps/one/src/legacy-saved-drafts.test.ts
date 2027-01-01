@@ -265,3 +265,22 @@ test('a copied preview imports its own saved drafts and deletion markers', () =>
   expect(readSaved(storage, slot(alpha))).toEqual([])
   expect(readSaved(storage, key)).toEqual([])
 })
+
+test('remote GPUI drafts require the trusted endpoint owner when supplied', () => {
+  const { storage, catalog, row, state } = fixture()
+  const host = crypto.randomUUID()
+  const owners = new Map<string, string>()
+  const remote = { trusted: new Set([host]), catalogs: { [host]: catalog }, owners }
+  expect(importLegacySavedDrafts(storage, state, empty, remote).imported).toBe(0)
+  const keyFor = (owner: string) => savedDraftKey(owner, row.project_id, row.target.sessionId)
+  const first = JSON.stringify(['remote-drafts', '/first', 'transport'])
+  const second = JSON.stringify(['remote-drafts', '/second', 'transport'])
+  owners.set(host, first)
+  expect(importLegacySavedDrafts(storage, state, empty, remote).imported).toBe(2)
+  const key = keyFor(first)
+  changeSaved(storage, key, readSaved(storage, key)[0]!, { type: 'delete' })
+  owners.set(host, second)
+  expect(importLegacySavedDrafts(storage, state, empty, remote).imported).toBe(2)
+  expect(readSaved(storage, keyFor(second))[0]?.id).toBe(row.id)
+  expect(readSaved(storage, keyFor(JSON.stringify(['remote', host])))).toEqual([])
+})
