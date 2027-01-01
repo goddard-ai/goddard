@@ -1,9 +1,10 @@
-import type { WakuClient, WorkingTreeEntry } from '@waku/client'
+import type { WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
-import { useEffect, useState } from 'react'
+import { useSnapshot } from 'onyxia/valtio'
+import { useEffect, useMemo } from 'react'
+import { createProjectBrowser } from './project-browser'
 import styles from './project-picker.style'
 
-type Directory = { path: string; parent: string | null; entries: WorkingTreeEntry[] }
 export function ProjectPicker({
   client,
   onClose,
@@ -11,38 +12,11 @@ export function ProjectPicker({
 }: {
   client: WakuClient
   onClose: () => void
-  onSelect: (path: string) => Promise<void>
+  onSelect: (path: string, current: () => boolean) => Promise<void>
 }) {
-  const [path, setPath] = useState<string | null>(null)
-  const [entered, setEntered] = useState('')
-  const [directory, setDirectory] = useState<Directory | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [saving, setSaving] = useState(false)
-  useEffect(() => {
-    let active = true
-    setLoading(true)
-    setError(null)
-    void client
-      .request({ type: 'workspace', operation: { type: 'browseDirectory', path } })
-      .then((response) => {
-        if (!active) return
-        if (response.type !== 'workspace' || response.result.type !== 'directory')
-          throw new Error('Could not browse this folder.')
-        setDirectory(response.result)
-        setEntered(response.result.path)
-      })
-      .catch((cause) => {
-        if (active)
-          setError(cause instanceof Error ? cause.message : 'Could not browse this folder.')
-      })
-      .finally(() => {
-        if (active) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [client, path])
+  const browser = useMemo(() => createProjectBrowser(client), [client])
+  const { entered, directory, error, loading, saving } = useSnapshot(browser.state)
+  useEffect(browser.listen, [browser])
   return (
     <div className={styles.overlay}>
       <section
@@ -59,12 +33,13 @@ export function ProjectPicker({
           autoFocus
           aria-label="Folder path"
           value={entered}
-          onValueChange={setEntered}
+          onValueChange={browser.edit}
+          disabled={saving}
           className={styles.input}
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               event.preventDefault()
-              setPath(entered)
+              void browser.browse(browser.state.entered)
             }
           }}
         />
@@ -72,8 +47,8 @@ export function ProjectPicker({
           <button
             type="button"
             className={styles.row}
-            disabled={loading}
-            onClick={() => setPath(directory.parent)}
+            disabled={loading || saving}
+            onClick={() => void browser.browse(directory.parent)}
           >
             Parent folder
           </button>
@@ -86,8 +61,8 @@ export function ProjectPicker({
                 type="button"
                 key={entry.absolutePath}
                 className={styles.row}
-                disabled={loading}
-                onClick={() => setPath(entry.absolutePath)}
+                disabled={loading || saving}
+                onClick={() => void browser.browse(entry.absolutePath)}
               >
                 {entry.name}
               </button>
@@ -102,16 +77,7 @@ export function ProjectPicker({
             className="retry-button"
             type="button"
             disabled={!directory || loading || saving || entered !== directory.path}
-            onClick={() => {
-              if (!directory) return
-              setSaving(true)
-              setError(null)
-              void onSelect(directory.path)
-                .catch((cause) =>
-                  setError(cause instanceof Error ? cause.message : 'Could not add project.'),
-                )
-                .finally(() => setSaving(false))
-            }}
+            onClick={() => void browser.open(onSelect)}
           >
             Open project
           </button>

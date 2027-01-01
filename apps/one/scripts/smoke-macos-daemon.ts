@@ -39,6 +39,7 @@ import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, launchSavedCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { removeCatalogProject } from '../src/project-removal'
+import { createProjectBrowser } from '../src/project-browser'
 import { addProject, pickProjectFolder } from '../src/projects'
 import { composerDraftTarget, loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
@@ -3925,9 +3926,22 @@ async function checkProjectSwitch(client: WakuClient, directory: string) {
   const root = join(directory, 'switch-source')
   const checkout = join(directory, 'switch-target')
   await createRepository(root)
-  git(root, 'worktree', 'add', '-b', 'switch-target', checkout)
+  const browser = createProjectBrowser(client)
+  const stop = browser.listen()
+  let to: Project | undefined
+  try {
+    await browser.browse(checkout)
+    if (!browser.state.error || browser.state.directory)
+      throw new Error('A missing checkout left a selectable directory.')
+    git(root, 'worktree', 'add', '-b', 'switch-target', checkout)
+    await browser.browse(browser.state.entered)
+    to = await browser.open((path, active) => addProject(client, path, false, active))
+  } finally {
+    stop()
+  }
+  if (!to || to.path !== await realpath(checkout))
+    throw new Error('Retrying the directory picker did not register the resolved checkout.')
   const from = await addProject(client, root)
-  const to = await addProject(client, checkout)
   const { task } = prepareNewTask(newTask(from.id), 'Move this transcript')
   task.status = 'idle'
   task.workspace = { kind: 'local' }
@@ -3965,7 +3979,7 @@ async function checkProjectSwitch(client: WakuClient, directory: string) {
   const notices = moved.messages.filter(message =>
     message.notice?.type === 'status' && message.notice.kind === 'projectSwitched')
   if (result !== 'moved' || saves !== 1 || refreshes !== 1 || moved.project_id !== to.id ||
-      moved.workspace_move?.to !== checkout || notices.length !== 1 ||
+      moved.workspace_move?.to !== to.path || notices.length !== 1 ||
       moved.messages[0]?.id !== original.messages[0]?.id)
     throw new Error('Lost move reply did not preserve a single project switch and transcript.')
   console.log('Recovered one task move between checkouts with its original transcript after reply loss.')

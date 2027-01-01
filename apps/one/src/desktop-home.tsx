@@ -12329,11 +12329,11 @@ function DesktopWorkspace() {
         <ProjectPicker
           client={connectedClient}
           onClose={() => setProjectPickerOpen(false)}
-          onSelect={async (path) => {
+          onSelect={async (path, pickerCurrent) => {
             const startTask = projectPickerOpen === 'task' || projectPickerOpen === 'incognito'
             const visit = navigationVersion.current
-            const active = () => connectedClientRef.current === connectedClient &&
-              connectedClient.connected && navigationVersion.current === visit
+            const active = () => pickerCurrent() && connectedClientRef.current === connectedClient &&
+              navigationVersion.current === visit
             const project = await addProject(connectedClient, path, startTask, active)
             if (!active()) throw new Error('The selected checkout changed. Reopen the project picker.')
             setTaskState((current) =>

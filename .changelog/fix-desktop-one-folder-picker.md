@@ -1,0 +1,1 @@
+- In the One desktop preview, the remote folder picker keeps typed paths during slow lookups and lets you retry the same path with Enter.
