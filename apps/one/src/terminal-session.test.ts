@@ -543,3 +543,55 @@ for (const resume of [true, false]) {
     expect(requests.filter((type) => type === 'closeTerminal')).toHaveLength(1)
   })
 }
+
+test('a late terminal tail after a reconnect timeout skips painted bytes and starts a new window', async () => {
+  let connection!: (state: 'connected' | 'disconnected') => void
+  let listen!: (event: unknown) => void
+  const emit = (text: string) =>
+    listen({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+  let claims = 0
+  const client = {
+    connected: true,
+    subscribe(_id: string, _runtime: string, listener: typeof listen) {
+      listen = listener
+      return () => {}
+    },
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      return () => {}
+    },
+    async request({ type }: { type: string }) {
+      if (type === 'resizeTerminal') {
+        if (++claims === 1) throw new Error('claim timed out')
+        emit('live:next')
+      }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const screen: string[] = []
+  const tails: string[] = []
+  const terminal = new TerminalSession(client, 'terminal', undefined, '/work', {
+    output: (bytes, replay) =>
+      screen.push((replay ? 'tail ' : 'live ') + String.fromCharCode(...bytes)),
+    drained: (bytes) => tails.push(String.fromCharCode(...bytes)),
+    error: (message) => screen.push(message),
+    reset: async () => {
+      screen.push('reset')
+    },
+    exit() {},
+  })
+  await terminal.open(80, 24)
+  emit('painted')
+  connection('disconnected')
+  connection('connected')
+  await expect(terminal.pendingAttachment!).rejects.toThrow('claim timed out')
+  emit('painted:offline')
+  expect(terminal.attached).toBeFalse()
+  emit('live')
+  connection('disconnected')
+  connection('connected')
+  await terminal.pendingAttachment
+  expect(tails).toEqual(['painted:offline', 'live:next'])
+  expect(screen).toEqual(['live painted', 'claim timed out', 'tail :offline', 'live live', 'tail :next'])
+  await terminal.close()
+})

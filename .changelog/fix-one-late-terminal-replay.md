@@ -1,0 +1,1 @@
+- The One macOS preview avoids repeating terminal output when a reconnect times out and the saved output arrives late.

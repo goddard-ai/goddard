@@ -125,10 +125,7 @@ export class TerminalSession {
             this.events.drained?.(bytes)
           }
           if (this.replayBuffer) this.replayBuffer.push(bytes)
-          else {
-            if (!replay) this.replay.observe(bytes)
-            this.events.output(bytes, replay)
-          }
+          else this.deliverOutput(bytes, replay)
         } catch {
           this.events.error('Could not decode terminal output.')
         }
@@ -293,6 +290,15 @@ export class TerminalSession {
     return true
   }
 
+  private deliverOutput(bytes: Uint8Array, replay: boolean, skip?: number) {
+    // The daemon drains its tail even if the request timed out before the
+    // first frame arrived. Consume that window once, without resetting an
+    // unconfirmed screen. Only subsequent live bytes belong to the next claim.
+    if (!replay) this.replay.observe(bytes)
+    const unseen = replay ? bytes.subarray(skip ?? this.replay.consume(bytes).skip) : bytes
+    if (unseen.length) this.events.output(unseen, replay)
+  }
+
   private flushReplay(skip?: number) {
     const buffer = this.replayBuffer
     this.replayBuffer = undefined
@@ -305,9 +311,7 @@ export class TerminalSession {
         this.events.error(frame)
         continue
       }
-      if (!first) this.replay.observe(frame)
-      const unseen = first ? frame.subarray(skip ?? this.replay.consume(frame).skip) : frame
-      if (unseen.length) this.events.output(unseen, first)
+      this.deliverOutput(frame, first, skip)
       first = false
     }
     if (this.exited && !this.disposed) this.events.exit()
