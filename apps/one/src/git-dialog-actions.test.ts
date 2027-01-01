@@ -35,6 +35,7 @@ function fixture() {
   } as unknown as GitPanelSnapshot
   const state = {
     next: reviewed,
+    repository: '/remote' as string | null,
     summaryBranch: reviewed.branch,
     staged: true,
     unstaged: false,
@@ -93,6 +94,9 @@ function fixture() {
               staged_additions: 1, additions: 3,
             },
           })
+        case 'inspectBranchMetadata':
+          if (!state.repository) throw new Error('Metadata unavailable')
+          return reply({ type: 'branchMetadata', snapshot: { repository: state.repository } })
         case 'collectReviewDiff':
           state.afterPatch()
           if (state.patch === null) throw new Error('Patch unavailable')
@@ -1056,6 +1060,52 @@ test('the commit dialog rejects edits made after panel review but before opening
         remove()
       }
     }
+  }
+})
+
+test('combined project review supersedes a staged review only at the repository root', async () => {
+  for (const action of ['generate', 'commit', 'both'] as const) {
+    const f = mixedChanges()
+    f.context.cwd = '/remote/project'
+    const owner = { current: [panelPatch('uncommitted'), panelPatch('staged', '-old\n+two\n')] }
+    const remove = registerCommitReviews(f.context, owner)
+    try {
+      const review = await loadCommitReview(f.context)
+      await expect(
+        runCommitAction(f.context, review, action, 'subject', true, f.storage),
+      ).rejects.toThrow('since review')
+      expect(f.values.size).toBe(0)
+      expect(f.calls.some(op => ['commit', 'push', 'generateCommitMessage'].includes(op.type))).toBe(false)
+    } finally {
+      remove()
+    }
+  }
+  const root = mixedChanges()
+  const owner = { current: [panelPatch('uncommitted'), panelPatch('staged', '-old\n+two\n')] }
+  const remove = registerCommitReviews(root.context, owner)
+  try {
+    const review = await loadCommitReview(root.context)
+    await runCommitAction(root.context, review, 'commit', 'subject', true, root.storage)
+    expect(root.calls.some(op => op.type === 'commit')).toBe(true)
+  } finally {
+    remove()
+  }
+})
+
+test('unavailable repository identity retains staged checks after a combined review', async () => {
+  const f = mixedChanges()
+  f.state.repository = null
+  const owner = { current: [panelPatch('uncommitted'), panelPatch('staged', '-old\n+two\n')] }
+  const remove = registerCommitReviews(f.context, owner)
+  try {
+    const review = await loadCommitReview(f.context)
+    await expect(
+      runCommitAction(f.context, review, 'commit', 'subject', true, f.storage),
+    ).rejects.toThrow('since review')
+    expect(f.values.size).toBe(0)
+    expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+  } finally {
+    remove()
   }
 })
 

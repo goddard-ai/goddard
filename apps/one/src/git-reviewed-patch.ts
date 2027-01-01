@@ -85,7 +85,7 @@ export function commitReviewChecks(
     } else if (source !== 'unstaged' || !working) continue
     checks.push(review)
     if (review.file) continue
-    if (source !== 'unstaged') staged = false
+    if (source === 'staged') staged = false
     if (source !== 'staged') working = false
   }
   return checks

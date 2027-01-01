@@ -57,7 +57,7 @@ import { inspectGitRoot } from '../src/git-file-content'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
-import { loadReviewPatch, verifyReviewedPatch } from '../src/git-reviewed-patch'
+import { loadReviewPatch, registerCommitReviews, verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { includeStoppedTargets, pickerConflict, preparePickerResolution, reviewBaseSync, syncCheckout } from '../src/palette-sync'
 import {
   checkLandingQueue, landingResolutionPrompt, mergeLandingInstead, pendingLandingConflict, verifyLandingCheckout,
@@ -884,6 +884,24 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   const patch = await readWorkspaceReview(client, cwd, 'staged')
   if (reviewPath(patch.patch) !== path || !patch.patch.includes('+reviewed edit'))
     throw new Error('Staged review omitted a file outside the project subdirectory.')
+  const combined = await readWorkspaceReview(client, cwd, 'uncommitted')
+  const closeReview = registerCommitReviews(context, { current: [{ data: combined }, { data: patch }] })
+  const before = git(root, 'rev-parse', 'HEAD')
+  try {
+    await writeFile(selected, 'replaced edit\n')
+    await mutate('stageFile')
+    const changed = await loadCommitReview(context)
+    await rejects(
+      runCommitAction(context, changed, 'commit', 'Stale outside edit', true, storage),
+      /Files changed since review/,
+    )
+    if (storage.length || git(root, 'rev-parse', 'HEAD') !== before)
+      throw new Error('A project-only review authorized a changed staged file outside the project.')
+  } finally {
+    closeReview()
+  }
+  await writeFile(selected, 'reviewed edit\n')
+  await mutate('stageFile')
   const review = await loadCommitReview(context)
   await runCommitAction(context, review, 'commit', 'Nested review', false, fixtureStorage())
   const sha = git(root, 'rev-parse', 'HEAD').trim()

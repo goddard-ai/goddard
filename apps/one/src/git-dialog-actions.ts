@@ -1,3 +1,4 @@
+import { gitRoot } from './git-file-content'
 import { recordOperation } from './action-journal'
 import { generationInvocation, generationProviders, pinnedModel, preferredModel } from './generation-invocation'
 import { invalidateCheckout } from './workspace-invalidation'
@@ -269,7 +270,15 @@ async function inspectCommitReview(
     if (!current()) throw new Error('The selected checkout changed.')
   }
   const hasUnstaged = reviewed.unstaged.length > 0
-  const checks = commitReviewChecks(reviews, include, hasUnstaged, reviewed.staged.length > 0)
+  // Combined diffs cover the project, while Git commits the entire index.
+  // Only discard older staged checks if the project spans the checkout.
+  let checks = commitReviewChecks(reviews, include, hasUnstaged, reviewed.staged.length > 0)
+  const combined = checks.findIndex(patch => patch.data.source === 'uncommitted')
+  if (combined >= 0 && combined + 1 < checks.length) {
+    const root = await gitRoot(client, cwd).catch(() => null)
+    if (!current()) throw new Error('The selected checkout changed.')
+    if (root === cwd) checks = checks.slice(0, combined + 1)
+  }
   for (const patch of checks) {
     await verifyReviewedPatch(client, cwd, patch, include, hasUnstaged)
     if (!current()) throw new Error('The selected checkout changed.')

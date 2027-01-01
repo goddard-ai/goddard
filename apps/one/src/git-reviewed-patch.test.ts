@@ -179,7 +179,7 @@ test('switching to working and combined changes keeps a mixed checkout’s stage
   )
   expect(calls).toEqual([{ type: 'collectReviewDiff', cwd: '/repo', source: 'staged' }])
 
-  expect(commitReviewChecks(history, false, false)).toEqual([combined])
+  expect(commitReviewChecks(history, false, false)).toEqual([combined, staged])
   const refreshed = rememberCommitReview(history, { data: changed })
   expect(refreshed).toHaveLength(3)
   await verifyReviewedPatch(client, '/repo', commitReviewChecks(refreshed, false, true)[0]!, false, true)

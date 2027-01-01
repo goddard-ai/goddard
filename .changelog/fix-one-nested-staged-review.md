@@ -1,0 +1,1 @@
+- Keep checking staged files outside a nested project after opening the combined review in One.
