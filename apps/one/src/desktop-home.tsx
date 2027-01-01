@@ -1206,11 +1206,16 @@ function DesktopWorkspace() {
   const renameBrowserTab = useCallback((id: string, label: string) => {
     setPanelTabs(state => labelPanelTab(state, id, label))
   }, [])
-  const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
-  useEffect(() => {
-    if ((taskPanel || planVisible) && panelShortcutFocus.current) taskPanelElement()?.focus()
-    if (!taskPanel && !planVisible) panelShortcutFocus.current = null
-  }, [taskPanel, planVisible])
+  const panelShortcutFocus = useRef<{ scope: string; previous: HTMLElement | null } | null>(null)
+  useLayoutEffect(() => {
+    if (!panelShortcutFocus.current) return
+    if (panelShortcutFocus.current.scope !== panelScope || (!taskPanel && !planVisible)) {
+      panelShortcutFocus.current = null
+      return
+    }
+    // Focus the container before Review's effect hands off to its file tree.
+    taskPanelElement()?.focus()
+  }, [panelScope, taskPanel, planVisible, gitTab])
   useEffect(() => setReviewRequest(null), [selectedTaskId, remoteSelected])
   useEffect(
     () =>
@@ -7751,6 +7756,12 @@ function DesktopWorkspace() {
       setFileToOpen(null)
       setRemoteFileRequest(null)
     }
+    if (tab.kind === 'git' && activeTab?.id === tab.id && pageTabs.length > 1) {
+      // Closing Git from the composer must not pull focus into its neighbor.
+      if (taskPanelElement()?.contains(document.activeElement))
+        panelShortcutFocus.current ??= { scope: panelScope, previous: null }
+      else panelShortcutFocus.current = null
+    }
     setPanelTabs(current => closePanelTab(current, tab))
     if (tab.kind === 'paste' && activeTab?.id === tab.id && pageTabs.length === 1 && tab.current())
       tab.restoreFocus()
@@ -7871,6 +7882,8 @@ function DesktopWorkspace() {
     }
     if (next === 'right' && selectedTab &&
         (!activeTab || (activeTab.kind === 'terminal' && !showSideTerminal)) && mode !== 'chooser') {
+      if (!activeTab && (selectedTab.kind === 'git' || selectedTab.kind === 'review' || selectedTab.kind === 'files'))
+        panelShortcutFocus.current = { scope: panelScope, previous: document.activeElement as HTMLElement | null }
       selectPanelTab(selectedTab)
       return
     }
@@ -7880,7 +7893,7 @@ function DesktopWorkspace() {
       // Legacy standalone layouts take focus on the first shortcut.
       // The Git tab toggles immediately, even from the composer.
       if (mode === 'git' && !selectedTerminalId && panel && !focused) {
-        panelShortcutFocus.current = { previous: document.activeElement as HTMLElement | null }
+        panelShortcutFocus.current = { scope: panelScope, previous: document.activeElement as HTMLElement | null }
         panel.focus()
         return
       }
@@ -7902,7 +7915,7 @@ function DesktopWorkspace() {
       setTaskPanel(null)
     } else {
       if (!focused || !panelShortcutFocus.current)
-        panelShortcutFocus.current = { previous: focused ? null : document.activeElement as HTMLElement | null }
+        panelShortcutFocus.current = { scope: panelScope, previous: focused ? null : document.activeElement as HTMLElement | null }
       setTaskPanel(next === 'right' ? 'chooser' : next)
     }
   }
@@ -8174,7 +8187,7 @@ function DesktopWorkspace() {
         fileFinderOpen || remoteFinderOpen || githubPageOpen || (daemonSettings && !projectFile) ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')),
       projectFile: !!projectFile,
-      floating, paneFocused: !!pane, panel: taskPanel,
+      floating, paneFocused: !!pane, mode,
       mainTerminal: !!selectedTerminalId,
       tab: !!selectedTab,
     })
@@ -8204,10 +8217,7 @@ function DesktopWorkspace() {
         break
       case 'window': return desktopWindow.close()
     }
-    if (remote) remoteFocus.current?.()
-    else if (selectedTask) setComposerFocus(current => ({
-      taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
-    }))
+    focusPanelTask()
   }
 
   const browserProjects = useMemo(() => githubProjects(

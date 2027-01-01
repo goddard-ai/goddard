@@ -59,16 +59,18 @@ export function workspaceCloseTarget(state: {
   projectFile: boolean
   floating: boolean
   paneFocused: boolean
-  panel: TaskPanel | null
+  // A standalone Git panel can cover a parked tab. Undefined follows the
+  // selected tab, including Git, so Close removes it rather than hiding it.
+  mode: TaskPanel | null | undefined
   mainTerminal: boolean
   tab: boolean
 }) {
   if (state.blocked) return 'blocked'
   if (state.projectFile) return 'project'
   if (state.floating) return state.paneFocused ? 'pane' : 'dismiss'
-  if (state.panel === 'git' || state.panel === 'chooser') return 'hide'
-  if (recoveryPanel(state.panel)) return 'blocked'
+  if (state.mode === 'git' || state.mode === 'chooser') return 'hide'
+  if (recoveryPanel(state.mode ?? null)) return 'blocked'
   if (state.mainTerminal) return 'main'
   if (state.tab) return 'tab'
-  return state.panel ? 'hide' : 'window'
+  return state.mode ? 'hide' : 'window'
 }

@@ -58,20 +58,22 @@ test('Close addresses the topmost workspace layer before the window', () => {
     paneFocused: false,
     mainTerminal: false,
     tab: false,
-    panel: null,
+    mode: null,
   }
   const tab = { ...empty, tab: true }
   const card = { ...tab, floating: true }
   expect(workspaceCloseTarget({ ...card, blocked: true })).toBe('blocked')
   expect(workspaceCloseTarget({ ...card, projectFile: true })).toBe('project')
   expect(workspaceCloseTarget({ ...card, paneFocused: true })).toBe('pane')
-  expect(workspaceCloseTarget({ ...card, panel: 'git' })).toBe('dismiss')
-  expect(workspaceCloseTarget({ ...tab, panel: 'git' })).toBe('hide')
-  expect(workspaceCloseTarget({ ...tab, panel: 'chooser' })).toBe('hide')
-  expect(workspaceCloseTarget({ ...tab, panel: 'sync' })).toBe('blocked')
-  expect(workspaceCloseTarget({ ...tab, panel: 'landing' })).toBe('blocked')
+  expect(workspaceCloseTarget({ ...card, mode: 'git' })).toBe('dismiss')
+  expect(workspaceCloseTarget({ ...tab, mode: 'git' })).toBe('hide')
+  expect(workspaceCloseTarget({ ...tab, mode: undefined })).toBe('tab')
+  expect(workspaceCloseTarget({ ...empty, mode: 'git', mainTerminal: true })).toBe('hide')
+  expect(workspaceCloseTarget({ ...tab, mode: 'chooser' })).toBe('hide')
+  expect(workspaceCloseTarget({ ...tab, mode: 'sync' })).toBe('blocked')
+  expect(workspaceCloseTarget({ ...tab, mode: 'landing' })).toBe('blocked')
   expect(workspaceCloseTarget({ ...tab, mainTerminal: true })).toBe('main')
-  expect(workspaceCloseTarget({ ...tab, panel: 'files' })).toBe('tab')
+  expect(workspaceCloseTarget({ ...tab, mode: 'files' })).toBe('tab')
   expect(workspaceCloseTarget(tab)).toBe('tab')
   expect(workspaceCloseTarget(empty)).toBe('window')
 })

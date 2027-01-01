@@ -1,0 +1,1 @@
+- In the One preview, Command-W closes a Git tab and reveals its neighbor. Reopening Git or Review with the right panel shortcut restores keyboard focus.
