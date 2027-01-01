@@ -1274,6 +1274,7 @@ function EditableComposer({
         if (mounted.current && current()) input.current?.focus()
       })
     },
+    copyForCut: copyClipboardPastes,
     paste() {
       const { paths, image, text } = composerClipboard()
       if (paths.length) attachPasted((client, current) => importClipboardFiles(client, paths, current))

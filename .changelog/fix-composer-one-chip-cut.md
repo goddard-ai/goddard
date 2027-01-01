@@ -1,0 +1,1 @@
+- Cutting a paste chip in the One desktop composer now keeps earlier typing available to Undo when another chip remains.

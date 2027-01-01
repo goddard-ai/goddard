@@ -254,6 +254,39 @@ int main(int argc, const char **argv) {
         }
         [center removeObserver:edits];
         sendCommand(@"second", @{@"kind": @"detach"});
+        [center postNotificationName:@"GoddardComposerMount" object:scroll userInfo:@{@"token": @"cut"}];
+        GoddardComposerTextView *cut = (id)scroll.documentView;
+        NSDictionary *other = @{@"start": @7, @"end": @11, @"revision": @"other", @"label": @"Info"};
+        sendCommand(@"cut", @{@"kind": @"load", @"version": @0, @"editable": @YES,
+            @"draft": @{@"text": @"😀logs!info", @"pastes": @[paste, other], @"start": @11, @"end": @11}});
+        cut.undoManager.groupsByEvent = NO;
+        [cut.undoManager beginUndoGrouping];
+        [cut insertText:@"+" replacementRange:cut.selectedRange];
+        [cut.undoManager endUndoGrouping];
+        NSDictionary *remove = @{@"kind": @"finishCut", @"version": @2, @"start": @2, @"end": @7};
+        cut.selectedRange = NSMakeRange(4, 1);
+        sendCommand(@"cut", remove);
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀logs!info+"]);
+        cut.selectedRange = NSMakeRange(2, 2);
+        sendCommand(@"cut", @{@"kind": @"finishCut", @"version": @1, @"start": @2, @"end": @7});
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀logs!info+"]);
+        [cut.undoManager beginUndoGrouping];
+        sendCommand(@"cut", remove);
+        [cut.undoManager endUndoGrouping];
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀info+"]);
+        CHECK([cut.draftSnapshot[@"pastes"][0][@"revision"] isEqual:@"other"]);
+        CHECK(NSEqualRanges(cut.selectedRange, NSMakeRange(2, 0)));
+        [cut.undoManager undo];
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀logs!info+"]);
+        CHECK([cut.draftSnapshot[@"pastes"][0][@"revision"] isEqual:@"paste"]);
+        CHECK(NSEqualRanges(cut.selectedRange, NSMakeRange(2, 2)));
+        [cut.undoManager undo];
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀logs!info"]);
+        [cut.undoManager redo];
+        [cut.undoManager redo];
+        CHECK([cut.draftSnapshot[@"text"] isEqual:@"😀info+"]);
+        CHECK(NSEqualRanges(cut.selectedRange, NSMakeRange(2, 0)));
+        sendCommand(@"cut", @{@"kind": @"detach"});
         [center removeObserver:observer];
         CHECK(!scroll.window && !NSApp.active);
     }

@@ -20,6 +20,7 @@ export type ComposerFieldProps = {
   select(): void
   openPaste(source: DraftPaste): void
   editPaste?(source: PasteEditorTarget): void
+  copyForCut(selection: ComposerSelection): boolean
   paste(): void
   key(key: string, meta: boolean, repeat: boolean, shift: boolean): void
 }
@@ -210,6 +211,20 @@ export function createComposerSession(
             })
           } else current.openPaste(source)
         }
+      } else if (
+        event.kind === 'cut' &&
+        loaded.pastes.some((chip) => chip.end <= event.start || chip.start >= event.end)
+      ) {
+        // A remaining chip keeps this view mounted. Let AppKit own the cut
+        // so a full draft reload does not erase earlier typing and undo.
+        // The final chip still hands its history back to the textarea.
+        const { start, end } = event
+        if (
+          current.enabled &&
+          event.version === version &&
+          current.copyForCut({ value: loaded.text, start, end, pastes: current.read().pastes })
+        )
+          host.finishCut(event.version, start, end)
       } else if (event.kind === 'paste') current.paste()
       else if (event.kind === 'picker') current.key(event.key, false, event.repeat, false)
       else if (event.kind === 'return') current.key('Enter', event.metaKey, event.repeat, false)

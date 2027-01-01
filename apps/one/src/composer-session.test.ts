@@ -31,6 +31,9 @@ async function fixture() {
     openPaste({ revision, text }) {
       events.push('open-' + revision + '-' + text)
     },
+    copyForCut() {
+      return false
+    },
     paste() {
       events.push('paste')
     },
@@ -51,6 +54,9 @@ async function fixture() {
         },
         relabel(revision, category, label) {
           events.push([revision, category, label].join(':'))
+        },
+        finishCut(version, start, end) {
+          events.push(`cut-${version}-${start}-${end}`)
         },
         picker() {},
         focus() {},
@@ -189,4 +195,41 @@ test('previews use only the live revision and expire on hide, typing and detach'
     'hide',
     'detach',
   ])
+})
+
+test('a chip cut keeps native undo only after a successful copy while another chip remains', async () => {
+  const { editor, props, receive, loads, events } = await fixture()
+  const draft = {
+    ...initial,
+    text: '😀logs!info',
+    pastes: [...initial.pastes, { start: 7, end: 11, revision: 'two' }],
+  }
+  props.change(draft.text, draft.pastes)
+  receive({ kind: 'loaded', version: 1, draft: initial })
+  receive({ kind: 'loaded', version: 2, draft })
+  editor.attach({} as HTMLDivElement)
+  const cut = { kind: 'cut' as const, version: 2, start: 2, end: 7 }
+  receive(cut)
+  expect(events).toEqual(['ready'])
+  props.copyForCut = (selection) => {
+    expect(selection).toEqual({ value: draft.text, pastes: draft.pastes, start: 2, end: 7 })
+    return true
+  }
+  receive(cut)
+  expect(events).toEqual(['ready', 'cut-2-2-7'])
+  receive({
+    kind: 'changed',
+    version: 3,
+    draft: {
+      text: '😀info',
+      pastes: [{ start: 2, end: 6, revision: 'two' }],
+      start: 2,
+      end: 2,
+    },
+  })
+  receive(cut)
+  receive({ ...cut, version: 3, end: 6 })
+  expect(events).toEqual(['ready', 'cut-2-2-7', 'cmd-x'])
+  expect(loads).toHaveLength(2)
+  editor.detach()
 })

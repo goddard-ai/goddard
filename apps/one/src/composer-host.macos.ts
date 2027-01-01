@@ -81,6 +81,9 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     relabel(revision: string, category: string, label: string) {
       command({ kind: 'relabel', revision, category, label })
     },
+    finishCut(version: number, start: number, end: number) {
+      command({ kind: 'finishCut', version, start, end })
+    },
     select(version: number, start: number, end: number) {
       command({ kind: 'select', version, start, end })
     },

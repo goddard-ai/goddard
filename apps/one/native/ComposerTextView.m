@@ -541,6 +541,22 @@
     return [super performKeyEquivalent:event];
 }
 
+- (void)replaceSelection:(NSAttributedString *)replacement selecting:(NSRange)inside {
+    NSRange selection = self.selectedRange;
+    [self breakUndoCoalescing];
+    [self restoreSelectionOnUndo:selection];
+    self.updating = YES;
+    [self insertText:replacement replacementRange:selection];
+    self.selectedRange = inside;
+    self.updating = NO;
+    // Register last so the selection is restored after the text on redo.
+    [self.undoManager registerUndoWithTarget:self handler:^(GoddardComposerTextView *view) {
+        [view restoreSelectionOnUndo:inside];
+    }];
+    [self breakUndoCoalescing];
+    [self publishEdit];
+}
+
 // Keep the selected attributed run intact, including paste attachments.
 // Use the typed character so Option-produced delimiters work across layouts.
 - (BOOL)wrapSelection:(NSString *)typed {
@@ -555,18 +571,7 @@
         [replacement insertAttributedString:[self.textStorage attributedSubstringFromRange:selection]
             atIndex:1];
         NSRange inside = NSMakeRange(selection.location + 1, selection.length);
-        [self breakUndoCoalescing];
-        [self restoreSelectionOnUndo:selection];
-        self.updating = YES;
-        [self insertText:replacement replacementRange:selection];
-        self.selectedRange = inside;
-        self.updating = NO;
-        // Register last so the selection is restored after the text on redo.
-        [self.undoManager registerUndoWithTarget:self handler:^(GoddardComposerTextView *view) {
-            [view restoreSelectionOnUndo:inside];
-        }];
-        [self breakUndoCoalescing];
-        [self publishEdit];
+        [self replaceSelection:replacement selecting:inside];
         return YES;
     }
     return NO;
@@ -692,6 +697,16 @@
     }
     if (![command[@"version"] isEqual:@(self.version)] || self.hasMarkedText) {
         [self publish:self.hasMarkedText ? @"composing" : @"conflict"];
+        return;
+    }
+    if ([kind isEqual:@"finishCut"]) {
+        // Clipboard writes cross the bridge. The text version alone does
+        // not protect a selection moved while the write was in flight.
+        if (!self.editable || self.selectedRanges.count != 1 || !self.selectedRange.length) return;
+        NSDictionary *range = self.expandedSelection;
+        if (![command[@"start"] isEqual:range[@"start"]] || ![command[@"end"] isEqual:range[@"end"]]) return;
+        [self replaceSelection:[[NSAttributedString alloc] initWithString:@""]
+            selecting:NSMakeRange(self.selectedRange.location, 0)];
         return;
     }
     if ([kind isEqual:@"select"]) {
