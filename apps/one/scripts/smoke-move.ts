@@ -1,12 +1,59 @@
 import { deepEqual, equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { copyCheckoutForWorktree, moveTaskToWorktree } from '../src/move-task-worktree'
 import { newTask, prepareNewTask } from '../src/new-task'
+import { switchTaskProject } from '../src/project-switch'
 import { addProject } from '../src/projects'
 import { PromptDeliveryUncertainError, sendPrompt } from '../src/send-prompt'
 import { configurePeer } from './smoke-first-prompt'
+
+async function seedTask(client: WakuClient, repository: string) {
+  const project = await addProject(client, repository)
+  const { task } = prepareNewTask(newTask(project.id), 'Before moving')
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  ok(saved.type === 'taskStateSaved')
+  const source = await client.request({ type: 'hydrateSession', sessionId: task.id })
+  ok(source.type === 'session' && source.session)
+  return { project, task: source.session }
+}
+
+async function providerInputs(cwd: string): Promise<string[]> {
+  return (await readFile(join(cwd, 'received.jsonl'), 'utf8')).trim().split('\n')
+    .map(line => JSON.parse(line))
+    .filter(row => row.method === 'turn/start' && !row.params.outputSchema?.properties?.title)
+    .map(row => row.params.input[0].text)
+}
+
+async function waitForTurn(read: () => Promise<AgentSession>, text: string) {
+  const deadline = Date.now() + 15000
+  do {
+    const current = await read()
+    if (current.turns.at(-1)?.status === 'completed' &&
+        current.messages.some(row => row.content === text)) return current
+    await Bun.sleep(50)
+  } while (Date.now() < deadline)
+  throw new Error('The moved task did not save a completed turn with the original text.')
+}
+
+function interceptPromptAck(client: WakuClient, onAck: () => Promise<void>) {
+  return new Proxy(client, {
+    get(target, key) {
+      if (key !== 'request') return Reflect.get(target, key)
+      return async (...args: Parameters<WakuClient['request']>) => {
+        const result = await target.request(...args)
+        if (args[0].type === 'promptWithConfiguration' && result.type === 'ack')
+          await onAck()
+        return result
+      }
+    },
+  })
+}
 
 export async function checkMovedPrompts(
   directory: string,
@@ -16,16 +63,7 @@ export async function checkMovedPrompts(
   legacyWriter: boolean,
 ) {
   const old = await switchDaemon(true)
-  const project = await addProject(old, repository)
-  const { task } = prepareNewTask(newTask(project.id), 'Before moving')
-  task.status = 'idle'
-  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
-  const saved = await old.request({
-    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
-  })
-  ok(saved.type === 'taskStateSaved')
-  const source = await old.request({ type: 'hydrateSession', sessionId: task.id })
-  ok(source.type === 'session' && source.session)
+  const { task } = await seedTask(old, repository)
   await writeFile(join(repository, 'notes.txt'), 'untracked')
   if (legacyWriter) {
     // GPUI 0.18.0 predates sidebar intents. Persist the legacy move fields
@@ -33,11 +71,11 @@ export async function checkMovedPrompts(
     const { path, name } = await copyCheckoutForWorktree(old, repository)
     const updated = await old.request({
       type: 'saveTaskState', projects: [], liveSessionIds: [task.id], sessionTails: [],
-      sessions: [{ ...source.session, workspace: { kind: 'worktree', path, name }, workspace_moved_from: repository }],
+      sessions: [{ ...task, workspace: { kind: 'worktree', path, name }, workspace_moved_from: repository }],
     })
     equal(updated.type, 'taskStateSaved')
   } else {
-    await moveTaskToWorktree(old, source.session, repository, () => old.connected)
+    await moveTaskToWorktree(old, task, repository, () => old.connected)
   }
 
   equal((await read(old)).workspace_moved_from, repository)
@@ -54,35 +92,17 @@ export async function checkMovedPrompts(
   equal(moved.workspace_moved_from, repository)
   const first = 'Continue in the new checkout'
   const second = 'Check the next change'
-  const transport = loseReply ? new Proxy(client, {
-    get(target, key) {
-      if (key !== 'request') return Reflect.get(target, key)
-      return async (...args: Parameters<WakuClient['request']>) => {
-        const result = await target.request(...args)
-        if (args[0].type === 'promptWithConfiguration' && result.type === 'ack')
-          throw new Error('Dropped move acknowledgement')
-        return result
-      }
-    },
+  const transport = loseReply ? interceptPromptAck(client, async () => {
+    throw new Error('Dropped move acknowledgement')
   }) : client
-  async function waitForTurn(text: string) {
-    const deadline = Date.now() + 15000
-    do {
-      const current = await read(client)
-      if (current.turns.at(-1)?.status === 'completed' &&
-          current.messages.some(row => row.content === text)) return current
-      await Bun.sleep(50)
-    } while (Date.now() < deadline)
-    throw new Error('The moved task did not save a completed turn with the original text.')
-  }
   const sent = sendPrompt(transport, moved, first, async () => {})
   if (loseReply) await rejects(sent, PromptDeliveryUncertainError)
   else await sent
-  const continued = await waitForTurn(first)
+  const continued = await waitForTurn(() => read(client), first)
   if (!loseReply) {
     ok(!continued.workspace_moved_from)
     await sendPrompt(client, continued, second, async () => {})
-    await waitForTurn(second)
+    await waitForTurn(() => read(client), second)
   }
   const expected = loseReply ? [first] : [first, second]
   equal(continued.workspace_moved_from ?? null, loseReply ? repository : null)
@@ -98,11 +118,90 @@ export async function checkMovedPrompts(
     for (const path of [cwd, repository])
       equal(await readFile(join(path, 'notes.txt'), 'utf8'), 'untracked')
   }
-  const inputs = (await readFile(join(cwd, 'received.jsonl'), 'utf8')).trim().split('\n')
-    .map(line => JSON.parse(line))
-    .filter(row => row.method === 'turn/start' && !row.params.outputSchema?.properties?.title)
-    .map(row => row.params.input[0].text)
+  const inputs = await providerInputs(cwd)
   equal(inputs.length, expected.length)
-  ok(inputs[0].includes(repository) && inputs[0].includes(cwd) && inputs[0].endsWith(first))
+  ok(inputs[0]?.includes(repository) && inputs[0].includes(cwd) && inputs[0].endsWith(first))
   if (!loseReply) equal(inputs[1], second)
+}
+
+export async function checkProjectSwitchRestart(
+  directory: string,
+  repository: string,
+  destination: string,
+  restart: () => Promise<WakuClient>,
+  sibling: () => Promise<WakuClient>,
+) {
+  const original = await restart()
+  const { project, task } = await seedTask(original, repository)
+  const other = await addProject(original, destination)
+  const projects = [project, other]
+  async function move(client: WakuClient, session: AgentSession, target: typeof project) {
+    const current = () => client.connected
+    const option = {
+      source: { client, projects, sessions: [session], current, refresh() {} },
+      project: target, label: target.name, recent: 0, key: target.id,
+    }
+    equal(await switchTaskProject(client, session, option, false, current), 'confirm')
+    equal(await switchTaskProject(client, session, option, true, current), 'moved')
+  }
+  async function read(client: WakuClient) {
+    const result = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(result.type === 'session' && result.session)
+    return result.session
+  }
+  await move(original, task, other)
+  const client = await restart()
+  await configurePeer(client, directory, new URL('./fixtures/replacement-peer.py', import.meta.url))
+  const moved = await read(client)
+  equal(moved.project_id, other.id)
+  deepEqual(moved.workspace_move, { from: repository, to: destination, projectSwitch: true, crossRepo: true })
+  const first = 'Continue after switching projects'
+  const second = 'Finish the review'
+  await sendPrompt(client, moved, first, async () => {})
+  const continued = await waitForTurn(() => read(client), first)
+  ok(!continued.workspace_move)
+  await sendPrompt(client, continued, second, async () => {})
+  await waitForTurn(() => read(client), second)
+  const inputs = await providerInputs(destination)
+  equal(inputs.length, 2)
+  ok(inputs[0]!.includes(repository) && inputs[0]!.includes(destination) &&
+    inputs[0]!.includes('different repository') && inputs[0]!.endsWith(first))
+  equal(inputs[1], second)
+  const reopened = await restart()
+  const restored = await read(reopened)
+  equal(restored.project_id, other.id)
+  ok(!restored.workspace_move)
+  deepEqual(restored.messages.filter(row => row.role === 'user').map(row => row.content),
+    ['Before moving', first, second])
+  equal(restored.messages.filter(row => row.notice?.type === 'status' && row.notice.kind === 'projectSwitched').length, 1)
+
+  // A second desktop can switch the task while the first desktop is still
+  // waiting for a reply. Bypass the first desktop's in-process workspace lock.
+  await move(reopened, restored, project)
+  const returning = await read(reopened)
+  const peer = await sibling()
+  const third = 'Take another look'
+  const delayed = interceptPromptAck(reopened, async () => {
+    const latest = await waitForTurn(() => read(peer), third)
+    const saved = await peer.request({
+      type: 'saveTaskState', projects: [], liveSessionIds: [task.id], sessionTails: [],
+      sessions: [{
+        ...latest, project_id: other.id, workspace_move: moved.workspace_move,
+        messages: [...latest.messages, {
+          id: crypto.randomUUID(), role: 'system', content: 'Moved to ' + other.name,
+          notice: { type: 'status', kind: 'projectSwitched' },
+          created_at: Math.floor(Date.now() / 1000), streaming: false,
+        }],
+      }],
+    })
+    equal(saved.type, 'taskStateSaved')
+  })
+  await sendPrompt(delayed, returning, third, async () => {})
+  const returnedInputs = await providerInputs(repository)
+  equal(returnedInputs.length, 1)
+  ok(returnedInputs[0]?.includes('your working directory is now ' + repository) &&
+    returnedInputs[0].includes(destination) && returnedInputs[0].endsWith(third))
+  const switchedAgain = await read(await restart())
+  equal(switchedAgain.project_id, other.id)
+  deepEqual(switchedAgain.workspace_move, moved.workspace_move)
 }

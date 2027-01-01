@@ -19,7 +19,7 @@ import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand, recoverTerminalCommand, type TerminalCommandReviews } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
-import { checkMovedPrompts } from './smoke-move'
+import { checkMovedPrompts, checkProjectSwitchRestart } from './smoke-move'
 import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt, checkStoppedQueue, checkWorkspaceRecovery } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkIntegrations } from './smoke-integrations'
@@ -4125,22 +4125,29 @@ async function runSmoke() {
   }
   if (moveOnly || !focused) {
     const app = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
-    for (const loseReply of [false, true]) {
-      const home = join(data, loseReply ? 'uncertain' : 'accepted')
+    for (const scenario of ['project-switch', 'accepted', 'uncertain']) {
+      const home = join(data, scenario)
       await mkdir(home)
       const checkout = join(home, 'repository')
       await createRepository(checkout)
       let owner: ReturnType<typeof makeDaemon> | undefined
+      const switchDaemon = async (previous = false) => {
+        await owner?.stop()
+        owner = makeDaemon(home, previous && app ? join(resolve(app), 'Contents/MacOS/Goddard') : executable)
+        return connect(owner)
+      }
       try {
-        await checkMovedPrompts(home, checkout, async previous => {
-          await owner?.stop()
-          owner = makeDaemon(home, previous && app ? join(resolve(app), 'Contents/MacOS/Goddard') : executable)
-          return connect(owner)
-        }, loseReply, !!app)
+        if (scenario === 'project-switch') {
+          const destination = join(home, 'destination')
+          await createRepository(destination)
+          await checkProjectSwitchRestart(home, checkout, destination, switchDaemon, () => connect(owner!))
+        } else {
+          await checkMovedPrompts(home, checkout, switchDaemon, scenario === 'uncertain', !!app)
+        }
       } finally {
         await owner?.stop()
       }
-      console.log('Moved task survived daemon switches with', loseReply ? 'an uncertain reply.' : 'two accepted prompts.')
+      console.log('Moved task survived daemon switches:', scenario)
     }
     if (moveOnly) return
   }

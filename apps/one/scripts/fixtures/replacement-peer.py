@@ -14,7 +14,7 @@ for line in sys.stdin:
     method = message.get("method")
     if method == "initialize":
         emit({"id": message["id"], "result": {}})
-    elif method == "thread/start":
+    elif method in ("thread/start", "thread/resume"):
         emit({"id": message["id"], "result": {"thread": {"id": thread}}})
     elif method == "turn/start":
         with open("received.jsonl", "a") as log:

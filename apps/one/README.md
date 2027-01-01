@@ -84,6 +84,10 @@ the move with the GPUI daemon and test a read-only rollback. GPUI 0.18.0
 cannot display the pending notice through its session API after restart.
 One verifies the notice before and after the rollback.
 
+The same check switches a task between two repositories and restarts the
+daemon. It verifies that the provider runs in the new checkout and that
+a delayed acknowledgement cannot clear a later switch from another client.
+
 To check remote reconnects alone, run
 `bun apps/one/scripts/smoke-macos-daemon.ts --remote-only`. Set
 `GODDARD_ONE_SMOKE_SSH=1` to include loopback SSH. The check disconnects
