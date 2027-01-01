@@ -9,7 +9,4 @@ description = "Durable named memory buckets with deterministic chronological sum
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-sha2 = "0.10"
-
-[dev-dependencies]
 uuid = { version = "1.18", features = ["v4"] }

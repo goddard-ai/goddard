@@ -1,0 +1,1 @@
+- Copy file path now gives you an absolute path for relative file links in task messages and Markdown previews.

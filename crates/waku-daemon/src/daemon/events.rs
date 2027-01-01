@@ -692,14 +692,14 @@ fn stream_rollback(
             // Ordinary deltas are append-only. Copy old bytes only if an
             // item completion can replace them.
             let original = (changes == Some(&true)).then(|| m.content.clone());
-            Some((i, m.content.len(), original, m.streaming))
+            Some((i, m.content.len(), original, m.streaming, m.hidden))
         })
         .collect();
     move |session| {
         session.updated_at = updated_at;
         session.compaction_monitor = monitor;
         session.messages.truncate(message_count);
-        for (i, len, original, streaming) in messages {
+        for (i, len, original, streaming, hidden) in messages {
             let message = &mut session.messages[i];
             if let Some(original) = original {
                 message.content = original;
@@ -707,6 +707,7 @@ fn stream_rollback(
                 message.content.truncate(len);
             }
             message.streaming = streaming;
+            message.hidden = hidden;
         }
         session.transcript_blocks.truncate(block_count);
         if let Some(block) = session.transcript_blocks.last_mut() {
@@ -803,6 +804,7 @@ fn codex_retry_keeps_completed_text_and_excludes_stream_fragments_after_reload()
         retry("thread"),
         delta("attempt-2", "I’ll check dev"),
         retry("thread"),
+        delta("silent-restart", "I’ll assign the Boss"),
         delta("attempt-2", answer),
         retry("child"),
         complete("attempt-2", answer),
@@ -836,7 +838,7 @@ fn codex_retry_keeps_completed_text_and_excludes_stream_fragments_after_reload()
         saved.messages.iter().filter(|message| {
             message.role == MessageRole::Assistant && message.hidden
         }).count(),
-        2
+        3
     );
     assert_eq!(
         super::boss_chat_routing::chat_turn_messages(&saved, turn).into_iter()
@@ -927,7 +929,7 @@ pub(super) fn forward_driver_events(
 ) {
     let lifecycle = lifecycles.session(session_id);
     // Coalesce text bursts without losing the last fragment before a tool
-    // starts. Readers sample resident text, so no Boss database write is needed.
+    // starts. Only the first sample of a new message needs a placement write.
     let mut chat_wake = None::<std::time::Instant>;
     let schedule_chat = |wake: &mut Option<std::time::Instant>| {
         if wake.is_none() && boss.is_chat_coordinator(session_id) {
@@ -945,6 +947,10 @@ pub(super) fn forward_driver_events(
     loop {
         if chat_wake.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             chat_wake = None;
+            let answers = super::WakuBackend::sample_chat_messages(&boss, &task_state, Some(session_id));
+            if let Err(error) = boss.reserve_chat_answers(&answers) {
+                eprintln!("could not reserve Boss Chat answer positions: {error:#}");
+            }
             boss.notify_session_commit();
         }
         let event = if let Some(event) = pending.pop_front() {

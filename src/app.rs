@@ -1484,6 +1484,7 @@ impl Render for WakuPane {
 /// focus on the first frame its entity exists, and optionally the 1-based
 /// `(line, column)` a `path:line[:column]` query asked the caret to land on.
 struct PendingFileFocus {
+    show_source: bool,
     path: String,
     position: Option<(usize, usize)>,
     heading: Option<String>,
@@ -4313,6 +4314,7 @@ pub struct Waku {
     /// Recent draft operations that can be reversed with ⌘Z.
     draft_undos: Vec<saved_drafts::DraftUndo>,
     boss_ui: boss::BossUi,
+    boss_reset: Option<settings::BossResetForm>,
     boss_tx: Sender<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     boss_events: Receiver<(waku_client::DaemonKey, waku_client::boss::BossState)>,
     /// `bossSpeechRequested` broadcasts, tagged with their daemon —
@@ -7588,7 +7590,7 @@ impl Waku {
                 let waku = cx.entity().downgrade();
                 Rc::new(move |path, cx| {
                     let mut items = waku
-                        .update(cx, |this, cx| this.file_link_menu(&waku, path, cx))
+                        .update(cx, |this, cx| this.transcript_file_link_menu(&waku, path, cx))
                         .unwrap_or_default();
                     // These lead the row's own menu — keep the boundary.
                     if !items.is_empty() {
@@ -7611,18 +7613,7 @@ impl Waku {
                 })
             };
 
-            let markdown_link_menu_items: md::render::LinkMenuItems = {
-                let waku = cx.entity().downgrade();
-                Rc::new(move |url, cx| {
-                    let mut items = waku
-                        .update(cx, |this, cx| this.transcript_link_menu_items(url, cx))
-                        .unwrap_or_default();
-                    if !items.is_empty() {
-                        items.push(MenuItem::Separator);
-                    }
-                    items
-                })
-            };
+            let markdown_link_menu_items = Waku::link_menu_handler(cx.entity().downgrade(), None);
 
             let markdown_code_run_handler: md::render::CodeRunHandler = {
                 let waku = cx.entity().downgrade();
@@ -8408,6 +8399,7 @@ impl Waku {
                 draft_picker: None,
                 draft_undos: Vec::new(),
                 boss_ui: boss::BossUi::default(),
+                boss_reset: None,
                 boss_tx,
                 boss_events,
                 speech_tx,

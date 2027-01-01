@@ -591,9 +591,8 @@ impl WakuBackend {
         attachments: Vec<crate::model::MessageAttachment>,
     ) -> anyhow::Result<crate::model::QueuedMessage> {
         use crate::model::QueuedMessage;
-        let target = prompt.reply_to.zip(prompt.reply_appearance).map(|(event_id, appearance_id)| {
-            waku_protocol::boss_chat::ReplyTarget { event_id, appearance_id }
-        });
+        let target = prompt.reply_target();
+        let mut display_content = prompt.text.clone();
         let reply = match target {
             Some(target) => {
                 let context = if let Some(saved) = self.boss.accepted_chat_submission(prompt.id) {
@@ -602,8 +601,20 @@ impl WakuBackend {
                     self.boss.chat_reply_context(target)?
                 };
                 if coordinator {
+                    let preview = waku_protocol::boss_chat::reply_preview(&context);
+                    if !preview.is_empty() {
+                        // Treat the excerpt as text within the transcript's Markdown quote.
+                        let mut escaped = String::new();
+                        for character in preview.chars() {
+                            if character.is_ascii_punctuation() {
+                                escaped.push('\\');
+                            }
+                            escaped.push(character);
+                        }
+                        display_content = format!("> {escaped}\n\n{}", prompt.text);
+                    }
                     format!(
-                        "## Reply target ({})\n\n> {}\n\n",
+                        "<goddard-boss-reply>\n## Reply target ({})\n\n> {}\n</goddard-boss-reply>\n\n",
                         target.event_id, context.replace('\n', "\n> "),
                     )
                 } else {
@@ -662,8 +673,8 @@ impl WakuBackend {
         // Keep the coordinator briefing out of the human side chat, including
         // while the prompt is still queued. The driver gets the full context.
         let content = if coordinator {
+            briefing.insert_str(0, &reply);
             briefing.push_str(&conversation);
-            briefing.push_str(&reply);
             briefing.push_str("## Current user message");
             let context = super::prompt_delivery::provider_context_block(briefing.trim_end());
             format!("{context}\n\n{}", prompt.text)
@@ -672,7 +683,7 @@ impl WakuBackend {
         };
         let mut queued = QueuedMessage::agent(content, None);
         if coordinator {
-            queued.display_content = Some(prompt.text.clone());
+            queued.display_content = Some(display_content);
         }
         queued.id = prompt.id;
         queued.attachments = attachments;
@@ -735,13 +746,22 @@ impl WakuBackend {
     }
 
     pub(super) fn live_chat_messages(&self) -> Vec<Event> {
-        let inputs = self.boss.live_chat_inputs();
+        Self::sample_chat_messages(&self.boss, &self.task_state, None)
+    }
+
+    pub(super) fn sample_chat_messages(
+        boss: &crate::boss::BossService,
+        tasks: &parking_lot::Mutex<crate::persistence::PersistedState>,
+        coordinator: Option<Uuid>,
+    ) -> Vec<Event> {
+        let inputs = boss.live_chat_inputs();
         if inputs.is_empty() {
             return Vec::new();
         }
-        let state = self.task_state.lock();
+        let state = tasks.lock();
         let mut events = Vec::new();
         for session in &state.sessions {
+            if coordinator.is_some_and(|id| id != session.id) { continue; }
             let Some(turn) = session.turns.last() else { continue };
             if turn.status != crate::model::TurnStatus::Running
                 || !inputs.iter().any(|input| input.coordinator == session.id)
@@ -2362,6 +2382,7 @@ mod tests {
         assert!(matches!(&preview.content, EventContent::Answer { text, .. } if text == "Checking the branch."));
         assert_eq!(preview.parent_id, Some(id));
         assert!(!page.chat_events.iter().any(|event| event.id == preview.id));
+        assert_eq!(page.chat_appearances.iter().filter(|row| row.id == preview.id).count(), 1);
 
         let files = vec![prompt_attachment(&root)];
         let mut replies = Vec::new();
@@ -2417,6 +2438,7 @@ mod tests {
         let (_, live, page) = read_page(BossOperation::GetChatChanges { cursor });
         assert!(live.is_empty());
         assert_eq!(page.chat_events.iter().filter(|event| event.id == preview.id).count(), 1);
+        assert!(!page.chat_appearances.iter().any(|row| row.id == preview.id));
         let state = backend.boss.document();
         let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
         assert_eq!(request.coordinator_turns[&id], Some(true));
@@ -2584,6 +2606,69 @@ mod tests {
         assert!(request.coordinator_turns.contains_key(&interrupted.id));
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn coordinator_associates_request_with_registered_project_path() {
+        use super::super::{DaemonSettingsStore, EventSink, tests::surface_test_backend};
+        use waku_protocol::boss::{BossOperation, BossResult};
+
+        let root = std::env::temp_dir().join(format!("boss-chat-project-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+        let mut settings = store.get();
+        settings.boss_experiment_enabled = true;
+        store.replace(settings).unwrap();
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let request = Uuid::new_v4();
+        backend.boss.register_chat_prompt(Prompt {
+            id: request,
+            text: "Review the guide".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            reply_excerpt: None,
+            routing: Routing::Pending,
+        }).unwrap();
+        backend.boss.route_chat_prompt(request, Routing::Classified {
+            request_id: request,
+            intent: Intent::Request,
+        }).unwrap();
+        let coordinator = backend.chat_request_coordinator(request, source, None).unwrap();
+        backend.boss.prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request).unwrap();
+        let project = backend.task_state.lock().projects.iter()
+            .find(|project| project.path == root.join("repo")).unwrap().clone();
+        let operation = BossOperation::SetChatRequestProject {
+            project_path: project.path.to_str().unwrap().into(),
+        };
+        let BossResult::ChatPage { state, cursor, .. } = backend.boss.handle(
+            None, BossOperation::GetChatPage { cursor: None },
+        ).unwrap() else {
+            panic!("expected a Boss Chat page");
+        };
+        assert_eq!(state.chat_requests[0].project_id, None);
+        assert!(backend.handle_boss_operation(Some(source), operation.clone(), &EventSink::detached()).is_err());
+        let script = format!(
+            r#"op(#{{type: "setChatRequestProject", projectPath: {:?}}})"#,
+            project.path.to_str().unwrap()
+        );
+        assert!(matches!(
+            backend.handle_boss_operation(
+                Some(coordinator), BossOperation::Eval { script }, &EventSink::detached(),
+            ).unwrap(),
+            BossResult::Eval { .. }
+        ));
+        let BossResult::ChatPage { state, reset, .. } = backend.boss.handle(
+            None, BossOperation::GetChatChanges { cursor },
+        ).unwrap() else {
+            panic!("expected a Boss Chat delta");
+        };
+        assert!(!reset);
+        assert_eq!(state.chat_requests[0].project_id, Some(project.id));
+        drop(backend);
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -2960,6 +3045,30 @@ mod tests {
         assert_eq!(prompt.matches("Choose a reviewer").count(), 1);
         assert!(!prompt.contains("Unrelated project"));
         assert!(prompt.ends_with(&current.text));
+        for intent in [None, Some(waku_protocol::boss_chat::AnswerIntent::Proposal)] {
+            let mut target = result(&concurrent, "");
+            target.content = EventContent::Answer {
+                text: "Use the **release** checklist".into(),
+                intent,
+            };
+            backend.boss.record_chat_event(target.clone()).unwrap();
+            let reply = Prompt {
+                id: Uuid::new_v4(),
+                reply_to: Some(target.id),
+                reply_appearance: Some(target.id),
+                ..current.clone()
+            };
+            let queued = backend
+                .chat_delivery_message(&reply, reply.id, true, Vec::new())
+                .unwrap();
+            assert_eq!(
+                queued.display_content,
+                Some(format!("> Use the \\*\\*release\\*\\* checklist\n\n{}", reply.text)),
+            );
+            assert!(queued.content.contains("> Use the **release** checklist"));
+            assert!(queued.content.ends_with(&reply.text));
+        }
+
         let employee = backend.chat_delivery_message(&current, current.id, false, Vec::new()).unwrap();
         assert_eq!(employee.content, current.text);
         // Long answers should displace older history without losing the newest exchange.

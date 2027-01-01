@@ -682,8 +682,6 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Experimental — employee sessions can host the panel in their own
-        // checkout, while the boss's managed chat remains restricted.
         if visible && (!self.state.git_panel_enabled || !self.git_panel_owner_allowed()) {
             return;
         }
@@ -763,6 +761,7 @@ impl Waku {
         self.git_panel_unstaged_prompt = false;
         self.git_panel_land_prompt = None;
         self.git_panel_commit_diff = None;
+        self.git_panel_discard_prompt = None;
     }
 
     /// Whether the right-side slot is occupied by either panel — used by the
@@ -884,6 +883,9 @@ impl Waku {
 
     /// The selected session's recorded base for landing its worktree.
     fn selected_session_land_base(&self) -> Option<String> {
+        if self.boss_git_panel_key().is_some() {
+            return None;
+        }
         self.selected_session()
             .and_then(|session| match &session.workspace {
                 SessionWorkspace::Worktree { base_branch, .. } => base_branch.clone(),
@@ -894,6 +896,9 @@ impl Waku {
     /// The selected base for the history list while a task is choosing its
     /// starting branch.
     fn selected_session_commit_base(&self) -> Option<String> {
+        if self.boss_git_panel_key().is_some() {
+            return None;
+        }
         self.selected_session()
             .and_then(|session| match &session.workspace {
                 SessionWorkspace::NewWorktree { base_branch }
@@ -905,7 +910,8 @@ impl Waku {
     /// Whether the visible workspace chooser is still selecting the base for
     /// a new task rather than the checked-out branch of an existing session.
     fn selected_session_commits_from_base(&self) -> bool {
-        self.standalone_git_panel_terminal().is_none()
+        self.boss_git_panel_key().is_none()
+            && self.standalone_git_panel_terminal().is_none()
             && self.selected_session().is_some_and(|session| {
                 super::worktrees::workspace_picks_base(&session.workspace, Some(session))
             })
@@ -914,6 +920,9 @@ impl Waku {
     /// The agent invocation for generated commit messages — the same
     /// probe-derived binary the commit dialog uses.
     fn git_panel_invocation(&self) -> Option<crate::git_commit::AgentInvocation> {
+        if self.boss_git_panel_key().is_some() {
+            return None;
+        }
         let session = self.selected_session()?;
         Some(crate::git_commit::AgentInvocation {
             provider: session.provider,
@@ -933,10 +942,112 @@ impl Waku {
             .map(|_| terminal_id)
     }
 
+    pub(super) fn boss_git_panel_key(&self) -> Option<waku_client::DaemonKey> {
+        match self.active_right_panel_owner() {
+            RightPanelOwner::Boss(key) if self.boss_ui.page.is_none() => Some(key),
+            _ => None,
+        }
+    }
+
+    pub(super) fn boss_git_project_available(&self, project: &Project) -> bool {
+        self.boss_git_panel_key().is_some_and(|key| {
+            self.is_composer_project_reference(project)
+                && self.daemons.project_owner(project.id) == key
+                && self.daemon_key_for_path(&project.path) == key
+        })
+    }
+
+    pub(super) fn boss_git_project(&self) -> Option<&Project> {
+        let key = self.boss_git_panel_key()?;
+        let projects = &self.state.projects;
+        if let Some(project) = self.boss_ui.git_projects.get(&key).and_then(|id| {
+            projects
+                .iter()
+                .find(|project| project.id == *id && self.boss_git_project_available(project))
+        }) {
+            return Some(project);
+        }
+        let state = self.boss_ui.states.get(&key)?;
+        let request_employees: HashSet<_> = state
+            .chat_requests
+            .iter()
+            .flat_map(|request| request.employees.iter().copied())
+            .collect();
+        state
+            .employees
+            .iter()
+            .chain(state.retired_employees.iter())
+            .filter(|employee| request_employees.contains(&employee.session_id))
+            .filter_map(|employee| {
+                let ticket = employee
+                    .ticket
+                    .as_ref()
+                    .filter(|ticket| !ticket.internal_research)?;
+                let project = projects.iter().find(|project| {
+                    project.path == Path::new(&ticket.project)
+                        && self.boss_git_project_available(project)
+                })?;
+                Some((employee.created_at, ticket.sequence, project))
+            })
+            .max_by_key(|(created_at, sequence, _)| (*created_at, *sequence))
+            .map(|(_, _, project)| project)
+    }
+
+    pub(super) fn select_boss_git_project(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        if let Some(key) = self.boss_git_panel_key()
+            && self
+                .state
+                .projects
+                .iter()
+                .any(|project| project.id == id && self.boss_git_project_available(project))
+        {
+            self.boss_ui.git_projects.insert(key, id);
+            self.sync_boss_git_panel(cx);
+        }
+    }
+
+    pub(super) fn sync_boss_git_panel(&mut self, cx: &mut Context<Self>) {
+        if self.boss_git_panel_key().is_none()
+            || !(self.git_panel_visible
+                || self.right_panel_surfaces.contains(&RightPanelSurface::Git))
+        {
+            return;
+        }
+        let workspace = self.boss_git_project().map(|project| &project.path);
+        if self.git_panel.as_ref().map(|panel| &panel.workspace) == workspace {
+            return;
+        }
+        let has_workspace = workspace.is_some();
+        self.clear_git_panel_contents();
+        self.sync_boss_git_review(cx);
+        cx.notify();
+        if has_workspace {
+            let waku = cx.entity();
+            let window_handle = self.window_handle;
+            cx.defer(move |cx| {
+                let _ = window_handle.update(cx, move |_, window, cx| {
+                    let _ = waku.update(cx, move |this, cx| {
+                        if this.boss_git_panel_key().is_some()
+                            && this.git_panel.is_none()
+                            && (this.git_panel_visible
+                                || this.right_panel_surfaces.contains(&RightPanelSurface::Git))
+                        {
+                            this.open_git_panel(window, cx);
+                            cx.notify();
+                        }
+                    });
+                });
+            });
+        }
+    }
+
     /// Standalone terminals use the background-resolved repository root.
     /// A confirmed non-repository uses its cwd for the existing empty state;
     /// an unresolved cwd waits for the scan before any Git operations run.
     pub(super) fn resolve_git_panel_workspace(&self, cx: &App) -> Option<PathBuf> {
+        if self.boss_git_panel_key().is_some() {
+            return self.boss_git_project().map(|project| project.path.clone());
+        }
         if let Some(terminal_id) = self.standalone_git_panel_terminal() {
             let cwd = self.terminal_cwd(terminal_id, cx)?;
             return self
@@ -951,6 +1062,10 @@ impl Waku {
     /// The selected workspace changed checkouts or its selected base: point the
     /// open panel at the new target and discard results from the old one.
     pub(super) fn sync_git_panel_workspace(&mut self, cx: &mut Context<Self>) {
+        if self.boss_git_panel_key().is_some() {
+            self.sync_boss_git_panel(cx);
+            return;
+        }
         let Some(workspace) = self.resolve_git_panel_workspace(cx) else {
             if self.standalone_git_panel_terminal().is_some() {
                 self.clear_git_panel_contents();
@@ -3992,6 +4107,10 @@ impl Waku {
     }
 
     /// Open the same diff as a transcript click from a context-menu action.
+    pub(super) fn transcript_commit_uses_review(&self) -> bool {
+        self.boss_git_panel_key().is_some() || !self.git_panel_owner_allowed()
+    }
+
     pub(super) fn open_transcript_commit_diff_for_sha(
         &mut self,
         sha: &str,
@@ -4006,10 +4125,9 @@ impl Waku {
             }
             return;
         }
-        // The Git panel cannot host a managed owner's commit view — the Boss
-        // chat's SHA opens the commit in the right panel's Review tab instead,
-        // experiment flag or not.
-        let review_tab = !self.git_panel_owner_allowed();
+        // Boss Chat references can point to a repository other than the
+        // Git tab's selected project, so open them in Review.
+        let review_tab = self.transcript_commit_uses_review();
         if !self.state.git_panel_enabled && !review_tab {
             return;
         }
@@ -4363,6 +4481,38 @@ impl Waku {
                         PanelResizeTarget::RightPanel,
                         cx,
                     ))
+            })
+            .when_some(self.boss_git_panel_key(), |element, key| {
+                let label = self
+                    .git_panel
+                    .as_ref()
+                    .and_then(|panel| {
+                        self.state.projects.iter().find(|project| {
+                            project.path == panel.workspace
+                                && self.daemons.project_owner(project.id) == key
+                        })
+                    })
+                    .map(|project| project.display_name().to_owned())
+                    .unwrap_or_else(|| tr!("git_panel.choose_project"));
+                element.child(
+                    div()
+                        .id("boss-git-project")
+                        .track_focus(&self.transcript_control_focus("boss-git-project", cx))
+                        .tab_index(0)
+                        .px(px(12.0))
+                        .h(px(30.0))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(6.0))
+                        .focus_visible(|style| style.bg(theme.focus_highlight()))
+                        .hover(|style| style.bg(theme.overlay))
+                        .child(div().min_w_0().truncate().child(label))
+                        .child(icon("icons/chevron-down.svg", 12.0, theme.text_secondary))
+                        .on_activation(cx, |this, window, cx| {
+                            this.open_boss_git_project_switcher(window, cx)
+                        }),
+                )
             })
             .when(
                 self.git_panel.as_ref().is_some_and(|panel| {
@@ -4865,7 +5015,11 @@ impl Waku {
                 .text_center()
                 .text_size(sp(12.5))
                 .text_color(theme.text_tertiary)
-                .child(tr!("git_panel.no_task"))
+                .child(if self.boss_git_panel_key().is_some() {
+                    tr!("git_panel.no_project")
+                } else {
+                    tr!("git_panel.no_task")
+                })
                 .into_any_element();
         };
         if !panel.commit_search.active() && !(panel.commits_from_base && panel.error.is_some()) {

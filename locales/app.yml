@@ -3030,6 +3030,8 @@ common.copy_url:
   en: Copy URL
 common.copy_file_path:
   en: Copy File Path
+common.view_code:
+  en: View code
 common.open_link:
   en: Open Link
 common.open_link_in_browser_tab:
@@ -5007,6 +5009,10 @@ git_panel.abort_merge:
   en: Abort merge
 git_panel.not_a_repository:
   en: Not a Git repository
+git_panel.choose_project:
+  en: Choose a project
+git_panel.no_project:
+  en: Choose a project to see its Git state
 git_panel.no_task:
   en: Select a task to see its Git state
 git_panel.unexpected_result:

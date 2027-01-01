@@ -723,7 +723,8 @@ impl Waku {
                         // local submission. Give the turn a transcript home —
                         // there is no user message for it — so its work
                         // streams in instead of being dropped.
-                        session.begin_provider_turn();
+                        let turn = session.begin_provider_turn();
+                        self.weekly.begin(session, turn, false);
                         session.mark_active_turn_provider_started();
                         session.status = SessionStatus::Working;
                         self.state.mark_session_dirty(session_id);
@@ -1310,18 +1311,17 @@ impl Waku {
                 } else {
                     self.goal_observed_at.remove(&session_id);
                 }
-                let goal_stopped = self.state.sessions.iter().any(|session| {
-                    session.id == session_id
-                        && session.active_turn_id().is_none()
-                        && session.queued_messages.is_empty()
-                        && session.thread_goal.as_ref().is_some_and(|previous| {
-                            previous.status == crate::model::ThreadGoalStatus::Active
-                        })
-                        && goal.as_ref().is_some_and(|updated| {
-                            updated.status != crate::model::ThreadGoalStatus::Active
-                        })
-                });
+                use crate::model::ThreadGoalStatus::{Active, Complete};
+                let mut goal_stopped = false;
+                let mut newly_completed = false;
                 if let Some(session) = self.state.session_mut(session_id) {
+                    if let (Some(previous), Some(updated)) = (&session.thread_goal, &goal) {
+                        newly_completed = previous.status != Complete && updated.status == Complete;
+                        goal_stopped = previous.status == Active
+                            && updated.status != Active
+                            && session.active_turn_id().is_none()
+                            && session.queued_messages.is_empty();
+                    }
                     if let Some(goal) = &goal
                         && session.messages.is_empty()
                     {
@@ -1333,6 +1333,9 @@ impl Waku {
                         session.thread_goal = goal;
                         self.state.mark_session_dirty(session_id);
                     }
+                }
+                if goal_stopped || newly_completed {
+                    self.weekly_goal_stopped(session_id, newly_completed);
                 }
                 if goal_stopped {
                     self.queue_rush_attention(session_id);

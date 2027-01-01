@@ -3212,6 +3212,8 @@ impl Waku {
         self.refresh_file_finder_results(cx);
         Project::resolve_display_names(&mut self.state.projects);
         self.project_switcher.project_removed(project_id);
+        self.boss_ui.git_projects.retain(|_, id| *id != project_id);
+        self.sync_boss_git_panel(cx);
         for session_id in session_ids {
             self.remove_session_inner(session_id, None, false, cx);
         }
@@ -6266,22 +6268,27 @@ impl Waku {
             self.clear_sidebar_multi_selection(cx);
             return;
         }
-        // The new-task page has no turn to stop, so a bare Escape over a
-        // filled composer is "park it" — the payload files as a saved draft
-        // and the field empties. Incognito text is never stored, so it
-        // keeps falling through to the no-op stop.
-        if !action.immediate
-            && self.composer_mounted()
-            && self
-                .selected_session()
-                .is_some_and(|session| !session.has_started())
-            && !self.composer_is_empty(cx)
-            && self
-                .composer_draft_key()
-                .is_some_and(|key| !self.draft_key_incognito(key))
-        {
-            self.create_saved_draft(window, cx);
-            return;
+        if !action.immediate && self.composer_mounted() {
+            let reply_key = self
+                .boss_chat_key()
+                .filter(|key| self.boss_ui.reply_drafts.contains_key(key));
+            if self.composer_is_empty(cx) {
+                if let Some(key) = reply_key {
+                    self.boss_ui.reply_drafts.remove(&key);
+                    cx.notify();
+                    return;
+                }
+            } else if (reply_key.is_some()
+                || self
+                    .selected_session()
+                    .is_some_and(|session| !session.has_started()))
+                && self
+                    .composer_draft_key()
+                    .is_some_and(|key| !self.draft_key_incognito(key))
+            {
+                self.create_saved_draft(window, cx);
+                return;
+            }
         }
         // ⌥Escape is a deliberate chord, so it stops on a single press
         // instead of arming the second-press confirmation bare Escape needs.

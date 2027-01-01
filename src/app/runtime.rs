@@ -3305,6 +3305,7 @@ impl Waku {
             self.remote_catalogs.insert(host, snapshot);
             self.save_remote_catalogs();
         }
+        self.sync_boss_git_panel(cx);
 
         let mut dots_changed = false;
         for session in &mut self.state.sessions {
@@ -5058,6 +5059,14 @@ impl Waku {
         status: TurnStatus,
         outcome: crate::analytics::TurnOutcome,
     ) -> Option<(Uuid, usize)> {
+        let quiet = status == TurnStatus::Completed
+            && self
+                .state
+                .sessions
+                .iter()
+                .find(|s| s.id == session_id)
+                .is_some_and(AgentSession::active_turn_has_boss_action)
+            && !self.turn_has_assistant_message(session_id);
         let event = self.active_turn_finished_event(session_id, outcome);
         let result = self
             .state
@@ -5072,21 +5081,7 @@ impl Waku {
             self.weekly.answered(session_id);
         }
         if result.is_some() && status != TurnStatus::Interrupted {
-            if !self.session_incognito(session_id)
-                && let Some(turn) = self.state.session_mut(session_id)?.turns.last()
-            {
-                let visible = self
-                    .task_read_visits
-                    .iter()
-                    .flatten()
-                    .any(|(id, _, _, _)| *id == session_id);
-                self.weekly.finish(
-                    session_id,
-                    turn.started_at,
-                    status == TurnStatus::Completed,
-                    visible,
-                );
-            }
+            self.weekly_finish(session_id, status == TurnStatus::Completed, quiet);
             self.mark_unseen_turn_settled(session_id, status);
         }
         result
@@ -10091,6 +10086,7 @@ impl Waku {
                         submission.message_atoms.clone(),
                     )
                 };
+                self.weekly.begin(session, turn_id, false);
                 if allow_window
                     && let Some(turn) = session.turns.last_mut()
                 {

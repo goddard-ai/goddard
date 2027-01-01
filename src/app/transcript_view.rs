@@ -3153,6 +3153,55 @@ impl Waku {
                     )
                     .into_any_element()
             });
+        let reply_destination = self.boss_ui.reply_highlight.as_ref().filter(|highlight| {
+            Some(highlight.key) == boss_chat_key
+                && self.boss_chat_row_positions.borrow().appearances
+                    .get(&highlight.appearance) == Some(&index)
+        });
+        let reply_visibility_probe = reply_destination
+            .filter(|highlight| highlight.hold.is_none())
+            .map(|highlight| {
+                let (key, appearance) = (highlight.key, highlight.appearance);
+                let view = cx.weak_entity();
+                // The list can paint a short transcript while its logical
+                // scroll position is at the end. Check the painted row.
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, _| {
+                        if bounds.intersects(&window.content_mask().bounds) {
+                            window.on_next_frame(move |_, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.start_visible_reply_highlight(key, appearance, cx);
+                                });
+                            });
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
+        let reply_highlight = reply_destination
+            .filter(|highlight| highlight.hold.is_some())
+            .and_then(|highlight| {
+                let opacity = if let Some(fade) = highlight.fade_started {
+                    let elapsed = fade.elapsed();
+                    let duration = super::boss_history::REPLY_HIGHLIGHT_FADE;
+                    if cx.reduce_motion() || elapsed >= duration {
+                        return None;
+                    }
+                    motion::pulse_lease(window, cx);
+                    1.0 - elapsed.as_secs_f32() / duration.as_secs_f32()
+                } else {
+                    1.0
+                };
+                Some(div()
+                    .absolute()
+                    .inset_0()
+                    .rounded(px(6.0))
+                    .border_l_2()
+                    .border_color(theme.accent.opacity(0.65 * opacity))
+                    .bg(theme.accent.opacity(0.10 * opacity)))
+            });
         let mut row = div()
             .id(("transcript-row", index))
             .w_full()
@@ -3181,6 +3230,8 @@ impl Waku {
                     .w_full()
                     .max_w(px(CONTENT_MAX_WIDTH))
                     .min_w_0()
+                    .when_some(reply_visibility_probe, |column, probe| column.relative().child(probe))
+                    .when_some(reply_highlight, |column, highlight| column.relative().child(highlight))
                     .when_some(new_content_dot, |column, dot| column.relative().child(dot))
                     .when(boss_chat_key.is_some(), |event| event.group(BOSS_EVENT_GROUP))
                     .children(boss_header)
@@ -6141,7 +6192,7 @@ impl Waku {
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .aria_label(format!("{label}: {excerpt}"))
             .on_activation(cx, move |this, _, cx| {
-                this.jump_to_boss_reply_source(key, target, cx);
+                this.jump_to_boss_reply(key, target, true, cx);
             })
             .child(
                 div()

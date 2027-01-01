@@ -197,6 +197,15 @@ pub fn apply_assistant_text(
         if let Some(last) = session.messages.last_mut()
             && last.role == MessageRole::Assistant
         {
+            // Codex can restart an unfinished item under a different ID
+            // without a retry notification. Completed commentary stays visible.
+            if session.provider == crate::model::ProviderKind::Codex
+                && last.streaming && last.turn_id == turn
+                && last.provider_item_id.is_some() && item_id.is_some()
+                && last.provider_item_id.as_deref() != item_id
+            {
+                last.hidden = true;
+            }
             last.streaming = false;
         }
         session.push_message(MessageRole::Assistant, text);

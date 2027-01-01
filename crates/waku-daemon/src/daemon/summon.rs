@@ -1999,9 +1999,17 @@ impl WakuBackend {
         employee.plan_id = plan_binding.as_ref().map(|binding| binding.plan_id);
         employee.item_id = item;
         employee.plan_binding = plan_binding;
+        let session = self.employee_session_shell(&employee, &resolved, &ticket)?;
+        let chat_project = if (chat_prompt.is_some() || self.boss.is_chat_coordinator(supervisor))
+            && !crate::projectless::is_projectless_path(Path::new(&ticket.project))
+            && dunce::canonicalize(self.boss.owned_workspace()?)? != Path::new(&ticket.project)
+        {
+            Some(session.project_id)
+        } else {
+            None
+        };
         let employee = if self.boss.uses_database() {
             let session_id = employee.session_id;
-            let session = self.employee_session_shell(&employee, &resolved, &ticket)?;
             let employee = {
                 let mut state = self.task_state.lock();
                 state.push_session(session);
@@ -2016,6 +2024,7 @@ impl WakuBackend {
                     prerequisites,
                     actor_delivery,
                     chat_prompt,
+                    chat_project,
                     Some(&mut host),
                 ) {
                     Ok(employee) => {
@@ -2032,7 +2041,11 @@ impl WakuBackend {
             self.boss.notify_session_commit();
             employee
         } else {
-            self.create_employee_shell(&employee, &resolved, &ticket)?;
+            {
+                let mut state = self.task_state.lock();
+                state.push_session(session);
+                self.task_store.save(&mut state)?;
+            }
             let session_id = employee.session_id;
             // Outcome validation and publication share the employee's admission
             // transaction, including a new parent and its finishing designation.
@@ -2045,6 +2058,7 @@ impl WakuBackend {
                 prerequisites,
                 actor_delivery,
                 chat_prompt,
+                chat_project,
                 None,
             ) {
                 Ok(employee) => employee,

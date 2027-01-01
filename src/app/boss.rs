@@ -551,6 +551,7 @@ pub(super) struct BossChatViewportDelivery {
 pub(super) struct BossUi {
     unread_modal: unread_modal::UnreadModal,
     pub states: HashMap<DaemonKey, BossState>,
+    pub(super) git_projects: HashMap<DaemonKey, Uuid>,
     pub(super) chat_reading: BossChatReading,
     pub(super) transcript_task_count: Cell<usize>,
     pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
@@ -573,7 +574,8 @@ pub(super) struct BossUi {
     pin_verification: HashMap<DaemonKey, instruction_pins::PinVerification>,
     pin_reveal: Option<(DaemonKey, Uuid)>,
     pin_editor: Option<instruction_pins::InstructionPinEditor>,
-    pub(super) reply_jump: Option<(DaemonKey, waku_protocol::boss_chat::ReplyTarget)>,
+    pub(super) reply_jump: Option<(DaemonKey, waku_protocol::boss_chat::ReplyTarget, bool)>,
+    pub(super) reply_highlight: Option<super::boss_history::ReplyHighlight>,
     pub chat_page_loading: HashSet<DaemonKey>,
     pub chat_page_failed: HashSet<DaemonKey>,
     pub(super) outcome_rows: HashMap<DaemonKey, Arc<Vec<BossOutcomeRow>>>,
@@ -791,6 +793,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            git_projects: HashMap::new(),
             unread_modal: Default::default(),
             chat_reading: BossChatReading::default(),
             transcript_task_count: Cell::new(0),
@@ -813,6 +816,7 @@ impl Default for BossUi {
             pin_reveal: None,
             pin_editor: None,
             reply_jump: None,
+            reply_highlight: None,
             chat_page_loading: HashSet::new(),
             chat_page_failed: HashSet::new(),
             outcome_rows: HashMap::new(),
@@ -1388,7 +1392,13 @@ impl Waku {
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
                 // A retry can remove preview rows at the same saved revision.
                 let saved = |page: &waku_protocol::boss::BossState| {
-                    page.chat_appearances.len().saturating_sub(page.chat_timeline.live.len())
+                    let live = &page.chat_timeline.live;
+                    let quotes = if live.is_empty() { 0 } else {
+                        page.chat_appearances.iter().filter(|row| {
+                            row.repeated_context && live.contains(&row.group_id)
+                        }).count()
+                    };
+                    page.chat_appearances.len().saturating_sub(live.len() + quotes)
                 };
                 previous.identity.id == state.identity.id && (previous.revision > state.revision
                     || (previous.revision == state.revision && saved(previous) > saved(&state)))
@@ -1417,6 +1427,7 @@ impl Waku {
             {
                 finalized_plan_host = Some(key);
             }
+            self.weekly.observe_outcomes(&state.outcomes);
             let queue_rank = boss_queue_ranks(&state);
             let coordinators = outcome_coordinators(&state);
             let request_projects: HashMap<_, _> = state
@@ -1578,6 +1589,7 @@ impl Waku {
                 streaming.extend(previous.chat_timeline.live);
             }
             if viewing_chat {
+                self.sync_boss_git_panel(cx);
                 // Remeasurement synchronizes the projected rows immediately.
                 // Index new appearances first so the live answer has a target.
                 self.index_boss_chat_rows();

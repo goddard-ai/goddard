@@ -355,6 +355,25 @@ impl WakuBackend {
             self.drive_chains();
         }
         match operation {
+            BossOperation::SetChatRequestProject { project_path } => {
+                let coordinator = caller.filter(|id| self.boss.is_chat_coordinator(*id))
+                    .context("only an active Boss Chat coordinator can associate its request")?;
+                let path = std::path::Path::new(&project_path);
+                anyhow::ensure!(path.is_absolute(), "the project path must be absolute");
+                let boss_project = self.boss.identity_and_session().0.id;
+                let project = {
+                    let state = self.task_state.lock();
+                    state.projects.iter()
+                        .find(|project| {
+                            project.path == path && project.id != boss_project
+                                && !project.temporary && !project.is_projectless()
+                        })
+                        .map(|project| project.id)
+                        .context("expected a registered project root")?
+                };
+                self.boss.set_chat_request_project(coordinator, project)?;
+                Ok(BossResult::Saved)
+            }
             BossOperation::GetChatPage { .. } | BossOperation::GetChatChanges { .. } => {
                 let mut result = self.boss.handle(caller, operation)?;
                 if let BossResult::ChatPage { live, .. } = &mut result {
@@ -1015,6 +1034,7 @@ impl WakuBackend {
                 let personas_before: std::collections::HashMap<Uuid, String> = match operation {
                     BossOperation::UpsertPersona { .. }
                     | BossOperation::DeletePersona { .. }
+                    | BossOperation::ResetData { personas: true, .. }
                     | BossOperation::PersonaDefault { .. } => self
                         .boss
                         .document()
@@ -1028,7 +1048,7 @@ impl WakuBackend {
                 // held on the unresolved marker — re-run the dispatch pass.
                 let base_choice = matches!(
                     operation,
-                    BossOperation::PersonaDefault {
+                    BossOperation::ResetData { personas: true, .. } | BossOperation::PersonaDefault {
                         action: waku_protocol::boss::PersonaDefaultAction::ChooseEmployeeBase { .. },
                     }
                 );

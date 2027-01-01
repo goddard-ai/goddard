@@ -1487,6 +1487,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        let project = Uuid::new_v4();
         let admit = |finishes, intent| {
             let mut ticket = test_ticket(Some(task.id));
             ticket.local_write_approved = Some(false);
@@ -1499,6 +1500,7 @@ mod tests {
                 Vec::new(),
                 Some(AssistantDelivery::ReportOnly),
                 Some(request),
+                Some(project),
                 None,
             )
         };
@@ -1514,11 +1516,16 @@ mod tests {
                 .to_string()
                 .contains("afterSuccess")
         );
+        assert_eq!(service.document().chat_requests[0].project_id, None);
         let admitted = admit(false, None).unwrap();
+        assert_eq!(service.document().chat_requests[0].project_id, Some(project));
         assert_eq!(service.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
+        service.set_chat_request_project(boss, Uuid::new_v4()).unwrap();
+        assert_eq!(service.document().chat_requests[0].project_id, Some(project));
         drop(service);
         let reopened = BossService::open(root.clone()).unwrap();
         reopened.reserve_outstanding_chat_handoffs().unwrap();
+        assert_eq!(reopened.document().chat_requests[0].project_id, Some(project));
         assert_eq!(reopened.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
         reopened.update_employee_ticket(admitted.session_id, |ticket| {
             ticket.local_write_approved = Some(true);

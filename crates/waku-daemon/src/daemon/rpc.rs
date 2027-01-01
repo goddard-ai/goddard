@@ -1891,6 +1891,10 @@ impl Backend for WakuBackend {
                             && existing.project_id == self.boss.identity_and_session().0.id
                         {
                             session.archived_at = existing.archived_at;
+                            // Boss Chat and its coordinators change access through explicit
+                            // picker edits or accepted prompts. A background snapshot can
+                            // carry a stale mode even at the current metadata revision.
+                            session.runtime_mode = existing.runtime_mode;
                         }
                         // Metadata versions are independent of streaming timestamps.
                         // A delayed transcript save cannot undo a confirmed edit.
@@ -1950,7 +1954,7 @@ impl Backend for WakuBackend {
                                 .ok_or_else(|| anyhow!("task metadata revision exhausted"))?;
                         }
                         // Employee launch selection belongs to the daemon, including
-                        // retired employees. Boss chats still accept human picker edits.
+                        // retired employees.
                         if employee.is_some() {
                             session.provider = existing.provider;
                             session.model.clone_from(&existing.model);

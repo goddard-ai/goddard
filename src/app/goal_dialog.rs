@@ -336,6 +336,7 @@ impl Waku {
         if !success || first_goal_turn_index.is_none_or(|index| session.turns.len() - index > 20) {
             goal.status = ThreadGoalStatus::Paused;
             goal.managed_last_turn = Some(turn_id);
+            self.weekly_goal_stopped(session_id, false);
             self.state.mark_session_dirty(session_id);
             self.save();
             cx.notify();
@@ -379,6 +380,7 @@ impl Waku {
         let Some(daemon) = self.daemons.daemon_for_session(session_id) else {
             goal.status = ThreadGoalStatus::Paused;
             goal.managed_last_turn = Some(turn_id);
+            self.weekly_goal_stopped(session_id, false);
             self.state.mark_session_dirty(session_id);
             self.save();
             cx.notify();
@@ -387,6 +389,7 @@ impl Waku {
         if !daemon.settings().eval_ready() {
             goal.status = ThreadGoalStatus::Paused;
             goal.managed_last_turn = Some(turn_id);
+            self.weekly_goal_stopped(session_id, false);
             self.state.mark_session_dirty(session_id);
             self.save();
             cx.notify();
@@ -467,7 +470,11 @@ impl Waku {
             ManagedGoalDecision::Blocked => goal.status = ThreadGoalStatus::Blocked,
             ManagedGoalDecision::Paused => goal.status = ThreadGoalStatus::Paused,
         }
+        let completed = goal.status == ThreadGoalStatus::Complete;
         session.updated_at = crate::model::unix_time();
+        if continue_prompt.is_none() {
+            self.weekly_goal_stopped(session_id, completed);
+        }
         self.state.mark_session_dirty(session_id);
         self.save();
         cx.notify();
@@ -545,6 +552,7 @@ impl Waku {
             return;
         };
         let turn_id = session.begin_provider_turn();
+        self.weekly.begin(session, turn_id, true);
         session.status = SessionStatus::Connecting;
         self.state.mark_session_dirty(session_id);
         cx.notify();

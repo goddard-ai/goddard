@@ -1,1 +1,1 @@
-- Reply to a Boss Chat event from its message actions. The composer preview shows a plain-text excerpt, and your reply appears at the end of the chat with a quote from the event.
+- Reply to a Boss Chat event from its message actions. The composer preview shows a plain-text excerpt, and your reply appears with a quote in Boss Chat and in its coordinator session.

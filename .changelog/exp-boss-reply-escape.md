@@ -1,0 +1,1 @@
+- Press Escape in a Boss Chat reply to dismiss an empty reply or save typed text to Drafts.

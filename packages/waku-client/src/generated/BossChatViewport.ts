@@ -4,4 +4,4 @@ import type { BossChatReadPosition } from "./BossChatReadPosition";
 /**
  * The first and last conversation appearances at least partly in view.
  */
-export type BossChatViewport = { first: string, last: string, readPosition?: BossChatReadPosition, };
+export type BossChatViewport = { first: string, last: string, atTail: boolean, readPosition?: BossChatReadPosition, };

@@ -147,6 +147,7 @@ impl BossService {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -160,6 +161,7 @@ impl BossService {
         prerequisites: Vec<Uuid>,
         actor_delivery: Option<AssistantDelivery>,
         chat_prompt: Option<Uuid>,
+        chat_project: Option<Uuid>,
         host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<BossEmployee> {
         let change = |state: &mut BossState| {
@@ -196,7 +198,7 @@ impl BossService {
                 outcome.completion_conflict = None;
             }
             Self::enqueue_employee(state, &mut employee, ticket)?;
-            crate::boss_chat::attach_employee(state, chat_prompt, &employee);
+            crate::boss_chat::attach_employee(state, chat_prompt, &employee, chat_project);
             if crate::boss_chat::waiting_for_local_approval(&employee) {
                 crate::boss_chat::reconcile_chat_employee(state, employee.session_id)?;
             }

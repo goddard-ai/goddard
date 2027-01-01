@@ -19007,6 +19007,58 @@ fn employee_client_archive_remains_allowed_even_in_the_boss_project() {
 }
 
 #[test]
+fn boss_chat_access_changes_only_with_explicit_picks() {
+    use crate::model::RuntimeMode::{Ask, FullAccess};
+    use waku_protocol::task_metadata::{ConfigurationChange, TaskMetadataEdit, TaskMetadataUpdate};
+
+    let root = std::env::temp_dir().join(format!("boss-access-{}", Uuid::new_v4()));
+    let (backend, _) = surface_test_backend(&root);
+    let id = open_test_boss(&backend);
+    let send = |command| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command,
+                },
+                EventSink::detached(),
+                None,
+            )
+            .unwrap()
+    };
+    for (picked, stale) in [(FullAccess, Ask), (Ask, FullAccess)] {
+        send(Command::UpdateTaskMetadata {
+            updates: vec![TaskMetadataUpdate {
+                session_id: id,
+                edit: TaskMetadataEdit::Select {
+                    changes: vec![ConfigurationChange::Mode(picked)],
+                },
+            }],
+        });
+        let selected = backend.task_state.lock().session_mut(id).unwrap().clone();
+        assert_eq!(selected.runtime_mode, picked);
+        // A snapshot can have the latest revision but still carry a stale mode.
+        for mut snapshot in [selected.list_projection(), selected.clone()] {
+            snapshot.runtime_mode = stale;
+            snapshot.updated_at += 1;
+            send(Command::SaveTaskState {
+                projects: Vec::new(),
+                live_session_ids: Vec::new(),
+                sessions: vec![snapshot],
+                session_tails: Vec::new(),
+            });
+            let saved = backend.task_store.load_session_detail(id).unwrap().unwrap();
+            assert_eq!(saved.runtime_mode, picked);
+            assert_eq!(saved.metadata_revision, selected.metadata_revision);
+        }
+    }
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn active_boss_archive_is_rejected_from_client_saves_and_bulk_archive() {
     let root = std::env::temp_dir().join(format!("boss-archive-guard-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);

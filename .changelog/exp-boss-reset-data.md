@@ -1,0 +1,1 @@
+- Added Reset Boss data in Settings → Boss, with a review step for restoring personas, releasing pinned instructions, and deleting private Boss memories.

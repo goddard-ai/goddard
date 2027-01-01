@@ -236,6 +236,12 @@ pub fn run(
                         if matches!(operation, BossOperation::Eval { .. }) {
                             bail!("Boss scripts cannot invoke another script");
                         }
+                        if matches!(
+                            operation,
+                            BossOperation::PreviewResetData | BossOperation::ResetData { .. }
+                        ) {
+                            bail!("Boss data reset requires the human review in Settings");
+                        }
                         if matches!(operation,
                             BossOperation::PinDeliverable { .. }
                             | BossOperation::SweepDeliverable { .. }

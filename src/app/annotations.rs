@@ -2735,7 +2735,7 @@ impl Waku {
                         // SHA click has nowhere to go — leave the gesture to
                         // text selection. Owners the panel cannot host send it
                         // to the right panel's Review tab.
-                        if this.state.git_panel_enabled || !this.git_panel_owner_allowed() {
+                        if this.state.git_panel_enabled || this.transcript_commit_uses_review() {
                             this.transcript_commit_press = Some(git_panel::TranscriptCommitPress {
                                 key: hit.key,
                                 range: hit.range,

@@ -88,6 +88,46 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "previewResetData"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "resetData"
+            },
+            "personas": {
+              "type": "boolean"
+            },
+            "instructions": {
+              "type": "boolean"
+            },
+            "memories": {
+              "type": "boolean"
+            },
+            "reviewed": {
+              "$ref": "#/definitions/BossResetPreview"
+            }
+          },
+          "required": [
+            "type",
+            "personas",
+            "instructions",
+            "memories",
+            "reviewed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "getChatPage"
             },
             "cursor": {
@@ -155,6 +195,22 @@
             "type",
             "prompt",
             "attachments"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setChatRequestProject"
+            },
+            "projectPath": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "projectPath"
           ],
           "additionalProperties": false
         },
@@ -3123,13 +3179,17 @@
         "last": {
           "type": "string"
         },
+        "atTail": {
+          "type": "boolean"
+        },
         "readPosition": {
           "$ref": "#/definitions/BossChatReadPosition"
         }
       },
       "required": [
         "first",
-        "last"
+        "last",
+        "atTail"
       ],
       "additionalProperties": false
     },
@@ -3201,6 +3261,70 @@
         "name",
         "markdown",
         "permissions"
+      ],
+      "additionalProperties": true
+    },
+    "BossResetPreview": {
+      "type": "object",
+      "properties": {
+        "revision": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 18446744073709551615
+        },
+        "defaultPersonas": {
+          "type": "integer"
+        },
+        "customPersonas": {
+          "type": "integer"
+        },
+        "pins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/BossResetPinScope"
+          }
+        },
+        "memories": {
+          "type": "integer"
+        },
+        "memoryVersion": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "revision",
+        "defaultPersonas",
+        "customPersonas",
+        "pins",
+        "memories",
+        "memoryVersion"
+      ],
+      "additionalProperties": true
+    },
+    "BossResetPinScope": {
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "active": {
+          "type": "integer"
+        },
+        "pending": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "active",
+        "pending"
       ],
       "additionalProperties": true
     },
@@ -5163,6 +5287,74 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "captureTarget"
+            },
+            "observation": {
+              "$ref": "#/definitions/QaReportObservation"
+            }
+          },
+          "required": [
+            "type",
+            "observation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "putMedia"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/definitions/QaReportMediaKind"
+            },
+            "dataBase64": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision",
+            "kind",
+            "dataBase64"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "dropMedia"
+            },
+            "id": {
+              "type": "string"
+            },
+            "revision": {
+              "type": "integer"
+            },
+            "kind": {
+              "$ref": "#/definitions/QaReportMediaKind"
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "revision",
+            "kind"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "discardDraft"
             },
             "id": {
@@ -5207,6 +5399,9 @@
             },
             "id": {
               "type": "string"
+            },
+            "abandonUnsentRevision": {
+              "type": "integer"
             }
           },
           "required": [
@@ -5234,6 +5429,16 @@
             "repair"
           ],
           "additionalProperties": false
+        }
+      ]
+    },
+    "QaReportMediaKind": {
+      "anyOf": [
+        {
+          "const": "screenshot"
+        },
+        {
+          "const": "recording"
         }
       ]
     },
@@ -5469,6 +5674,22 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "resetDataPreview"
+            },
+            "preview": {
+              "$ref": "#/definitions/BossResetPreview"
+            }
+          },
+          "required": [
+            "type",
+            "preview"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "chatPage"
             },
             "state": {
@@ -5515,6 +5736,25 @@
           "required": [
             "type",
             "routing"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "qaReportCaptureTarget"
+            },
+            "processGroups": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "processGroups"
           ],
           "additionalProperties": false
         },

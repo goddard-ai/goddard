@@ -1,0 +1,1 @@
+- Fixed a jump when scrolling past short prompts in Boss Chat and task transcripts.

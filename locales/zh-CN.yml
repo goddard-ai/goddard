@@ -924,6 +924,7 @@ code_block.no_local_workspace: 此任务没有可打开终端的本地文件夹
 common.copy_expression: 复制表达式
 common.copy_url: 复制 URL
 common.copy_file_path: 复制文件路径
+common.view_code: 查看代码
 common.open_link: 打开链接
 common.open_link_in_browser_tab: 在内置浏览器标签页中打开
 common.open_link_in_private_window: 在隐私窗口中打开
