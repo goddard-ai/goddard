@@ -2,6 +2,12 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   historyControls: css({ display: 'flex', alignItems: 'center', gap: '2px' }),
+  panelSlide: css({
+    '& [data-panel-width]': {
+      transition: 'width 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+      '@media (prefers-reduced-motion: reduce)': { transition: 'none' },
+    },
+  }),
   mainPanel: css({ position: 'relative' }),
   hiddenTerminalSurface: css({ display: 'none' }),
   paneGroup: css({

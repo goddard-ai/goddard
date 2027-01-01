@@ -6404,6 +6404,16 @@
     "ja": "%{title} を閉じる",
     "zh-CN": "关闭%{title}"
   },
+  "right_panel.maximize": {
+    "en": "Maximize panel",
+    "ja": "パネルを最大化",
+    "zh-CN": "最大化面板"
+  },
+  "right_panel.restore": {
+    "en": "Restore panel",
+    "ja": "パネルを元に戻す",
+    "zh-CN": "还原面板"
+  },
   "open_in.open": {
     "en": "Open project in %{app}",
     "ja": "プロジェクトを %{app} で開く",

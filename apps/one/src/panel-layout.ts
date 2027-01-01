@@ -24,12 +24,13 @@ type Entry = 'files' | 'diff' | { side_chat: string } | { terminal: string } | {
 type Layout = {
   visible: boolean
   git_panel_open: boolean
+  fullscreen?: { surface: Entry; detail: string | null }
   surfaces: Entry[]
   active_surface?: number
   file?: GitFileTarget
   diff_source?: PanelTab['reviewSource']
 }
-type Restored = { tabs: PanelTab[]; selected?: string; mode: TaskPanel | null | undefined }
+type Restored = { maximized?: string; tabs: PanelTab[]; selected?: string; mode: TaskPanel | null | undefined }
 
 export function panelLayoutKey(owner: PanelOwner) {
   return 'goddard.one.task-panel.v1:' + JSON.stringify([owner.storageScope, owner.task, owner.cwd])
@@ -71,6 +72,7 @@ export function encodePanelLayout(
   tabs: PanelTab[],
   selected: string | undefined,
   mode: TaskPanel | null | undefined,
+  maximized = false,
 ) {
   const layout: Layout = {
     visible: mode === 'chooser' || (mode === undefined && !!selected),
@@ -119,6 +121,13 @@ export function encodePanelLayout(
         layout.file = fileTarget(tab.file.target, owner.cwd)
     }
   }
+  if (maximized && mode === undefined && layout.active_surface !== undefined) {
+    const surface = layout.surfaces[layout.active_surface]
+    const detail = surface === 'files' ? layout.file?.path
+      : record(surface) && 'document' in surface && surface.document.source === 'worktree'
+        ? surface.document.path : undefined
+    layout.fullscreen = { surface, detail: detail ?? null }
+  }
   return JSON.stringify(layout)
 }
 
@@ -152,6 +161,7 @@ export function readPanelLayout(
   const scope = owner.scope
   const seen = new Set<string>()
   let selected: string | undefined
+  let maximized: string | undefined
   const target = fileTarget(
     raw === null
       ? { path: value.files_selected_path, source: 'worktree', root: owner.cwd }
@@ -204,7 +214,15 @@ export function readPanelLayout(
       if (raw !== null) throw new Error('Unknown saved panel surface.')
       continue
     }
-    if (index === value.active_surface) selected = tab.id
+    if (index === value.active_surface) {
+      selected = tab.id
+      const saved = value.fullscreen
+      const detail = item === 'files' ? target?.path :
+        tab.file?.target.source === 'worktree' ? tab.file.target.path : undefined
+      if (value.visible && !value.git_panel_open && record(saved) &&
+          JSON.stringify(saved.surface) === JSON.stringify(item) && (saved.detail ?? null) === (detail ?? null))
+        maximized = tab.id
+    }
     if (seen.has(tab.id)) continue
     seen.add(tab.id)
     tabs.push(tab)
@@ -217,6 +235,7 @@ export function readPanelLayout(
   return {
     tabs,
     selected: selected ?? tabs[0]?.id,
+    ...(maximized && { maximized }),
     mode:
       gitEnabled && value.git_panel_open === true
         ? 'git'

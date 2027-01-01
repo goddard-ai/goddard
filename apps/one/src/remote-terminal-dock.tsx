@@ -351,6 +351,7 @@ export function RemoteTerminalDock({
           !visible || (side && !layout?.showSideTerminal) ? styles.hiddenTerminalSurface
             : side ? styles.sideTerminal : zoom ? dockStyles.expanded : styles.paneDock
         }
+        data-panel-width={side || undefined}
         style={side ? { width: layout?.terminalWidth } : split ? { height: cardHeight } : undefined}
       >
         {side && <SurfaceStrip />}

@@ -1,0 +1,1 @@
+- Maximize the active right panel in the One preview, then restore it with Escape or the header button without changing the docked width.

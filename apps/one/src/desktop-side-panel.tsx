@@ -8,6 +8,7 @@ import styles from './desktop-side-panel.style'
 export const DesktopSidePanelLayout = createContext<{
   openEditor?: ReturnType<typeof fileEditorLayout>['open']
   browserVisible?: boolean
+  expandedWidth: number
   remoteTerminalSide: boolean
   hideSideTerminal: () => void
   activeRemoteTerminal: string | null
@@ -33,17 +34,22 @@ export function DesktopSidePanel({
   const layout = useContext(DesktopSidePanelLayout)
   const [resizedReview, setResizedReview] = useState(false)
   if (!layout) return <aside className={className} style={style} {...props}>{children}</aside>
-  const width = surface === 'review'
+  const width = layout.expandedWidth || (surface === 'review'
     ? reviewPanelWidth(layout.width, resizedReview, layout.maximum)
-    : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
+    : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320))
   const label = surface === 'employee' ? 'Resize employee chat panel' : surface === 'resources' ? 'Resize resources panel' : surface === 'goals' ? 'Resize tasks panel' : surface === 'commits' ? 'Resize commits panel' : surface === 'background' ? 'Resize background work panel' : surface === 'pullRequest' ? 'Resize pull request panel' : surface === 'plan' ? 'Resize plan panel' : surface === 'paste' ? 'Resize pasted text panel' : surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
     : surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'
   return (
-    <div className={styles.frame} style={{ width, display: props.hidden || (layout.browserVisible && surface !== 'browser') ? 'none' : undefined }}>
+    <div
+      className={styles.frame}
+      data-panel-width
+      data-maximized-panel={layout.expandedWidth ? true : undefined}
+      style={{ width, display: props.hidden || (layout.browserVisible && surface !== 'browser') ? 'none' : undefined }}
+    >
       <aside className={`${className ?? ''} ${styles.content}`} style={{ ...style, width: '100%', maxWidth: 'none' }} {...props}>
         {children}
       </aside>
-      <TreeResize
+      {!layout.expandedWidth && <TreeResize
         label={label}
         minimum={FILES_MIN_WIDTH}
         maximum={layout.maximum}
@@ -55,14 +61,14 @@ export function DesktopSidePanel({
             layout.setWidth(width)
           }
         }}
-      />
+      />}
     </div>
   )
 }
 
 export function TerminalPanelResize() {
   const layout = useContext(DesktopSidePanelLayout)
-  return layout && (
+  return layout && !layout.expandedWidth && (
     <TreeResize
       label="Resize terminal panel"
       minimum={FILES_MIN_WIDTH}

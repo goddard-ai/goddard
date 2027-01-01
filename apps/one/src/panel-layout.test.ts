@@ -202,3 +202,28 @@ test('GPUI file tabs and multiple revisions keep their identity, order and selec
   )
   expect(JSON.parse(foreign).surfaces).toEqual(['files'])
 })
+
+test('only a matching visible saved surface restores maximized, including its file detail', () => {
+  for (const index of [0, 2, 3]) {
+    const tab = tabs[index]
+    const raw = encodePanelLayout(owner, tabs, tab.id, undefined, true)
+    expect(read(raw)?.maximized).toBe(tab.id)
+    const layout = JSON.parse(raw)
+    expect(read(JSON.stringify({ ...layout, visible: false }))?.maximized).toBeUndefined()
+    expect(read(JSON.stringify({ ...layout, active_surface: index === 0 ? 1 : 0 }))?.maximized).toBeUndefined()
+    expect(read(JSON.stringify({ ...layout, fullscreen: { ...layout.fullscreen, detail: 'other' } }))?.maximized).toBeUndefined()
+  }
+  const git = gitPanelTab(scope)
+  for (const tab of [git, tabs[1]]) {
+    const raw = encodePanelLayout(owner, [...tabs, git], tab.id, undefined, true)
+    expect(JSON.parse(raw).fullscreen).toBeUndefined()
+    expect(read(raw)?.maximized).toBeUndefined()
+  }
+})
+
+test('GPUI fullscreen terminal state follows the remapped terminal, never a fallback tab', () => {
+  const saved = { visible: true, active_surface: 1, surfaces: ['files', { terminal: 'old' }],
+    fullscreen: { surface: { terminal: 'old' }, detail: null } }
+  expect(read(null, { t: saved })?.maximized).toBe(shell)
+  expect(read(null, { t: { ...saved, surfaces: ['files', { terminal: 'missing' }] } })?.maximized).toBeUndefined()
+})

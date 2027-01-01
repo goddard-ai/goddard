@@ -1174,6 +1174,8 @@ const keys = [
   'git_panel.toggle',
   'git_panel.title',
   'right_panel.toggle',
+  'right_panel.maximize',
+  'right_panel.restore',
   'git_panel.files',
   'git_panel.view_on_github',
   'environment.changes',

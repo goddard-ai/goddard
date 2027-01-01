@@ -77,6 +77,7 @@ import { retryBasePush } from './base-push-recovery'
 import {
   encodePanelLayout, legacyPanelSessions, panelLayoutKey, panelTaskEligible, readPanelLayout, restorePanelTabs, type PanelOwner,
 } from './panel-layout'
+import { maximizedPanelWidth, panelExitShortcut, setMaximizedTab, type MaximizedTabs } from './panel-maximize'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
 import { savePlanPassage } from './plan-annotation-edit'
@@ -1249,6 +1250,35 @@ function DesktopWorkspace() {
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
     ? watch : undefined
   const [openingWatch, setOpeningWatch] = useState<{ client: WakuClient; target: WatchTarget }>()
+  const [maximizedTabs, setMaximizedTabs] = useState<MaximizedTabs>({})
+  const maximizedId = maximizedTabs[panelScope]
+  const maximized = !!activeTab && activeTab.id === maximizedId
+  const panelExpanded = maximized && !daemonSettings && !githubPageOpen && !projectFile
+  const [panelSlide, setPanelSlide] = useState<{ scope: string; id: string } | null>(null)
+  useEffect(() => {
+    if (!panelSlide) return
+    const timer = setTimeout(() => setPanelSlide(null), 200)
+    return () => clearTimeout(timer)
+  }, [panelSlide])
+  const slidingPanel = panelSlide?.scope === panelScope && panelSlide.id === activeTab?.id
+  const panelExit = useRef<ReturnType<typeof panelExitShortcut> | null>(null)
+  useEffect(() => {
+    const keys = panelExitShortcut(desktopShortcutProfile())
+    panelExit.current = keys
+    window.addEventListener('blur', keys.reset)
+    return () => window.removeEventListener('blur', keys.reset)
+  }, [])
+  useLayoutEffect(() => {
+    panelExit.current?.reset()
+    if (maximizedId && !maximized)
+      setMaximizedTabs(state => setMaximizedTab(state, panelScope))
+  }, [panelScope, maximizedId, maximized, panelExpanded])
+  function togglePanelSize() {
+    if (!activeTab || daemonSettings) return
+    setPanelSlide({ scope: panelScope, id: activeTab.id })
+    setMaximizedTabs(state => setMaximizedTab(state, panelScope,
+      state[panelScope] === activeTab.id ? undefined : activeTab.id))
+  }
   const pendingWatch = daemonSettings && desktopPreferences.friendsEnabled &&
     openingWatch?.client === connectedClient ? openingWatch : undefined
   useEffect(() => {
@@ -6806,6 +6836,7 @@ function DesktopWorkspace() {
     )
     if (stale.length) {
       setPanelTabs(state => stale.reduce(removePanelTab, state))
+      setMaximizedTabs(state => stale.reduce((next, tab) => setMaximizedTab(next, tab.scope), state))
       setPanelModes(current => {
         const next = { ...current }
         for (const tab of stale) if (tab.scope.startsWith('boss:')) delete next[tab.scope]
@@ -7380,7 +7411,8 @@ function DesktopWorkspace() {
       setTerminalEscapeArm(null)
   }, [dockEscape.deadline, terminalEscapeArm, selectedTerminalId, sideTerminal, showSideTerminal])
   const sideWidthLimit = filesWidthLimit(workspaceWidth, sidebarVisible ? sidebarWidth : 0)
-  const terminalWidth = Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
+  const expandedWidth = panelExpanded ? maximizedPanelWidth(workspaceWidth, sidebarVisible ? sidebarWidth : 0) : 0
+  const terminalWidth = expandedWidth || Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
   const taskPanelAvailable = !selectedTerminalId && !githubPageOpen && !projectFile &&
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
@@ -7631,6 +7663,7 @@ function DesktopWorkspace() {
         if (saved && !pageTabs.length && !(pageScope in panelModes)) {
           setPanelTabs(current => restorePanelTabs(current, pageScope, saved))
           setMode(saved.mode)
+          if (saved.maximized) setMaximizedTabs(state => setMaximizedTab(state, pageScope, saved.maximized))
           if (saved.tabs.some(tab => tab.kind === 'terminal'))
             setSideTerminalScopes(scopes => new Set(scopes).add(pageScope))
         }
@@ -7673,7 +7706,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!layoutOwner || loadedPanel !== layoutOwner || mode === 'files' || !terminalStorage || terminalDrag.current) return
     const key = panelLayoutKey(layoutOwner)
-    const encoded = encodePanelLayout(layoutOwner, pageTabs, selectedTab?.id, mode)
+    const encoded = encodePanelLayout(layoutOwner, pageTabs, selectedTab?.id, mode, maximized)
     const visit = JSON.stringify([key, layoutOwner.scope])
     const previous = panelWrites.current.get(visit)
     if (previous === encoded || (previous === null && !pageTabs.length && mode === undefined)) return
@@ -7683,7 +7716,7 @@ function DesktopWorkspace() {
     } catch {
       setWorkspaceError('Could not save the right panel layout.')
     }
-  }, [layoutOwner, loadedPanel, terminalStorage, pageTabs, selectedTab?.id, mode, terminalDragRevision])
+  }, [layoutOwner, loadedPanel, terminalStorage, pageTabs, selectedTab?.id, mode, maximized, terminalDragRevision])
 
   const syncRemoteTabs = useCallback((rows: TerminalTab[], selected: string | null, reveal = false) => {
     const requested = (reveal || terminalRequest.current === pageScope) && !!selected
@@ -9284,9 +9317,22 @@ function DesktopWorkspace() {
       <FriendMessageProvider client={desktopPreferences.friendsEnabled ? connectedClient : null} report={pushNotice}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <GitPanelToggleEnabled.Provider value={gitToggleEnabled}>
-    <main className="workspace" ref={workspaceElement}>
+    <main className={slidingPanel ? 'workspace ' + styles.panelSlide : 'workspace'} ref={workspaceElement}
+      onKeyDown={event => {
+        if (!panelExpanded) return
+        const target = event.target as HTMLElement
+        // The terminal body has no panel marker. Its Escape belongs to the PTY.
+        const inside = !!target.closest('[data-maximized-panel]') &&
+          !target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
+        const action = panelExit.current?.match(event, event.nativeEvent.isComposing, inside)
+        if (!action) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (action === 'restore') togglePanelSize()
+      }}
+    >
       <DesktopSidePanelLayout.Provider value={{
-        browserVisible,
+        browserVisible, expandedWidth,
         width: desktopFilesWidth,
         gitTopHeight,
         setGitTopHeight: (height) => {
@@ -9898,6 +9944,9 @@ function DesktopWorkspace() {
       <SurfaceActions.Provider value={{
         commitReviews: reviews,
         togglePanel: toggleTaskPanel,
+        maximized: panelExpanded,
+        coversChrome: panelExpanded && !sidebarVisible,
+        toggleSize: activeTab && !daemonSettings ? togglePanelSize : undefined,
         editorScope: bossWorkspace?.editor ?? (panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
           taskId: panelTask.id,
           privateTask: !!panelTask.incognito,
@@ -10078,6 +10127,7 @@ function DesktopWorkspace() {
           className={!frames.size || (sideTerminal && (!showSideTerminal || !!remoteSelected))
             ? styles.hiddenTerminalSurface
             : sideTerminal ? styles.sideTerminal : selectedTerminalId ? styles.paneGroup : styles.paneDock}
+          data-panel-width={sideTerminal || undefined}
           style={sideTerminal ? { width: terminalWidth } : !selectedTerminalId && split ? { height: cardHeight } : undefined}
         >
         {showSideTerminal && !remoteSelected && <SurfaceStrip />}

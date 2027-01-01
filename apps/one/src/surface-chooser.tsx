@@ -42,6 +42,9 @@ const paths = {
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
   togglePanel: (panel: TaskPanel) => void
+  maximized: boolean
+  coversChrome: boolean
+  toggleSize?: () => void
   commitReviews: TaskReviews | null
   editorScope?: FileEditorScope
   active: string | undefined
@@ -97,14 +100,25 @@ function FileTabButton({
 }
 
 function SurfaceHeader({ children }: { children?: ReactNode }) {
+  const locale = useContext(DesktopLanguage)
   const actions = useContext(SurfaceActions)
   if (!actions) return null
+  const sizeLabel = desktopText(locale, actions.maximized ? 'right_panel.restore' : 'right_panel.maximize')
   const git = actions.tabs.some(tab => tab.id === actions.active && tab.kind === 'git')
   return (
-    <header className={styles.header}>
+    <header className={styles.header} data-maximized-panel={actions.maximized || undefined}
+      data-covers-chrome={actions.coversChrome || undefined}>
       <div className={styles.strip} role="group" aria-label="Right panel tabs">
         {children}
       </div>
+      {actions.toggleSize && (
+        <Tooltip.Root>
+          <Tooltip.Trigger className={styles.size} aria-label={sizeLabel} onClick={actions.toggleSize}>
+            <img width="13" height="13" alt="" src={actions.maximized ? '/minimize.svg' : '/maximize.svg'} />
+          </Tooltip.Trigger>
+          <Tooltip.Popup className={styles.tooltip} side="bottom">{sizeLabel}</Tooltip.Popup>
+        </Tooltip.Root>
+      )}
       <div className={styles.controls}>
         <TaskPanelToggles
           panel={git ? 'git' : 'right'}
