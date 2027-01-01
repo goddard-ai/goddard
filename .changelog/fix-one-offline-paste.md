@@ -1,0 +1,1 @@
+- The One macOS preview keeps the draft intact and reports an error when a large paste cannot be attached offline or during another import.

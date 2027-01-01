@@ -57,6 +57,25 @@ test('switching away and back fences a delayed attachment result', async () => {
   expect(f.saved()).toBe(0)
 })
 
+test('a rejected paste never starts an upload or overwrites the selection', async () => {
+  for (const reason of ['offline', 'left']) {
+    const f = fixture()
+    const current = f.visit.capture()
+    if (reason === 'offline') f.disconnect()
+    else f.visit.update('other', f.client, f.store)
+    let started = false
+    const result = importComposerAttachments(f.client, f.store, f.target, current, async () => {
+      started = true
+      return [attachment]
+    })
+    if (reason === 'offline') await expect(result).rejects.toThrow('daemon connection changed')
+    else expect(await result).toBeFalse()
+    expect(started).toBeFalse()
+    expect(f.store.drafts.draft!.draft.text).toBe('typed while selecting')
+    expect(f.saved()).toBe(0)
+  }
+})
+
 test('a disconnect and reconnect on the same client fences an import', async () => {
   const f = fixture()
   const result = importComposerAttachments(f.client, f.store, f.target, f.visit.capture(), f.load)

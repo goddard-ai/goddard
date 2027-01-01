@@ -35,6 +35,8 @@ export async function importComposerAttachments(
     if (status !== 'connected') disconnected = true
   })
   try {
+    if (!current()) return false
+    if (disconnected || !client.connected) throw new Error('The daemon connection changed.')
     const attachments = await load(client, () => current() && !disconnected && client.connected)
     if (!current()) return false
     if (disconnected || !client.connected) throw new Error('The daemon connection changed.')

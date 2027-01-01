@@ -889,7 +889,9 @@ function EditableComposer({
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
   ) {
-    if (!editable || !client?.connected || pickingRef.current) return
+    if (!editable) return
+    if (!client?.connected) return setSendError(desktopText(locale, 'errors.daemon_disconnected'))
+    if (pickingRef.current) return setSendError('Wait for the current attachment to finish, then paste again.')
     const visit = attachmentVisit.capture()
     const current = () => mounted.current && visit() && !transitioningRef.current
     pickingRef.current = true
@@ -1108,7 +1110,7 @@ function EditableComposer({
       return
     }
     if (paste.kind === 'attachment') {
-      if (!connected) return
+      // Never let a rejected upload fall through to native textarea insertion.
       preventDefault()
       attachPasted(async (client, current) => [
         await importPastedText(client, paste.text, paste.bytes, current),
