@@ -1,0 +1,1 @@
+- Return terminal Git actions to the shared checkout after resolving an older commit or sync in One.

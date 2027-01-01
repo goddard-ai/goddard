@@ -127,13 +127,15 @@ export function terminalGitTarget(
   directory: string,
   root: string,
   project?: string,
+  ownedCheckout?: string,
 ) {
-  const cwd = terminalGitDirectory(storage, standalone, directory, root)
+  const cwd = terminalGitDirectory(storage, standalone, directory, root, ownedCheckout)
   if (!cwd) return null
   if (!project) return { daemon: standalone, cwd }
   const old = JSON.stringify([standalone, cwd])
   const checkout = JSON.stringify([project, root])
-  if (pendingGitOperation(old) || pendingGitOperation(checkout)) return null
+  if (old !== ownedCheckout && pendingGitOperation(old)) return null
+  if (checkout !== ownedCheckout && pendingGitOperation(checkout)) return null
   if (pendingReceipt(storage, old)) {
     if (gitPanelFor(checkout) || pendingReceipt(storage, checkout)) return null
     return { daemon: standalone, cwd }
@@ -148,13 +150,48 @@ export function terminalGitDirectory(
   daemon: string,
   directory: string,
   root: string,
+  ownedCheckout?: string,
 ) {
   if (directory === root) return root
   const nested = JSON.stringify([daemon, directory])
   const checkout = JSON.stringify([daemon, root])
-  if (pendingGitOperation(nested)) return null
+  if (nested !== ownedCheckout && pendingGitOperation(nested)) return null
   if (!pendingReceipt(storage, nested)) return root
   if (pendingGitOperation(checkout) || gitPanelFor(checkout) || pendingReceipt(storage, checkout))
     return null
   return directory
+}
+
+// A legacy receipt can temporarily select a different directory or SSH owner.
+// Recheck after the daemon probe, ignoring only this action's own operation lock.
+export function bindTerminalGit(
+  storage: Pick<Storage, 'getItem'>,
+  standalone: string,
+  directory: string,
+  visit: Pick<TerminalGitRoot, 'root' | 'verifyRoot'>,
+  project?: string,
+) {
+  const { root } = visit
+  if (!root)
+    return {
+      daemon: standalone,
+      cwd: directory,
+      verifyRoot: visit.verifyRoot,
+      recovered: undefined,
+    }
+  const resolve = (owned?: string) =>
+    terminalGitTarget(storage, standalone, directory, root, project, owned)
+  const target = resolve()
+  if (!target) return null
+  const checkout = JSON.stringify([target.daemon, target.cwd])
+  const legacy = target.cwd !== root || target.daemon !== (project ?? standalone)
+  return {
+    ...target,
+    async verifyRoot() {
+      if (!(await visit.verifyRoot())) return false
+      const latest = resolve(checkout)
+      return latest?.daemon === target.daemon && latest.cwd === target.cwd
+    },
+    recovered: legacy ? () => !pendingReceipt(storage, checkout) : undefined,
+  }
 }

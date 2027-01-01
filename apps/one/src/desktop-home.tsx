@@ -181,7 +181,7 @@ import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, 
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
-import { createTerminalGitDraft, remoteTerminalGitDaemon, terminalGitTarget, watchTerminalGitRoot, type TerminalGitDraft, type TerminalGitRoot } from './terminal-git'
+import { createTerminalGitDraft, remoteTerminalGitDaemon, bindTerminalGit, watchTerminalGitRoot, type TerminalGitDraft, type TerminalGitRoot } from './terminal-git'
 import { terminalCardHeight } from './terminal-card'
 import {
   WakuClient,
@@ -3601,14 +3601,16 @@ function DesktopWorkspace() {
       const client = remote ? terminalHosts.client(remote) : connectedClient
       const standalone = remote ? standaloneScope(remote) : daemonIdentity
       let target = { daemon: standalone, cwd: ambientGit.cwd }
+      let verifyRoot: (() => Promise<boolean>) | undefined
       if (ambientGit.pane) {
         if (!terminalGitRoot?.root || terminalGitRoot.client !== client || terminalGitRoot.scope !== scope ||
             !terminalGitRoot.current() || ambientProject === null ||
             (ambientProject && (ambientOwner.state !== 'ready' || !ambientOwner.current()))) return null
         try {
-          const resolved = terminalGitTarget(localStorage, standalone, ambientGit.cwd, terminalGitRoot.root, ambientProject)
+          const resolved = bindTerminalGit(localStorage, standalone, ambientGit.cwd, terminalGitRoot, ambientProject)
           if (!resolved) return null
           target = resolved
+          verifyRoot = resolved.verifyRoot
         } catch {
           return null
         }
@@ -3627,7 +3629,7 @@ function DesktopWorkspace() {
           setPaneFocus(ambientGit.pane)
           setTerminalFocusRequest((current) => current + 1)
         }, owner, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale,
-        ambientGit.pane ? terminalGitRoot?.verifyRoot : undefined)
+        verifyRoot)
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected) {
@@ -7202,6 +7204,8 @@ function DesktopWorkspace() {
       if (state !== 'connected') terminalDraft.clear()
     })
   }, [selectedTerminalId, taskPanel, ambientClient, terminalDraft])
+  const [terminalGitRevision, setTerminalGitRevision] = useState(0)
+  const refreshTerminalGit = useCallback(() => setTerminalGitRevision(value => value + 1), [])
   const [terminalPanelTarget, setTerminalPanelTarget] = useState<{
     visit: TerminalGitRoot
     project?: string
@@ -7209,6 +7213,8 @@ function DesktopWorkspace() {
     cwd: string
     draft: TerminalGitDraft
     owner: typeof terminalDraft
+    verifyRoot: TerminalGitRoot['verifyRoot']
+    recovered?: () => boolean
   } | null>(null)
   useEffect(() => {
     if (!terminalGitAvailable || taskPanel !== 'git' || !terminalGitRoot || !ambientGit?.pane ||
@@ -7217,10 +7223,7 @@ function DesktopWorkspace() {
       return
     }
     try {
-      // Only a confirmed non-repository may use the shell directory for the empty panel.
-      const target = terminalGitRoot.root
-        ? terminalGitTarget(localStorage, standaloneGit, ambientGit.cwd, terminalGitRoot.root, ambientProject)
-        : { daemon: standaloneGit, cwd: ambientGit.cwd }
+      const target = bindTerminalGit(localStorage, standaloneGit, ambientGit.cwd, terminalGitRoot, ambientProject)
       if (!target) throw new Error()
       const draft = terminalDraft.resolve(target, terminalGitRoot.root)
       setTerminalPanelTarget({ ...target, visit: terminalGitRoot, project: ambientProject, draft, owner: terminalDraft })
@@ -7229,7 +7232,7 @@ function DesktopWorkspace() {
       setMode(null)
       setWorkspaceError('Another Git operation needs attention.')
     }
-  }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit, terminalDraft])
+  }, [terminalGitAvailable, taskPanel, terminalGitRoot, ambientGit?.scope, ambientProject, standaloneGit, terminalDraft, terminalGitRevision])
   const terminalPanel = terminalGitAvailable && taskPanel === 'git' && terminalPanelTarget &&
     terminalPanelTarget.owner === terminalDraft && terminalPanelTarget.visit === terminalGitRoot &&
     terminalPanelTarget.project === ambientProject
@@ -11347,7 +11350,9 @@ function DesktopWorkspace() {
             pane: ambientGit.pane,
             privateTask: terminalFiles.privateTask,
             draft: terminalPanel.draft,
-            verifyRoot: terminalPanel.visit.verifyRoot,
+            verifyRoot: terminalPanel.verifyRoot,
+            recovered: terminalPanel.recovered,
+            onRecovered: refreshTerminalGit,
             refreshRoot: terminalPanel.visit.refreshRoot,
           }}
           checkoutCurrent={() => terminalPanel.visit.current() && ambientGitRef.current === ambientGit.scope &&

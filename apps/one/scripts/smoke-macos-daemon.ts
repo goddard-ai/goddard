@@ -1,3 +1,4 @@
+import { bindTerminalGit } from '../src/terminal-git'
 import { applyGitCleanup, gitCleanup, pruneGitWorktrees } from '../src/git-settings-cleanup'
 import { createGitCheckout, startGitDraft, type GitDraft } from '../src/git-settings-actions'
 import { repositoryRemotes } from '../src/git-settings-remotes'
@@ -918,6 +919,27 @@ async function checkNestedProject(client: WakuClient, root: string, local: boole
   const editor = await commitEditorPath({ client, cwd, local }, file, current)
   if (editor !== (local ? await realpath(selected) : null))
     throw new Error('The nested project commit resolved the wrong editor destination.')
+  // Older shells saved commit recovery under the shell directory. Once
+  // acknowledged, even a still-open action must use a fresh root review.
+  const visit = {
+    root: await inspectGitRoot(client, cwd),
+    verifyRoot: async () => (await inspectGitRoot(client, cwd)) === visit.root,
+  }
+  const bind = () => bindTerminalGit(storage, 'shell', cwd, visit, local ? undefined : 'project')
+  const checkout = JSON.stringify(['shell', cwd])
+  const receipt = 'pending:' + crypto.randomUUID()
+  storage.setItem('goddard.one.pending-commit:' + checkout, receipt)
+  const legacy = bind()
+  if (!legacy?.recovered || legacy.cwd !== cwd) throw new Error('Lost nested terminal recovery.')
+  const scope = { ...context, checkout, verifyRoot: legacy.verifyRoot }
+  const baseline = await loadCommitReview(scope)
+  await resumePanelCommitReview(scope, baseline, storage, receipt)
+  await rejects(runCommitAction(scope, baseline, 'commit', 'Old terminal', true, storage), /terminal checkout changed/)
+  const shared = bind()
+  if (!legacy.recovered() || storage.length || !shared || shared.cwd !== visit.root ||
+      shared.daemon !== (local ? 'shell' : 'project') || !(await shared.verifyRoot()) ||
+      git(root, 'rev-parse', 'HEAD').trim() !== sha)
+    throw new Error('Terminal recovery did not return to the shared checkout.')
   // A terminal in src initially belongs to the parent. Simulate another
   // shell running git init just after the daemon answers the first probe.
   git(root, 'add', '--', 'file1.txt')

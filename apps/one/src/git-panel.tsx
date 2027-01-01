@@ -117,6 +117,8 @@ type GitPanelProps = {
     pane: string
     privateTask: boolean
     draft: TerminalGitDraft
+    recovered?: () => boolean
+    onRecovered: () => void
     verifyRoot: () => Promise<boolean>
     refreshRoot: () => Promise<boolean>
   }
@@ -342,6 +344,16 @@ function ReadyGitPanel({
   }
   const [pendingCommit, setPendingCommit] = useState(() => readPendingCommit(commitKey))
   const uncertain = pendingCommit !== null
+  const recovered = terminal?.recovered
+  const onRecovered = terminal?.onRecovered
+  useEffect(() => {
+    if (pending || uncertain || syncState !== null || !recovered) return
+    try {
+      if (recovered()) onRecovered?.()
+    } catch {
+      setActionError('Could not read Git recovery state. Reopen the Git panel.')
+    }
+  }, [pending, uncertain, syncState, recovered, onRecovered])
   function mutationCurrent(operation: 'sync' | 'change' = 'change') {
     if (!activeCheckout()) return false
     try {

@@ -3,6 +3,7 @@ import type { WakuClient } from '@waku/client'
 import { beginGitOperation, registerGitPanel } from './git-operation'
 import { remoteGitTarget } from './remote-git'
 import {
+  bindTerminalGit,
   createTerminalGitDraft,
   remoteTerminalGitDaemon,
   terminalGitTarget,
@@ -168,6 +169,85 @@ test('standalone SSH receipts keep their original scope without bypassing projec
     expect(resolve()).toEqual({ daemon: project, cwd: '/repo' })
     records.clear()
   }
+})
+
+test('terminal recovery returns to the shared checkout only after the last old receipt clears', async () => {
+  for (const project of [undefined, 'remote-project']) {
+    const storage = new Map<string, string>()
+    const visit = { root: '/repo', verifyRoot: async () => true }
+    const bind = () =>
+      bindTerminalGit(
+        { getItem: (key) => storage.get(key) ?? null },
+        'shell',
+        '/repo/src',
+        visit,
+        project,
+      )!
+    const legacy = JSON.stringify(['shell', '/repo/src'])
+    const commit = 'goddard.one.pending-commit:' + legacy
+    const sync = 'goddard.one.pending-sync:' + legacy
+    storage.set(commit, 'lost')
+    storage.set(sync, 'pending')
+    const recovery = bind()
+    expect(recovery.cwd).toBe('/repo/src')
+    expect(recovery.daemon).toBe('shell')
+    const finish = beginGitOperation(legacy)!
+    try {
+      expect(await recovery.verifyRoot()).toBe(true)
+      storage.delete(commit)
+      expect(recovery.recovered?.()).toBe(false)
+      expect(await recovery.verifyRoot()).toBe(true)
+      storage.delete(sync)
+      expect(recovery.recovered?.()).toBe(true)
+      expect(await recovery.verifyRoot()).toBe(false)
+    } finally {
+      finish()
+    }
+    const shared = bind()
+    expect(shared.cwd).toBe('/repo')
+    expect(shared.daemon).toBe(project ?? 'shell')
+    expect(shared.recovered).toBeUndefined()
+    const release = beginGitOperation(JSON.stringify([shared.daemon, shared.cwd]))!
+    try {
+      expect(await shared.verifyRoot()).toBe(true)
+    } finally {
+      release()
+    }
+  }
+})
+
+test('a changed SSH journal owner during the root probe invalidates the open command', async () => {
+  const entries = new Map<string, string>()
+  const old = 'goddard.one.pending-commit:' + JSON.stringify(['shell', '/repo'])
+  const shared = 'goddard.one.pending-sync:' + JSON.stringify(['project', '/repo'])
+  const storage = { getItem: (key: string) => entries.get(key) ?? null }
+  let change = () => {}
+  const visit = {
+    root: '/repo',
+    verifyRoot: async () => {
+      change()
+      return true
+    },
+  }
+  const bind = () => bindTerminalGit(storage, 'shell', '/repo/src', visit, 'project')!
+  const panel = bind()
+  change = () => {
+    entries.set(old, 'lost')
+  }
+  expect(await panel.verifyRoot()).toBe(false)
+  const recovery = bind()
+  expect(recovery.daemon).toBe('shell')
+  change = () => {
+    entries.set(shared, 'sync')
+  }
+  expect(await recovery.verifyRoot()).toBe(false)
+  expect(entries.get(old)).toBe('lost')
+  change = () => {
+    entries.clear()
+  }
+  expect(await recovery.verifyRoot()).toBe(false)
+  expect(recovery.recovered?.()).toBe(true)
+  expect(bind().daemon).toBe('project')
 })
 
 test('a nested repository replacing the terminal checkout invalidates the open review', async () => {
