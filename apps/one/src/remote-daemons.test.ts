@@ -160,6 +160,38 @@ test('coalesces catalog changes and retains the last catalog when disconnected',
   store.stop()
 })
 
+test('a late catalog event from a disconnected link cannot stall or reload its replacement', async () => {
+  const links: Array<{ change: () => void; disconnect: () => void }> = []
+  const loads: number[] = []
+  const store = createRemoteDaemons(async () => {
+    const index = links.length
+    return {
+      client: {} as WakuClient,
+      close: () => {},
+      load: async () => {
+        loads.push(index)
+        return catalog('project-' + index)
+      },
+      subscribe(change, disconnect) {
+        links.push({ change, disconnect })
+        return () => {}
+      },
+    }
+  })
+  store.setHosts([host('remote')])
+  await store.connect(id)
+  const retired = links[0]!
+  retired.disconnect()
+  retired.change()
+  await store.connect(id)
+  expect(store.state.hosts[id]?.phase).toBe('connected')
+  expect(store.state.hosts[id]?.catalog?.projects[0]?.id).toBe('project-1')
+  retired.change()
+  await store.connect(id)
+  expect(loads).toEqual([0, 1, 1])
+  await store.stop()
+})
+
 test('connection errors do not expose credentials and automatic attempts stay noninteractive', async () => {
   const modes: boolean[] = []
   const store = createRemoteDaemons(async (_host, interactive) => {

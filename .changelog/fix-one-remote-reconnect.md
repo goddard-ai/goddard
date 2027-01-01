@@ -1,0 +1,1 @@
+- The One desktop preview can reconnect to a remote host even if a task update arrives late from the previous connection.

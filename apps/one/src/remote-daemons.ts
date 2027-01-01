@@ -237,6 +237,11 @@ export function createRemoteDaemons(
   }
 
   async function refresh(id: string, entry: Entry, generation: number) {
+    const link = entry.link
+    // A callback already queued when the old link closed must not claim
+    // the replacement's refresh promise or queue another load on its link.
+    if (stopped || entries.get(id) !== entry || entry.generation !== generation || !link)
+      return
     if (entry.refreshing) {
       entry.pending = true
       return entry.refreshing
@@ -249,7 +254,6 @@ export function createRemoteDaemons(
     try {
       do {
         entry.pending = false
-        const link = entry.link!
         let catalog = await link.load()
         if (stopped || entries.get(id) !== entry || entry.generation !== generation || !entry.link)
           return
@@ -312,7 +316,7 @@ export function createRemoteDaemons(
         entry.failures = 0
         entry.retryCancel?.()
         entry.retryCancel = undefined
-      } while (entry.pending)
+      } while (entry.pending && entry.generation === generation && entry.link === link)
     } catch {
       if (!stopped && entries.get(id) === entry && entry.generation === generation) {
         state$.hosts[id]!.phase = 'error'
