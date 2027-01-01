@@ -38,6 +38,8 @@ test('distribution metadata needs both a hardened code directory and timestamp',
 test.skipIf(process.platform !== 'darwin')(
   'a signed system binary cannot satisfy the requested Developer ID team',
   () => {
-    expect(() => checkDistributionSignature('/usr/bin/true', 'XXXXXXXXXX')).toThrow('Developer ID')
+    expect(() => checkDistributionSignature('/usr/bin/true', 'XXXXXXXXXX', 'MacOS/One')).toThrow(
+      'Developer ID',
+    )
   },
 )

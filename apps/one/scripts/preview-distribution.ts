@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { previewSignatureRequirement } from './preview-executables'
 
 export function distributionOptions(args: readonly string[]) {
   const flags = [...args]
@@ -14,13 +15,15 @@ export function distributionOptions(args: readonly string[]) {
 
 // Check the actual signed code, including tools outside the app's MacOS directory.
 // The display output supplies runtime and timestamp metadata, never signer trust.
-export function checkDistributionSignature(file: string, team: string) {
+export function checkDistributionSignature(file: string, team: string, program: string) {
   if (!/^[A-Z0-9]{10}$/.test(team)) throw new Error('Invalid Apple Team ID.')
+  const identity = previewSignatureRequirement(program, true)
   const requirement =
     'anchor apple generic and certificate leaf[subject.CN] = "Developer ID Application:"*' +
     ' and certificate leaf[subject.OU] = "' +
     team +
-    '"'
+    '"' +
+    (identity ? ' and ' + identity : '')
   const verify = spawnSync('/usr/bin/codesign', ['--verify', '--strict', '-R=' + requirement, file])
   if (verify.status !== 0)
     throw new Error(

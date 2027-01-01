@@ -1,6 +1,15 @@
 import { codeFaces, fontResources } from './bundled-fonts'
 import { checkDistributionSignature, distributionOptions } from './preview-distribution'
-import { checkMacOSMinimum, checkPreviewLibraries, previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
+import {
+  checkMacOSMinimum,
+  checkPreviewLibraries,
+  previewBundleId,
+  previewDriver,
+  previewExecutables,
+  previewPlugins,
+  previewSignatureRequirement,
+  previewSwiftLibrary,
+} from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
@@ -103,7 +112,7 @@ async function verifyPreview(archive: string) {
   const repository = fileURLToPath(new URL('../../../', import.meta.url))
   const version = await cargoPackageVersion(repository, 'waku')
   const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
-  for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts', CFBundleIconFile: 'AppIcon' })) {
+  for (const [key, value] of Object.entries({ ...fields, CFBundleIdentifier: previewBundleId, ATSApplicationFontsPath: 'fonts', CFBundleIconFile: 'AppIcon' })) {
     const field = Bun.spawnSync(['/usr/bin/plutil', '-extract', key, 'raw', '-o', '-', plist])
     if (field.exitCode !== 0 || field.stdout.toString().trim() !== value)
       throw new Error(`The relocated preview must have ${key} = ${value}.`)
@@ -120,12 +129,6 @@ async function verifyPreview(archive: string) {
   const registeredSchemes = urlTypes.flatMap((entry: { CFBundleURLSchemes: string[] }) => entry.CFBundleURLSchemes)
   if (registeredSchemes.length !== 1 || registeredSchemes[0] !== previewLinkScheme)
     throw new Error('The preview must register only its dedicated URL scheme.')
-  const bundleId = Bun.spawnSync([
-    '/usr/libexec/PlistBuddy', '-c', 'Print CFBundleIdentifier', plist,
-  ])
-  const identity = bundleId.stdout.toString().trim()
-  if (bundleId.exitCode !== 0 || !identity || ['org.goddardai.app', 'org.goddardai.app.debug'].includes(identity))
-    throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
   const minimum = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'LSMinimumSystemVersion', 'raw', '-o', '-', plist,
@@ -138,15 +141,13 @@ async function verifyPreview(archive: string) {
     '/usr/bin/plutil', '-extract', 'CFBundleIdentifier', 'raw', '-o', '-',
     join(app, 'Contents', helper, 'Contents/Info.plist'),
   ])
-  if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== identity + '.computer-use')
+  if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== previewBundleId + '.computer-use')
     throw new Error('The Computer Use helper must use the preview app identity.')
   const executables = [
     ...previewExecutables(app),
     previewDriver,
     previewSwiftLibrary,
-    'PlugIns/ComposerTextView.bundle/Contents/MacOS/ComposerTextView',
-    'PlugIns/Trackpad.bundle/Contents/MacOS/Trackpad',
-    'PlugIns/VoiceConsent.bundle/Contents/MacOS/VoiceConsent',
+    ...previewPlugins,
   ]
   const sandbox = join(app, 'Contents/Resources/shuru')
   for (const executable of executables) {
@@ -160,8 +161,12 @@ async function verifyPreview(archive: string) {
     const commands = Bun.spawnSync(['/usr/bin/otool', '-arch', architecture, '-l', path])
     if (commands.exitCode !== 0) throw new Error('Could not inspect libraries for ' + executable)
     checkPreviewLibraries(executable, commands.stdout.toString())
-    if (team) checkDistributionSignature(path, team)
-    else await run('/usr/bin/codesign', '--verify', '--strict', path)
+    if (team) checkDistributionSignature(path, team, executable)
+    else {
+      const requirement = previewSignatureRequirement(executable)
+      const flags = requirement ? ['-R=' + requirement] : []
+      await run('/usr/bin/codesign', '--verify', '--strict', ...flags, path)
+    }
   }
   if (team) {
     await run('/usr/bin/xcrun', 'stapler', 'validate', app)

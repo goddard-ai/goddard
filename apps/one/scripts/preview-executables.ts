@@ -6,6 +6,33 @@ const helper = 'Helpers/One Computer Use.app/Contents'
 export const previewSwiftLibrary = 'Frameworks/OneSwiftPackages.dylib'
 export const previewDriver = helper + '/Frameworks/libcua_driver_sdk.dylib'
 
+export const previewBundleId = 'dev.one.app.goddard'
+const previewIdentifiers: Record<string, string> = {
+  'MacOS/One': previewBundleId,
+  'MacOS/goddard-daemon': 'ai.goddard.desktop.daemon',
+  'MacOS/waku-runtime-host': 'ai.goddard.desktop.runtime-host',
+  'MacOS/goddard-phonon': 'ai.goddard.desktop.phonon',
+  'Resources/goddard-agent': 'ai.goddard.desktop.agent',
+  'Resources/goddard_js_repl': 'ai.goddard.desktop.js-repl',
+  [helper + '/MacOS/One Computer Use']: previewBundleId + '.computer-use',
+}
+
+const pluginIdentifiers: Record<string, string> = {
+  'PlugIns/ComposerTextView.bundle/Contents/MacOS/ComposerTextView':
+    'ai.goddard.desktop.composertextview',
+  'PlugIns/Trackpad.bundle/Contents/MacOS/Trackpad': 'ai.goddard.desktop.trackpad',
+  'PlugIns/VoiceConsent.bundle/Contents/MacOS/VoiceConsent': 'ai.goddard.desktop.voiceconsent',
+}
+export const previewPlugins = Object.keys(pluginIdentifiers)
+
+// Require the right signed program at each path before running any archive code.
+// Optional shuru keeps its upstream signature in ad hoc builds.
+export function previewSignatureRequirement(program: string, distribution = false) {
+  if (distribution && program === 'Resources/shuru') return 'identifier "ai.goddard.desktop.shuru"'
+  const identifier = previewIdentifiers[program] ?? pluginIdentifiers[program]
+  return identifier ? `identifier "${identifier}"` : undefined
+}
+
 function checkEntryPoint(contents: string, name: string) {
   const executable = execFileSync(
     '/usr/bin/plutil',
@@ -21,15 +48,7 @@ export function previewExecutables(app: string) {
   const contents = join(app, 'Contents')
   checkEntryPoint(contents, 'One')
   checkEntryPoint(join(contents, helper), 'One Computer Use')
-  const programs = [
-    'MacOS/One',
-    'MacOS/goddard-daemon',
-    'MacOS/waku-runtime-host',
-    'MacOS/goddard-phonon',
-    'Resources/goddard-agent',
-    'Resources/goddard_js_repl',
-    helper + '/MacOS/One Computer Use',
-  ]
+  const programs = Object.keys(previewIdentifiers)
   const sandbox = 'Resources/shuru'
   if (existsSync(join(contents, sandbox))) programs.push(sandbox)
   for (const program of programs) {

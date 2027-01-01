@@ -1,8 +1,14 @@
+import { execFileSync, spawnSync } from 'node:child_process'
 import { expect, test } from 'bun:test'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { checkMacOSMinimum, checkPreviewLibraries, previewExecutables } from './preview-executables'
+import {
+  checkMacOSMinimum,
+  checkPreviewLibraries,
+  previewExecutables,
+  previewSignatureRequirement,
+} from './preview-executables'
 
 test.skipIf(process.platform !== 'darwin')(
   'relocated preview requires runnable programs and correct app entry points',
@@ -101,4 +107,46 @@ Load command 3
   for (const root of ['/Users/build/Frameworks', '@loader_path/../../../../../outside', 'relative'])
     expect(() => check(helper, '@rpath/libcua_driver_sdk.dylib', root)).toThrow('search path')
   expect(() => checkPreviewLibraries('MacOS/One', '')).toThrow('Missing library commands')
+})
+
+test.skipIf(process.platform !== 'darwin')(
+  'correctly signed daemon and agent cannot trade places in a preview',
+  () => {
+    const root = mkdtempSync(join(tmpdir(), 'Preview helpers '))
+    const programs = [
+      ['MacOS/goddard-daemon', 'ai.goddard.desktop.daemon'],
+      ['Resources/goddard-agent', 'ai.goddard.desktop.agent'],
+    ] as const
+    try {
+      for (const [program, identifier] of programs) {
+        const file = join(root, identifier)
+        copyFileSync('/usr/bin/true', file)
+        chmodSync(file, 0o755)
+        execFileSync(
+          '/usr/bin/codesign',
+          ['--force', '--sign', '-', '--identifier', identifier, file],
+          { stdio: 'pipe' },
+        )
+        for (const [destination] of programs) {
+          const requirement = previewSignatureRequirement(destination)
+          const result = spawnSync('/usr/bin/codesign', [
+            '--verify',
+            '--strict',
+            '-R=' + requirement,
+            file,
+          ])
+          expect(result.status === 0).toBe(program === destination)
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+)
+
+test('only distribution builds replace the upstream sandbox runner signature', () => {
+  expect(previewSignatureRequirement('Resources/shuru')).toBeUndefined()
+  expect(previewSignatureRequirement('Resources/shuru', true)).toBe(
+    'identifier "ai.goddard.desktop.shuru"',
+  )
 })
