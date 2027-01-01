@@ -1,0 +1,1 @@
+- Task and new-task links now reach the One macOS preview when it starts and keep the workspace open on subsequent clicks.

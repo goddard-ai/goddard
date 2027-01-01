@@ -16,6 +16,8 @@ export default {
   },
   router: {
     root: 'app',
+    // Keep external URLs in desktopLinks. Routing them as pages unmounts the workspace.
+    linking: { prefixes: ['/'] },
     ignoredRouteFiles: ['**/*.style.ts', '**/*.style.tsx'],
   },
 } satisfies OneProjectOptions
