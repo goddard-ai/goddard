@@ -1,5 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { importComposerAttachments } from './composer-attachment-import'
+import { attachmentPasteBytes } from './composer-paste'
 import { importPastedText } from './attachments'
 import type { createComposerDraftStore } from './composer-draft-store'
 
@@ -31,21 +32,36 @@ export async function stageWireframeFeedback(
   task: Pick<AgentSession, 'id' | 'incognito'>,
   text: string,
   current: () => boolean,
+  active = true,
 ) {
   const payload = text.trim()
   if (!current() || !payload) throw new Error('The planning task changed.')
+  const slot = store.drafts[task.id]
+  const draft = slot?.draft.text ?? ''
+  const pastes = slot?.pastes ?? []
+  if (pastes.some(({ start, end }) => draft.slice(start, end).trim() === payload)) return
+
+  // A saved comment can finish after navigation. GPUI puts it in a new
+  // paragraph of the original draft. Active chips append at the end of the field.
+  const bytes = new TextEncoder().encode(text)
+  if (!active || bytes.length <= attachmentPasteBytes) {
+    const separator = !draft ? '' : !active ? '\n\n' : /\s$/u.test(draft) ? '' : ' '
+    const start = draft.length + separator.length
+    const value = draft + separator + payload
+    store.edit(task, value, [
+      ...pastes,
+      { start, end: value.length, revision: crypto.randomUUID(), category: 'Wireframe feedback' },
+    ])
+    void store.save(task).catch(() => {})
+    return
+  }
   const staged = await importComposerAttachments(
     client,
     store,
     task,
     current,
-    async (owner, active) => {
-      const attachment = await importPastedText(
-        owner,
-        payload,
-        new TextEncoder().encode(payload),
-        active,
-      )
+    async (owner, stillCurrent) => {
+      const attachment = await importPastedText(owner, text, bytes, stillCurrent)
       if (
         store.drafts[task.id]?.draft.attachments?.some(
           (item) =>

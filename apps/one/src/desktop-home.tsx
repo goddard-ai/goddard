@@ -7582,9 +7582,11 @@ function DesktopWorkspace() {
         const client = panelClient
         if (!client) throw new Error('The planning task changed.')
         const target = remoteRow?.target
+        const active = () => planVisit === navigationVersion.current && (target
+          ? !!remoteFinderVisit?.()
+          : selectedTaskRef.current?.id === panelTask.id && !selectedTerminalRef.current)
         const current = () => {
           if (!client.connected) return false
-          const visit = planVisit === navigationVersion.current
           if (target) {
             if (!remoteWorkspace || workspaceCatalogs.current !== remoteWorkspace.catalogs ||
                 remoteWorkspace.remotes.identityFor(target.hostId) !== target.identity ||
@@ -7592,15 +7594,14 @@ function DesktopWorkspace() {
             const catalog = remoteWorkspace.catalogs.hosts[target.hostId]?.catalog
             const latest = catalog && 'type' in catalog
               ? catalog.sessions.find(item => item.id === panelTask.id) : undefined
-            return canStageWireframeFeedback(panelTask, latest, visit && !!remoteFinderVisit?.(), focus)
+            return canStageWireframeFeedback(panelTask, latest, active(), focus)
           }
           if (connectedClientRef.current !== client) return false
           const latest = localCatalog.current.taskState?.sessions.find(item => item.id === panelTask.id)
-          const active = visit && selectedTaskRef.current?.id === panelTask.id && !selectedTerminalRef.current
-          return canStageWireframeFeedback(panelTask, latest, active, focus)
+          return canStageWireframeFeedback(panelTask, latest, active(), focus)
         }
         const store = target ? remoteDraftStore(target.identity) : drafts$
-        await stageWireframeFeedback(client, store, panelTask, text, current)
+        await stageWireframeFeedback(client, store, panelTask, text, current, active())
         if (focus && current()) this.focus()
       },
     } : undefined

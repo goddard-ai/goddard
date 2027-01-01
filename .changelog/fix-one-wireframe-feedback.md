@@ -1,0 +1,1 @@
+- The One macOS preview appends wireframe feedback as a labeled chip without replacing selected draft text. Large feedback still attaches as a file in the active composer.
