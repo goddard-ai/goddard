@@ -69,7 +69,7 @@ import {
   wrapComposerSelection,
   type ComposerSelection,
 } from './composer-edit-history'
-import { composerListEdit, composerListKey, composerSubmitAction } from './composer-list'
+import { composerListKey, composerSubmitAction, draftListEdit } from './composer-list'
 import { editedPastes, splicePastes, type InlinePaste } from './composer-inline-pastes'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
@@ -848,7 +848,13 @@ function EditableComposer({
   }
   function applyTextEdit(
     field: HTMLTextAreaElement,
-    edit: { value: string; cursor: number; fold?: boolean; insertedPastes?: readonly InlinePaste[] },
+    edit: {
+      value: string
+      cursor: number
+      fold?: boolean
+      insertedPastes?: readonly InlinePaste[]
+      pastes?: readonly InlinePaste[]
+    },
     completionCurrent?: () => boolean,
   ) {
     const slot = store.drafts[draftTarget.id]
@@ -856,9 +862,9 @@ function EditableComposer({
     const before = composerSelection(slot?.draft.text ?? '', field)
     before.pastes = slot?.pastes ?? []
     const inserted = edit.insertedPastes ?? edit.fold
-    const pastes = inserted
+    const pastes = edit.pastes ?? (inserted
       ? splicePastes(before.pastes, before.start, before.end, edit.cursor, inserted)
-      : editedPastes(before.pastes, before.value, edit.value, edit.cursor)
+      : editedPastes(before.pastes, before.value, edit.value, edit.cursor))
     const after = { value: edit.value, start: edit.cursor, end: edit.cursor, pastes }
     const next = writeSelection(field, after, completionCurrent)
     editHistory.record(current, next, before, after)
@@ -1342,7 +1348,7 @@ function EditableComposer({
               }
               const start = field.selectionStart ?? value.length
               const end = field.selectionEnd ?? start
-              const edit = start === end ? composerListEdit(value, start, action) : null
+              const edit = start === end ? draftListEdit(value, start, action, current?.pastes) : null
               if (edit) {
                 event.preventDefault()
                 event.stopPropagation()

@@ -1,7 +1,11 @@
 import { NSScrollView } from 'one/macos/AppKit'
 import { Bundle, NotificationCenter, ProcessInfo } from 'one/macos/Foundation'
 import { isPackagedPreview } from './desktop-directory.macos'
-import { composerEditorLoad, type ComposerEditorEvent } from './composer-editor'
+import {
+  composerEditorBindings,
+  composerEditorLoad,
+  type ComposerEditorEvent,
+} from './composer-editor'
 import type { ComposerSelection } from './composer-edit-history'
 
 // The caller owns the AppKitView and must detach on task or host change.
@@ -24,11 +28,22 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
   const ready = new Promise<void>((resolve) => {
     mounted = resolve
   })
+  let current: Extract<ComposerEditorEvent, { draft: unknown }> | undefined
   const observer = center.addObserver('GoddardComposerEvent.' + token, null, null, (note) => {
     if (detached || typeof note.object !== 'string') return
     const event: ComposerEditorEvent = JSON.parse(note.object)
-    if (event.kind === 'mounted') mounted()
-    else receive(event)
+    if (event.kind === 'mounted') return mounted()
+    if ('draft' in event) current = event
+    if (
+      current &&
+      current.version === event.version &&
+      (event.kind === 'selection' || event.kind === 'changed' || event.kind === 'conflict')
+    ) {
+      const { start, end } = event.kind === 'selection' ? event : current.draft
+      const bindings = composerEditorBindings(current.draft.text, start, end, current.draft.pastes)
+      command({ kind: 'bindings', version: event.version, bindings })
+    }
+    receive(event)
   })
   function detach() {
     if (detached) return
@@ -56,6 +71,9 @@ export async function mountComposerEditor(receive: (event: ComposerEditorEvent) 
     detach,
     load(version: number, selection: ComposerSelection, label: string, editable: boolean) {
       command(composerEditorLoad(version, selection, label, editable))
+    },
+    select(version: number, start: number, end: number) {
+      command({ kind: 'select', version, start, end })
     },
     focus(version: number) {
       command({ kind: 'focus', version })

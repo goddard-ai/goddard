@@ -1,0 +1,1 @@
+- In the One desktop composer, continuing a numbered list keeps pasted blocks intact and renumbers only the surrounding items.

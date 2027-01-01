@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { composerListEdit, composerListKey, composerSubmitAction } from './composer-list'
+import {
+  composerListEdit,
+  composerListKey,
+  composerSubmitAction,
+  draftListEdit,
+} from './composer-list'
 
 function edit(text: string, action: Parameters<typeof composerListEdit>[2] = 'newline') {
   const cursor = text.indexOf('|')
@@ -71,4 +76,22 @@ test('the swapped Enter shortcut steers the oldest follow-up only for a truly em
     expect(composerSubmitAction(enter, true, draft)).toBe('steer')
     expect(composerSubmitAction(command, false, draft)).toBe('steer')
   }
+})
+
+test('list edits preserve hidden lines and paste revisions across sibling renumbering', () => {
+  const a = 'line\n91. hidden'
+  const b = 'line\n92. hidden'
+  const text = '8. ' + a + '\n9. ' + b + '\n10. tail'
+  const first = { start: 3, end: 3 + a.length, revision: 'a' }
+  const second = { start: text.indexOf(b), end: text.indexOf(b) + b.length, revision: 'b' }
+  const pastes = [first, second]
+  const edited = draftListEdit(text, first.end, 'newline', pastes)!
+  expect(edited.value).toBe('8. ' + a + '\n9. \n10. ' + b + '\n11. tail')
+  expect(edited.cursor).toBe(first.end + 4)
+  expect(edited.pastes).toEqual([
+    first,
+    { ...second, start: second.start + 5, end: second.end + 5 },
+  ])
+  expect(draftListEdit(text, first.end - 1, 'newline', pastes)).toBeNull()
+  expect(draftListEdit(a, a.length, 'newline', [{ ...first, start: 0, end: a.length }])).toBeNull()
 })

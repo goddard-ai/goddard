@@ -209,6 +209,8 @@
 @property(copy) NSString *token;
 @property NSUInteger version;
 @property BOOL updating;
+@property(copy) NSDictionary *bindings;
+@property NSUInteger selectionTicket;
 @end
 
 @implementation GoddardComposerHost
@@ -251,18 +253,125 @@
     for (NSNotificationName name in @[NSUndoManagerDidUndoChangeNotification, NSUndoManagerDidRedoChangeNotification])
         [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(historyChanged:)
             name:name object:view.undoManager];
+    [NSNotificationCenter.defaultCenter addObserver:view selector:@selector(selectionChanged:)
+        name:NSTextViewDidChangeSelectionNotification object:view];
     [view publish:@"mounted"];
 }
 
 - (void)publish:(NSString *)kind {
+    [self publish:kind details:nil];
+}
+
+- (void)publish:(NSString *)kind details:(NSDictionary *)details {
     if (!self.token) return;
     NSMutableDictionary *event = [@{@"kind": kind, @"version": @(self.version)} mutableCopy];
-    if ([kind isEqual:@"changed"] || [kind isEqual:@"conflict"])
+    if (details) [event addEntriesFromDictionary:details];
+    if ([kind isEqual:@"changed"] || [kind isEqual:@"conflict"] || [kind isEqual:@"loaded"])
         event[@"draft"] = self.draftSnapshot;
     NSData *data = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
     [NSNotificationCenter.defaultCenter postNotificationName:
         [@"GoddardComposerEvent." stringByAppendingString:self.token]
         object:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
+}
+
+- (BOOL)becomeFirstResponder {
+    BOOL focused = [super becomeFirstResponder];
+    if (focused) [self publish:@"focus"];
+    return focused;
+}
+
+- (BOOL)resignFirstResponder {
+    BOOL blurred = [super resignFirstResponder];
+    if (blurred) [self publish:@"blur"];
+    return blurred;
+}
+
+- (NSMutableDictionary *)expandedSelection {
+    NSRange range = self.selectedRange;
+    __block NSUInteger start = range.location, end = NSMaxRange(range);
+    [self enumeratePastes:NSMakeRange(0, end) usingBlock:^(GoddardPasteAttachment *paste, NSUInteger index) {
+        if (index < range.location) start += paste.payload.length - 1;
+        end += paste.payload.length - 1;
+    }];
+    return [@{@"start": @(start), @"end": @(end)} mutableCopy];
+}
+
+- (void)selectionChanged:(NSNotification *)notification {
+    if (self.updating || self.hasMarkedText) return;
+    // AppKit can announce the caret before didChangeText. An edit already
+    // reports its final selection, so only send standalone moves here.
+    NSUInteger ticket = ++self.selectionTicket;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (self.token && ticket == self.selectionTicket && !self.hasMarkedText)
+            [self publish:@"selection" details:self.expandedSelection];
+    });
+}
+
+// A list edit may renumber several siblings. Keep attachments in their
+// original order and make the entire replacement one undoable operation.
+- (BOOL)applyListAction:(NSString *)action {
+    NSRange selection = self.selectedRange;
+    if (selection.length || ![self.bindings[@"cursor"] isEqual:@(selection.location)]) return NO;
+    NSDictionary *edit = self.bindings[@"edits"][action];
+    if (!edit) return NO;
+    NSUInteger from = [edit[@"from"] unsignedIntegerValue];
+    NSUInteger until = [edit[@"until"] unsignedIntegerValue];
+    NSString *text = edit[@"text"];
+    if (until < from || until > self.string.length || ![text isKindOfClass:NSString.class]) return NO;
+    if (from == until && !text.length) return YES;
+    NSRange range = NSMakeRange(from, until - from);
+    NSMutableAttributedString *replacement = [[NSMutableAttributedString alloc]
+        initWithString:text attributes:self.typingAttributes];
+    NSMutableArray *chips = [NSMutableArray array];
+    [self enumeratePastes:range usingBlock:^(GoddardPasteAttachment *paste, NSUInteger index) {
+        [chips addObject:paste];
+    }];
+    NSUInteger chip = 0;
+    for (NSUInteger i = 0; i < text.length; i++) {
+        if ([text characterAtIndex:i] != NSAttachmentCharacter) continue;
+        if (chip == chips.count) return NO;
+        [replacement addAttribute:NSAttachmentAttributeName value:chips[chip++] range:NSMakeRange(i, 1)];
+    }
+    NSUInteger cursor = [edit[@"cursor"] unsignedIntegerValue];
+    if (chip != chips.count || cursor > self.string.length - range.length + text.length) return NO;
+    [self breakUndoCoalescing];
+    [self restoreSelectionOnUndo:selection];
+    self.updating = YES;
+    [self insertText:replacement replacementRange:range];
+    self.selectedRange = NSMakeRange(cursor, 0);
+    self.updating = NO;
+    [self breakUndoCoalescing];
+    [self publishEdit];
+    return YES;
+}
+
+- (void)keyDown:(NSEvent *)event {
+    if (!self.editable || self.hasMarkedText || !self.token) {
+        [super keyDown:event];
+        return;
+    }
+    NSEventModifierFlags flags = event.modifierFlags;
+    BOOL command = (flags & NSEventModifierFlagCommand) != 0;
+    BOOL shift = (flags & NSEventModifierFlagShift) != 0;
+    BOOL option = (flags & NSEventModifierFlagOption) != 0;
+    BOOL control = (flags & NSEventModifierFlagControl) != 0;
+    if (event.keyCode == 36 || event.keyCode == 76) {
+        if (shift || option || (control && !command)) {
+            if (command || ![self applyListAction:@"newline"])
+                [self insertText:@"\n" replacementRange:self.selectedRange];
+        } else {
+            NSMutableDictionary *details = self.expandedSelection;
+            details[@"metaKey"] = @(command);
+            details[@"repeat"] = @(event.isARepeat);
+            [self publish:@"return" details:details];
+        }
+        return;
+    }
+    if (!command && !option && !control) {
+        if (event.keyCode == 48 && [self applyListAction:shift ? @"outdent" : @"indent"]) return;
+        if (event.keyCode == 51 && !shift && [self applyListAction:@"backspace"]) return;
+    }
+    [super keyDown:event];
 }
 
 - (void)didChangeText {
@@ -278,6 +387,8 @@
 
 - (void)publishEdit {
     if (!self.updating && self.token && !self.hasMarkedText) {
+        self.selectionTicket++;
+        self.bindings = nil;
         self.version++;
         [self publish:@"changed"];
     }
@@ -297,12 +408,25 @@
         [NSNotificationCenter.defaultCenter removeObserver:self
             name:[@"GoddardComposerCommand." stringByAppendingString:self.token] object:nil];
         [NSNotificationCenter.defaultCenter removeObserver:self name:nil object:self.undoManager];
+        [NSNotificationCenter.defaultCenter removeObserver:self
+            name:NSTextViewDidChangeSelectionNotification object:self];
         self.token = nil;
         self.enclosingScrollView.documentView = nil;
         return;
     }
+    if ([kind isEqual:@"bindings"]) {
+        if ([command[@"version"] isEqual:@(self.version)] && !self.hasMarkedText)
+            self.bindings = [command[@"bindings"] isKindOfClass:NSDictionary.class] ? command[@"bindings"] : nil;
+        return;
+    }
     if (![command[@"version"] isEqual:@(self.version)] || self.hasMarkedText) {
         [self publish:self.hasMarkedText ? @"composing" : @"conflict"];
+        return;
+    }
+    if ([kind isEqual:@"select"]) {
+        NSUInteger start = [command[@"start"] unsignedIntegerValue];
+        NSUInteger end = [command[@"end"] unsignedIntegerValue];
+        if (start <= end) [self selectExpandedRange:NSMakeRange(start, end - start)];
         return;
     }
     if ([kind isEqual:@"focus"]) {
@@ -317,6 +441,8 @@
     self.updating = YES;
     BOOL loaded = [self loadText:draft[@"text"] pastes:draft[@"pastes"]];
     if (loaded) {
+        self.selectionTicket++;
+        self.bindings = [command[@"bindings"] isKindOfClass:NSDictionary.class] ? command[@"bindings"] : nil;
         self.editable = [command[@"editable"] boolValue];
         self.accessibilityLabel = command[@"label"];
         NSUInteger start = [draft[@"start"] unsignedIntegerValue];

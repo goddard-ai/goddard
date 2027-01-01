@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import { buildComposerEditor } from './native-plugins'
-import { composerEditorLoad, type ComposerEditorEvent } from '../src/composer-editor'
+import {
+  composerEditorBindings,
+  composerEditorLoad,
+  type ComposerEditorEvent,
+} from '../src/composer-editor'
 import { mkdtempSync, rmdirSync, unlinkSync, existsSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -97,8 +101,43 @@ test.skipIf(process.platform !== 'darwin')(
         'Message',
         true,
       )
+      const listLoad = composerEditorLoad(
+        5,
+        {
+          value: '8. logs\n9. info\n10. tail',
+          start: 7,
+          end: 7,
+          pastes: [
+            { start: 3, end: 7, revision: 'one' },
+            { start: 11, end: 15, revision: 'two' },
+          ],
+        },
+        'Message',
+        true,
+      )
+      const bullet = '- item\n- '
+      const nested = '- item\n  - '
+      const bulletLoad = composerEditorLoad(
+        9,
+        { value: bullet, start: bullet.length, end: bullet.length },
+        'Message',
+        true,
+      )
+      const keys = (version: number, value: string) => ({
+        kind: 'bindings',
+        version,
+        bindings: composerEditorBindings(value, value.length, value.length, []),
+      })
       const check = Bun.spawnSync([binary, relocated, '--events'], {
-        stdin: Buffer.from(JSON.stringify(load)),
+        stdin: Buffer.from(
+          JSON.stringify({
+            load,
+            listLoad,
+            bulletLoad,
+            outdent: keys(11, nested),
+            backspace: keys(12, bullet),
+          }),
+        ),
       })
       if (check.exitCode !== 0) throw new Error(check.stderr.toString())
       const events: ComposerEditorEvent[] = JSON.parse(check.stdout.toString())
@@ -111,6 +150,17 @@ test.skipIf(process.platform !== 'darwin')(
         ['composing', 3],
         ['changed', 4],
         ['changed', 5],
+        ['return', 5],
+        ['loaded', 6],
+        ['changed', 7],
+        ['changed', 8],
+        ['selection', 8],
+        ['return', 8],
+        ['changed', 9],
+        ['loaded', 10],
+        ['changed', 11],
+        ['changed', 12],
+        ['changed', 13],
       ])
     } finally {
       rmSync(dir, { recursive: true, force: true })

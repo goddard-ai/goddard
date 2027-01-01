@@ -1,3 +1,5 @@
+import type { InlinePaste } from './composer-inline-pastes'
+
 type ListAction = 'newline' | 'indent' | 'outdent' | 'backspace'
 type Key = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
 
@@ -113,4 +115,50 @@ export function composerListEdit(value: string, cursor: number, action: ListActi
     value: value.slice(0, cursor) + insert + value.slice(cursor, end) + tail,
     cursor: cursor + insert.length,
   }
+}
+
+// Use the same one-character attachment representation as TextKit. Otherwise
+// list continuation and sibling renumbering can edit lines inside a paste.
+export function listProjection(text: string, caret: number, pastes: readonly InlinePaste[]) {
+  let value = ''
+  let cursor = caret
+  let offset = 0
+  for (const paste of pastes) {
+    if (paste.start < caret && caret < paste.end) return null
+    if (paste.end <= caret) cursor -= paste.end - paste.start - 1
+    const before = text.slice(offset, paste.start)
+    if (before.includes('\uFFFC')) return null
+    value += before + '\uFFFC'
+    offset = paste.end
+  }
+  const tail = text.slice(offset)
+  if (tail.includes('\uFFFC')) return null
+  return { value: value + tail, cursor }
+}
+
+export function draftListEdit(
+  text: string,
+  caret: number,
+  action: ListAction,
+  pastes?: readonly InlinePaste[],
+): { value: string; cursor: number; pastes?: InlinePaste[] } | null {
+  if (!pastes?.length) return composerListEdit(text, caret, action)
+  const projected = listProjection(text, caret, pastes)
+  if (!projected) return null
+  const edit = composerListEdit(projected.value, projected.cursor, action)
+  if (!edit) return null
+  // A single prefix/suffix diff would discard intervening paste identities.
+  const parts = edit.value.split('\uFFFC')
+  if (parts.length !== pastes.length + 1) return null
+  let value = parts[0]
+  let cursor = edit.cursor
+  const moved = pastes.map((paste, index) => {
+    const start = value.length
+    value += text.slice(paste.start, paste.end)
+    const end = value.length
+    if (start < cursor) cursor += end - start - 1
+    value += parts[index + 1]
+    return { ...paste, start, end }
+  })
+  return { value, cursor, pastes: moved }
 }

@@ -9,6 +9,14 @@ static void sendCommand(NSString *token, NSDictionary *command) {
         object:[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]];
 }
 
+// Deliver directly to this offscreen view. Never post to the application.
+static void pressKey(NSTextView *view, unsigned short code, NSEventModifierFlags flags) {
+    NSString *text = code == 48 ? @"\t" : code == 51 ? @"\x7f" : @"\r";
+    [view keyDown:[NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint
+        modifierFlags:flags timestamp:0 windowNumber:0 context:nil characters:text
+        charactersIgnoringModifiers:text isARepeat:NO keyCode:code]];
+}
+
 int main(int argc, const char **argv) {
     @autoreleasepool {
         CHECK(argc == 2 || argc == 3);
@@ -40,9 +48,11 @@ int main(int argc, const char **argv) {
         NSDictionary *draft = @{@"text": @"😀logs!", @"pastes": @[paste], @"start": @6, @"end": @6};
         NSDictionary *load = @{@"kind": @"load", @"version": @0, @"draft": draft,
                                @"label": @"Message", @"editable": @YES};
+        NSDictionary *commands = nil;
         if (argc == 3) {
             NSData *input = [NSFileHandle.fileHandleWithStandardInput readDataToEndOfFile];
-            load = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
+            commands = [NSJSONSerialization JSONObjectWithData:input options:0 error:nil];
+            load = commands[@"load"];
         }
         sendCommand(@"first", load);
         CHECK([events.lastObject[@"kind"] isEqual:@"loaded"]);
@@ -77,7 +87,48 @@ int main(int argc, const char **argv) {
         [view unmarkText];
         [view.undoManager endUndoGrouping];
         CHECK([events.lastObject[@"draft"][@"text"] containsString:@"仮"]);
+        pressKey(view, 36, NSEventModifierFlagCommand);
+        CHECK([events.lastObject[@"kind"] isEqual:@"return"]);
+        CHECK([events.lastObject[@"metaKey"] boolValue]);
         if (argc == 3) {
+            sendCommand(@"first", commands[@"listLoad"]);
+            CHECK([view.string isEqual:@"8. \uFFFC\n9. \uFFFC\n10. tail"]);
+            [view.undoManager beginUndoGrouping];
+            pressKey(view, 36, NSEventModifierFlagShift);
+            [view.undoManager endUndoGrouping];
+            CHECK([view.string isEqual:@"8. \uFFFC\n9. \n10. \uFFFC\n11. tail"]);
+            CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(8, 0)));
+            CHECK([events.lastObject[@"draft"][@"pastes"][1][@"revision"] isEqual:@"two"]);
+            [view.undoManager undo];
+            CHECK([view.string isEqual:@"8. \uFFFC\n9. \uFFFC\n10. tail"]);
+            CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(4, 0)));
+            sendCommand(@"first", @{@"kind": @"select", @"version": @8, @"start": @3, @"end": @7});
+            CHECK(NSEqualRanges(view.selectedRange, NSMakeRange(3, 1)));
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02, false);
+            CHECK([events.lastObject[@"kind"] isEqual:@"selection"]);
+            pressKey(view, 36, 0);
+            CHECK([events.lastObject[@"kind"] isEqual:@"return"]);
+            CHECK(![events.lastObject[@"metaKey"] boolValue]);
+            CHECK([events.lastObject[@"start"] isEqual:@3] && [events.lastObject[@"end"] isEqual:@7]);
+            [view.undoManager beginUndoGrouping];
+            pressKey(view, 36, NSEventModifierFlagControl);
+            [view.undoManager endUndoGrouping];
+            CHECK([view.string isEqual:@"8. \n\n9. \uFFFC\n10. tail"]);
+            sendCommand(@"first", commands[@"bulletLoad"]);
+            [view.undoManager beginUndoGrouping];
+            pressKey(view, 48, 0);
+            [view.undoManager endUndoGrouping];
+            CHECK([view.string isEqual:@"- item\n  - "]);
+            sendCommand(@"first", commands[@"outdent"]);
+            [view.undoManager beginUndoGrouping];
+            pressKey(view, 48, NSEventModifierFlagShift);
+            [view.undoManager endUndoGrouping];
+            CHECK([view.string isEqual:@"- item\n- "]);
+            sendCommand(@"first", commands[@"backspace"]);
+            [view.undoManager beginUndoGrouping];
+            pressKey(view, 51, 0);
+            [view.undoManager endUndoGrouping];
+            CHECK([view.string isEqual:@"- item"]);
             NSData *output = [NSJSONSerialization dataWithJSONObject:events options:0 error:nil];
             [NSFileHandle.fileHandleWithStandardOutput writeData:output];
         }
