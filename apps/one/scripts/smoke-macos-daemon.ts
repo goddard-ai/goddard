@@ -112,6 +112,7 @@ import { commitEditorPath } from '../src/git-editor'
 import { readCommitTip } from '../src/git-commit-journal'
 import { reviewPath, readCommitReview, readLatestReviewTurn, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { appendDeepLinkPrompt } from '../src/desktop-deep-link'
+import { switchTaskProject } from '../src/project-switch'
 import { createProjectlessProject, isProjectlessPath } from '../src/projectless'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
@@ -127,7 +128,8 @@ const promptOnly = recoveryOnly || process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
 const projectlessOnly = process.argv[2] === '--projectless-only'
-const focused = projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const projectsOnly = process.argv[2] === '--projects-only'
+const focused = projectsOnly || projectlessOnly || sshOnly || automationsOnly || archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
 const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
@@ -3847,6 +3849,7 @@ async function checkSshSuite(local: WakuClient, task: AgentSession, project: Pro
   for (const release of ['missing', 'valid', 'bad-checksum'] as const)
     await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
       client = await checkSshCommitDisconnect(client, directory, reconnect, task.id, project.id)
+      await checkProjectSwitch(client, directory)
       await checkNestedProject(client, join(directory, 'nested-review'), false)
       const repository = join(directory, 'git-review')
       const worktree = join(directory, 'git-review-worktree')
@@ -3916,6 +3919,56 @@ async function checkSshSuite(local: WakuClient, task: AgentSession, project: Pro
       await checkSshPrompts(directory, reconnect)
     })
   console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
+}
+
+async function checkProjectSwitch(client: WakuClient, directory: string) {
+  const root = join(directory, 'switch-source')
+  const checkout = join(directory, 'switch-target')
+  await createRepository(root)
+  git(root, 'worktree', 'add', '-b', 'switch-target', checkout)
+  const from = await addProject(client, root)
+  const to = await addProject(client, checkout)
+  const { task } = prepareNewTask(newTask(from.id), 'Move this transcript')
+  task.status = 'idle'
+  task.workspace = { kind: 'local' }
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], sessionTails: [], liveSessionIds: [task.id],
+  })
+  const load = async () => {
+    const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    if (reply.type !== 'session' || !reply.session) throw new Error('Missing project switch task.')
+    return reply.session
+  }
+  const original = await load()
+  const current = () => client.connected
+  let saves = 0
+  let refreshes = 0
+  const interrupted = {
+    get connected() { return client.connected },
+    async request(...args: Parameters<WakuClient['request']>) {
+      const reply = await client.request(...args)
+      if (args[0].type === 'saveTaskState' && reply.type === 'taskStateSaved') {
+        saves++
+        throw new Error('Dropped task move reply.')
+      }
+      return reply
+    },
+  } as WakuClient
+  const source = {
+    client: interrupted, projects: [from, to], sessions: [original], current,
+    refresh() { refreshes++ },
+  }
+  const target = { source, project: to, label: to.name, key: to.id, recent: 0 }
+  const result = await switchTaskProject(interrupted, original, target, false, current)
+  const moved = await load()
+  const notices = moved.messages.filter(message =>
+    message.notice?.type === 'status' && message.notice.kind === 'projectSwitched')
+  if (result !== 'moved' || saves !== 1 || refreshes !== 1 || moved.project_id !== to.id ||
+      moved.workspace_move?.to !== checkout || notices.length !== 1 ||
+      moved.messages[0]?.id !== original.messages[0]?.id)
+    throw new Error('Lost move reply did not preserve a single project switch and transcript.')
+  console.log('Recovered one task move between checkouts with its original transcript after reply loss.')
 }
 
 async function checkProjectlessRegistration() {
@@ -4012,9 +4065,18 @@ async function runSmoke() {
       return
     }
   }
-  if (projectlessOnly || !focused) {
+  if (projectsOnly || !focused) {
+    const home = join(data, 'project-switch-home')
+    await mkdir(home)
+    const daemon = makeDaemon(home)
+    const client = await connect(daemon)
+    await checkProjectSwitch(client, home)
+    client.disconnect()
+    await daemon.stop()
+  }
+  if (projectlessOnly || projectsOnly || !focused) {
     await checkProjectlessRegistration()
-    if (projectlessOnly) return
+    if (projectlessOnly || projectsOnly) return
   }
   if (archiveOnly || !focused) {
     const home = join(data, 'archive-settings-home')

@@ -189,6 +189,8 @@ export async function switchTaskProject(
     const turn = latest.turns.at(-1)
     const running = turn?.status === 'running'
     const now = Math.floor(Date.now() / 1000)
+    const noticeId = crypto.randomUUID()
+    const noticeText = 'Moved to ' + option.label
     const next: AgentSession = {
       ...latest,
       project_id: project.id,
@@ -199,37 +201,89 @@ export async function switchTaskProject(
       messages: [
         ...latest.messages,
         {
-          id: crypto.randomUUID(),
+          id: noticeId,
           role: 'system',
           turn_id: running ? turn.id : null,
-          content: 'Moved to ' + option.label,
+          content: noticeText,
           notice: { type: 'status', kind: 'projectSwitched' },
           created_at: now,
           streaming: false,
         },
       ],
     }
-    const saved = await client.request({
-      type: 'saveTaskState',
-      projects: [],
-      sessions: [next],
-      sessionTails: [],
-      liveSessionIds: [task.id],
-    })
-    const row =
-      saved.type === 'taskStateSaved'
-        ? saved.sessions.find((item) => item.id === task.id)
-        : undefined
-    if (
-      !row ||
-      row.project_id !== project.id ||
-      row.workspace?.kind === 'worktree' ||
-      row.workspace_move?.to !== project.path
-    )
-      throw new Error(
-        'The daemon did not confirm the project move. Refresh the task before retrying.',
+    let failure: unknown
+    const saved = await client
+      .request({
+        type: 'saveTaskState',
+        projects: [],
+        sessions: [next],
+        sessionTails: [],
+        liveSessionIds: [task.id],
+      })
+      .catch((cause) => {
+        failure = cause
+        return null
+      })
+    const matches = (row: AgentSession | null | undefined) =>
+      row?.id === task.id &&
+      row.project_id === project.id &&
+      row.workspace?.kind !== 'worktree' &&
+      row.workspace_move?.to === project.path &&
+      row.workspace_move.from === from &&
+      row.workspace_move.projectSwitch
+    const acknowledged = saved?.type === 'taskStateSaved' && saved.sessions.some(matches)
+    const ownsConnection = () => client.connected && source.current()
+    let notifyRuntime = !!attached.runtimeId
+    if (!acknowledged) {
+      // Never replay a move. Filtered and stable sessions use the daemon's
+      // apply_project_switch, which generates its own notice ID and advances
+      // metadata_revision exactly once without changing history_generation.
+      const reply = ownsConnection()
+        ? await client.request({ type: 'hydrateSession', sessionId: task.id }).catch(() => null)
+        : null
+      const row = reply?.type === 'session' ? reply.session : null
+      const lastMove = row?.messages.findLast(
+        ({ notice }) => notice?.type === 'status' && notice.kind === 'projectSwitched',
       )
-    if (attached.runtimeId) {
+      const projected =
+        row &&
+        lastMove &&
+        row.metadata_revision === (latest.metadata_revision ?? 0) + 1 &&
+        !latest.messages.some((message) => message.id === lastMove.id)
+      if (
+        !row ||
+        !matches(row) ||
+        !lastMove ||
+        (row.history_generation ?? 0) !== (latest.history_generation ?? 0) ||
+        !!row.workspace_move?.crossRepo !== crossRepo ||
+        lastMove.role !== 'system' ||
+        lastMove.content !== noticeText ||
+        (lastMove.id !== noticeId && !projected)
+      ) {
+        invalidateTaskWorkspace(client, task.id)
+        if (ownsConnection()) source.refresh()
+        throw (
+          failure ??
+          new Error(
+            'The daemon did not confirm the project move. Refresh the task before retrying.',
+          )
+        )
+      }
+      const last = row.turns.at(-1)
+      notifyRuntime =
+        notifyRuntime &&
+        last?.id === turn?.id &&
+        last?.status === turn?.status &&
+        row.status === latest.status
+      if (notifyRuntime && ownsConnection()) {
+        const runtime = await client.request({ type: 'attachSession' }, task.id).catch(() => null)
+        notifyRuntime =
+          runtime?.type === 'sessionRuntime' &&
+          runtime.runtimeId === attached.runtimeId &&
+          (!running || !!runtime.supportsSteer)
+      }
+    }
+    if (notifyRuntime && attached.runtimeId && ownsConnection()) {
       if (running && attached.supportsSteer) {
         await client
           .request(
@@ -245,6 +299,6 @@ export async function switchTaskProject(
   })
   if (!reserved) throw new Error('Another operation is using this workspace.')
   invalidateTaskWorkspace(client, task.id)
-  source.refresh()
+  if (source.current()) source.refresh()
   return 'moved'
 }

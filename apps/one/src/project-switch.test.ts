@@ -254,3 +254,53 @@ test('greeting and footer cannot transfer the same draft twice, and failed trans
   await withDraftProjectSwitch(store, task, change('retry'))
   expect(actions).toEqual(['greeting', 'remote', 'retry'])
 })
+
+test('lost move replies recover only this move and notify only its original runtime and turn', async () => {
+  for (const scenario of [
+    'idle',
+    'running',
+    'next turn',
+    'new runtime',
+    'later move',
+    'projected',
+    'wrong revision',
+    'changed history',
+    'replaced host',
+  ]) {
+    const { client, source, task, target, calls } = fixture()
+    if (scenario !== 'idle') {
+      task.turns = [{ id: 'original', status: 'running' } as AgentSession['turns'][number]]
+    }
+    const request = client.request.bind(client)
+    let persisted: AgentSession | undefined
+    client.request = async (...args) => {
+      const response = await request(...args)
+      if (response.type === 'taskStateSaved') {
+        persisted = structuredClone(response.sessions[0])
+        if (scenario === 'replaced host') source.current = () => false
+        if (scenario === 'next turn') persisted.turns[0].id = 'replacement'
+        if (scenario === 'projected' || scenario === 'wrong revision') {
+          persisted.messages.at(-1)!.id = 'daemon-notice'
+          persisted.metadata_revision = task.metadata_revision + (scenario === 'projected' ? 1 : 2)
+        }
+        if (scenario === 'changed history') persisted.history_generation = 1
+        if (scenario === 'later move')
+          persisted.messages.push({ ...persisted.messages.at(-1)!, id: 'other-move' })
+        throw new Error('lost move reply')
+      }
+      if (persisted && response.type === 'session') return { ...response, session: persisted }
+      if (persisted && response.type === 'sessionRuntime' && scenario === 'new runtime')
+        return { ...response, runtimeId: 'replacement' }
+      return response
+    }
+    const move = switchTaskProject(client, task, target, false, yes)
+    if (['later move', 'replaced host', 'wrong revision', 'changed history'].includes(scenario))
+      await expect(move).rejects.toThrow('lost move reply')
+    else await expect(move).resolves.toBe('moved')
+    const count = (type: string) => calls.filter((command) => command.type === type).length
+    expect(count('saveTaskState')).toBe(1)
+    expect(count('refresh')).toBe(scenario === 'replaced host' ? 0 : 1)
+    expect(count('steer')).toBe(scenario === 'running' || scenario === 'projected' ? 1 : 0)
+    expect(count('closeSession')).toBe(scenario === 'idle' ? 1 : 0)
+  }
+})

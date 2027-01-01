@@ -1,0 +1,1 @@
+- Moving a task between projects in the One desktop preview now recovers a saved move after a lost reply without duplicating the transcript entry.
