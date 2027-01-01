@@ -2,6 +2,7 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   body: css({
+    userSelect: 'none',
     maxHeight: '400px',
     overflow: 'auto',
     borderTop: '1px solid var(--hairline)',

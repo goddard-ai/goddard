@@ -27,6 +27,7 @@ export default {
   additions: css({ color: 'var(--diff-add)' }),
   deletions: css({ color: 'var(--diff-remove)' }),
   list: css({
+    userSelect: 'none',
     position: 'relative',
     overflow: 'hidden',
     display: 'flex',
@@ -97,6 +98,7 @@ export default {
   }),
   gapUnavailable: css({ alignSelf: 'center', padding: '0 12px' }),
   raw: css({
+    userSelect: 'text',
     overflow: 'auto',
     whiteSpace: 'pre',
     fontFamily: 'var(--code-font-family, monospace)',

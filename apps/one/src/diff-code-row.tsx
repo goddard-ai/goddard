@@ -13,6 +13,7 @@ export function DiffCodeRow({
   markerFallback?: boolean
 }) {
   const locale = useContext(DesktopLanguage)
+  const isCode = line.kind === 'context' || line.kind === 'add' || line.kind === 'remove'
   return (
     <div
       role={openLine ? 'link' : undefined}
@@ -47,7 +48,7 @@ export function DiffCodeRow({
               : '')}
       </span>
       <span
-        className={styles.text}
+        className={isCode ? `${styles.text} ${styles.selectable}` : styles.text}
         aria-label={
           line.kind === 'add'
             ? `${desktopText(locale, 'diff.status_added')}: ${line.text}`

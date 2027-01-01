@@ -1,0 +1,1 @@
+- Copying code from diffs in the One macOS preview skips line numbers, file headings and collapsed-line labels.

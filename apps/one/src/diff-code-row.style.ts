@@ -33,6 +33,7 @@ export default {
     background:
       'color-mix(in srgb, var(--diff-edge, transparent) var(--diff-gutter-weight), transparent)',
   }),
+  selectable: css({ userSelect: 'text' }),
   text: css({
     flex: 1,
     minWidth: 0,

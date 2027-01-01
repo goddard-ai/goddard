@@ -19,6 +19,7 @@ const path = {
 export default {
   row: css({ display: 'flex', alignItems: 'center' }),
   card: css({
+    userSelect: 'none',
     position: 'fixed',
     zIndex: 40,
     overflow: 'hidden',
@@ -50,6 +51,7 @@ export default {
     fontSize: '12px',
   }),
   raw: css({
+    userSelect: 'text',
     maxHeight: '330px',
     overflow: 'auto',
     whiteSpace: 'pre',
