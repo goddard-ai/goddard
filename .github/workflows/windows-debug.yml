@@ -2,8 +2,6 @@ name: Windows debug build
 
 on:
   workflow_dispatch:
-  push:
-    branches: [build/windows-debug-dcc8bbebb]
 
 permissions:
   contents: read
